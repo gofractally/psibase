@@ -117,10 +117,36 @@ struct SigArgs {
     /// file holding one (see `psibase key generate`), a path to a
     /// PEM/DER-encoded private key file, or a PKCS #11 URI.
     /// Prefer a file: a key typed on the command line stays in the shell's history.
-    /// For an account that chose a verify service other than the default
-    /// for its key, write VERIFIER=KEY (e.g. verify-br1=alice.pem).
+    /// Which code checks a key's signature is read from the chain: from
+    /// the record of an account that sends (or of one named with
+    /// --key-of) where that account holds the key, otherwise from the
+    /// node's list of the chain's key checkers.
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
+
+    /// An account whose key a --sign key is, where it is not a sender: the
+    /// account that owns the sender (e.g. the producer's account, whose
+    /// key authorizes `root`). Repeatable.
+    ///
+    /// Its record is read for the checker stored with the key, and for a
+    /// key it holds it decides: the senders' records are not looked at
+    /// for that key. Two accounts named here that hold one key under
+    /// different checkers cannot be signed for in one transaction; without
+    /// this option the same holds among the senders.
+    ///
+    /// Name an account only where it is needed. If it holds the key under
+    /// one checker and a sender holds the same key under another, the
+    /// transaction is signed for the named account and the node refuses
+    /// that sender's own actions: a transaction that passes without this
+    /// option can fail with it.
+    ///
+    /// A record auth-sig still holds for an account that has since chosen
+    /// another auth service is read like any other. The records of
+    /// auth-multi (the member keys of a shared account) are not read by
+    /// this tool, and this option does not reach them.
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
 
     /// Stages transactions instead of executing them immediately
     #[clap(long, value_name = "ACCOUNT")]
@@ -154,7 +180,8 @@ struct AccountArgs {
     /// one that does changes its keys with auth-sig's setActive and
     /// requestOwnerChange actions. VERIFIER=KEY chooses a verify service
     /// other than the default for the key (e.g. verify-br1=alice.pub);
-    /// the account then signs with -s VERIFIER=KEY.
+    /// the account signs with -s KEY all the same: the checker stored
+    /// with its key is read from its record.
     /// KEY may be a PEM/DER-encoded public key file, a PKCS #11 URI, or a
     /// secp256k1 private key in WIF or a file holding one, which stands for
     /// its public key.
@@ -655,6 +682,14 @@ struct LoginArgs {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
+    /// An account whose key a --sign key is, where it is not the account
+    /// logging in but one that owns it (repeatable). For a key it holds
+    /// its record decides. Records of auth-multi are not read: see the
+    /// same option of the commands that push transactions.
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
+
     /// The account logging in
     #[arg(value_parser = AccountNumber::from_exact)]
     user: AccountNumber,
@@ -805,6 +840,13 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
 /// (`ReplayMode::for_keys`). In hash mode the expiration is the head
 /// block's time + 8 seconds, and a refusal of it is answered by reading
 /// the head and signing again, once.
+///
+/// Each key's claim names the id of the code that checks it, read from
+/// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
+/// the id stored with the key for a --key-of account or, where none of
+/// those holds the key, for a sender (`psibase::SignsFor`); else the id
+/// of the code the key type's checker account holds now. A refused push
+/// names a key that signed as a key no account holds.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -820,14 +862,17 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
         ReplayMode::Hash => None,
     };
+    let signs_for = psibase::SignsFor::of_actions(&actions, &sig_args.key_of);
     push_at_head(
         base_url,
         client,
-        |head| {
+        &sig_args.sign,
+        &signs_for,
+        |head, keys| {
             Ok(sign_transaction(
                 head.transaction(mode, actions.clone()),
                 head,
-                &sig_args.sign,
+                keys,
             )?)
         },
         false,
@@ -3800,11 +3845,10 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         root_host,
         made_at,
     )];
-    // A login names no block. The chain's current pair, which its budget
-    // is counted in, is read from the node it is sent to.
-    let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
-        .await?
-        .pair();
+    // A login is signed with the keys the account would sign a
+    // transaction with: each claim names the id read for its key, from
+    // the account's record first.
+    let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of);
     let tapos = Tapos {
         expiration: expiration,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
@@ -3817,12 +3861,25 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         claims: vec![],
     };
 
-    let reply: LoginReply = as_json(
-        client
-            .post(transact::SERVICE.url(&args.node_args.api)?.join("/login")?)
-            .header("Content-Type", "application/octet-stream")
-            .header("Accept", "application/json")
-            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &args.sign)?)),
+    // A login names no block. The ids and the chain's current pair, which
+    // its budget is counted in, are read from the node it is sent to. A
+    // refused login names a key that signed as a key no account holds.
+    let login = transact::SERVICE.url(&args.node_args.api)?.join("/login")?;
+    let reply: LoginReply = psibase::login_at_head(
+        &args.node_args.api,
+        &client,
+        &args.sign,
+        &signs_for,
+        trx,
+        |signed| {
+            as_json(
+                client
+                    .post(login)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Accept", "application/json")
+                    .body(signed),
+            )
+        },
     )
     .await?;
     println!("{} {}", reply.token_type, reply.access_token);
@@ -4015,6 +4072,42 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
         .gzip(true)
         .dns_resolver(Arc::new(LocalhostResolver::new()))
         .build()?)
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::BasicArgs;
+    use clap::Parser;
+
+    /// `--key-of` is taken by a command that pushes and by `login`, as
+    /// often as it is given; `VERIFIER=KEY` is no key to sign with.
+    #[test]
+    fn the_signing_options_name_accounts_and_keys_alone() {
+        let parsed = BasicArgs::try_parse_from([
+            "psibase", "login", "alice", "--key-of", "prod", "--key-of", "bob",
+        ])
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+        assert_eq!(parsed, Ok(()));
+        let parsed =
+            BasicArgs::try_parse_from(["psibase", "login", "alice", "--key-of", "Not A Name"]);
+        assert!(parsed.is_err());
+
+        let key = psibase::generate_k1_private_key();
+        let wif = psibase::wif_encode(&key.secret, key.compressed, key.network).unwrap();
+        assert!(BasicArgs::try_parse_from(["psibase", "login", "alice", "-s", &wif]).is_ok());
+        let refused = BasicArgs::try_parse_from([
+            "psibase",
+            "login",
+            "alice",
+            "-s",
+            &format!("verify-k1={wif}"),
+        ])
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("give the key alone"), "{refused}");
+    }
 }
 
 #[cfg(test)]

@@ -84,6 +84,59 @@ class TestPsibaseTypes(unittest.TestCase):
                 changed = bytearray(packed)
                 changed[22] ^= 1
                 self.assertEqual(psibase.unpack_signing_head(bytes(changed))['refBlockNum'], c['refBlockNum'])
+    def test_checkers(self):
+        '''What a node answers GET /common/checkers is read as the vectors say: taken whole or refused whole. A claim made from an id has the id's 8 bytes, in order, where it names its checker'''
+        import psibase
+        vectors = pathlib.Path(__file__).parent / '../../../doc/consensus/vectors'
+        with open(vectors / 'checkers.json') as f:
+            cases = json.load(f)['cases']
+        self.assertGreaterEqual(len([c for c in cases if c['outcome'] == 'accepted']), 5)
+        self.assertGreaterEqual(len([c for c in cases if c['outcome'] == 'refused']), 6)
+        # A refused answer is refused FOR ITS OWN REASON: what the reader says of each, by the
+        # case's name (the file's `why` is for a person and is not compared). A refused case
+        # the file gains has to be given its reason here.
+        refused_for = {
+            'one byte short': 'its 47 bytes are no whole number of 16-byte entries',
+            'one byte more': 'its 49 bytes are no whole number of 16-byte entries',
+            '8 bytes more (half an entry)': 'its 56 bytes are no whole number of 16-byte entries',
+            'an id of 8 zero bytes': 'the id it gives `verify-r1` is 8 zero bytes, which name no code',
+            'the same account twice': 'it lists `verify-r1` twice',
+            'the same account twice, with another id': 'it lists `verify-r1` twice',
+        }
+        self.assertEqual(sorted(refused_for), sorted(c['name'] for c in cases if c['outcome'] == 'refused'))
+        for c in cases:
+            with self.subTest(c['name']):
+                packed = bytes.fromhex(c['packed'])
+                if c['outcome'] == 'refused':
+                    with self.assertRaises(ValueError) as refused:
+                        psibase.unpack_checkers(packed)
+                    self.assertEqual(str(refused.exception), refused_for[c['name']])
+                    continue
+                self.assertEqual(c['outcome'], 'accepted')
+                held = psibase.unpack_checkers(packed)
+                # (a dict keeps the answer's order)
+                self.assertEqual([(str(account.value), code_id.hex()) for (account, code_id) in held.items()],
+                                 [(e['account'], e['codeId']) for e in c['entries']])
+        # The accounts are the checkers' own: read by name. (The case is taken by ITS name,
+        # not by where it stands in the file.)
+        three = {c['name']: c for c in cases}['the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids']
+        held = psibase.unpack_checkers(bytes.fromhex(three['packed']))
+        self.assertEqual([str(account) for account in held], ['verify-k1', 'verify-r1', 'verify-384'])
+        self.assertEqual(held[psibase.AccountNumber.parse('verify-r1')].hex(), '98a79e4eef215b72')
+
+        with open(vectors / 'code-id.json') as f:
+            entries = json.load(f)['entry']['cases']
+        self.assertGreater(len(entries), 0)
+        for c in entries:
+            with self.subTest(c['name']):
+                claim = psibase.key_claim(bytes.fromhex(c['codeId']), bytes.fromhex(c['rawData']))
+                self.assertEqual(str(claim.service.value), c['number'])
+                self.assertEqual(claim.rawData.hex(), c['rawData'])
+                # In a packed claim the id's 8 bytes are there as they are
+                self.assertEqual(psio.to_pssz(claim)[4:12].hex(), c['codeId'])
+        for not_an_id in (bytes(8), bytes(7), bytes(9), b''):
+            with self.assertRaises(ValueError):
+                psibase.key_claim(not_an_id, b'\x02\x03')
     def test_action_arguments(self):
         '''Arguments are packed with the schema of the service: by name, by position, names as text'''
         document = {

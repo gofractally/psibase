@@ -54,21 +54,68 @@ namespace
       KeyPair              pair() const { return {pub, priv}; }
    };
 
+   // A key as the query service reports it. The id of the code that checks
+   // the key (`checker`, 8 bytes) is not asked for in this file:
+   // AuthSig-pql-test.cpp holds what is handed out for it. (`verifier`, an
+   // account's name, is gone from the query.)
+   struct KeyShown
+   {
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      PSIO_REFLECT(KeyShown, key, seq)
+   };
+   struct PriorShown
+   {
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      TimePointSec         expires;
+      bool                 paused = false;
+      PSIO_REFLECT(PriorShown, key, seq, expires, paused)
+   };
+   struct PendingShown
+   {
+      ChangeKind                   kind = ChangeKind::ownerKeys;
+      std::optional<KeyShown>      owner;
+      std::optional<KeyShown>      active;
+      std::optional<AccountNumber> partner;
+      std::optional<std::uint32_t> pauseSeconds;
+      std::optional<std::uint32_t> freezeSeconds;
+      TimePointSec                 requested;
+      PSIO_REFLECT(PendingShown,
+                   kind,
+                   owner,
+                   active,
+                   partner,
+                   pauseSeconds,
+                   freezeSeconds,
+                   requested)
+   };
+   struct RequestShown
+   {
+      AccountNumber account;
+      std::uint32_t id = 0;
+      KeyShown      owner;
+      KeyShown      active;
+      KeyShown      signedBy;
+      TimePointSec  time;
+      PSIO_REFLECT(RequestShown, account, id, owner, active, signedBy, time)
+   };
+
    // What the query service reports for an account
    struct Status
    {
-      AccountNumber                             account;
-      AuthKey                                   owner;
-      AuthKey                                   active;
-      std::optional<AccountNumber>              partner;
-      std::uint32_t                             pauseSeconds;
-      std::uint32_t                             freezeSeconds;
-      AccountState                              state;
-      std::optional<TimePointSec>               stateSince;
-      std::optional<TimePointSec>               stateUntil;
-      std::optional<AuthSig::PendingChange>     pending;
-      std::vector<AuthSig::PriorOwnerKey>       priorOwners;
-      std::vector<RecoveryRequest>              recoveryRequests;
+      AccountNumber                account;
+      KeyShown                     owner;
+      KeyShown                     active;
+      std::optional<AccountNumber> partner;
+      std::uint32_t                pauseSeconds;
+      std::uint32_t                freezeSeconds;
+      AccountState                 state;
+      std::optional<TimePointSec>  stateSince;
+      std::optional<TimePointSec>  stateUntil;
+      std::optional<PendingShown>  pending;
+      std::vector<PriorShown>      priorOwners;
+      std::vector<RequestShown>    recoveryRequests;
       PSIO_REFLECT(Status,
                    account,
                    owner,
@@ -84,13 +131,13 @@ namespace
                    recoveryRequests)
    };
    const char* const statusFields =
-       "account owner { verifier key seq } active { verifier key seq } partner pauseSeconds "
+       "account owner { key seq } active { key seq } partner pauseSeconds "
        "freezeSeconds state stateSince stateUntil "
-       "pending { kind owner { verifier key seq } active { verifier key seq } partner "
+       "pending { kind owner { key seq } active { key seq } partner "
        "pauseSeconds freezeSeconds requested } "
-       "priorOwners { verifier key seq expires paused } "
-       "recoveryRequests { account id owner { verifier key seq } active { verifier key seq } "
-       "signedBy { verifier key seq } time }";
+       "priorOwners { key seq expires paused } "
+       "recoveryRequests { account id owner { key seq } active { key seq } "
+       "signedBy { key seq } time }";
 
    struct AccountData
    {
@@ -237,7 +284,6 @@ TEST_CASE("auth-sig: a new account has both keys and the recovery partner it was
    CHECK(s.account == f.alice);
    CHECK(s.owner.key == f.owner.pub);
    CHECK(s.owner.seq == 1);
-   CHECK(s.owner.verifier == *verifierFor(f.owner.pub.data));
    CHECK(s.active.key == f.active.pub);
    CHECK(s.active.seq == 2);
    CHECK(s.partner == f.partner);

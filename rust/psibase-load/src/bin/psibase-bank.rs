@@ -581,12 +581,18 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
 
 // ---- setup -----------------------------------------------------------------
 
+// `accounts`: the accounts `keys` are keys of. Each key's claim names the
+// id of the code that checks it, read from the node with the head, every
+// time (doc/consensus/claims-build.md, 3.4): the id stored with the key
+// in one of those accounts' records, else the id the key type's checker
+// account holds now.
 async fn push_actions(
     client: &reqwest::Client,
     push_url: &url::Url,
     api: &url::Url,
     actions: Vec<psibase::Action>,
     keys: &[AnyPrivateKey],
+    accounts: &[AccountNumber],
     expire_seconds: i64,
     attempts: u64,
 ) -> Result<(), String> {
@@ -595,6 +601,14 @@ async fn push_actions(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
         }
+        let signs_for = psibase::SignsFor::of_accounts(accounts, &[]);
+        let keys = match psibase::get_checked_keys(api, client, keys, &signs_for).await {
+            Ok(keys) => keys,
+            Err(e) => {
+                last = format!("the keys' checkers: {e:#}");
+                continue;
+            }
+        };
         let head = match get_head(client, api).await {
             Ok(head) => head,
             Err(e) => {
@@ -608,7 +622,7 @@ async fn push_actions(
             claims: vec![],
         };
         let packed = psio::to_pssz(
-            &psibase::sign_transaction(trx, &head, keys).map_err(|e| e.to_string())?,
+            &psibase::sign_transaction(trx, &head, &keys).map_err(|e| e.to_string())?,
         );
         match push(client, push_url, packed).await {
             Ok(()) => return Ok(()),
@@ -740,22 +754,49 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         psibase::services::tokens::Terms::NONE,
                     ));
                 }
-                let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> = Vec::new();
+                // Each step with its key and the accounts the key is a key
+                // of: the producer's for what the producers authorize and
+                // for the fuel; the accounts' own for the rest (the record
+                // of the chunk's first account is read for all of them:
+                // they were made together, with one key)
+                type Step<'a> = (
+                    &'a str,
+                    Vec<psibase::Action>,
+                    Vec<AnyPrivateKey>,
+                    Vec<AccountNumber>,
+                );
+                let mut steps: Vec<Step> = Vec::new();
                 if from_step == 0 {
-                    steps.push(("create", create, vec![args.producer_key.clone()]));
+                    steps.push((
+                        "create",
+                        create,
+                        vec![args.producer_key.clone()],
+                        vec![args.producer],
+                    ));
                 }
                 if args.fuel > 0 && from_step <= 1 {
-                    steps.push(("fuel", fuel, vec![args.producer_key.clone()]));
+                    steps.push((
+                        "fuel",
+                        fuel,
+                        vec![args.producer_key.clone()],
+                        vec![args.producer],
+                    ));
                 }
-                steps.push(("fund", fund, vec![args.sign.clone()]));
+                steps.push((
+                    "fund",
+                    fund,
+                    vec![args.sign.clone()],
+                    vec![args.issuer, names[0].number()],
+                ));
                 let mut ok = true;
-                for (what, actions, keys) in steps {
+                for (what, actions, keys, accounts) in steps {
                     if let Err(e) = push_actions(
                         &client,
                         &push_url,
                         &api,
                         actions,
                         &keys,
+                        &accounts,
                         args.expire_seconds,
                         args.attempts,
                     )
@@ -839,10 +880,16 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         ),
     )?;
     let expire_seconds = args.expire_seconds;
-    // The head every signer signs for, replaced every second
-    let head = Arc::new(std::sync::RwLock::new(
+    // The head every signer signs for, and the accounts' key with the id
+    // its claim names, replaced every second. The id is the one stored
+    // with the key in the record of the first account: `setup` made them
+    // all together, with one key (doc/consensus/claims-build.md, 3.4).
+    let keys_of = psibase::SignsFor::of_accounts(&[account_name(0).number()], &[]);
+    let sign = vec![args.sign.clone()];
+    let head = Arc::new(std::sync::RwLock::new((
         get_head(&http, &args.node.api).await?,
-    ));
+        psibase::get_checked_keys(&args.node.api, &http, &sign, &keys_of).await?,
+    )));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicU64::new(0));
     let (sender, receiver) = tokio::sync::mpsc::channel::<(u64, Vec<u8>)>(args.queue.max(1));
@@ -854,12 +901,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let memo_time = args.memo_time;
     let signed = {
         let (head, picker) = (head.clone(), picker.clone());
-        let (token_id, keys, run_id, client) = (
-            args.token_id,
-            vec![args.sign.clone()],
-            args.run_id,
-            args.client,
-        );
+        let (token_id, run_id, client) = (args.token_id, args.run_id, args.client);
         Arc::new(move |n: u64| -> Result<Vec<u8>, anyhow::Error> {
             let (from, to) = picker.pair(n);
             let (from, to) = (account_name(from).number(), account_name(to).number());
@@ -877,7 +919,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 psibase::services::tokens::TransferFlags::NONE,
                 psibase::services::tokens::Terms::NONE,
             );
-            let head = *head.read().unwrap();
+            let (head, keys) = head.read().unwrap().clone();
             let trx = psibase::Transaction {
                 tapos: head.hash_tapos_expiring(expire_seconds),
                 actions: vec![action],
@@ -917,8 +959,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                // The ids first: the head's few seconds are not spent on them
+                let Ok(keys) = psibase::get_checked_keys(&api, &http, &sign, &keys_of).await else {
+                    continue;
+                };
                 if let Ok(now) = get_head(&http, &api).await {
-                    *head.write().unwrap() = now;
+                    *head.write().unwrap() = (now, keys);
                 }
             }
         })

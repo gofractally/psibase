@@ -60,6 +60,9 @@ pub const MARKED_OUTLET_TABLE: NativeTable = 29;
 /// The record of recent blocks ([`RecentBlockRow`]): the node's alone.
 pub const RECENT_BLOCK_TABLE: NativeTable = 30;
 
+/// What each id of code is bound to ([`CodeIdRow`]): the node's alone.
+pub const CODE_ID_TABLE: NativeTable = 31;
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
 /// The key of the row of one slot of the record of recent blocks: the
@@ -113,6 +116,61 @@ impl RecentBlockRow {
         ]);
         let (recent, old) = crate::recent_block_slots(num);
         num >= crate::FIRST_BLOCK && (self.slot == recent || old == Some(self.slot))
+    }
+}
+
+/// The key of the row that binds one id of code: the table (2 bytes), the
+/// index (1 byte), the id (8 bytes): 11 bytes.
+pub fn code_id_key(code_id: crate::CodeId) -> (NativeTable, NativeIndex, crate::CodeId) {
+    (CODE_ID_TABLE, NATIVE_TABLE_PRIMARY_INDEX, code_id)
+}
+
+/// The binding of one id of code (`doc/consensus/claims-build.md`, 3.1): the
+/// hash of the one code the chain ever stored whose hash begins with these
+/// 8 bytes. Written by the node when a code row is put where the id was
+/// not bound yet (and for each code of the first block), never by a
+/// service, never changed and never removed: removing the code's row
+/// leaves it, so no other code can take the id later. The rule a row is
+/// put by is [`crate::bind_code_id`]. 40 bytes packed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct CodeIdRow {
+    pub codeId: crate::CodeId,
+    pub codeHash: Checksum256,
+}
+
+impl CodeIdRow {
+    pub const DB: crate::DbId = crate::DbId::Native;
+
+    /// The row of the code whose hash is `code_hash`.
+    pub fn of_code(code_hash: &Checksum256) -> Self {
+        CodeIdRow {
+            codeId: crate::code_id(code_hash),
+            codeHash: *code_hash,
+        }
+    }
+
+    pub fn key(&self) -> (NativeTable, NativeIndex, crate::CodeId) {
+        code_id_key(self.codeId)
+    }
+
+    /// Whether the id is the id of the row's hash and names code: its first
+    /// 8 bytes, not all zero.
+    pub fn id_is_of_its_hash(&self) -> bool {
+        self.codeId == crate::code_id(&self.codeHash) && self.codeId != [0u8; 8]
     }
 }
 
@@ -1905,6 +1963,33 @@ pub fn code_by_hash_key(
         vmType,
         vmVersion,
     )
+}
+
+/// What stored code inflates to, as its row states it: read from the head
+/// of the row, without the code (the four bytes at 38 of the packed
+/// `CodeByHashRow`; doc/consensus/claims.md, section 5). `None` where no
+/// code is stored under this hash, type and version. For a service:
+/// `native` is its handle of the `native` database. (C++:
+/// `storedCodeSize`, psibase/nativeTables.hpp.)
+pub fn stored_code_size(
+    native: &crate::KvHandle,
+    codeHash: &Checksum256,
+    vmType: u8,
+    vmVersion: u8,
+) -> Option<u32> {
+    const AT: usize = 4 + 32 + 1 + 1;
+    let mut head = [0u8; AT + 4];
+    let key = psio::to_key(&code_by_hash_key(codeHash, vmType, vmVersion));
+    let size = crate::kv_get_into(native, &key, &mut head, 0)?;
+    if size < head.len() {
+        crate::abort_message("CodeByHashRow has invalid format")
+    }
+    Some(u32::from_le_bytes([
+        head[AT],
+        head[AT + 1],
+        head[AT + 2],
+        head[AT + 3],
+    ]))
 }
 /// The keys of the code of `services`, sorted and without duplicates
 /// (C++ `getCodeKeys`).

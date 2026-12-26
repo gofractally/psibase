@@ -129,7 +129,7 @@ pub fn handle_cli_key_cmd(command: &KeyCommand) -> Result<(), Error> {
                 print!("{}", private_text(&load_k1_private_key(key)?, *pem)?);
             } else {
                 let key = AnyPrivateKey::from_str(key)?;
-                print!("{}", public_key_pem(&key.claim().rawData));
+                print!("{}", public_key_pem(&key.public_key()));
             }
         }
     }

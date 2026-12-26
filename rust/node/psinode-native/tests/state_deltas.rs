@@ -1705,6 +1705,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
         (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
         (nt::RECENT_BLOCK_TABLE, "RecentBlockRow"),
+        (nt::CODE_ID_TABLE, "CodeIdRow"),
         (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
     ] {
         assert_eq!(
@@ -1795,6 +1796,70 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
         "state delta: native table 30: Unrecognized key in nativeConstrained"
     );
+    // The binding of code ids (table 31, doc/consensus/claims-build.md
+    // 3.1), which the node alone writes when a code row is put: the row
+    // under its id's key, its id the first 8 bytes of its hash and not
+    // zero. The rows are the vector file's, which the C++ node reads too.
+    // FAULT: a delta that gives an id to code whose hash does not begin
+    // with it, which a claim naming that id would then be checked by.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-id.json"
+    ))
+    .unwrap();
+    let unhex = |text: &serde_json::Value| -> Vec<u8> {
+        let text = text.as_str().unwrap();
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    assert_eq!(file["table"]["number"].as_u64(), Some(31));
+    let mut texts = std::collections::BTreeSet::new();
+    let mut taken = 0;
+    for case in file["table"]["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let result = put(unhex(&case["key"]), unhex(&case["value"]));
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert!(result.is_ok(), "{name}: {result:?}");
+                taken += 1;
+            }
+            "refused" => {
+                let why = case["why"].as_str().unwrap();
+                assert_eq!(
+                    result.err(),
+                    Some(format!("state delta: native table 31: {why}")),
+                    "{name}"
+                );
+                texts.insert(why.to_string());
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert_eq!((taken, texts.len()), (2, 3), "form, key, id: {texts:?}");
+    // A binding is never removed.
+    let bound = unhex(&file["table"]["row"]["key"]);
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &bound)).unwrap_err(),
+        "state delta: native table 31: Unrecognized key in nativeConstrained"
+    );
+    // THE CHECK IS OF THE ROW ALONE, as every check of a delta's row
+    // (state-deltas.md, 3a: without the row before): another well-formed
+    // row over an id the first block bound is taken. That an id is bound
+    // once is held by the nodes that ran the blocks and signed the state.
+    let first_bound = {
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _reading = database.start_read().unwrap();
+        database
+            .kv_greater_equal_raw(nt::DbId::Native, &[0, 31, 0], 3)
+            .unwrap()
+            .expect("the first block bound its code")
+    };
+    let mut other_hash = first_bound.value.clone();
+    other_hash[39] ^= 1;
+    assert_ne!(other_hash, first_bound.value);
+    let taken = put(first_bound.key.clone(), other_hash);
+    assert!(taken.is_ok(), "{taken:?}");
     // A limit of the write check.
     config.maxKeySize = 129;
     assert_eq!(

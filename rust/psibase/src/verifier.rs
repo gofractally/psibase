@@ -2,16 +2,25 @@
 //!
 //! Each verifier service handles one kind of key. A kind of key has a
 //! default verifier and may have others that an account can choose instead;
-//! a claim for a key names one of them. Everything that builds or checks a
-//! claim asks here instead of naming a service. This mirrors
-//! `psibase/verifier.hpp`; the two must agree.
+//! a claim for a key names the code of one of them. Everything that builds
+//! or checks a claim asks here instead of naming a service. The table
+//! mirrors `psibase/verifier.hpp`; the two must agree.
 //!
-//! - A claim on its own (a credential, a guest key) is acceptable if it
-//!   names any verifier allowed for its key: `is_allowed_verifier`.
-//! - A claim for an account must name the verifier the account stored with
-//!   its key (auth-sig). The default is `verifier_for`.
+//! A claim does not name a verifier's account. It names CODE, by its id
+//! (`psibase::CodeId`: the first 8 bytes of the hash of the stored code;
+//! doc/consensus/claims-build.md, 3.2 and 3.3), and the node has that code
+//! check the proof whichever account holds it. The table here says which
+//! ACCOUNTS hold the standard verifiers; the functions at the end of this
+//! file read which code they hold now.
+//!
+//! - A claim for a key that no service stored with an id (a credential's
+//!   key, a key under `auth-recover`) is acceptable if it names the code
+//!   that a verifier allowed for its key holds now: `is_current_checker`.
+//! - A claim for an account must name the id the account's auth service
+//!   stored with its key (auth-sig): the id of the code the key's verifier
+//!   held when the key was stored. The default verifier is `verifier_for`.
 
-use crate::{account_raw, AccountNumber};
+use crate::{account_raw, AccountNumber, CodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyType {
@@ -37,8 +46,8 @@ pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br
 pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
 /// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
-/// 32-byte transaction id, r || s in 96 bytes, low-S
-/// (gofractally/psibase#2554).
+/// 32 bytes a checker is handed (`signedHash`, doc/consensus/claims.md),
+/// r || s in 96 bytes, low-S (gofractally/psibase#2554).
 pub const VERIFY_384: AccountNumber = AccountNumber::new(account_raw!("verify-384"));
 
 // The verifiers allowed for each key type, the default first.
@@ -136,8 +145,9 @@ pub fn key_type(spki: &[u8]) -> Option<KeyType> {
 }
 
 /// The default verifier for the key whose DER SubjectPublicKeyInfo is
-/// `spki`: the service a claim for this key names unless another allowed
-/// verifier was chosen for it. `None` if no verifier accepts the key.
+/// `spki`: the account whose code a claim for this key names unless another
+/// allowed verifier was chosen for it. `None` if no verifier accepts the
+/// key.
 pub fn verifier_for(spki: &[u8]) -> Option<AccountNumber> {
     key_type(spki).map(KeyType::verifier)
 }
@@ -156,10 +166,164 @@ pub fn verified_key_type(service: AccountNumber) -> Option<KeyType> {
 }
 
 /// Whether `service` is one of the verifiers allowed for the key whose DER
-/// SubjectPublicKeyInfo is `spki`: whether a claim of `service` and this key
-/// is one that can be verified.
+/// SubjectPublicKeyInfo is `spki`: whether this key may be checked by the
+/// code that account holds.
 pub fn is_allowed_verifier(service: AccountNumber, spki: &[u8]) -> bool {
     allowed_verifiers(spki).contains(&service)
+}
+
+/// The code `account` holds, if the account is a verifier of this chain:
+/// its code row is there, carries the flag `isVerify`, names code and has
+/// `vmType` 0. The flag is what ties a NAME of the table above to the
+/// chain's own authority, which alone sets it (through `setcode`): any
+/// sender can make an account this chain does not have and give it any
+/// code. For a service: it reads the chain's state (`native`, which every
+/// service may read).
+pub fn checker_code(account: AccountNumber) -> Option<crate::CodeRow> {
+    let native = crate::KvHandle::new(crate::DbId::Native, &[], crate::KvMode::Read);
+    let code = crate::kv_get::<crate::CodeRow, _>(&native, &crate::code_key(account)).unwrap()?;
+    (code.flags & crate::CodeRow::IS_VERIFY != 0
+        && code.codeHash != crate::Checksum256::default()
+        && code.vmType == 0)
+        .then_some(code)
+}
+
+/// The id of the code `account` holds, if the account is a verifier of
+/// this chain (`checker_code`). This is what a claim names to be checked
+/// by that code. For a service.
+pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
+    checker_code(account).map(|code| crate::code_id(&code.codeHash))
+}
+
+/// Whether `id` is the id of the code that one of the verifiers allowed
+/// for the key holds now: whether a claim of this id and this key, for a
+/// key that no service stored with an id of its own, is one to take. For
+/// a service.
+pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
+    allowed_verifiers(spki)
+        .iter()
+        .any(|verifier| checker_id(*verifier) == Some(id))
+}
+
+/// `call`'s flag value for the run mode `verify`
+/// (doc/consensus/claims-build.md, 3.5): the node runs the code an id
+/// names as it runs the code a transaction's claim names. [checker_accepts]
+/// is the library's one use of it; [crate::call] and [crate::call_into]
+/// refuse it.
+pub(crate) const RUN_MODE_VERIFY: u64 = 3;
+
+/// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
+/// signature for itself (a sign-in; not a transaction's claim, which the
+/// node checks). The node runs the code `id` names, whichever account
+/// holds it or none, as it runs the code a transaction's claim names, and
+/// this answers whether that code ACCEPTED: `true` only where it returned
+/// exactly the one byte 01. `false` where the code aborted (this service
+/// runs on), returned nothing, or returned any other value of any size.
+/// Where the node itself refuses the question (the chain does not hold
+/// the code, a limit, a trap), this service's run ends, as after a call
+/// to an account with no code.
+///
+/// `id` MUST COME FROM THE CHAIN'S RECORD OF THE KEY, read at the time of
+/// asking: the id a service stored beside the key (`auth-sig`), or, for a
+/// key no service stored, an id [is_current_checker] accepts. Never an id
+/// handed in by whoever asks to be let in: the node runs whatever stored
+/// code an id names, and code that accepts everything is one upload away.
+/// A node-local service reads the id from the chain's state each time;
+/// it does not keep one in its own data.
+///
+/// `signed_hash`: the 32 bytes that were signed. `key`: the key as a
+/// claim holds it. An answer here is this run's: it does not say what the
+/// node will answer for a transaction's claim of the same id (the state,
+/// the stack and the count differ: 3.5). For a service.
+pub fn checker_accepts(
+    id: CodeId,
+    signed_hash: &crate::Checksum256,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let code = AccountNumber::new(u64::from_le_bytes(id));
+    let args = psio::to_pssz(&crate::VerifyArgs {
+        transactionHash: *signed_hash,
+        claim: crate::Claim {
+            service: code,
+            rawData: key.to_vec(),
+        },
+        proof: proof.to_vec(),
+    });
+    // A buffer of this question's own, zeroed. The node states the full
+    // size of what the code returned, whatever fits here, and a negative
+    // number for an abort, whose bytes it writes here in place of a value.
+    let mut answer = [0u8; 1];
+    let size = unsafe {
+        crate::native_raw::call(
+            crate::get_service().value,
+            code.value,
+            crate::MethodNumber::from("verifySys").value,
+            args.as_ptr(),
+            args.len() as u32,
+            RUN_MODE_VERIFY,
+            answer.as_mut_ptr(),
+            answer.len() as i32,
+        )
+    };
+    size == 1 && answer[0] == 1
+}
+
+/// KEEPS THE CODE A STORED KEY IS CHECKED BY. A service that stores a key
+/// with the id of its checker's code calls this when it settles the id:
+/// `setcode` then counts the service as one more holder of that code, and
+/// the code stays stored whoever else lets go of it (the checker's account
+/// is given a newer version; a package is installed again and compresses
+/// the same module to other bytes). Without it the key could not be used
+/// from the moment the last account that runs the code is given other
+/// code (doc/consensus/claims-build.md, 3.3). For a service; calling it
+/// again for code the service already holds changes nothing.
+pub fn hold_checker_code(code: &crate::CodeRow) {
+    use crate::service::ServiceWrapper;
+    crate::services::setcode::Wrapper::call().holdCode(
+        code.codeHash.clone(),
+        code.vmType,
+        code.vmVersion,
+    );
+}
+
+/// THE ONE FORM OF A KEY, for telling whether two keys are the same key.
+///
+/// A key of a type the table knows has two forms that its verifiers take:
+/// its point uncompressed (04 || X || Y) or compressed (02 or 03, by whether
+/// Y is even or odd, then X). They are other bytes and the same key. This
+/// answers the DER SubjectPublicKeyInfo with the point compressed: `spki`
+/// itself where its point is compressed already, and the same key rebuilt
+/// around 02 or 03 || X where its point is uncompressed.
+///
+/// Anything else is answered as it is: bytes that are no key of a known
+/// type, and a point in a form the verifiers refuse (the hybrid form).
+/// There is no curve arithmetic here, and whether the point is on the curve
+/// is not examined: 04 || X || Y that is no point is given the form of the
+/// key with that X and a Y of that parity. No proof can be made for such
+/// bytes, so the only effect is that they are taken for that key.
+///
+/// Whoever stores a key keeps the bytes it was given; this is for
+/// comparing.
+pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
+    let Some((key_type, point)) = KEY_TYPES
+        .into_iter()
+        .find_map(|t| ec_point(spki, t).map(|point| (t, point)))
+    else {
+        return spki.to_vec();
+    };
+    let coordinate = key_type.coordinate_size();
+    if point.len() != 1 + 2 * coordinate || point[0] != 0x04 {
+        return spki.to_vec();
+    }
+    let algorithm = key_type.algorithm();
+    let mut key = Vec::with_capacity(2 + algorithm.len() + 3 + 1 + coordinate);
+    key.extend_from_slice(&[0x30, (algorithm.len() + 3 + 1 + coordinate) as u8]);
+    key.extend_from_slice(algorithm);
+    key.extend_from_slice(&[0x03, (1 + coordinate + 1) as u8, 0x00]);
+    key.push(0x02 | (point[2 * coordinate] & 1));
+    key.extend_from_slice(&point[1..1 + coordinate]);
+    key
 }
 
 #[cfg(test)]
@@ -284,6 +448,56 @@ mod tests {
             VERIFY_384,
             &spki(KeyType::Secp256r1, &point)
         ));
+    }
+
+    /// The one form of a key: the uncompressed point becomes 02 or 03 by
+    /// the parity of Y, then X, for every type of key; everything else is
+    /// answered as it is.
+    #[test]
+    fn a_key_in_either_form_has_one_compressed_form() {
+        for key_type in KEY_TYPES {
+            let size = key_type.coordinate_size();
+            let x: Vec<u8> = (1..=size as u8).collect();
+            for (last, prefix) in [(0x10u8, 0x02u8), (0x11, 0x03), (0x00, 0x02), (0xff, 0x03)] {
+                let mut y = vec![0x55; size];
+                y[size - 1] = last;
+                let uncompressed = [&[0x04][..], &x, &y].concat();
+                let compressed = [&[prefix][..], &x].concat();
+                let wide = spki(key_type, &uncompressed);
+                let narrow = spki(key_type, &compressed);
+                assert_eq!(compressed_key(&wide), narrow);
+                // (a key of the same type, as its verifiers require it)
+                assert_eq!(super::key_type(&narrow), Some(key_type));
+                assert_eq!(compressed_key(&narrow), narrow);
+                // The hybrid form, which the verifiers refuse, is left
+                for hybrid in [0x06, 0x07] {
+                    let mut point = uncompressed.clone();
+                    point[0] = hybrid;
+                    let key = spki(key_type, &point);
+                    assert_eq!(compressed_key(&key), key);
+                }
+            }
+            // Another X is another key, whatever Y
+            let mut other = vec![0x04];
+            other.extend_from_slice(&vec![0x77; 2 * size]);
+            let mut same_y = vec![0x04];
+            same_y.extend_from_slice(&x);
+            same_y.extend_from_slice(&vec![0x77; size]);
+            assert_ne!(
+                compressed_key(&spki(key_type, &other)),
+                compressed_key(&spki(key_type, &same_y))
+            );
+        }
+        // Bytes that are no key of a known type
+        for bytes in [&b""[..], &[0x30], &[0u8; 91], b"-----BEGIN PUBLIC KEY-----"] {
+            assert_eq!(compressed_key(bytes), bytes);
+        }
+        // (one byte more than a key)
+        let mut point = vec![0x04];
+        point.extend_from_slice(&[0x11; 64]);
+        let mut trailing = spki(KeyType::Secp256k1, &point);
+        trailing.push(0);
+        assert_eq!(compressed_key(&trailing), trailing);
     }
 
     #[test]

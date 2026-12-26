@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -97,6 +98,12 @@ namespace psibase
    /// It is declared for every build because the header rules that call
    /// it (psibase/headerValidation.hpp) are templates every build reads.
    std::uint32_t inflatedSizeOfHeaderCode(std::span<const std::uint8_t> code);
+
+   /// The same for a program that must not end where a header's code is
+   /// not code (the light validator of the snapshot tools answers "no"
+   /// for such a header): nothing where inflatedSizeOfHeaderCode fails.
+   std::optional<std::uint32_t> inflatedSizeOfHeaderCodeOrNone(
+       std::span<const std::uint8_t> code);
 
 #ifndef __wasm__
    // FOR NATIVE PROGRAMS ONLY.

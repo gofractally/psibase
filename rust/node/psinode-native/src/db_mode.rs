@@ -17,6 +17,12 @@ pub struct DbMode {
     pub is_sync: bool,
     pub sockets: bool,
     pub verify_only: bool,
+    /// In verify mode, who the checker is. False: the code a transaction's
+    /// claim names by its id (doc/consensus/claims-build.md, 3.2), which
+    /// has no account and no flag. True: a verify service of the
+    /// consensus, named by its account, which checks a producer's claim
+    /// (until step 5 of the same notes).
+    pub verify_listed: bool,
     /// The index thread the code runs on for an index request
     /// (`index_threads.rs`); `None` everywhere else. On thread `n` the
     /// code reads and writes `events`n and no other chain database.
@@ -34,6 +40,7 @@ impl DbMode {
             is_sync: true,
             sockets: true,
             verify_only: false,
+            verify_listed: false,
             index: None,
         }
     }
@@ -43,6 +50,7 @@ impl DbMode {
             is_sync: true,
             sockets: false,
             verify_only: false,
+            verify_listed: false,
             index: None,
         }
     }
@@ -52,8 +60,21 @@ impl DbMode {
             is_sync: false,
             sockets: false,
             verify_only: true,
+            verify_listed: false,
             index: None,
         }
+    }
+    /// Verify mode for a producer's claim: the checker is a verify service
+    /// of the consensus, named by its account.
+    pub const fn verify_listed() -> DbMode {
+        DbMode {
+            verify_listed: true,
+            ..DbMode::verify()
+        }
+    }
+    /// Verify mode in which the checker is code named by its id.
+    pub const fn verify_by_id(&self) -> bool {
+        self.verify_only && !self.verify_listed
     }
     pub const fn callback() -> DbMode {
         DbMode {
@@ -61,6 +82,7 @@ impl DbMode {
             is_sync: true,
             sockets: true,
             verify_only: false,
+            verify_listed: false,
             index: None,
         }
     }
@@ -72,6 +94,7 @@ impl DbMode {
             is_sync: true,
             sockets: false,
             verify_only: false,
+            verify_listed: false,
             index: Some(thread),
         }
     }
@@ -81,6 +104,7 @@ impl DbMode {
             is_sync: false,
             sockets: true,
             verify_only: false,
+            verify_listed: false,
             index: None,
         }
     }

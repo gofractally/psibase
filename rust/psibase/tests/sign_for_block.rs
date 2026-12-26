@@ -8,10 +8,19 @@
 use psibase::*;
 use std::str::FromStr;
 
+/// The id these tests give a key's claim (what it is, and where a tool
+/// reads it, is tests/claim_ids.rs).
+const CHECKER: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+
+/// The keys as they sign: each with the id its claim names.
+fn signing(keys: &[AnyPrivateKey]) -> Vec<CheckedKey> {
+    keys.iter().map(|key| key.checked_by(CHECKER)).collect()
+}
+
 /// What verify code does with a claim, the 32 bytes and a proof.
 fn verifies(key: &AnyPrivateKey, hash: &Checksum256, proof: &[u8]) -> bool {
     // The claim's data is a DER SubjectPublicKeyInfo; the point is its tail.
-    let spki = &key.claim().rawData;
+    let spki = &key.public_key();
     let Ok(public) = secp256k1::PublicKey::from_slice(&spki[spki.len() - 33..]) else {
         return false;
     };
@@ -87,7 +96,9 @@ fn the_bytes_to_sign_are_given_only_under_a_header_that_names_the_heads_block() 
 fn a_signature_is_for_one_block_and_no_other() {
     let key = a_key();
     let head = head_at(&block_id(387, 0x11));
-    let signed = sign_transaction(a_transaction(&head), &head, std::slice::from_ref(&key)).unwrap();
+    let signed =
+        sign_transaction(a_transaction(&head), &head, &signing(std::slice::from_ref(&key)))
+            .unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     let id = sha256(signed.transaction.bytes());
     let proof: Vec<u8> = signed.proofs[0].clone().into();
@@ -95,7 +106,7 @@ fn a_signature_is_for_one_block_and_no_other() {
     // The header names the head's block; the claim is the key's.
     assert_eq!(transaction.tapos.refBlockIndex, (387u32 & 0x7f) as u8);
     assert_eq!(named_block(head.headNum, transaction.tapos.refBlockIndex), Some(387));
-    assert_eq!(transaction.claims, vec![key.claim()]);
+    assert_eq!(transaction.claims, vec![key_claim(CHECKER, &key.public_key())]);
     assert_eq!(signed.proofs.len(), 1);
 
     // What the node's verify code is given, and accepts
@@ -115,9 +126,12 @@ fn a_signature_is_for_one_block_and_no_other() {
 
     // The same transaction signed for that other block has the same id
     // and another signature's hash.
-    let on_fork =
-        sign_transaction(a_transaction(&head), &head_at(&other), std::slice::from_ref(&key))
-            .unwrap();
+    let on_fork = sign_transaction(
+        a_transaction(&head),
+        &head_at(&other),
+        &signing(std::slice::from_ref(&key)),
+    )
+    .unwrap();
     assert_eq!(on_fork.transaction.bytes(), signed.transaction.bytes());
     let fork_proof: Vec<u8> = on_fork.proofs[0].clone().into();
     assert!(verifies(&key, &signed_hash(&other, &id), &fork_proof));
@@ -130,7 +144,7 @@ fn the_budget_stated_covers_each_signature_and_no_more_than_needed() {
     let pair = head.pair();
     for signatures in 0..4usize {
         let keys: Vec<AnyPrivateKey> = (0..signatures).map(|_| a_key()).collect();
-        let signed = sign_transaction(a_transaction(&head), &head, &keys).unwrap();
+        let signed = sign_transaction(a_transaction(&head), &head, &signing(&keys)).unwrap();
         let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
         let pattern = transaction.tapos.claimBudget;
         assert_eq!(signed.proofs.len(), signatures);
@@ -154,8 +168,8 @@ fn the_budget_stated_covers_each_signature_and_no_more_than_needed() {
         ..head
     };
     let keys: Vec<AnyPrivateKey> = (0..3).map(|_| a_key()).collect();
-    assert!(sign_transaction(a_transaction(&small), &small, &keys[..2]).is_ok());
-    let refused = sign_transaction(a_transaction(&small), &small, &keys).unwrap_err();
+    assert!(sign_transaction(a_transaction(&small), &small, &signing(&keys[..2])).is_ok());
+    let refused = sign_transaction(a_transaction(&small), &small, &signing(&keys)).unwrap_err();
     assert!(
         refused.to_string().contains("more than the chain allows one transaction's proofs"),
         "{refused}"
@@ -169,7 +183,7 @@ fn a_sign_in_names_no_block_and_is_no_transaction() {
     // Its header may say anything in the index: a sign-in's is 0.
     let mut trx = a_transaction(&head);
     trx.tapos.flags = Tapos::DO_NOT_BROADCAST_FLAG;
-    let signed = sign_login(trx, head.pair(), std::slice::from_ref(&key)).unwrap();
+    let signed = sign_login(trx, head.pair(), &signing(std::slice::from_ref(&key))).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     assert_eq!(transaction.tapos.refBlockIndex, 0);
     assert_eq!(transaction.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);

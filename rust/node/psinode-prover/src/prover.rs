@@ -191,9 +191,12 @@ impl Prover for CheckedProver {
 /// **The execution layer implements this** (the task that ports
 /// `TransactionContext::execVerifyProof`, plan T12): it runs `Action{sender:
 /// 0, service: claim.service, method: "verifySys", rawData:
-/// pssz(VerifyArgs{transaction_hash, claim, proof})}` in `DbMode::verify()`
-/// against the block context's state and fails if the service aborts. This
-/// crate does not depend on the VM.
+/// pssz(VerifyArgs{transaction_hash, claim, proof})}` in
+/// `DbMode::verify_listed()` (a producer's claim names a listed verify
+/// service by its account; `DbMode::verify()` is the mode of a
+/// transaction's claim, which names code by its id) against the block
+/// context's state and fails if the service aborts. This crate does not
+/// depend on the VM.
 pub trait ProofVerifier: Send + Sync {
     fn exec_verify_proof(
         &self,

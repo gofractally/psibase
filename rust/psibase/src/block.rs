@@ -117,8 +117,8 @@ pub struct GenesisService {
 impl GenesisService {
     /// A service of the first block whose code is given as it is stored:
     /// one Brotli stream that inflates to `inflated_size` bytes. (A
-    /// package holds plain modules: [`GenesisService::of_module`] is for
-    /// those.)
+    /// package holds plain modules: `PackagedService::get_genesis`
+    /// compresses them as an install of the package does.)
     pub fn of_code(
         service: AccountNumber,
         flags: u64,
@@ -137,8 +137,13 @@ impl GenesisService {
     }
 
     /// A service of the first block whose module is compressed here,
-    /// quickly ([`crate::compress_code_quick`]): whoever boots a chain
-    /// makes the first block's code where it is used.
+    /// quickly ([`crate::compress_code_quick`]): for a test's chain, whose
+    /// first block is made where it is used and whose code nobody stores
+    /// again. THE BOOT OF A CHAIN FROM PACKAGES DOES NOT USE THIS: it
+    /// stores the code an install of the package stores
+    /// (`PackagedService::get_genesis`, [`crate::compress_code`]), so that
+    /// the same package installed again by the same tool stores nothing
+    /// twice.
     pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
         Self::of_code(

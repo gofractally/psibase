@@ -42,9 +42,19 @@ pub fn public(key: &SigningKey) -> Vec<u8> {
         .to_vec()
 }
 
-pub fn claim(key: &SigningKey) -> Claim {
+/// The claim a transaction carries for `key`, and the form a member that
+/// is this key is stored in. Its 8 bytes are THE ID OF THE CODE the key
+/// type's checker account holds on this chain now, read from the chain as
+/// a signer reads it (doc/consensus/claims-build.md, 3.3 and 3.4): never
+/// the checker account's number, which names no code.
+pub fn claim(chain: &Chain, key: &SigningKey) -> Claim {
+    let checker = psibase::verifier_for(&public(key)).unwrap();
+    let code = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(checker))
+        .unwrap()
+        .expect("the checker of the key's type holds code on this chain");
     Claim {
-        service: psibase::verifier_for(&public(key)).unwrap(),
+        service: AccountNumber::new(u64::from_le_bytes(code_id(&code.codeHash))),
         rawData: public(key).into(),
     }
 }
@@ -67,7 +77,7 @@ pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transa
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(k)).collect(),
+        claims: keys.iter().map(|k| claim(chain, k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
     tx.tapos.claimBudget = chain.signature_budget(keys.len());
@@ -166,10 +176,10 @@ pub fn member(account: AccountNumber, level: u8) -> Member {
     }
 }
 
-pub fn key_member(key: &SigningKey, label: &str) -> Member {
+pub fn key_member(chain: &Chain, key: &SigningKey, label: &str) -> Member {
     Member {
         account: None,
-        key: Some(claim(key)),
+        key: Some(claim(chain, key)),
         level: APPROVE,
         label: label.into(),
     }
@@ -258,7 +268,7 @@ pub fn role_over(
     ok(push(
         chain,
         vec![
-            set_record(name, vec![key_member(&first, "")], 1, 1, false),
+            set_record(name, vec![key_member(chain, &first, "")], 1, 1, false),
             accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
         ],
         &[],
@@ -473,7 +483,10 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
     role_with(
         &chain,
         mixed,
-        vec![key_member(&shared, "the key"), member(ALICE, APPROVE)],
+        vec![
+            key_member(&chain, &shared, "the key"),
+            member(ALICE, APPROVE),
+        ],
         2,
         2,
         false,
@@ -1523,10 +1536,11 @@ fn a_member_account_with_code_does_not_send_from_its_code(
 // FAULT: while a member's send runs a proposal's actions, the keys of
 // the transaction (the member's, who only pays) are read as if the
 // account had brought them: an approval or a proposal the account then
-// makes at another account is tied to the member's key, and counts or
-// not by who paid for the send; or the keys of the account's own
-// transaction (its managers', by which it acts directly) are no longer
-// read for what a proposal it sends itself does.
+// makes at another account is tied to the key that paid, and counts or
+// not by who paid for the send. WHAT THE ACCOUNT GIVES BY RUNNING A
+// PROPOSAL OF ITS OWN CARRIES THE KEYS BEHIND THAT PROPOSAL (those of the
+// approvals that passed it), whoever sends it: the member, or the
+// account itself in a transaction its managers sign.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
     chain: psibase::Chain,
@@ -1581,8 +1595,11 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
         )],
     ));
     approved_then_sent(CAROL, &c, next(llc).id);
-    // The LLC's approval at the union is the LLC's: no key of carol's
-    // is on it,
+    // The LLC's approval at the union carries THE KEYS BEHIND THE LLC'S
+    // OWN PROPOSAL, alice's (she proposed it) and carol's (she approved
+    // it): two. (Carol's key is on it as an approver's of that proposal,
+    // not because her transaction paid for the send: the key that paid
+    // alone would be one.)
     let waiting = stored(&chain, payment.id).unwrap();
     assert_eq!(
         waiting
@@ -1590,10 +1607,11 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
             .iter()
             .map(|a| (a.member, a.keys.len()))
             .collect::<Vec<_>>(),
-        vec![(CAROL, 1), (llc, 0)]
+        vec![(CAROL, 1), (llc, 2)]
     );
-    // so it is a second approval beside hers: two of two, and it goes
-    // by carol's send, alone. (With something of hers after it in the
+    // Carol's own approval counts by her key and the LLC's by alice's:
+    // two keys, two approvals, two of two, and it goes by carol's send,
+    // alone. (With something of hers after it in the
     // same transaction it is refused, whole, signed or not: there is
     // nothing a member does "after its send" in one transaction.)
     refused(
@@ -1619,7 +1637,8 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
     ));
     assert_eq!(issuer_of(&chain, 625), Some(union));
 
-    // The same for a proposal the LLC makes at the union.
+    // The same for a proposal the LLC makes at the union: the approval
+    // it carries has the two keys behind the LLC's own proposal.
     ok(signed(
         &a,
         vec![Wrapper::pack_from(ALICE).propose(
@@ -1642,16 +1661,19 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
             made.approvals[0].member,
             made.approvals[0].keys.len()
         ),
-        (llc, llc, 0)
+        (llc, llc, 2)
     );
-    // Carol's own approval is the second, and she sends it.
+    // Carol's own approval is the second (by her key; the LLC's counts
+    // by alice's), and she sends it.
     approved_then_sent(CAROL, &c, made.id);
     assert_eq!(issuer_of(&chain, 626), Some(union));
 
-    // THE ACCOUNT'S OWN SEND IS NOT A MEMBER'S. Where the LLC's
-    // transaction carries the keys of its own managers (the direct
-    // path), what a proposal it sends itself makes at the union is tied
-    // to those keys, as anything else the LLC does by them is.
+    // THE ACCOUNT'S OWN SEND, THE SAME. Where the LLC sends its proposal
+    // itself, in a transaction that carries the keys of its own managers
+    // (the direct path), what that proposal makes at the union carries
+    // the keys behind the proposal too. (Here those are the same two
+    // keys that sign the transaction: the number does not tell the two
+    // apart.)
     ok(signed(
         &a,
         vec![Wrapper::pack_from(ALICE).propose(
@@ -2273,7 +2295,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
         set(approvers(&[account!("nobody")]), 1, 1),
         "does not exist",
     );
-    let mut viewing_key = key_member(&key(9), "k");
+    let mut viewing_key = key_member(&chain, &key(9), "k");
     viewing_key.level = VIEW;
     refused(
         set(vec![member(ALICE, APPROVE), viewing_key], 1, 1),
@@ -2281,7 +2303,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     let both = Member {
         account: Some(ALICE),
-        key: Some(claim(&key(9))),
+        key: Some(claim(&chain, &key(9))),
         level: APPROVE,
         label: String::new(),
     };
@@ -2305,7 +2327,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     let k = key(9);
     refused(
         set(
-            vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
+            vec![key_member(&chain, &k, "hardware key"), member(ALICE, VIEW)],
             1,
             1,
         ),
@@ -2313,7 +2335,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     assert!(record_of(&chain, fresh).is_none());
     // A key member acts on the direct path.
-    ok(set(vec![key_member(&k, "hardware key")], 1, 1));
+    ok(set(vec![key_member(&chain, &k, "hardware key")], 1, 1));
     ok(push(
         &chain,
         vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
@@ -2582,7 +2604,7 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
     let k = key(81);
     let team = account!("hideteam");
     let mut members = approvers(&[ALICE, BOB, CAROL]);
-    members.push(key_member(&k, "a key"));
+    members.push(key_member(&chain, &k, "a key"));
     role_with(&chain, team, members, 1, 3, false);
     let auth_of_team = || {
         accounts::Wrapper::push(&chain)

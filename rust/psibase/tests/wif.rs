@@ -93,16 +93,22 @@ fn valid_vectors() {
             "{name}"
         );
 
-        // The command line: the claim of a signer, and the public key that
-        // -k stores, name the point in the form the string asks for.
+        // The command line: the key a signer's claim carries, and the
+        // public key that -k stores, name the point in the form the string
+        // asks for. It is a key verify-k1 takes; which CODE checks it on a
+        // chain is not the key's to say (tests/claim_ids.rs).
         let expected = spki(if compressed {
             &compressed_key
         } else {
             &uncompressed_key
         });
         let signer = AnyPrivateKey::from_str(wif).unwrap();
-        assert_eq!(signer.claim().rawData, expected, "{name}");
-        assert_eq!(signer.claim().service, VERIFY_K1, "{name}");
+        assert_eq!(signer.public_key(), expected, "{name}");
+        assert_eq!(
+            verifier_for(&signer.public_key()),
+            Some(VERIFY_K1),
+            "{name}"
+        );
         let public = AnyPublicKey::from_str(wif).unwrap();
         assert_eq!(public.key.rawData, expected, "{name}");
         assert_eq!(public.key.service, VERIFY_K1, "{name}");
@@ -185,8 +191,8 @@ fn key_file() {
     std::fs::write(&path, format!("{wif}\n")).unwrap();
     let path = path.to_str().unwrap();
     assert_eq!(
-        AnyPrivateKey::from_str(path).unwrap().claim().rawData,
-        AnyPrivateKey::from_str(wif).unwrap().claim().rawData
+        AnyPrivateKey::from_str(path).unwrap().public_key(),
+        AnyPrivateKey::from_str(wif).unwrap().public_key()
     );
     assert_eq!(
         AnyPublicKey::from_str(path).unwrap().key.rawData,
@@ -224,15 +230,15 @@ fn generated_key_and_pem_form() {
 
         let from_pem = AnyPrivateKey::from_str(path).unwrap();
         let from_wif = AnyPrivateKey::from_str(&wif).unwrap();
-        assert_eq!(from_pem.claim().rawData, from_wif.claim().rawData);
+        assert_eq!(from_pem.public_key(), from_wif.public_key());
         assert_eq!(
-            from_wif.claim().rawData,
+            from_wif.public_key(),
             spki(&public_key(&key.secret, compressed))
         );
         // and back: the PEM file gives the same WIF string
         assert_eq!(load_k1_private_key(path).unwrap(), key);
 
-        let public = public_key_pem(&from_wif.claim().rawData);
+        let public = public_key_pem(&from_wif.public_key());
         let public_path = dir.path().join(format!("key-{compressed}.pub"));
         std::fs::write(&public_path, public).unwrap();
         assert_eq!(
@@ -240,7 +246,7 @@ fn generated_key_and_pem_form() {
                 .unwrap()
                 .key
                 .rawData,
-            from_wif.claim().rawData
+            from_wif.public_key()
         );
     }
 }
@@ -257,17 +263,17 @@ fn the_two_forms_claim_different_keys() {
     let compressed =
         AnyPrivateKey::from_str("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617")
             .unwrap()
-            .claim();
+            .public_key();
     let uncompressed =
         AnyPrivateKey::from_str("5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ")
             .unwrap()
-            .claim();
-    assert_ne!(compressed.rawData, uncompressed.rawData);
-    assert_eq!(compressed.rawData.len(), 23 + 33);
-    assert_eq!(uncompressed.rawData.len(), 23 + 65);
+            .public_key();
+    assert_ne!(compressed, uncompressed);
+    assert_eq!(compressed.len(), 23 + 33);
+    assert_eq!(uncompressed.len(), 23 + 65);
     assert_eq!(
-        secp256k1::PublicKey::from_slice(&compressed.rawData[23..]).unwrap(),
-        secp256k1::PublicKey::from_slice(&uncompressed.rawData[23..]).unwrap()
+        secp256k1::PublicKey::from_slice(&compressed[23..]).unwrap(),
+        secp256k1::PublicKey::from_slice(&uncompressed[23..]).unwrap()
     );
-    assert_eq!(compressed.rawData[23..], public_key(&secret, true)[..]);
+    assert_eq!(compressed[23..], public_key(&secret, true)[..]);
 }

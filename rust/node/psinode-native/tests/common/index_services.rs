@@ -380,6 +380,24 @@ pub fn sha256_pattern(len: usize) -> Vec<u8> {
 /// where it then makes these index requests (gas, thread, service).
 /// `wrong`: it expects a digest that is not the hash, so it always fails.
 pub fn hashing(wrong: bool, requests: &[(u64, u32, &str)]) -> Vec<u8> {
+    hashing_module(wrong, requests, false)
+}
+
+/// [`hashing`] as the code a transaction's claim names by its id
+/// (doc/consensus/claims-build.md, 3.2): `called` makes the same checks
+/// and then accepts, by returning the one byte 01.
+pub fn hashing_checker(wrong: bool) -> Vec<u8> {
+    hashing_module(wrong, &[], true)
+}
+
+fn hashing_module(wrong: bool, requests: &[(u64, u32, &str)], accepts: bool) -> Vec<u8> {
+    let (accept_data, accept) = match accepts {
+        true => (
+            "\n  (data (i32.const 48) \"\\01\")",
+            " (call $setRetval (i32.const 48) (i32.const 1))",
+        ),
+        false => ("", ""),
+    };
     let pattern = sha256_pattern(1100);
     let mut abc: [u8; 32] = psibase::sha256(b"abc").into();
     if wrong {
@@ -405,12 +423,12 @@ pub fn hashing(wrong: bool, requests: &[(u64, u32, &str)]) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 32) "abc")
   (data (i32.const 36) "k1")
-  (data (i32.const 40) "hello")
+  (data (i32.const 40) "hello"){accept_data}
   (data (i32.const 2000) "{pattern}")
   (func $check
     {checks})
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
-  (func (export "called") (param i64 i64 i64 i32 i32) (call $check))
+  (func (export "called") (param i64 i64 i64 i32 i32) (call $check){accept})
   (func (export "processTransaction") (param i32 i32)
     (call $check)
     {calls}))

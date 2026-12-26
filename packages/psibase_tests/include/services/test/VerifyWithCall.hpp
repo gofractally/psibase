@@ -9,7 +9,7 @@ namespace TestService
    {
       static constexpr auto service = psibase::AccountNumber{"verifycall"};
       static constexpr auto flags   = psibase::CodeRow::isVerify;
-      void                  verifySys(psibase::Checksum256 transactionHash,
+      bool                  verifySys(psibase::Checksum256 transactionHash,
                                       psibase::Claim       claim,
                                       std::vector<char>    proof);
    };

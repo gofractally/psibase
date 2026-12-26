@@ -529,6 +529,57 @@ SERVICE_MODULE = (EMPTY_MODULE
 assert len(SERVICE_MODULE) == 41
 
 
+CODE_ID_TABLE = 31
+
+
+# The method verifySys as a number, least significant byte first. TYPED IN, not worked out
+# here: doc/method-names/names.csv has the number (0x7cfdcf0000000000).
+VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
+
+
+def verify_args(signed, claim_bytes, proof):
+    """What the code a claim names is handed to check one proof: the record of the hash a key
+    signs, the claim as the transaction holds it, and the proof. 40 as a u32 (the size of the
+    fixed part: the hash and two offsets), the hash, the offset of the claim from the start of
+    the fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes
+    with no length before them."""
+    assert len(signed) == 32
+    return u32(40) + signed + u32(40) + u32(40 + len(claim_bytes)) + claim_bytes + proof
+
+
+def entry_cases():
+    key = b"\x02" + bytes(range(0x40, 0x60))
+    cases = [
+        ("a key's claim and a proof of 64 bytes", sha256(EMPTY_MODULE)[:8], key,
+         bytes(range(0x80, 0xC0))),
+        ("a claim with no data and an empty proof", sha256(MODULE_1)[:8], b"", b""),
+        ("an id whose last byte is the number's highest", bytes.fromhex("0102030405060788"),
+         b"\x00", b"\xff"),
+        ("a proof of 300 bytes", sha256(b"another verifier")[:8], key, bytes(300)),
+    ]
+    out = []
+    for i, (name, code_id, raw, proof) in enumerate(cases):
+        signed = sha256(b"entry vector %d" % i)
+        args = verify_args(signed, claim(code_id, raw), proof)
+        out.append({"name": name, "signedHash": hx(signed), "codeId": hx(code_id),
+                    "number": str(int.from_bytes(code_id, "little")), "rawData": hx(raw),
+                    "proof": hx(proof), "args": hx(args),
+                    "action": hx(action(bytes(8), code_id, VERIFY_SYS, args))})
+    return out
+
+
+def code_id_key(code_id):
+    """The key of the row of native table 31 that binds `code_id`: the table (2 bytes, most
+    significant first), the index (zero) and the id."""
+    return CODE_ID_TABLE.to_bytes(2, "big") + bytes(1) + code_id
+
+
+def code_id_row(code_hash):
+    """The row: the id (the first 8 bytes of the hash) and the hash. Its definition will not
+    change, so the packing is the two fields one after the other."""
+    return code_hash[:8] + code_hash
+
+
 def code_id_file():
     codes = [("the empty module", EMPTY_MODULE),
              ("a module with one custom section", MODULE_1),
@@ -555,6 +606,38 @@ def code_id_file():
          "after": None,
          "note": "the hash is made up: 8 zero bytes are a claim that names no code"},
     ]
+    def row_case(name, key, value, why=None):
+        case = {"name": name, "key": hx(key), "value": hx(value),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        return case
+
+    h1 = sha256(MODULE_1)
+    no_form, no_key, no_id = ("CodeIdRow has invalid format", "CodeIdRow has incorrect key",
+                              "CodeIdRow has incorrect codeId")
+    rows = [
+        row_case("the row of the empty module", code_id_key(h[:8]), code_id_row(h)),
+        row_case("the row of another module", code_id_key(h1[:8]), code_id_row(h1)),
+        row_case("a row one byte short", code_id_key(h[:8]), code_id_row(h)[:-1], no_form),
+        row_case("a row with one byte more", code_id_key(h[:8]), code_id_row(h) + bytes(1),
+                 no_form),
+        row_case("no bytes", code_id_key(h[:8]), b"", no_form),
+        row_case("the row under the key of another id", code_id_key(h1[:8]), code_id_row(h),
+                 no_key),
+        row_case("the row under a key with a byte after the id", code_id_key(h[:8]) + bytes(1),
+                 code_id_row(h), no_key),
+        row_case("the row under a key that is the table and the index alone",
+                 code_id_key(b""), code_id_row(h), no_key),
+        row_case("an id that is not the first 8 bytes of its hash, under that id's key",
+                 code_id_key(h1[:8]), h1[:8] + h, no_id),
+        row_case("the same under the key of the hash's own id: the key is looked at first",
+                 code_id_key(h[:8]), h1[:8] + h, no_key),
+        row_case("the id of 8 zero bytes, with a hash that begins with them (made up)",
+                 code_id_key(bytes(8)), code_id_row(zero), no_id),
+    ]
+    assert all(len(bytes.fromhex(r["value"])) == 40 for r in rows[:2])
+
     return {
         "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
                  "of its hash, and an id once bound to a hash is bound for good. Bytes are "
@@ -566,9 +649,34 @@ def code_id_file():
                  "when code is stored: an id not bound yet is bound to the hash; an id bound to "
                  "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "
                  "are refused",
-                 "removing the code's bytes does not remove the entry"],
+                 "removing the code's bytes does not remove the entry",
+                 "what is bound is kept in native table 31 (`table`)"],
         "ids": ids,
         "binding": binding,
+        "table": {"note": "where a node keeps what is bound: native table 31 of the database "
+                          "`native`, written by the node alone when a code row is put (and for "
+                          "each code of the first block), never changed and never removed. Its "
+                          "key is the table (2 bytes), the index (1 byte, zero) and the id; its "
+                          "value is the id and the hash, 40 bytes. `row` is the row of the "
+                          "empty module. `rows` is what a node that is given the table's rows "
+                          "in a state delta holds each to, in the order form, key, id: a "
+                          "refusal reads `state delta: native table 31: ` and the text",
+                  "number": CODE_ID_TABLE,
+                  "row": {"codeId": hx(h[:8]), "codeHash": hx(h),
+                          "key": hx(code_id_key(h[:8])), "value": hx(code_id_row(h))},
+                  "rows": rows},
+        "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
+                          "action. sender: the zero account. service: the claim's codeId, its "
+                          "8 bytes as they are (as a number: least significant byte first; "
+                          "`number` is that number in decimal). method: verifySys (`method`: "
+                          "its 8 bytes, least significant byte first; typed into the program "
+                          "that wrote this file, not worked out by it). rawData (`args`): the "
+                          "packed record of signedHash (what a key signs), the claim as the "
+                          "transaction holds it, and the proof. `action` is the packed "
+                          "action, as a trace has it. The signedHash of case N is made up: "
+                          "SHA-256 of the text `entry vector N`.",
+                  "method": hx(VERIFY_SYS),
+                  "cases": entry_cases()},
     }
 
 
