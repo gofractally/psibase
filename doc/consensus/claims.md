@@ -528,8 +528,9 @@ its row is counted the same (4 times the module). Of a module that compresses, a
 compressor gives other bytes, and so another hash and id. Not of every module: the tools'
 compressor keeps a module as it is too when compressing gains nothing, and where it then
 states the same window (2^16: a module of up to 65,520 bytes) it can give these very
-bytes, which are then one code with one id (seen for a module of one byte). Two services
-do so today: the file store's `deploy`, which sets an app's code from the code file of its
+bytes, which are then one code with one id (a test of `rust/psibase_code` holds that both
+settings do, for bytes that do not compress of 1 to 65,520 bytes). Two services do so
+today: the file store's `deploy`, which sets an app's code from the code file of its
 folder, and PowerPlay, whose miners compare the hash of the same form. Two plugins send
 that form in a transaction too, where a module comes from a file on the device: Accounts'
 (a file the person chose) and Workshop's. The hash an app's account consents to for a

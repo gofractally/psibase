@@ -1543,11 +1543,13 @@ mod tests {
     /// OF A MODULE THAT COMPRESSES those are other bytes than either
     /// compressor of the library makes, so code that a step made for
     /// itself, and not from the package's one copy, is seen as other
-    /// bytes. Of a module that does not compress they are THE SAME bytes:
-    /// the library's compressors keep such a module as it is too, and for
-    /// a module of up to 65,520 bytes they state the window this form
-    /// states (2^16). The test's modules are that small, so it holds
-    /// first that they compress.
+    /// bytes. Of a module that does not compress they CAN BE the same
+    /// bytes: the library's compressors keep such a module as it is too,
+    /// and for a module of up to 65,520 bytes they state the window this
+    /// form states (2^16). A test of `psibase_code` holds that they are
+    /// the same for bytes of a generator of numbers of 1 to 65,520 bytes.
+    /// The test's modules are that small, so it holds first that they
+    /// compress.
     fn counted(module: &[u8]) -> Vec<u8> {
         COMPRESSED.with(|count| count.set(count.get() + 1));
         crate::code_not_compressed(module)

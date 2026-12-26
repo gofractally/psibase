@@ -644,9 +644,9 @@ the id. The service's queries are C++ (`RAuthSig`) and have not moved.
 **The key service keeps the code.** A stored key can be used only while the code of its
 id is stored, and `setcode` removes a code's row when its last holder lets go. A
 checker's account lets go whenever it is given other code: a new version, or the same
-module compressed by another encoder or with another setting (which is other bytes and
-another id). FOUND by the second reading: nothing kept the code, so such an install would
-have left every key unable to sign, also to move itself. (When it was found a boot
+module compressed by another encoder or with another setting (as a rule other bytes, and
+then another id). FOUND by the second reading: nothing kept the code, so such an install
+would have left every key unable to sign, also to move itself. (When it was found a boot
 compressed the first block's code with one setting and an install with another, so any
 later install of a checker's package was such an install. A boot now stores what an
 install stores: "An id names the stored bytes, not the program", below.) The rule:

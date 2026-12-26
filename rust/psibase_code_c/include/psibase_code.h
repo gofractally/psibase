@@ -63,9 +63,10 @@ const char* psibase_code_text(int32_t why);
  * inflated_size = module_len. `quick` 0: the encoder's highest quality, for code that is
  * published. Any other value: made quickly, for a row that is made where it is used (a
  * test's service, a node's own). As a rule the two give different bytes for the same
- * module; not for every one (a module that neither can compress comes out the same). Either
- * way the stream states a window fitted to the module (doc/consensus/claims.md, section 5,
- * "The window").
+ * module. That is no promise: bytes that neither can compress can come out the same from
+ * both (seen for such bytes of up to 262,144 bytes, and not at 262,145; a test of
+ * rust/psibase_code holds both). Either way the stream states a window fitted to the module
+ * (doc/consensus/claims.md, section 5, "The window").
  *
  * On PSIBASE_CODE_OK, *code and *code_len are the stream, to be given back with
  * psibase_code_free(*code, *code_len). */

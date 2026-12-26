@@ -156,10 +156,10 @@ pub fn compress_code(module: &[u8]) -> Vec<u8> {
 /// bytes nobody else has to make again (a test's service, a service of
 /// the node's own). It is code like any other. As a rule it is OTHER
 /// bytes than [`compress_code`] gives, so another hash and another id.
-/// Not of every module: one that neither setting can compress both keep
-/// as it is, and those are the same bytes (seen for a module of one byte
-/// and for 5,000 bytes that do not compress). Code that is published is
-/// made by [`compress_code`].
+/// That is no promise: bytes that neither setting can compress CAN come
+/// out the same from both (a test holds that they do for such bytes of 1
+/// to 262,144 bytes, and that at 262,145 bytes they do not). Code that is
+/// published is made by [`compress_code`].
 pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 2)
 }
@@ -216,8 +216,8 @@ fn compress_in_window(module: &[u8], quality: i32, window_bits: u8) -> Vec<u8> {
 /// another hash and another id. A module that they cannot compress they
 /// keep as it is too, and where they then state the window this form
 /// states (2^16: a module of up to 65,520 bytes) they can give these very
-/// bytes, which are then one code with one id (seen for a module of one
-/// byte).
+/// bytes, which are then one code with one id (a test holds that both
+/// settings do, for bytes that do not compress of 1 to 65,520 bytes).
 pub fn code_not_compressed(module: &[u8]) -> Vec<u8> {
     // Bits fill each byte from its least significant end (RFC 7932).
     // The stream begins with the bit 0: a window of 2^16. A meta-block
@@ -289,7 +289,8 @@ mod tests {
             // (Of a module too short to gain by compressing, a compressor
             // can make these very bytes: it keeps the module as it is too,
             // and in the fitted window it states the same window, 2^16.
-            // The two are then one code with one id. Seen for 1 byte.)
+            // The two are then one code with one id. The test of bytes
+            // that do not compress, below, holds how far that was seen.)
             if len >= 65_535 {
                 assert!(compress_code_quick(&module).len() < code.len(), "{len}");
             }
@@ -305,6 +306,59 @@ mod tests {
         assert_eq!(code[..3], [0x80, 0x02, 0x10]);
         assert_eq!(code[3..44], service);
         assert_eq!(code[44..], [0x03]);
+    }
+
+    /// Bytes that do not compress: a generator of numbers.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 1u32;
+        (0..len)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// WHAT THE COMPRESSORS MAKE OF BYTES THAT DO NOT COMPRESS (a
+    /// generator of numbers). The comments on the compressors say what
+    /// "can" come out the same; this is how far each was seen to.
+    ///
+    /// AGAINST THE FORM THAT IS NOT COMPRESSED: both settings give that
+    /// form, byte for byte, at every size tried up to 65,520 bytes, the
+    /// most a window of 2^16 holds. (The sizes around 16,384 are there
+    /// because the reference encoder cuts its input into pieces of that
+    /// size below quality 4, which would be other bytes; this encoder
+    /// writes one piece.) One byte more and the window is 2^18: other
+    /// first bits than that form's, so other bytes.
+    ///
+    /// AGAINST EACH OTHER: the same bytes at every size tried up to
+    /// 262,144 bytes. At 262,145 bytes they differ: the published setting
+    /// writes more than one piece there. So "the same" can happen and is
+    /// no rule, and nothing may lean on it beyond what is held here. (The
+    /// last assertion holds only that the sentence "not of every such
+    /// module" is true of this encoder; no code relies on it.)
+    #[test]
+    fn what_the_compressors_make_of_bytes_that_do_not_compress() {
+        for len in [
+            1usize, 16_383, 16_384, 16_385, 20_000, 65_520, 65_521, 262_144,
+        ] {
+            let module = noise(len);
+            let (quick, published) = (compress_code_quick(&module), compress_code(&module));
+            assert_eq!(quick, published, "{len} bytes");
+            let kept = code_not_compressed(&module);
+            if len <= 65_520 {
+                assert_eq!(quick, kept, "{len} bytes");
+            } else {
+                assert_ne!(quick, kept, "{len} bytes");
+                assert_eq!(stored_module(&quick, len as u32).as_ref(), Ok(&module));
+            }
+        }
+        let module = noise(262_145);
+        let (quick, published) = (compress_code_quick(&module), compress_code(&module));
+        assert_ne!(quick, published);
+        for code in [quick, published] {
+            assert_eq!(stored_module(&code, 262_145).as_ref(), Ok(&module));
+        }
     }
 
     /// The window a stream states, as its exponent, from its first bits
