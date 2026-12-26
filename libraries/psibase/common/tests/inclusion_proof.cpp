@@ -658,9 +658,12 @@ TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]
       CHECK(BlockInfo{with}.blockId == c.blockId);
       CHECK(!inclusionProofBlock(c.transactionId, changed));
    }
-   // A header a reader that skips would take: two places more at the
-   // end of its fixed part, which hold nothing (the form
-   // fivePlacesFourthAndFifthEmpty of block-header-v2.json, made here).
+   // A header a reader that skips would take: three places more at the
+   // end of its fixed part, which hold nothing: those of deltaSet and
+   // deploymentRoot, and a sixth no node knows (the form
+   // sixPlacesLastThreeEmpty of block-header-v2.json, made here; with two
+   // places more the last would be that of deploymentRoot, empty at the
+   // end, which no reader takes).
    // Not the bytes a header is packed to, so not a header here (the rule
    // of psibase/exactPssz.hpp); refused before its hash is asked.
    {
@@ -674,11 +677,12 @@ TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]
       {
          std::uint32_t v;
          std::memcpy(&v, h.data() + at, 4);
-         v += 8;
+         v += 12;
          std::memcpy(h.data() + at, &v, 4);
       }
-      const auto    end = static_cast<std::uint32_t>(h.size() + 8 - 4);
+      const auto    end = static_cast<std::uint32_t>(h.size() + 12 - 4);
       const char*   e   = reinterpret_cast<const char*>(&end);
+      h.insert(h.begin() + 4 + fixed, e, e + 4);
       h.insert(h.begin() + 4 + fixed, e, e + 4);
       h.insert(h.begin() + 4 + fixed, e, e + 4);
       REQUIRE(psio::validate_pssz<BlockHeader>(std::span<const char>{h}).ok());
