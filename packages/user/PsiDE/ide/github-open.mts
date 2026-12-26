@@ -165,13 +165,16 @@ export async function inspectBranch(vault: RepositoryRead, repo: RepoName, branc
   const found = await detect(input, branch);
   if (!found) return null;
   const call = githubClient(input, false);
-  const read = (row: Entry) => {
+  for (const row of [found.project, found.manifest]) {
     githubOid(row.sha);
     if (!Number.isSafeInteger(row.size) || row.size < 1 || row.size > manifestLimit)
       throw Error("The app manifests must each be 128 KiB or smaller.");
-    return readBlob(call, row);
-  };
-  const { entry, account } = manifests(await read(found.project), await read(found.manifest));
+  }
+  const [project, manifest] = await Promise.all([
+    readBlob(call, found.project),
+    readBlob(call, found.manifest),
+  ]);
+  const { entry, account } = manifests(project, manifest);
   signal.throwIfAborted();
   return { repo, entry, account, head: found.head, branch: found.branch, release: found.release };
 }

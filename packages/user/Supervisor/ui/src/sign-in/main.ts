@@ -70,6 +70,7 @@ import {
     claimByName,
     clearDevice,
     credentialFor,
+    deviceSnapshot,
     dropPendingName,
     dropFromDevice,
     enteredHereAs,
@@ -78,6 +79,7 @@ import {
     heldAccounts,
     logoutFor,
     markSignedOut,
+    readAccounts,
     rememberChoice,
     setCurrent,
     signedOutAccounts,
@@ -1677,23 +1679,26 @@ const forgetOtherNetwork = async () => {
 const verifyRemembered = async () => {
     verifiedHolder = {};
     window.localStorage.removeItem(WHO_KEY);
-    if (!window.localStorage.getItem(HAS_PASSKEY_KEY)) return;
+    const hint = window.localStorage.getItem(HAS_PASSKEY_KEY);
+    if (!hint) return;
     const remembersSomeone = () => {
         const device = loadDevice();
         return device.accounts.length > 0 || !!device.pendingName || !!device.carriedPasskey;
     };
     if (remembersSomeone()) {
         try {
-            for (const account of loadDevice().accounts) {
-                if (!(await lookUpName(account.name)).exists) dropFromDevice(account.name);
+            const { device, current } = deviceSnapshot();
+            const checked = await readAccounts(device.accounts, lookUpName);
+            // Only ask about a pending name if no confirmed account remains.
+            const picked = device.pendingName;
+            const found = picked && !checked.some((answer) => answer.exists)
+                ? await lookUpName(picked)
+                : undefined;
+            if (!current() || window.localStorage.getItem(HAS_PASSKEY_KEY) !== hint) return;
+            for (const [i, account] of device.accounts.entries()) {
+                if (!checked[i].exists) dropFromDevice(account.name);
             }
-            // A name with no account yet is offered only while it can
-            // still be had.
-            const picked = loadDevice().pendingName;
-            if (picked && loadDevice().accounts.length === 0) {
-                const found = await lookUpName(picked);
-                if (found.exists || found.problem) dropPendingName();
-            }
+            if (found?.exists || found?.problem) dropPendingName();
         } catch {
             return; // Not confirmed, so not shown.
         }

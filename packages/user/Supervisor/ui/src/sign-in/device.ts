@@ -445,33 +445,67 @@ export const claimByName = async (
     return "held";
 };
 
+// Only independent reads belong in the pool. The caller applies their results
+// in device order after the last read, never from a worker.
+export const readAccounts = async <T>(
+    accounts: readonly DeviceEntry[],
+    read: (name: string) => Promise<T>,
+): Promise<T[]> => {
+    const results = new Array<T>(accounts.length);
+    let next = 0;
+    const worker = async () => {
+        while (next < accounts.length) {
+            const i = next++;
+            results[i] = await read(accounts[i].name);
+        }
+    };
+    try {
+        await Promise.all(Array.from({ length: Math.min(4, accounts.length) }, worker));
+    } finally {
+        // A failed welcome check must not start any more requests.
+        next = accounts.length;
+    }
+    return results;
+};
+
+// Never apply a batch to a different chain or to a device list that another
+// tab changed while the requests were outstanding.
+export const deviceSnapshot = () => {
+    const device = loadDevice();
+    const chain = window.localStorage.getItem(NETWORK_KEY);
+    const saved = window.localStorage.getItem(DEVICE_KEY);
+    const current = () =>
+        window.localStorage.getItem(NETWORK_KEY) === chain &&
+        window.localStorage.getItem(DEVICE_KEY) === saved;
+    return { device, current };
+};
+
 /**
  * Checks the accounts this browser lists against the chain without the
  * passkey: one that is gone is dropped, and one whose keys were replaced
  * since is marked as not held, so it is not offered as a way in.
  */
 export const recheckDevice = async (net: Network) => {
-    for (const entry of loadDevice().accounts) {
-        const record = await fetchRecord(net.siblingOrigin("auth-sig"), entry.name, net.token).catch(
-            () => "unknown" as const,
-        );
-        if (record === "unknown") continue; // Could not ask; leave it.
-        if (!record) {
-            dropFromDevice(entry.name);
-            continue;
-        }
-        if (entry.source === "imported" || entry.held === false) continue;
+    const { device, current } = deviceSnapshot();
+    const records = await readAccounts(device.accounts, (name) =>
+        fetchRecord(net.siblingOrigin("auth-sig"), name, net.token).catch(() => "unknown" as const),
+    );
+    if (!current()) throw new Error("The accounts on this browser changed. Try again.");
+    // Save once, keeping each surviving account in its original position.
+    const accounts = device.accounts.flatMap((entry, i) => {
+        const record = records[i];
+        if (record === "unknown") return [entry]; // Could not ask; leave it.
+        if (!record) return [];
+        if (entry.source === "imported" || entry.held === false) return [entry];
         if (
             String(record.owner.seq) !== String(entry.ownerSeq) ||
             String(record.active.seq) !== String(entry.activeSeq)
-        ) {
-            rememberOnDevice(
-                { name: entry.name, ownerSeq: entry.ownerSeq, activeSeq: entry.activeSeq },
-                false,
-                false,
-            );
-        }
-    }
+        ) return [{ ...entry, held: false }];
+        return [entry];
+    });
+    if (accounts.length === device.accounts.length && accounts.every((entry, i) => entry === device.accounts[i])) return;
+    const selected = accounts.some((entry) => entry.name === device.current) ? device.current : undefined;
+    saveDevice({ ...device, accounts, current: selected });
 };
 
 /** Brings the password manager's label up to date, where the browser can. */
@@ -688,9 +722,11 @@ export const fetchRecord = async (
     authOrigin: string,
     name: string,
     token?: string,
+    signal?: AbortSignal,
 ): Promise<ChainRecord | undefined> => {
     const res = await fetch(`${authOrigin}/graphql`, {
         method: "POST",
+        signal,
         headers: {
             "Content-Type": "application/graphql",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -703,7 +739,10 @@ export const fetchRecord = async (
         errors?: { message: string }[];
     };
     if (reply.errors?.length) throw new Error(reply.errors[0].message);
-    return reply.data?.account ? toRecord(reply.data.account) : undefined;
+    // Only an explicit null means the account is gone. Incomplete replies
+    // must not cause a remembered account to be removed.
+    if (reply.data?.account === undefined) throw new Error("Could not read the account.");
+    return reply.data.account === null ? undefined : toRecord(reply.data.account);
 };
 
 /**

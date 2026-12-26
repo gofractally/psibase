@@ -2,7 +2,7 @@
 // and has neither a Home session nor access to the local signing bridge.
 import { accountNumber, accountName } from "./sdk/account-codec.mjs";
 import { byteCount, fingerprint } from "./files.mjs";
-import { checkReleaseDependencies } from "./interface-project.mjs";
+import { checkReleaseDependencies } from "./dependency-reads.mjs";
 
 const parse = (files, path) => {
   if (!files.has(path)) throw Error("Missing " + path);

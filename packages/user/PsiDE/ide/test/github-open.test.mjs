@@ -37,6 +37,28 @@ test("one discovery checks at most four default branch trees and no blobs", asyn
   assert.ok(api.calls.every(({ path, url, method }) => !path.includes("blobs/") && !url.includes("recursive") && method === "GET"));
 });
 
+test("explicit branch inspection reads both manifests concurrently under one grant", async () => {
+  const { tip, vault, api } = await fixture();
+  const auth = await vault.connection();
+  let active = 0, peak = 0, grants = 0;
+  const delayed = { async connection() {
+    ++grants;
+    return { async request(options) {
+      if (!options.path.includes("/blobs/")) return auth.request(options);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      --active;
+      return auth.request(options);
+    }};
+  }};
+  const selected = await inspectBranch(delayed, repo, tip, signal);
+  assert.equal(grants, 1);
+  assert.equal(peak, 2);
+  assert.equal(selected.entry, "ui/start.js");
+  assert.equal(selected.account, "sample");
+  assert.ok(api.calls.every(row => row.method === "GET"));
+});
+
 test("keep every ancestor, hidden files and exact selected commit even if the branch subsequently moves", async () => {
   const { api, first, last, root, vault, tip } = await fixture();
   const selected = await inspectBranch(vault, repo, tip, signal);

@@ -1,10 +1,9 @@
 // Runtime dependencies are public account names, never package installs.
 // A runtime declaration and a pinned compile-time contract serve different purposes.
 import { linkedAccounts } from "./account-api.mjs";
+import { checkDependencies, dependencyTool } from "./dependency-reads.mjs";
 import {
-  dependencyTool,
   readLock,
-  checkDependencies,
   describeCheck,
 } from "./interface-project.mjs";
 import { vendorLibrary, libraryPlan } from "./project-libraries.mjs";

@@ -556,7 +556,12 @@ export async function readDeveloper(network, account, revision, log = () => {}) 
   const user = String(account).replace(/^@/, "");
   check(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(user) && user.length <= 24, "Invalid App Store account.");
   const r = reader(network);
-  const current = await readTree(network, user, log, true);
+  // History is optional. Handle its failure immediately, even if the
+  // authenticated current release is still downloading.
+  const [current, events] = await Promise.all([
+    readTree(network, user, log, true),
+    r.history(user).catch(() => null),
+  ]);
   const latest = current.cid;
   const history = [], seen = new Set();
   function add(version, label, source) {
@@ -566,7 +571,8 @@ export async function readDeveloper(network, account, revision, log = () => {}) 
   }
   add(latest, "Current release", "appstore");
   try {
-    for (const row of await r.history(user)) {
+    check(Array.isArray(events), "Invalid release history.");
+    for (const row of events) {
       const stamp = Number(row.updated);
       if (Number.isSafeInteger(stamp) && stamp >= 0 && stamp < 1e11)
         add(row.folder_id, new Date(1000 * stamp).toISOString(), "appstore");

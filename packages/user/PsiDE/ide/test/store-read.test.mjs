@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
-import { readStore } from "../store-read.mjs";
+import { readDeveloper, readStore } from "../store-read.mjs";
 
 const network = "https://apps.example:3443";
 const empty = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354";
@@ -145,6 +145,10 @@ function server(t, change = {}) {
     } else assert.equal(opts.credentials, "omit");
     assert.equal(opts.redirect, "error");
     assert.equal(opts.referrerPolicy, "no-referrer");
+    if (url.hostname === "events.apps.example") {
+      assert.equal(url.pathname, "/sql");
+      return change.history();
+    }
     if (url.hostname === "appstore.apps.example") {
       if (url.pathname === "/pql-schema") return new Response(schema);
       assert.equal(url.pathname, "/pql");
@@ -196,6 +200,29 @@ test("public PQL binds the requested account to the full Files release, preservi
     ["psibase.json", "site/app.js.a", "site/app.js.br", "source/a.rs"],
   );
   assert.deepEqual(result.files.get("site/app.js.br"), pattern(6));
+});
+test("developer history overlaps the release read and keeps the verified release first", async (t) => {
+  let listed = 0, listingsAtStart;
+  server(t, {
+    version: () => { ++listed; return app; },
+    async history() {
+      listingsAtStart = listed;
+      await new Promise(resolve => setImmediate(resolve));
+      return Response.json([{ folder_id: nested, updated: 100 }]);
+    },
+  });
+  const release = await readDeveloper(network, "tickets");
+  assert.ok(listingsAtStart < 2);
+  assert.equal(listed, 2);
+  assert.deepEqual(release.history.map(row => row.version), [app, nested]);
+});
+test("optional history failure leaves the current release verified", async (t) => {
+  server(t, { history: () => new Response(null, { status: 503 }) });
+  const messages = [];
+  const release = await readDeveloper(network, "tickets", undefined, s => messages.push(s));
+  assert.equal(release.cid, app);
+  assert.equal(release.history.length, 1);
+  assert.ok(messages.some(line => line.includes("history unavailable")));
 });
 test("matches reference nested UnixFS tree including empty directories, pagination and two chunks", async (t) => {
   server(t);

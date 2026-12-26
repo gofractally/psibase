@@ -13,12 +13,14 @@ import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./con
 import {
     type ChainRecord,
     adoptFromVault,
+    deviceSnapshot,
     dropFromDevice,
     fetchRecord,
     forgetAccount,
     keysFor,
     loadDevice,
     noteTerminal,
+    readAccounts,
     rememberOnDevice,
     sameKey,
 } from "./device";
@@ -69,7 +71,8 @@ export const runManageStep = async (ctx: PageContext) => {
         node.textContent = message ?? "";
     };
 
-    const sponsor = await fetch(`${net.siblingOrigin("x-signup")}/status`, {
+    let sponsor: string | undefined;
+    const sponsorRead = fetch(`${net.siblingOrigin("x-signup")}/status`, {
         headers: { Authorization: `Bearer ${net.token}` },
     })
         .then((r) => r.json())
@@ -508,9 +511,10 @@ export const runManageStep = async (ctx: PageContext) => {
         return panel;
     };
 
-    const usageLine = async () => {
+    const usageLine = async (signal: AbortSignal) => {
         try {
             const res = await fetch(`${net.siblingOrigin("x-usage")}/me`, {
+                signal,
                 headers: { Authorization: `Bearer ${net.token}` },
             });
             if (!res.ok) return undefined;
@@ -579,8 +583,14 @@ export const runManageStep = async (ctx: PageContext) => {
         return panel;
     };
 
+    let rendering: AbortController | undefined;
     const render = async () => {
-        const device = loadDevice();
+        // A second selection supersedes the first, even if its replies (or
+        // the Vault's terminal note) arrive after the new page is drawn.
+        rendering?.abort();
+        rendering = new AbortController();
+        const { signal } = rendering;
+        const { device, current } = deviceSnapshot();
         $("mg-title").textContent = "Your accounts";
         $("mg-lede").textContent = device.accounts.length
             ? "Each account has its own keys, all made by your passkey."
@@ -592,10 +602,18 @@ export const runManageStep = async (ctx: PageContext) => {
         // the selected account on the right. One column on a narrow one.
         const side = el("div", { class: "si-stack" });
         const main = el("div", { class: "si-stack" });
-        for (const account of device.accounts) {
-            const record = await fetchRecord(authOrigin, account.name, net.token).catch(
-                () => undefined,
-            );
+        const [records, usage, inviter] = await Promise.all([
+            readAccounts(device.accounts, (name) =>
+                fetchRecord(authOrigin, name, net.token, signal).catch(() => "unknown" as const),
+            ),
+            usageLine(signal),
+            sponsorRead,
+        ]);
+        if (signal.aborted) return;
+        sponsor = inviter;
+        for (const [i, account] of device.accounts.entries()) {
+            const result = records[i];
+            const record = result === "unknown" ? undefined : result;
             const open = account.name === selected;
             // A terminal is signed in on the vault's page, where the key
             // is; the vault says whether this account's signing key was
@@ -603,7 +621,8 @@ export const runManageStep = async (ctx: PageContext) => {
             // account's key (the row below reads the note).
             if (open && record) {
                 const note = await terminalNote(account.name);
-                if (note.at && note.publicKey && sameKey(note.publicKey, record.active.key))
+                if (signal.aborted) return;
+                if (note.at && note.publicKey && current() && sameKey(note.publicKey, record.active.key))
                     noteTerminal(account.name, record.active.seq.toString(), note.at);
             }
             const head = el(
@@ -616,7 +635,7 @@ export const runManageStep = async (ctx: PageContext) => {
                     el("span", { class: "si-dest-host", text: account.name }),
                     el("span", {
                         class: "si-dest-label",
-                        text: record ? stateText(record) : "Not found on the network",
+                        text: record ? stateText(record) : result === "unknown" ? "Could not check this account" : "Not found on the network",
                     }),
                 ),
             );
@@ -632,7 +651,6 @@ export const runManageStep = async (ctx: PageContext) => {
                 main.append(detail(account.name, record));
             }
         }
-        const usage = await usageLine();
         if (usage) side.append(usage);
         const fast = fastSwitching();
         if (fast) side.append(fast);

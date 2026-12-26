@@ -1,9 +1,8 @@
 import { parseArgs } from "node:util";
 import { readTree, createTree } from "./host.mjs";
+import { checkDependencies, dependencyTool } from "./dependency-reads.mjs";
 import {
-  dependencyTool,
   resolveInterfaces,
-  checkDependencies,
   describeCheck,
   readLock,
 } from "./interface-project.mjs";

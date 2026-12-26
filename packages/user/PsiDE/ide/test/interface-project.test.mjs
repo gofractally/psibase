@@ -11,13 +11,16 @@ import {
 } from "../interface-compat.mjs";
 import {
   catalogSchemas,
-  checkDependencies,
   resolveInterfaces,
-  dependencyTool,
+  pinInterface,
   readLock,
   writeLock,
-  checkReleaseDependencies,
 } from "../interface-project.mjs";
+import {
+  checkDependencies,
+  checkReleaseDependencies,
+  dependencyTool,
+} from "../dependency-reads.mjs";
 import { libraryPlan, vendorLibrary } from "../project-libraries.mjs";
 import { publishWithHome } from "../publish.mjs";
 import { fingerprint } from "../files.mjs";
@@ -103,6 +106,45 @@ test("compatible changes report drift while removed actions identify Tickets cal
     resolveInterfaces(missing),
     /missing service interfaces.*tokens/,
   );
+});
+
+test("dependency checks overlap at most four accounts and report in lock order", async t => {
+  const names = ["alpha", "beta", "delta", "echo", "gamma", "theta"];
+  let files = draft;
+  for (const account of [...names].reverse()) {
+    files = await pinInterface(files, {
+      account,
+      from: { ...catalog.nop, service: account },
+    });
+  }
+  let active = 0, peak = 0;
+  const finished = [];
+  const network = "https://apps.example";
+  t.mock.method(globalThis, "fetch", async (where, { method }) => {
+    const url = new URL(where);
+    assert.equal(url.origin + url.pathname, "https://packages.apps.example/schema");
+    assert.equal(method, "GET");
+    const account = url.searchParams.get("service");
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    if (account === names[0]) await new Promise(resolve => setImmediate(resolve));
+    --active;
+    finished.push(account);
+    if (account === "delta") return new Response(null, { status: 503 });
+    return new Response(files.get("deps/" + account + "/contract.json"));
+  });
+  const report = await checkDependencies(files, { network });
+  assert.equal(peak, 4);
+  assert.notEqual(finished[0], names[0]);
+  assert.deepEqual(finished.sort(), names);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.rows.map(row => row.account), names);
+  assert.match(report.rows[2].issues[0].reason, /503/);
+  assert.equal(report.rows.filter(row => row.status === "exact").length, 5);
+  finished.length = 0;
+  const next = await dependencyTool(files, { action: "check", network });
+  assert.deepEqual(finished.sort(), names);
+  assert.deepEqual(next.report, report);
 });
 
 test("PSIO request and response variants evolve in opposite directions", () => {
@@ -197,7 +239,7 @@ test("source libraries are snapshotted, checked for cycles and confined to sourc
   );
 });
 
-test("publication binds dependencies to the exact reviewed module and checks network drift again", async () => {
+test("publication binds dependencies to the exact reviewed module and checks network drift again", async t => {
   const files = await pin();
   const { imports } = await resolveInterfaces(files);
   const code = encode("module");
@@ -229,6 +271,18 @@ test("publication binds dependencies to the exact reviewed module and checks net
     checkReleaseDependencies(release, null, first, target(changed)),
     /changed during upload/,
   );
+  const network = "https://apps.example";
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json((reads++ ? changed : catalog).tokens),
+  );
+  const reviewed = await checkReleaseDependencies(release, network);
+  assert.equal(reviewed, first);
+  await assert.rejects(
+    checkReleaseDependencies(release, network, reviewed),
+    /changed during upload/,
+  );
+  assert.equal(reads, 2);
   release.set("site/demo.wasm", encode("replaced"));
   let calls = 0;
   const plugin = {

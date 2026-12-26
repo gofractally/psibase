@@ -71,6 +71,7 @@ export const siteSources = [
   "doc-markdown.mjs",
   "doc-reference.mjs",
   "dependencies.mjs",
+  "dependency-reads.mjs",
   "dependencies.css",
   "files.mjs",
   "rust.mjs",

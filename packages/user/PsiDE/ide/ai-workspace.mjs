@@ -455,7 +455,7 @@ export async function manageDependencies(
   if (!read && !tree.has("pside.json"))
     throw Error("Write the project manifest before editing dependencies.");
   if (path) safePath(path);
-  const { dependencyTool } = await import("./interface-project.mjs");
+  const { dependencyTool } = await import("./dependency-reads.mjs");
   const { message, files, report } = await dependencyTool(new Map(tree), {
     action,
     account: account?.replace(/^@/, ""),
