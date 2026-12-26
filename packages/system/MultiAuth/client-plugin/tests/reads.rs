@@ -423,16 +423,99 @@ fn a_refusal_is_the_services_sentence_and_never_an_empty_answer() {
         refusal.text(),
         "not authorized: only a member of the account is shown it"
     );
-    // That sentence, and only that one, is "not shown to you / no such thing".
-    assert!(is_not_shown(&refusal));
-    let other =
-        data(r#"{"errors":[{"message":"not authorized: a person is answered about itself"}]}"#)
-            .unwrap_err();
-    assert!(!is_not_shown(&other));
     assert!(data(r#"{"errors":[{}]}"#).is_err());
     assert!(data("<html>").is_err());
     assert!(data("{}").is_err());
     assert!(data(r#"{"data":[]}"#).is_err());
+}
+
+/// THE FAULT: "NOT SHOWN TO YOU" TAKEN FROM WORDS. A read that failed was
+/// looked through for the service's sentence for "not a member", and where
+/// it held the phrase the read answered none. The service said that one
+/// sentence where nobody was signed in too, and any failure can carry the
+/// phrase: both then read as "nothing here for you". What a read that was
+/// not answered comes to is the service's ANSWER to how whoever asks
+/// stands, a value: `not-member` and `no-record` are none, each as itself;
+/// nobody signed in is a failure of its own kind; and everything else is
+/// the failure as it came, whatever its words hold.
+#[test]
+fn a_read_is_none_only_by_the_services_own_answer_and_never_by_the_words_of_a_failure() {
+    use auth_multi_core::Standing;
+    use psibase_client_plugin::{kind, Error};
+    let phrase = "not authorized: only a member of the account";
+    let carries = "the node answered 500: service 'board-rules' aborted with message: not \
+                   authorized: only a member of the account";
+    let failed = |words: &str| Error::new(words.to_string());
+    let said = |answer: psibase_client_plugin::Result<NotAnswered>| {
+        answer.map_err(|e| (e.kind().to_string(), e.text().to_string()))
+    };
+
+    // The service's own answer.
+    assert_eq!(
+        said(not_answered(failed(phrase), Ok(Some(Standing::NotMember)))),
+        Ok(NotAnswered::NotMember)
+    );
+    assert_eq!(
+        said(not_answered(failed(phrase), Ok(Some(Standing::NoRecord)))),
+        Ok(NotAnswered::NoRecord)
+    );
+    // NOBODY SIGNED IN is not "not shown": it is said, as its own kind.
+    assert_eq!(
+        said(not_answered(failed(phrase), Ok(Some(Standing::NoSession)))),
+        Err((
+            kind::NOT_SIGNED_IN.to_string(),
+            "the shared-account service was asked with nobody signed in".to_string()
+        ))
+    );
+    // A FAILURE THAT MERELY CONTAINS THE PHRASE, or is the very sentence,
+    // IS A FAILED READ: where the service gave no standing, one under
+    // which the thing is shown, or a word that is none.
+    for words in [carries, phrase, "the node did not answer (504)"] {
+        for standing in [
+            Err(failed("the node did not answer (504)")),
+            Err(failed(phrase)),
+            Ok(None),
+            Ok(Some(Standing::Member)),
+            Ok(Some(Standing::Public)),
+        ] {
+            let was = failed(words);
+            let kind_was = was.kind().to_string();
+            assert_eq!(
+                said(not_answered(was, standing)),
+                Err((kind_was, words.to_string())),
+                "{words:?}"
+            );
+        }
+    }
+
+    // The word is read from the answer's own field, whole.
+    for (word, standing) in [
+        ("no-session", Standing::NoSession),
+        ("no-record", Standing::NoRecord),
+        ("not-member", Standing::NotMember),
+        ("public", Standing::Public),
+        ("member", Standing::Member),
+    ] {
+        assert_eq!(
+            standing_said(&json!({ "standing": word }), "standing"),
+            Some(standing)
+        );
+        assert_eq!(
+            standing_said(&json!({ "proposalStanding": word }), "proposalStanding"),
+            Some(standing)
+        );
+    }
+    for none in [
+        json!({ "standing": "Not-Member" }),
+        json!({ "standing": "not a member" }),
+        json!({ "standing": phrase }),
+        json!({ "standing": null }),
+        json!({ "standing": ["not-member"] }),
+        json!({ "proposalStanding": "not-member" }),
+        json!({}),
+    ] {
+        assert_eq!(standing_said(&none, "standing"), None, "{none}");
+    }
 }
 
 #[test]

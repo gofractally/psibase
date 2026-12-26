@@ -497,11 +497,21 @@ const RECORD: &str = r#"{"data":{"record":{"account":"acme-llc","status":"ok","m
 /// A send of acme-llc wrapped for the host, the person's word given on the
 /// own page, and the send asked once more: what the page was told while it
 /// waited, and what the host is answered in the end.
-fn wrap_and_say(record: Result<&str, &str>) -> (WrapAsk, Wrapped) {
+///
+/// `record`: the service's answer to the record, or the words that read
+/// fails with. `standing`: its answer to how the person stands to the
+/// account, or the words that read fails with; none: it must not be asked
+/// (it is asked only where the record did not come).
+fn wrap_and_say(
+    record: Result<&str, &str>,
+    standing: Option<Result<&str, &str>>,
+) -> (WrapAsk, Wrapped) {
     signed_in();
+    let mut queries = vec![("mayAct(", Ok(MAY_APPROVE)), ("record(", record)];
+    queries.extend(standing.map(|standing| ("standing(", standing)));
     let host = Host {
         list: Err("the list is not asked while a send is wrapped"),
-        queries: vec![("mayAct(", Ok(MAY_APPROVE)), ("record(", record)],
+        queries,
     };
     let args = || psio::to_pssz(&("acme-llc".to_string(), String::new(), send()));
     let (answer, seen) = host.call(HOST, "home", 31, "wrap", args());
@@ -511,7 +521,10 @@ fn wrap_and_say(record: Result<&str, &str>) -> (WrapAsk, Wrapped) {
             .is_err_and(|said| said.starts_with("needs-user: auth-multi ")),
         "{answer:?}"
     );
-    assert_eq!(seen.asked, ["query mayAct(", "query record(", "present"]);
+    let mut asked = vec!["query mayAct(", "query record("];
+    asked.extend(standing.map(|_| "query standing("));
+    asked.push("present");
+    assert_eq!(seen.asked, asked);
     let id = wrap_id("acme-llc", "alice", &send());
     let (waiting, _) = host.call(VIEW, APP, 32, "pending_wrap", psio::to_pssz(&(id.clone(),)));
     let ask = psio::from_pssz::<Option<WrapAsk>>(&waiting.unwrap())
@@ -537,7 +550,10 @@ fn wrap_and_say(record: Result<&str, &str>) -> (WrapAsk, Wrapped) {
 /// asks the person and, with the answer, to the host.
 #[test]
 fn a_record_that_could_not_be_read_goes_with_the_wrapped_send_in_the_reads_words() {
-    let (ask, wrapped) = wrap_and_say(Err("the node did not answer (504)"));
+    let (ask, wrapped) = wrap_and_say(
+        Err("the node did not answer (504)"),
+        Some(Err("the node did not answer (504)")),
+    );
     let unread = "acme-llc's record could not be read: the node did not answer (504)";
     assert_eq!(ask.unread, unread);
     assert_eq!(
@@ -557,12 +573,22 @@ fn a_record_that_could_not_be_read_goes_with_the_wrapped_send_in_the_reads_words
     assert_eq!(wrapped.reason, unread);
 }
 
+/// What the service answers to `standing(account)`.
+const NOT_MEMBER: &str = r#"{"data":{"standing":"not-member"}}"#;
+const NO_SESSION: &str = r#"{"data":{"standing":"no-session"}}"#;
+const NO_RECORD: &str = r#"{"data":{"standing":"no-record"}}"#;
+const MEMBER: &str = r#"{"data":{"standing":"member"}}"#;
+/// Its refusal of a record to somebody who is not one of the account's
+/// people, as an answer's text.
+const REFUSED: &str = r#"{"errors":[{"message":"not authorized: only a member of the account"}]}"#;
+
 /// The cases nothing is said of, because nothing failed: the record was
-/// read (its numbers are the page's), or the service does not show it to
-/// this person (its own sentence for that).
+/// read (its numbers are the page's, and nothing more is asked), or the
+/// service does not show it to this person, BY ITS OWN ANSWER to how the
+/// person stands to the account.
 #[test]
 fn nothing_is_said_of_a_record_that_was_read_or_is_not_shown() {
-    let (ask, wrapped) = wrap_and_say(Ok(RECORD));
+    let (ask, wrapped) = wrap_and_say(Ok(RECORD), None);
     assert_eq!(ask.unread, "");
     assert_eq!(
         (ask.approvals_needed, ask.approvers, ask.lifetime),
@@ -573,9 +599,55 @@ fn nothing_is_said_of_a_record_that_was_read_or_is_not_shown() {
         ("parent-actions", "")
     );
 
-    let not_shown = r#"{"errors":[{"message":"only a member of the account sees its record"}]}"#;
-    let (ask, wrapped) = wrap_and_say(Ok(not_shown));
+    let (ask, wrapped) = wrap_and_say(Ok(REFUSED), Some(Ok(NOT_MEMBER)));
     assert_eq!(ask.unread, "");
     assert_eq!((ask.approvals_needed, ask.approvers), (0, 0));
     assert_eq!(wrapped.reason, "");
+}
+
+/// THE FAULT: "NOT SHOWN" TAKEN FROM THE WORDS OF A FAILURE. The refusal's
+/// sentence was looked for in what the read failed with; a read that
+/// failed for another reason and carried the phrase, and a query that
+/// arrived with nobody's session (which the service refused in that same
+/// sentence), then said nothing: the page showed "0 of 0" and the person
+/// went on untold. Only the service's answer `not-member` says nothing.
+/// The same refusal with any other standing, and a failure that holds the
+/// phrase, go with the send as what they are.
+#[test]
+fn a_refusal_or_a_failure_that_holds_the_phrase_is_said_unless_the_service_says_not_a_member() {
+    // NOBODY SIGNED IN where the service was asked.
+    let (ask, wrapped) = wrap_and_say(Ok(REFUSED), Some(Ok(NO_SESSION)));
+    let unread = "acme-llc's record could not be read: the shared-account service was asked with \
+                  nobody signed in";
+    assert_eq!(ask.unread, unread);
+    assert_eq!(wrapped.reason, unread);
+    assert_eq!((ask.approvals_needed, ask.approvers), (0, 0));
+
+    // THE SERVICE HAS NO RECORD OF THE ACCOUNT.
+    let (ask, wrapped) = wrap_and_say(Ok(REFUSED), Some(Ok(NO_RECORD)));
+    let unread = "The shared-account service has no record of acme-llc.";
+    assert_eq!(ask.unread, unread);
+    assert_eq!(wrapped.reason, unread);
+
+    // A FAILURE THAT HOLDS THE PHRASE, and no answer to the standing.
+    let carries = "the node answered 500: service 'board-rules' aborted with message: not \
+                   authorized: only a member of the account";
+    let (ask, wrapped) = wrap_and_say(Err(carries), Some(Err(carries)));
+    let unread = format!("acme-llc's record could not be read: {carries}");
+    assert_eq!(ask.unread, unread);
+    assert_eq!(wrapped.reason, unread);
+
+    // The refusal itself, where the service says the person IS one of the
+    // account's people, or does not say: the read failed.
+    let refusal = "acme-llc's record could not be read: not authorized: only a member of the \
+                   account";
+    for standing in [
+        Ok(MEMBER),
+        Ok(REFUSED),
+        Ok(r#"{"data":{"standing":"shown"}}"#),
+    ] {
+        let (ask, wrapped) = wrap_and_say(Ok(REFUSED), Some(standing));
+        assert_eq!(ask.unread, refusal, "{standing:?}");
+        assert_eq!(wrapped.reason, refusal, "{standing:?}");
+    }
 }

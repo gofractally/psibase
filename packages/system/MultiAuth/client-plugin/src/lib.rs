@@ -55,6 +55,7 @@ use api::{
     Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record,
     Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
+use auth_multi_core::Standing;
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
 use psibase_client_plugin::{envelope, host, kind, live::Live, names::kept, Error, Result};
 use serde_json::Value;
@@ -337,11 +338,47 @@ pub fn read_closed(value: &Value) -> Closed {
     }
 }
 
-/// The service's words for "not shown to you" and "no such thing": the
-/// same sentence for both, by its design. A read that may be about
-/// nothing answers none for it.
-pub fn is_not_shown(error: &Error) -> bool {
-    error.text().contains("only a member of the account")
+/// HOW WHOEVER ASKS STANDS, as the service answered it: the `field` of
+/// the `data` of an answer to `standing(account)` or
+/// `proposalStanding(id)`. None: it says none of the five words.
+pub fn standing_said(data: &Value, field: &str) -> Option<Standing> {
+    data[field].as_str().and_then(Standing::of_word)
+}
+
+/// What a read that was NOT ANSWERED comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAnswered {
+    /// The service does not show it to whoever asks: they are not one of
+    /// the account's people. (Of a proposal: or it is not open.)
+    NotMember,
+    /// The service holds no record of the account.
+    NoRecord,
+}
+
+/// WHAT A READ THAT WAS NOT ANSWERED COMES TO, BY THE SERVICE'S OWN WORD.
+/// `failed`: what the read failed with. `standing`: the service's answer
+/// to how whoever asks stands to the thing ([`standing_said`]), or what
+/// asking that failed with.
+///
+/// NO WORDS ARE READ FOR WHAT THEY SAY. The refusal's sentence was looked
+/// for in the failure, and where it was found the read answered "nothing
+/// here for you". But the service said that one sentence where nobody was
+/// signed in too, and any failure can carry the phrase: a run that failed
+/// then read as "not shown". Only the service's ANSWER makes a read none:
+/// `not-member` and `no-record`. Where it says nobody is signed in, that
+/// is the failure, of its own kind. Everything else is `failed`, as it
+/// came: also where the service says the thing IS shown, and it did not
+/// come.
+pub fn not_answered(failed: Error, standing: Result<Option<Standing>>) -> Result<NotAnswered> {
+    match standing {
+        Ok(Some(Standing::NotMember)) => Ok(NotAnswered::NotMember),
+        Ok(Some(Standing::NoRecord)) => Ok(NotAnswered::NoRecord),
+        Ok(Some(Standing::NoSession)) => Err(Error::of(
+            kind::NOT_SIGNED_IN,
+            "the shared-account service was asked with nobody signed in",
+        )),
+        _ => Err(failed),
+    }
 }
 
 async fn ask(query: String) -> Result<Value> {
@@ -953,6 +990,11 @@ pub fn record_unread(account_name: &str, why: &str) -> String {
     format!("{account_name}'s record could not be read: {why}")
 }
 
+/// What is said there where the service has no record of the account.
+pub fn no_record(account_name: &str) -> String {
+    format!("The shared-account service has no record of {account_name}.")
+}
+
 /// What the proposer sends instead: one `propose`, the proposer's own.
 /// (An Approve member's proposal carries its approval.) `reason` is the
 /// person's, for the proposal. What could not be read while the send was
@@ -1026,16 +1068,23 @@ async fn may_act_of(role: &str, person: &str) -> Result<String> {
     Ok(text(&d, "mayAct"))
 }
 
-async fn record_of(account: &str) -> Result<Option<Record>> {
+/// The record of `account`, or why the service does not answer it to
+/// whoever is signed in ([`not_answered`]: by its own word, asked where
+/// the record did not come).
+async fn record_of(account: &str) -> Result<std::result::Result<Record, NotAnswered>> {
+    let name = quoted(account)?;
     match ask(format!(
-        "query {{ record(account: {}) {{ {RECORD_FIELDS} }} }}",
-        quoted(account)?
+        "query {{ record(account: {name}) {{ {RECORD_FIELDS} }} }}"
     ))
     .await
     {
-        Ok(d) => Ok(Some(read_record(&d["record"])?)),
-        Err(e) if is_not_shown(&e) => Ok(None),
-        Err(e) => Err(e),
+        Ok(d) => Ok(Ok(read_record(&d["record"])?)),
+        Err(failed) => {
+            let standing = ask(format!("query {{ standing(account: {name}) }}"))
+                .await
+                .map(|d| standing_said(&d, "standing"));
+            not_answered(failed, standing).map(Err)
+        }
     }
 }
 
@@ -1146,7 +1195,9 @@ impl ApiHandler for AuthMulti {
 
     async fn record(&self, account: String) -> Result<Option<Record>> {
         own_view_only()?;
-        let Some(mut record) = record_of(&account).await? else {
+        // (None: there is nothing here for whoever asks, by the service's
+        // own word: no record, or not one of its people.)
+        let Ok(mut record) = record_of(&account).await? else {
             return Ok(None);
         };
         // A key's checker is shown by the name of the account that holds
@@ -1202,8 +1253,14 @@ impl ApiHandler for AuthMulti {
             Ok(d) => Ok(Some(
                 kept::worded_now(|| read_proposal(&d["proposal"])).await??,
             )),
-            Err(e) if is_not_shown(&e) => Ok(None),
-            Err(e) => Err(e),
+            // (None: it is not open, or not shown to whoever asks, by the
+            // service's own word.)
+            Err(failed) => {
+                let standing = ask(format!("query {{ proposalStanding(id: {id}) }}"))
+                    .await
+                    .map(|d| standing_said(&d, "proposalStanding"));
+                not_answered(failed, standing).map(|_| None)
+            }
         }
     }
 
@@ -1488,9 +1545,12 @@ impl ApiHandler for AuthMulti {
         // COULD NOT BE READ (not: is not shown to this person), the send
         // still goes by proposal, and the words of the failed read go with
         // it: to the page (`WrapAsk::unread`), which then shows no number
-        // as if it were the rule, and to the host (`Wrapped::reason`).
+        // as if it were the rule, and to the host (`Wrapped::reason`). So
+        // do the words for a record the service has none of.
         let (record, unread) = match record_of(&account).await {
-            Ok(record) => (record, String::new()),
+            Ok(Ok(record)) => (Some(record), String::new()),
+            Ok(Err(NotAnswered::NotMember)) => (None, String::new()),
+            Ok(Err(NotAnswered::NoRecord)) => (None, no_record(&account)),
             Err(e) => (None, record_unread(&account, e.text())),
         };
         // What each action says, its accounts by name: asked of the host for all of them together.
