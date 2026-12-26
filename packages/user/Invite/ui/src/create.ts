@@ -64,6 +64,9 @@ import {
     whatAKeySigns,
 } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { verifierForKeyType } from "../../../CommonApi/common/packages/common-lib/src/verifier";
+// (The page's sentences that are not this file's: of the way the person chose, and of the fuel. Neither imports anything.)
+import { wayWords } from "./arrival";
+import { outOfFuel } from "./rows";
 
 /**
  * The default checker ACCOUNT of the invite's key, a P-256 key, BY THE ONE TABLE of key types and their checker
@@ -171,7 +174,10 @@ export const SIGNINGS = 2;
 /** What `sendFresh` says when both signings were refused for their time. */
 export const NOT_IN_TIME = "not-in-time";
 
-/** What `sendFresh` says where the budget's function gives nothing: nothing is signed then, and never with a budget of 0. */
+/**
+ * What `sendFresh` says where the budget's function gives nothing: nothing is signed then, and never with a budget
+ * of 0. To the person it is `NETWORK_CANNOT` (`codeOf`): pressing again never helps; these words stay for "Details".
+ */
 export const LIMIT_TOO_SMALL = "the chain's limit for proofs does not cover one signature";
 
 /**
@@ -194,6 +200,86 @@ export const NO_ANSWER = "no-answer";
 export const LIST_FAILED: { [code: string]: string } = {
     [NETWORK_CANNOT]: "This network cannot create accounts from invitations yet. Your invitation was not used. Tell whoever invited you.",
     [NO_ANSWER]: "The network did not answer. Your invitation was not used: press again.",
+};
+
+/**
+ * What the person is told, on the invitation's page, of a failure the vault's window names by its code. (What is
+ * said of the way the person chose is arrival.ts `wayWords`; what is said of the fuel is rows.ts `outOfFuel`.)
+ */
+export const FAILED: { [code: string]: string } = {
+    "name-taken": "That name was taken a moment ago. Choose another.",
+    "name-invalid": "That name cannot be an account's. Choose another.",
+    "ticket-unknown": "This invitation can no longer be used.",
+    "ticket-expired": "This invitation has expired.",
+    closed: "This network does not take new accounts from this page yet. Tell whoever invited you.",
+    "held-here": "This browser already holds an account of that name. Choose another name.",
+    "not-confirmed": "The network did not confirm the account in time. Nothing was lost: press again.",
+    refused: "The account was not created. Press again, or ask for a new invitation.",
+    failed: "The account was not created. Press again.",
+    // (The list of the code that checks a key could not be had: this network cannot, or it did not answer.)
+    ...LIST_FAILED,
+};
+
+/**
+ * WHAT A PRESS CAN STILL DO AFTER A FAILURE. `again`: the same press may work now, and the button is as it was.
+ * `rename`: only another name can work; the name field is open and the button stays disabled until the name is
+ * changed and checked anew. `stop`: nothing on this page can work; the button and the name field stay disabled,
+ * with the sentence shown, until the page is loaded again (which reads everything anew).
+ */
+export type After = "again" | "rename" | "stop";
+
+/**
+ * The kind of EVERY failure the page has a sentence for, AS DATA BESIDE THE SENTENCE: FAILED's codes, the three of
+ * the chosen way (arrival.ts `wayWords`) and the fuel's (`OUT_OF_FUEL`). The button goes by this table and never by
+ * a sentence's words; that each sentence says what its kind does is held by after-failure.test.ts.
+ */
+export const AFTER: { [code: string]: After } = {
+    "not-confirmed": "again",
+    refused: "again",
+    failed: "again",
+    [NO_ANSWER]: "again",
+    noWindow: "again",
+    cancelled: "again",
+    "name-taken": "rename",
+    "name-invalid": "rename",
+    "held-here": "rename",
+    [NETWORK_CANNOT]: "stop",
+    closed: "stop",
+    "ticket-unknown": "stop",
+    "ticket-expired": "stop",
+    unsupported: "stop",
+    [OUT_OF_FUEL]: "stop",
+};
+
+/**
+ * What the page says of the failure `code`, and what a press can still do after it. `said`: the way the person
+ * chose, and who would be asked for a new invitation (for the fuel's sentence). A word that is no code of the
+ * page's is `failed`'s.
+ */
+export const failureOf = (code: string, said: { otherWay: boolean; fromHost: boolean; inviter: string }): { text: string; after: After } => {
+    const known = Object.hasOwn(AFTER, code) ? code : "failed";
+    const text =
+        known === OUT_OF_FUEL
+            ? outOfFuel(said.fromHost, said.inviter)
+            : known === "noWindow" || known === "cancelled" || known === "unsupported"
+              ? wayWords(said.otherWay)[known]
+              : FAILED[known]!;
+    return { text, after: AFTER[known]! };
+};
+
+/**
+ * THE BUTTON AND THE NAME FIELD, for the name the field holds now. `busy`: the vault's window is open for a press
+ * already made. `checked`, `free`: the name the last check answered for, and its answer. `after`, `failedName`: what
+ * the last failure left (`AFTER`) and the name it was for; neither: nothing failed yet.
+ *
+ * `press`: the button can be pressed. `field`: the name can be typed. `reason`: the failure's sentence is why the
+ * button cannot be pressed for this name, and stays shown.
+ */
+export const formOf = (name: string, now: { busy: boolean; checked: string; free: boolean; after?: After; failedName?: string }): { press: boolean; field: boolean; reason: boolean } => {
+    const stopped = now.after === "stop";
+    // (The earlier "is free" is not kept for the name that just failed: only another name is pressed.)
+    const sameName = now.after === "rename" && name === now.failedName;
+    return { press: !stopped && !sameName && !now.busy && now.free && now.checked === name, field: !stopped && !now.busy, reason: stopped || sameName };
 };
 
 /** `name` as an account's number; throws for a name that is none. */
@@ -311,10 +397,30 @@ export const pushAnswer = (said: { outcome?: unknown; error?: unknown } | null |
     return { ok: false, why: typeof said?.error === "string" && said.error ? said.error : "refused", ...(detail === undefined ? {} : { detail }) };
 };
 
+/**
+ * How the invite's page reads the 2xx answers to its pushes: each through `pushAnswer`, with the link's `secret`
+ * named in both spellings a link carries it in (as it is, and percent-encoded), so that neither is ever written
+ * out with the chain's words. THE FIRST answer that was not applied is told to `warn`, once, with the kept words
+ * alone: for whoever is asked to help.
+ */
+export const pushReader = (warn: (...said: unknown[]) => void): ((said: { outcome?: unknown; error?: unknown } | null | undefined, secret: string) => Sent) => {
+    let warned = false;
+    return (said, secret) => {
+        const answer = pushAnswer(said, [secret, encodeURIComponent(secret)]);
+        if (!answer.ok && !warned) {
+            warned = true;
+            warn("The chain did not apply the transaction:", answer.detail ?? "(it said nothing)");
+        }
+        return answer;
+    };
+};
+
 /** What the chain said, as one of the codes the vault's sign-up page has words for. */
 export const codeOf = (why: string): string => {
     // (The list of the code that checks a key could not be had: each kind is its own code, with its own sentence.)
     if (why === NETWORK_CANNOT || why === NO_ANSWER) return why;
+    // (The chain's limit does not cover one signature: this network cannot, and another press does not change it.)
+    if (why === LIMIT_TOO_SMALL) return NETWORK_CANNOT;
     // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
     if (why === NOT_IN_TIME) return "not-confirmed";
     if (why === OUT_OF_FUEL) return "refused";
@@ -329,7 +435,8 @@ export const codeOf = (why: string): string => {
 /**
  * What the vault's window is told of a creation that failed: the code, and THE CHAIN'S WORDS ONLY FOR A REFUSAL
  * THAT HAS NO CODE (one with a code has its own sentence, and the fuel's has its own too). The words for a list of
- * checkers that could not be had go with its code too: they are the library's own, for whoever is asked to help.
+ * checkers that could not be had, and for a limit that does not cover one signature, go with their code too: they
+ * are the library's and this file's own, for whoever is asked to help.
  */
 export const failedReply = (sent: { why: string; detail?: string }): { created: false; code: string; detail?: string } => {
     const code = codeOf(sent.why);

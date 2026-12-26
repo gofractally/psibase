@@ -165,7 +165,7 @@ const METHOD: { [method: string]: bigint } = { accept: methodToNumber("accept"),
  * moves to the account's record (`storedChecker`) when the record's form
  * for it is given.
  */
-export const signedClaim =async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
+export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
     const sender = accountOf(account);
     // (The head, then which code checks the key: each once, and nothing else is asked.)
     const at = await head();

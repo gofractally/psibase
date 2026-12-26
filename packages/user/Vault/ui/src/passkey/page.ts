@@ -558,7 +558,7 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
     // (The list of the code that checks a key could not be had, the invite's page says. "Try again" only where it can help.)
     "network-cannot": () => "This network cannot create accounts from invitations yet.",
-    "no-answer": () => "The network did not answer. Nothing was lost: try again, or choose another name.",
+    "no-answer": () => "The network did not answer. Nothing was lost: try again.",
     // (The invite's page says the same: pressing again there is what works. The same name, the same invitation.)
     refused: () => "Go back and press Create passkey again.",
 };

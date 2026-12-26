@@ -4,7 +4,7 @@ import { methodToNumber } from "../../../../../external/psio/js/src/compress-nam
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import type { Checker } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import { SIGNATURE_CHECK_GAS, type SigningHead, budgetOutcome } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { type Bytes, LIMIT_TOO_SMALL, LIST_FAILED, NETWORK_CANNOT, NOT_IN_TIME, NO_ANSWER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
+import { type Bytes, LIMIT_TOO_SMALL, NETWORK_CANNOT, NOT_IN_TIME, NO_ANSWER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
 import { make, open, sign } from "./link";
 import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, type Read, fromHex, headOfCase, idOfCode, packCheckers, preimageOf, readSigned, toHex, wireOf } from "./new-form.testkit";
 
@@ -393,8 +393,8 @@ describe("what is not signed", () => {
         expect(log).toEqual(["head"]);
     });
 
-    it("the vault's window is told that as a refusal, with the sentence for whoever is asked to help", () => {
-        expect(failedReply({ why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL })).toEqual({ created: false, code: "refused", detail: "the chain's limit for proofs does not cover one signature" });
+    it("the vault's window is told that as `network-cannot` (pressing again never helps: never `refused`, whose sentence says to), with what happened for whoever is asked to help", () => {
+        expect(failedReply({ why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL })).toEqual({ created: false, code: "network-cannot", detail: "the chain's limit for proofs does not cover one signature" });
     });
 
     it("is a transaction whose key THIS CHAIN CANNOT CHECK: the host's list has no entry for the key type's checker account, the page says so, the key is asked nothing and nothing is sent", async () => {
@@ -410,12 +410,6 @@ describe("what is not signed", () => {
     it("the vault's window is told each kind by its own code, with the library's words for whoever is asked to help", () => {
         expect(failedReply({ why: NETWORK_CANNOT, detail: NO_CHECKER })).toEqual({ created: false, code: "network-cannot", detail: "this chain cannot check that type of key" });
         expect(failedReply({ why: NO_ANSWER, detail: "the network did not say which code checks a key (503)" })).toEqual({ created: false, code: "no-answer", detail: "the network did not say which code checks a key (503)" });
-    });
-
-    it('the person is told to press again ONLY where pressing again can help: where this network cannot, the sentence says whom to tell; where it did not answer, "press again" is true', () => {
-        expect(LIST_FAILED[NETWORK_CANNOT]).not.toMatch(/again/i);
-        expect(LIST_FAILED[NETWORK_CANNOT]).toMatch(/Tell whoever invited you\.$/);
-        expect(LIST_FAILED[NO_ANSWER]).toMatch(/press again\.$/);
     });
 
     it("the words behind Details are those of THIS page's last creation, and only for the failure the vault's window tells back: one it found by itself has none here", () => {

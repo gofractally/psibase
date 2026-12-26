@@ -1,13 +1,11 @@
 // A CREATION THE CHAIN TRIED AND DID NOT APPLY, for a reason this page has no sentence for: the chain's own words
 // are kept for "Details", and a refusal that has a code is as it was.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { type Drawn, drawFailure } from "./failure";
-import { MAX_DETAIL, NOT_IN_TIME, OUT_OF_FUEL, codeOf, detailFor, failedReply, pushAnswer, refusalDetail } from "./create";
+import { MAX_DETAIL, NOT_IN_TIME, OUT_OF_FUEL, codeOf, detailFor, failedReply, pushAnswer, pushReader, refusalDetail } from "./create";
 
 const SECRET = "c2VjcmV0LW9mLXRoZS1saW5r";
-const accept = readFileSync(new URL("./accept.ts", import.meta.url), "utf8");
 
 describe("the answer to the creating push", () => {
     it("applied: nothing more", () => {
@@ -70,12 +68,23 @@ describe("the chain's words, as they are kept", () => {
     });
 });
 
-describe("the invite's page (accept.ts)", () => {
-    it("reads the push's answer through pushAnswer with the link's secret named, and warns ONCE with the kept words only", () => {
-        expect(accept).toContain("const answer = pushAnswer(said, notShown);");
-        expect(accept).toContain("notShown = [secret, encodeURIComponent(secret)];");
-        expect(accept).toMatch(/if \(!answer\.ok && !warned\) \{\s*warned = true;\s*console\.warn\("The chain did not apply the transaction:", answer\.detail \?\? "\(it said nothing\)"\);/);
-        expect(accept.match(/console\.warn\(/g)?.length ?? 0).toBe(1);
+describe("the invite's page (what accept.ts calls)", () => {
+    it("reads the push's answer with the link's secret named in both its spellings, and warns ONCE, with the kept words only (`pushReader`)", () => {
+        // (A secret as a link can carry it: the same characters, and percent-encoded.)
+        const secret = "se cret+/=";
+        const warnings: unknown[][] = [];
+        const read = pushReader((...said) => void warnings.push(said));
+        expect([read({ outcome: "ok", error: null }, secret), warnings]).toEqual([{ ok: true }, []]);
+        const refused = read({ outcome: "trial_failed", error: `bad ${secret} or ${encodeURIComponent(secret)}` }, secret);
+        expect(refused).toEqual({ ok: false, why: `bad ${secret} or ${encodeURIComponent(secret)}`, detail: "trial_failed: bad [not shown] or [not shown]" });
+        expect(warnings).toEqual([["The chain did not apply the transaction:", "trial_failed: bad [not shown] or [not shown]"]]);
+        // (A second one that was not applied is answered the same way and written nowhere.)
+        expect([read({ outcome: "trial_failed", error: "row 7" }, secret), warnings.length]).toEqual([{ ok: false, why: "row 7", detail: "trial_failed: row 7" }, 1]);
+    });
+    it("an answer that says nothing at all is warned of as that", () => {
+        const warnings: unknown[][] = [];
+        pushReader((...said) => void warnings.push(said))({}, "");
+        expect(warnings).toEqual([["The chain did not apply the transaction:", "(it said nothing)"]]);
     });
     it("tells the vault's window the code and the words (failedReply), and shows the words under its own sentence only for `refused` that is not the fuel's", () => {
         // (What the page keeps of a creation, `failedReply`, and what it shows when the vault's window tells that code back, `detailFor`.)
@@ -85,11 +94,6 @@ describe("the invite's page (accept.ts)", () => {
         };
         expect(shown({ why: "service 'invite' aborted: assertion failed at row 7", detail: "trial_failed: service 'invite' aborted: assertion failed at row 7" })).toBe("trial_failed: service 'invite' aborted: assertion failed at row 7");
         expect(shown({ why: OUT_OF_FUEL, detail: "trial_failed: cred-sys.5 has insufficient resource balance" })).toBeUndefined();
-    });
-    it("draws through drawFailure, and its own sentence for a refusal has no word of the chain's", () => {
-        expect(accept).toContain("drawFailure<HTMLElement>(alert, text, detail, (tag) => document.createElement(tag), (into, ...parts) => into.append(...parts));");
-        expect(accept).not.toMatch(/innerHTML/);
-        expect(accept).toContain('refused: "The account was not created. Press again, or ask for a new invitation.",');
     });
 });
 
