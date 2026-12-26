@@ -12,8 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { fromHex, toHex } from "../host/host";
-import { type Tapos, accountNumber, packSignedTransaction, packTransaction, taposOf } from "../host/transaction";
-import { pushSignedToBlock } from "./owner-tx";
+import { type Tapos, accountNumber, claimsOf, packSignedTransaction, packTransaction, taposOf } from "../host/transaction";
+import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
 
 // (The log of what this origin sent is not what is looked at here.)
 vi.mock("../host/signed-log", () => ({ noteSending: () => undefined, noteResponse: () => undefined }));
@@ -27,6 +27,8 @@ const signsFor = (packed: Uint8Array) => toHex(sha256(signedPreimage(HEAD.refBlo
 const NET = { siblingOrigin: (service: string) => `https://${service}.net.example`, token: "a-token" };
 // A secp256k1 key as the chain stores it (hex DER), and what the key answers.
 const KEY = "3036301006072a8648ce3d020106052b8104000a0322000279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+// Another one: the key an account's devices sign with, where its owner key is the one above.
+const ACTIVE_KEY = "3036301006072a8648ce3d020106052b8104000a03220002c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
 const PROOF = "ab".repeat(64);
 const IN_BLOCK = () => new Response(JSON.stringify({ outcome: "ok", level: "block" }), { status: 200 });
 /** The node's answer to a push it refused in its trial, with these words. */
@@ -40,10 +42,11 @@ type Asked = {
 
 /**
  * The node and the key. `packs`: what the node's packer makes of the header it is asked to pack (not given: as it
- * is). `pushes`: its answers to the pushes, in order (after them: in a block). `events`: every request and every
+ * is). `pushes`: its answers to the pushes, in order (after them: in a block). `checker`: what the account's record
+ * answered beside the key that signs (not given: the usual checker of such a key). `events`: every request and every
  * question to the key, in the order they happened; `packed`: each `Transaction` the node packed.
  */
-const world = (o: { packs?: (tapos: Tapos) => Tapos; pushes?: (() => Response)[] } = {}) => {
+const world = (o: { packs?: (tapos: Tapos) => Tapos; pushes?: (() => Response)[]; checker?: unknown } = {}) => {
     const events: string[] = [];
     const packed: Uint8Array[] = [];
     const pack = (t: Asked) =>
@@ -72,14 +75,24 @@ const world = (o: { packs?: (tapos: Tapos) => Tapos; pushes?: (() => Response)[]
         if (at === "/graphql") return new Response(JSON.stringify({ data: { getAccount: { txSequence: Number(HEAD.headTime) + 4 } } }));
         throw new Error(`the node was asked ${at}`);
     });
-    const signer = { verifier: "verify-k1", claimHex: KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), PROOF) };
-    /** How the push ended: "done", or the words it failed with. */
-    const push = (account: string) =>
-        pushSignedToBlock(NET, account, signer, [{ method: "setActive", data: {} }]).then(
+    const signer = { checker: "checker" in o ? o.checker : "verify-k1", claimHex: KEY, sign: (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), PROOF) };
+    const ended = (pushed: Promise<void>) =>
+        pushed.then(
             () => "done",
             (e: Error) => e.message,
         );
-    return { events, packed, push };
+    /** How the push ended: "done", or the words it failed with. */
+    const push = (account: string) => ended(pushSignedToBlock(NET, account, signer, [{ method: "setActive", data: {} }]));
+    /** The same with the account's owner key, which signs in the vault: `stored` is what the account's record answered beside its two keys. */
+    const asOwner = (account: string, stored: { owner: unknown; active: unknown }) => {
+        // (The record of both keys, as the pages hand it over.)
+        const record = { owner: { key: KEY, seq: 0n, checker: stored.owner }, active: { key: ACTIVE_KEY, seq: 0n, checker: stored.active } };
+        const keys = { owner: { key: KEY, seq: "0" }, active: { key: ACTIVE_KEY, seq: "0" }, signAsOwner: async (digest: Uint8Array) => (events.push(`sign ${toHex(digest)}`), PROOF) };
+        return ended(pushAsOwnerToBlock(NET, account, keys, record, [{ method: "setActive", data: {} }]));
+    };
+    /** The claims of each transaction the node packed: the checker's 8 bytes as a number, and the key. */
+    const claims = () => packed.map((one) => claimsOf(one).map((c) => [c.service, toHex(c.data)]));
+    return { events, packed, push, asOwner, claims };
 };
 
 describe("a transaction signed with an account's own key, from a sign-in page", () => {
@@ -115,5 +128,35 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
     it("AFTER THE REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF: one head, one signature, one push, and the person reads the node's words", async () => {
         const w = world({ pushes: [refused("the transaction names a block this chain does not hold")] });
         expect([await w.push("erin"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign") || e.endsWith("/push_transaction")).length]).toEqual(["the transaction names a block this chain does not hold", 3]);
+    });
+});
+
+// A KEY AN AUTH SERVICE HAS STORED FOR THE ACCOUNT is claimed with the checker ITS RECORD holds beside that key
+// (gofractally/psibase#3275): never a constant, never one worked out from the key's type.
+describe("the claim's checker is the one the account's record holds beside the key", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("A KEY THAT WAS TYPED IN: the claim carries the checker the record answered, where that is not the usual one of such a key", async () => {
+        const w = world({ checker: "verify-sig" });
+        expect([await w.push("frank"), w.claims()]).toEqual(["done", [[[accountNumber("verify-sig"), KEY]]]]);
+    });
+
+    it("THE OWNER KEY IN THE VAULT: the claim carries the checker the record answered beside the owner key, where that is not the usual one", async () => {
+        const w = world();
+        expect([await w.asOwner("gina", { owner: "verify-sig", active: "verify-sig" }), w.claims()]).toEqual(["done", [[[accountNumber("verify-sig"), KEY]]]]);
+    });
+
+    it("THE OWNER'S TRANSACTION IS SIGNED FOR THE OWNER KEY'S PAIR, not the signing key's, where the two differ: the owner key, and the checker beside IT", async () => {
+        const w = world();
+        expect([await w.asOwner("henry", { owner: "verify-k1", active: "verify-sig" }), w.claims()]).toEqual(["done", [[[accountNumber("verify-k1"), KEY]]]]);
+    });
+
+    it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: the person reads that the key could not be read; the node is asked nothing, the key signs nothing, nothing is pushed", async () => {
+        for (const checker of [undefined, null, "", 7, "Not A Name"]) {
+            const w = world({ checker });
+            expect([await w.push("irene"), w.events], String(checker)).toEqual(["The key of irene could not be read. Nothing was signed.", []]);
+            const o = world();
+            expect([await o.asOwner("irene", { owner: checker, active: "verify-k1" }), o.events], String(checker)).toEqual(["The key of irene could not be read. Nothing was signed.", []]);
+        }
     });
 });

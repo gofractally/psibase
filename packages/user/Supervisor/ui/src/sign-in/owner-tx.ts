@@ -8,16 +8,21 @@
 // store.
 // (These modules of the shared library, from their source: with the one of the refusals' words they read, they
 // import nothing else, and the sign-in pages take nothing more with them.)
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { noteResponse, noteSending } from "../host/signed-log";
+import { storedChecker } from "../stored-checker";
+import type { ChainRecord } from "./device";
 import { requestFailed } from "./failed";
 import { bytesToHex, hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
 import { requireInBlock } from "./push-reply";
 
-const VERIFIER_K1 = "verify-k1";
 const AUTH_SERVICE = "auth-sig";
+
+/** What the person reads where the account's record gave no checker beside the key that would sign. */
+export const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
 
 export interface OwnerAction {
     method: string;
@@ -49,8 +54,12 @@ const postForBytes = async (
 
 /** Whatever signs a transaction: the claim it makes and how it proves it. */
 export interface TxSigner {
-    /** The verify service for the key. */
-    verifier: string;
+    /**
+     * WHAT THE ACCOUNT'S RECORD ANSWERED BESIDE THE KEY (gofractally/psibase#3275), as it came: the checker the
+     * chain holds with that key. Never a constant, never one worked out from the key's type; ../stored-checker.ts
+     * makes the claim's 8 bytes of it, and where it gives none nothing is signed.
+     */
+    checker: unknown;
     /** The public key exactly as the chain stores it, hex DER. */
     claimHex: string;
     /**
@@ -105,6 +114,10 @@ const chainSequence = async (net: { siblingOrigin: (service: string) => string; 
  * person is told in a plain sentence. AFTER ANY OTHER REFUSAL NOTHING IS
  * SIGNED AGAIN BY ITSELF (one that says the transaction names a block the
  * chain does not hold among them): the person reads the node's words.
+ *
+ * THE CLAIM'S CHECKER is the one the account's record holds beside the key
+ * (`signer.checker`). A record that gave none: the person reads that the
+ * key could not be read, and the node is asked nothing.
  */
 export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
@@ -112,6 +125,8 @@ export const pushSignedToBlock = async (
     signer: TxSigner,
     actions: OwnerAction[],
 ): Promise<void> => {
+    const checker = storedChecker(signer.checker);
+    if (checker === undefined) throw new Error(keyNotRead(account));
     const packedActions = await Promise.all(
         actions.map(async (action) => ({
             sender: action.sender ?? account,
@@ -136,7 +151,8 @@ export const pushSignedToBlock = async (
         const transaction = {
             tapos,
             actions: packedActions,
-            claims: [{ service: signer.verifier, rawData: signer.claimHex }],
+            // (The node's packer reads a claim's 8 bytes as an account number's text.)
+            claims: [{ service: accountName(checker), rawData: signer.claimHex }],
         };
         const packed = await postForBytes("/common/pack/Transaction", transaction);
         // (Read back from the bytes the node packed: a header that does not name the head's block is not signed.)
@@ -172,18 +188,23 @@ export const pushSignedToBlock = async (
     }
 };
 
-/** `pushSignedToBlock` with the account's owner key, which signs in the vault. */
+/**
+ * `pushSignedToBlock` with the account's owner key, which signs in the vault. `record`: the account's record as the
+ * chain has it, read for this action. The claim is the owner key and the checker the record holds beside THE OWNER
+ * KEY, not the one beside the key the account's devices sign with.
+ */
 export const pushAsOwnerToBlock = (
     net: { siblingOrigin: (service: string) => string; token: string },
     account: string,
     keys: AccountKeys,
+    record: Pick<ChainRecord, "owner">,
     actions: OwnerAction[],
 ): Promise<void> =>
     pushSignedToBlock(
         net,
         account,
         {
-            verifier: VERIFIER_K1,
+            checker: record.owner.checker,
             claimHex: keys.owner.key,
             sign: (digest) => keys.signAsOwner(digest),
         },
