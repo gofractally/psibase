@@ -4,7 +4,8 @@
 // same calls is seen on a node (../../e2e/signed-log.mjs), not here.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fakeIndexedDb } from "./idb-fake";
+import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
+import { idbSigned } from "./signed-rows";
 import { HOST_SIGNED_DB, HOST_SIGNED_PENDING_PREFIX, HOST_SIGNED_READERS, HOST_SIGNED_STORE, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 const CHAIN = "c".repeat(64);
@@ -116,6 +117,60 @@ describe("signing out, erasing, and the log of what this browser sent (storage-k
         expect(rows()).toEqual(["a", "b", "c"]);
         expect(readers()).toEqual(["alice1 wallet"]);
         expect(storage.names()).toEqual(["another-key", `${HOST_SIGNED_PENDING_PREFIX}n1`]);
+    });
+
+    it("WHO WATCHES THE LINES IS TOLD WHEN THEY ARE ERASED (the store's own channel, as a writing of a line is said): the list that is then read has no app", async () => {
+        // (This origin's BroadcastChannel, as far as the store and the eraser use it.)
+        const open = new Map<string, Set<{ heard: (() => void)[] }>>();
+        vi.stubGlobal(
+            "BroadcastChannel",
+            class {
+                private me = { heard: [] as (() => void)[] };
+                constructor(private name: string) {
+                    open.set(name, (open.get(name) ?? new Set()).add(this.me));
+                }
+                postMessage() {
+                    for (const other of open.get(this.name) ?? []) if (other !== this.me) other.heard.forEach((tell) => tell());
+                }
+                addEventListener(_type: string, tell: () => void) {
+                    this.me.heard.push(tell);
+                }
+                close() {
+                    open.get(this.name)?.delete(this.me);
+                }
+            },
+        );
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const { fake } = await browser();
+        const store = idbSigned(fake.idb);
+        const told = vi.fn();
+        store.watch(told);
+        await eraseHostKept();
+        expect(told).toHaveBeenCalledTimes(1);
+        expect(await store.readers(CHAIN, "alice1")).toEqual([]);
+    });
+
+    it("one app cleared: who watches the lines is told of that too", async () => {
+        const heard: (() => void)[] = [];
+        vi.stubGlobal(
+            "BroadcastChannel",
+            class {
+                constructor(private name: string) {}
+                postMessage() {
+                    if (this.name === HOST_SIGNED_DB) heard.forEach((tell) => tell());
+                }
+                addEventListener(_type: string, tell: () => void) {
+                    if (this.name === HOST_SIGNED_DB) heard.push(tell);
+                }
+                close() {}
+            },
+        );
+        const { fake } = await browser();
+        const store = idbSigned(fake.idb);
+        const told = vi.fn();
+        store.watch(told);
+        await clearHostState("activity");
+        expect(told).toHaveBeenCalledTimes(1);
     });
 
     it("AN ERASING ALWAYS ENDS: a database that cannot give the two stores is reported and the rest is erased all the same", async () => {

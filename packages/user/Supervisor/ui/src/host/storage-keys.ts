@@ -66,7 +66,7 @@ export const HOST_BACKGROUND_DB = "psibase-client-host-background";
 export const HOST_BACKGROUND_STORE = "apps";
 /** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
 export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
-/** The log of what this browser sent to be put in a block (signed-rows.ts): the rows, and which apps may read them. */
+/** The log of what this browser sent to be put in a block (signed-rows.ts): the rows, and which apps may read them. Also the name of the BroadcastChannel a writing of a line is said on (signed-rows.ts `watch`). */
 export const HOST_SIGNED_DB = "psibase-client-host-signed";
 export const HOST_SIGNED_STORE = "sent";
 export const HOST_SIGNED_READERS = "readers";
@@ -245,7 +245,8 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
 
 /**
  * The log of what this browser sent (signed-rows.ts). With no app: every row, every reader and every note not yet a
- * row. With an app: only that app's leave to read (a row is the person's record, not the app's: it stays). Never rejects.
+ * row. With an app: only that app's leave to read (a row is the person's record, not the app's: it stays). Whoever
+ * watches the lines is told (the channel of the database's name), as for the switches below. Never rejects.
  */
 const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
     new Promise<boolean>((resolve) => {
@@ -299,7 +300,18 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
                             at.continue();
                         };
                     }
-                    tx.oncomplete = () => (db.close(), resolve(noteLeft));
+                    tx.oncomplete = () => {
+                        db.close();
+                        // (Whoever watches the lines is told, as of a writing of one: the store's own channel, signed-rows.ts `watch`.)
+                        try {
+                            const told = new BroadcastChannel(HOST_SIGNED_DB);
+                            told.postMessage(0);
+                            told.close();
+                        } catch {
+                            /* nobody can be told here: each reading reads the lines itself */
+                        }
+                        resolve(noteLeft);
+                    };
                     tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
                 } catch (e) {
                     db.close();
