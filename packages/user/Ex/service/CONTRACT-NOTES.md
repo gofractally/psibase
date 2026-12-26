@@ -1685,6 +1685,18 @@ service, `cover::buy_exact`, the purchase of every forced cover.
   46, the `setParams` that raises the line: `4 transfers, expected 3`; the cover bought the
   second ask's 50,000 too, and the pool's row paid the orders' row 19,883,764 where the file
   has 12,271,264).
+- THE DUST FRONT (a reading; nothing is built; worked in the model's notes, the section
+  after that day's). Somebody can stand 32 very small orders at the best prices so that a
+  large purchase spends its limit on them. From the rules here: a resting order is at
+  least N5 (`math::minb`: 1/1023 to 1/512 of one whole base token, by its price's
+  mantissa), which is not the least take's figure (`math::least_take`, asked in `take`
+  alone), and a maker pays no fee: the front costs the placing, and is paid back at its
+  own prices. It must stand at 32 DIFFERENT prices, and the grid (`clock::grid_bits`, asked
+  in `place` when an order is placed) lets 32 prices lie no nearer than 3.1% of price in
+  all: a purchase of under about 1.5% of the pool's reserve never reaches its limit by
+  them, and an order within the 32 best prices is always bought from. A larger purchase
+  can be made to pay the pool's price for the rest where deep orders rest behind the
+  front: at most what the pool alone costs, and no loss is booked. Not settled here.
 
 ## Building and testing
 

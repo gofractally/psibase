@@ -12835,3 +12835,107 @@ cover with only the first two asks in the book) and by the vector
 PLANTED (`fault.rs`, the family `cover-limit`): `CvNoLevelLimit` (a purchase buys from every
 order on its way, as before) and `CvLimitStopsShort` (at the limit the purchase ends, and
 the cover is not supplied).
+
+## 25 Dec: THE DUST FRONT: SMALL ORDERS STOOD ON PURPOSE BEFORE A COVER'S LEVEL LIMIT (a reading; nothing is built)
+
+THE QUESTION. A purchase of a forced cover buys from at most `max_levels` (32) levels and
+takes the rest from the pool alone (the section above). Somebody can stand 32 very small
+orders at the best prices on purpose, so that a cover spends its limit on them and buys the
+rest from the pool, past deeper orders that rest behind. What it costs him, what it brings
+him and what it can cost the covered, from the rules as they are. Reading and arithmetic:
+no rule, no test and no file of vectors moves with this section.
+
+(a) THE LEAST A RESTING ORDER MAY BE, AND WHAT 32 OF THEM ARE.
+
+- There is a least size, and it is NOT the least take's figure. A resting order is held by
+  N5 (`math::minb`, `too_small`; `placeLimit` asks it of the whole amount, and of a
+  remainder before it rests): at least `max(1, ceil(10^basePrecision / m))` base atoms, `m`
+  the price's ten-bit mantissa (512 to 1023), and worth at least one quote atom. That is
+  between 1/1023 and 1/512 of ONE WHOLE BASE TOKEN, whatever the token; its worth is a
+  whole base token's price divided by `m`.
+- The least take (`math::least_take`: the configuration's `min_take`, 10,000 atoms as a
+  chain begins, held to one whole token of the token the take pays with) is asked of `take`
+  alone. A cover's purchase is held by neither figure.
+- In figures. The cover streams' market (4 decimals, a price of 152): 17 atoms an order,
+  2,584 quote atoms; 32 of them 544 base atoms, about 82,700 quote atoms, before a cover of
+  1,001,036 base. The plays' market (8 decimals, 54,000 a token, mantissa 691): 144,718
+  atoms an order, about 78 of the quote token; 32 of them about 0.0463 of a token, about
+  2,500.
+- To stand them costs the placing and nothing else: what an order offers stays its maker's
+  until it is bought, and a maker pays no fee (N4: the taker's fee is on top of what
+  reaches him). Filled, each pays him its own asking price: neither gain nor loss on the
+  small orders themselves. Any taker fills them first as well, so in a busy market he
+  stands them again all day.
+
+WHAT THE FRONT NEEDS: 32 DIFFERENT PRICES. The limit counts levels, and a level is a price:
+a small order at a price where another order rests joins that level and uses no count. So
+the 32 best prices must each be held, and every order that rests at one of them is still
+bought from. Only orders FURTHER than the 32nd price are passed, and only by a purchase
+that moves the pool's price that far. THE GRID (part 1 (d); margin is open only where the
+band is, so it is asked wherever a cover can be) sets how near 32 prices can lie: ten bits
+within 1% of the slow average (a step of 1/m, 0.1% to 0.2% of the price), one bit fewer
+for each doubling of the distance, never under four; asked when an order is PLACED, and an
+order stays where it rests when the average moves away.
+
+- Laid over time, as the average passed each price: 32 prices can lie within 3.1% of price
+  (mantissas near 1023) to 6.2% (near 512). No front is nearer than that.
+- Laid at once: within about 4.9% at the densest (the pool 2% on the near side of its
+  average, so that the purchase walks through the average; mantissas near 1000), and about
+  22% at the coarsest (mantissas near 600).
+- Laid at once with the pool AT its average: 23 to 31 grid prices lie within 64% on one
+  side, and the 32nd between 67% and 250% away. (These counts and the two of the line
+  above are made by hand, at eleven mantissas from 512 to 1000; no test holds them.)
+- A purchase moves the pool's price by the ratio `r` when it has bought `1 - 1/sqrt(r)` of
+  the pool's reserve from the pool: 1.5% of the reserve for 3.1% of price, 2.4% for 4.9%,
+  3.0% for 6.2%, 22.6% for 67%. SO A PURCHASE OF LESS THAN ABOUT 1.5% OF THE POOL'S RESERVE
+  OF THE TOKEN IT BUYS NEVER REACHES ITS LIMIT BY SMALL ORDERS, however they are laid.
+- The limit is each purchase's own: an action that covers in several rounds meets a front
+  of 32 once, in its first purchase, which buys it whole.
+
+(b) WHAT MAKES HIM STAND THEM AGAIN, AND WHAT HE GETS.
+
+- Nothing stands them again. A purchase that reaches its limit has bought each of the 32
+  levels whole (that is what used the count), so after every such cover he places up to 32
+  orders anew. For the 32 fills he gets his 32 asking prices and nothing else: no part of
+  a cover's fee or charge is a maker's.
+- WHAT THE FRONT MOVES is where the payment of the covered goes. What they pay more goes
+  INTO THE POOL, to those who provide it, by their shares. The makers behind the front are
+  not bought from, and rest on the near side of the pool's price, first in line for the
+  next taker of that side, whoever he is. The pool's price ends further than it would
+  have; a trade back into the pool pays the no chase bands while the cover's row stands
+  (600 s as a chain begins), so for that time it gets no more than the price before the
+  cover, and after it the fee alone, for anybody.
+- So he gains by it only as a provider of the pool (his share of what the covered paid
+  more), or as one of those who trade the gap shut afterwards, with no place before
+  anybody else.
+
+(c) THE MOST THE COVERED CAN LOSE BY IT.
+
+- THE BOUND is the pool alone. With `X` the pool's reserve of the token bought, `P` its
+  price and `D` bought from the pool: the pool alone costs `P * D * X / (X - D)`, a book
+  endlessly deep at the pool's own price `P * D`; so the most a front can cost is the part
+  `D / (X - D)` of the purchase. Past a front that spans the ratio `r`, with
+  `D1 = X * (1 - 1/sqrt(r))` bought on the way through it: `(D - D1) / (X - D)` of the
+  rest, against a deep order resting right behind the front.
+- THE STREAM'S FIGURE (`cover_limit_stream`; its pool is made with 1,000,000,000 base): at
+  one level 1,220 atoms more on 152,438,254, eight parts in a million: 50,000 of the
+  1,001,036 came from the pool and not from the second ask. Had no order rested at all,
+  against a book endlessly deep at the price the purchase began at: about 0.1%, the cover
+  being 0.1% of the reserve.
+- IT SCALES WITH what the purchase buys past the front against what the pool has left of
+  that token (in money, with the square of what is bought). A purchase of 1% of the
+  reserve: nothing, it does not reach the limit. Of 10%, past the nearest front, with a
+  deep order right behind it: about 9.4% more on the rest, about 8% on the whole. Of 25%:
+  about 31% on the rest. Of 50% (a token's debt may be half the reserve, `debtLimitPpm`):
+  about double.
+- NO LOSS IS BOOKED BY IT: a loan is tested against the pool alone when it opens. What the
+  covered lose is collateral they would have kept with the deeper book.
+
+IN SHORT. The front is cheap to stand: 32 orders of a thousandth of a token each, paid
+back at their own prices. It cannot touch a purchase under about 1.5% of the pool's
+reserve, nor any order within the 32 best prices. It can cost a large cover dearly where
+deep orders rest behind it and the pool is thin beside them: up to the price of the pool
+alone. NOT SETTLED HERE, AND NOTHING IS BUILT AROUND IT: whether it is to be answered, and
+how (a least size for a level to count against the limit, or a limit by amount and not by
+levels, are two ways; each is a change of the rule above), is asked before this series is
+offered.
