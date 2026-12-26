@@ -91,13 +91,20 @@ class TestTransactionQueue(unittest.TestCase):
 
         key = PrivateKey()
         AuthSig(a).set_key('alice', key)
-        pred = new_block()
         # alice signs in on each node once the node has her key: a sign-in
         # is given under the account's keys as they are, and one made
         # before the key was set ends with that change
         # (gofractally/psibase#2817).
+        #
+        # The key is in a block node a has published when set_key returns,
+        # so a's head is that block or a later one. Each node is waited on
+        # until its head is a block AFTER that head, by number. (A wait by
+        # the head's time, new_block(), takes a head up to a second old:
+        # with two blocks a second that can be the block before the key,
+        # and the sign-in is then refused on that node.)
+        with_key = a.get_block_header()['blockNum']
         for node in (a, b, c, d):
-            node.wait(pred)
+            node.wait(block_after(with_key))
         auth_a = Transact(a).login('alice', keys=[key])
         auth_b = Transact(b).login('alice', keys=[key])
         auth_c = Transact(c).login('alice', keys=[key])
