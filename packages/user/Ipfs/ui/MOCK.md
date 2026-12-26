@@ -108,14 +108,30 @@ compares them. No path is taken for what is published.
 +-------------------------------------------------------------------+
 ```
 
-**Publish** is one press and one question. The page calls `publish_site`; the plugin puts what
-publishes into one transaction (the folder at `/site` if it is not there, the account's code
-entry, the file store's follow of it) and the Accounts app asks the person, in its own view and
-its own words: "Allow ipfs to publish the pages of alice?", with "Always trust ipfs to publish
-the pages of alice" for those who do not want to be asked again. Allowed: the transaction is
-sent and the banner is state 2. Until then the button reads "Publishing…" and cannot be pressed.
-Not allowed: nothing is sent, the banner stays as it was, and one line under it says so in
-Accounts' words ("You did not allow ipfs to publish the pages of alice.").
+**Publish** is one press and one question. The page calls `publish_site` with the id the banner
+was drawn from; the plugin reads the folder at `/site` itself and publishes that one (an id that
+is no longer what is kept is refused: "The folder at /site of your files changed since it was
+shown here. Look at it again, then publish it.", and the page reads the folder again). What
+publishes is one transaction: the account's code entry, then the file store's follow of it. The
+Accounts app adds the entry, and asks the person first, in its own view and its own words:
+"Allow ipfs to publish the pages of alice?", with "Always trust ipfs to publish the pages of
+alice" for those who do not want to be asked again. Allowed: the transaction is sent and the
+banner is state 2. Until then the button reads "Publishing…" and cannot be pressed. Not
+allowed: nothing is sent, the banner stays as it was, and one line under it says so in Accounts'
+words ("You did not allow ipfs to publish the pages of alice.").
+
+Nothing but the press of that button publishes: no address, query string or message does.
+
+Where the question cannot be put on top of this page (Files at the top of its own host, not in
+the dock), the line under the banner is Accounts' sentence with one button:
+
+```
+|    Allow ipfs to publish the pages of alice?   [ Continue ]       |
+```
+
+Continue goes to the Accounts app, which brings the person back; they press Publish again. In
+the dock, a question that was closed without an answer leaves: "Not published: the question
+“Allow ipfs to publish the pages of alice?” was not answered. Press Publish to be asked again."
 
 Somebody else's files (section 4) show the same lines with nothing to press: state 1 is
 "Nothing is published: bob.<network> shows no pages.", state 2 as above, and state 3 is

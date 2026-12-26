@@ -190,24 +190,85 @@ describe("the folder tree, the banner and the strip", () => {
         const text = words(markup);
         expect(text).toContain("Your files");
         expect(text).toMatch(/photos site website css img site-next/);
-        // Where the site is kept, and not that it is shown: the page does not read what is published.
+        // Where the site is kept, and not that it is shown: what the address shows is the banner's to say.
         expect(text).not.toMatch(/\blive\b/);
         expect(markup).toContain('aria-current="page"');
         expect(words(renderToStaticMarkup(<FolderTree account="bob" mine={false} tree={{ "/": [] }} path="/" />))).toContain("bob's files");
     });
-    it("says the folder keeps the website's files, where it is shown once published, and how to publish", () => {
-        const location = { protocol: "https:", host: "ipfs.files.lvh.me:8741" };
-        const mine = renderToStaticMarkup(<SiteBanner account="alice" mine location={location} />);
-        expect(words(mine)).toContain("This folder keeps the files of your website. Open alice.files.lvh.me");
-        expect(mine).toContain('href="https://alice.files.lvh.me:8741/"');
-        expect(words(mine)).toContain(
-            "It is shown at alice.files.lvh.me once it is published. To publish it, run psibase files upload --to site or psibase files deploy.",
+    // ---- the banner: where the website's files are kept, and what the account's address shows ----
+    // (`kept`, `shown`: the two ids the plugin read apart. Here "one" and "two" stand for two folders' ids.)
+    const location = { protocol: "https:", host: "ipfs.files.lvh.me:8741" };
+    const banner = (over: Partial<Parameters<typeof SiteBanner>[0]>) =>
+        renderToStaticMarkup(<SiteBanner account="alice" mine location={location} kept="one" shown="" {...over} />);
+    /** The opening tag of the element a test id names; empty: it is not drawn. */
+    const tagOf = (markup: string, id: string) =>
+        (markup.match(/<[a-z]+ [^>]*>/g) ?? []).find((tag) => tag.includes(`data-testid="${id}"`)) ?? "";
+
+    it("says nothing is published where the address shows no pages, and offers the owner Publish", () => {
+        const markup = banner({});
+        expect(tagOf(markup, "site-banner")).toContain('data-state="none"');
+        expect(words(markup)).toContain(
+            "This folder keeps the files of your website. Nothing is published: alice.files.lvh.me shows no pages. Publish shows these files there. The address opens the folder's index.html.",
         );
-        expect(words(mine)).not.toMatch(/\blive\b/);
-        expect(words(mine)).not.toContain("not switched on");
-        expect(words(renderToStaticMarkup(<SiteBanner account="bob" mine={false} location={location} />))).toContain(
-            "This folder keeps the files of bob's website. Open bob.files.lvh.me",
+        expect(tagOf(markup, "publish-site")).toContain("<button");
+        // (The attribute, not the word: the button's class names have the word in them.)
+        expect(tagOf(markup, "publish-site")).not.toMatch(/ disabled=""/);
+        // No pages there: no link to them.
+        expect(tagOf(markup, "open-site")).toBe("");
+        expect(words(markup)).not.toMatch(/\blive\b/);
+    });
+    it("says the address shows these files where what is kept is what was published, with nothing to press", () => {
+        const markup = banner({ shown: "one" });
+        expect(tagOf(markup, "site-banner")).toContain('data-state="same"');
+        expect(words(markup)).toContain("Published: alice.files.lvh.me shows these files. Open alice.files.lvh.me");
+        expect(tagOf(markup, "open-site")).toContain('href="https://alice.files.lvh.me:8741/"');
+        expect(tagOf(markup, "publish-site")).toBe("");
+    });
+    it("says the address shows what was published before where the files are others now, and offers Publish", () => {
+        const markup = banner({ kept: "two", shown: "one" });
+        expect(tagOf(markup, "site-banner")).toContain('data-state="differs"');
+        expect(words(markup)).toContain(
+            "Not published as it is now: alice.files.lvh.me shows what was published before. Publish shows these files there instead. Open alice.files.lvh.me",
         );
+        expect(tagOf(markup, "open-site")).toContain('href="https://alice.files.lvh.me:8741/"');
+        expect(tagOf(markup, "publish-site")).toContain("<button");
+    });
+    it("says the same three things of somebody else's website, with nothing to press", () => {
+        const bob = (kept: string, shown: string) =>
+            renderToStaticMarkup(<SiteBanner account="bob" mine={false} location={location} kept={kept} shown={shown} onPublish={() => {}} />);
+        expect(words(bob("one", ""))).toContain("This folder keeps the files of bob's website. Nothing is published: bob.files.lvh.me shows no pages.");
+        expect(words(bob("one", ""))).not.toContain("Publish shows");
+        expect(words(bob("one", "one"))).toContain("Published: bob.files.lvh.me shows these files. Open bob.files.lvh.me");
+        expect(words(bob("two", "one"))).toContain(
+            "bob.files.lvh.me shows what was published before, not these files as they are now. Open bob.files.lvh.me",
+        );
+        for (const markup of [bob("one", ""), bob("one", "one"), bob("two", "one")]) expect(tagOf(markup, "publish-site")).toBe("");
+    });
+    it("offers nothing to publish where no folder was read at site", () => {
+        expect(tagOf(banner({ kept: "" }), "publish-site")).toBe("");
+    });
+    it("shows a publish under way, a refusal in its own words, and another app's question with the one button", () => {
+        const going = banner({ publishing: true });
+        expect(tagOf(going, "publish-site")).toMatch(/ disabled=""/);
+        expect(words(going)).toContain("Publishing…");
+        const refused = banner({ note: { text: "You did not allow ipfs to publish the pages of alice." } });
+        expect(tagOf(refused, "publish-refused")).toContain('role="alert"');
+        expect(words(refused)).toContain("You did not allow ipfs to publish the pages of alice.");
+        expect(tagOf(refused, "publish-continue")).toBe("");
+        // On a page at the top of its own host: the app's sentence and ONE button beside it.
+        const sentence = "Allow ipfs to publish the pages of alice?";
+        const asked = banner({ note: { text: sentence, asked: { sentence, hop: "the-supervisors-hop" } } });
+        expect(words(asked)).toContain("Allow ipfs to publish the pages of alice? Continue");
+        expect(tagOf(asked, "publish-continue")).toContain("<button");
+        expect(tagOf(asked, "publish-refused")).toBe("");
+        // (The hop is handed to the library on the press; the page draws no address from it.)
+        expect(asked).not.toContain("the-supervisors-hop");
+        // In the dock the person was asked on the spot and closed the question: no button, and how to be asked again.
+        const closed = banner({ note: { text: sentence, asked: { sentence, hop: "" } } });
+        expect(words(closed)).toContain(
+            "Not published: the question “Allow ipfs to publish the pages of alice?” was not answered. Press Publish to be asked again.",
+        );
+        expect(tagOf(closed, "publish-continue")).toBe("");
     });
     const upload = (over: Partial<Upload>): Upload => ({
         id: "u1", path: "/site/intro-v2.mp4", size: 40055603, tier: 1, state: "sending",

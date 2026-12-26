@@ -3,9 +3,23 @@
 // one of these methods, and what is listed is read again when the plugin
 // says it changed. Nothing else is asked of anything.
 import type { ClientPluginState } from "@psibase/common-lib";
-import type { ChainMethods, Connection, Download, Page, Upload } from "@psibase/host-stores";
+import type { ChainMethods, Connection, Download, Opened as StoreOpened, Page, Upload } from "@psibase/host-stores";
 
-export { PAGE, TIER, all, type Connection, type Download, type Entry, type Opened, type Page, type Tier, type Upload, type Wanted } from "@psibase/host-stores";
+export { PAGE, TIER, all, type Connection, type Download, type Entry, type Page, type Tier, type Upload, type Wanted } from "@psibase/host-stores";
+
+/**
+ * The open folder (`Opened` of the plugin): what the network's store reads
+ * of it (@psibase/host-stores), and the two ids of the account's website,
+ * which this page alone reads. They are two things, read apart: what is
+ * KEPT at `site`, and what the account's address SHOWS (what was
+ * published). The page compares them and never takes one for the other.
+ */
+export type Opened = StoreOpened & {
+    /** Where `site`: the content id of the folder kept at `/site` of the account's files. Empty otherwise. */
+    site_kept: string;
+    /** Where `site`: the content id of the folder the account's address shows; empty: it shows no pages. */
+    site_shown: string;
+};
 
 export type Cost = {
     bytes: number | string;
@@ -51,11 +65,18 @@ export type GrantRequest = {
 };
 
 /** What the network's store uses of the plugin is `ChainMethods` (@psibase/host-stores); the rest is the page's. */
-export type Methods = ChainMethods & {
+export type Methods = Omit<ChainMethods, "open_folder" | "folder"> & {
+    open_folder: { args: { account: string; path: string }; result: Opened };
+    folder: { args: Record<string, never>; result: Opened };
     make_folder: { args: { path: string }; result: string };
     move_to: { args: { from: string; to: string }; result: string };
     copy_to: { args: { from: string; to: string }; result: string };
     publish: { args: { files: TreeFile[]; path: string }; result: string };
+    /**
+     * Publishes the signed-in account's website: its address shows the folder kept at `/site`. `folder` is the id
+     * the banner was drawn from (`Opened.site_kept`); the plugin only compares it with what it reads itself.
+     */
+    publish_site: { args: { folder: string }; result: string };
     estimate_upload: { args: { uploads: string[] }; result: Cost };
     estimate_unpin: { args: { path: string }; result: Cost | null };
     upload: { args: { id: string }; result: Upload | null };
@@ -92,4 +113,9 @@ export interface FilesPlugin {
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
+    /**
+     * The person pressed the one button shown where another app has to ask
+     * them first (`askedOf` of ./words): the library goes to that app's page.
+     */
+    proceed(need: { hop: string }): void;
 }

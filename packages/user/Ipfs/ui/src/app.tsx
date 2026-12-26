@@ -454,7 +454,19 @@ export const App = ({ plugin, hosts }: { plugin: FilesPlugin; hosts?: { plugin: 
                             dropFiles(event.dataTransfer, null);
                         }}
                     >
-                        {opened.site && <SiteBanner account={account} mine={mine} location={window.location} />}
+                        {opened.site && (
+                            <SiteBanner
+                                account={account}
+                                mine={mine}
+                                location={window.location}
+                                kept={opened.site_kept}
+                                shown={opened.site_shown}
+                                publishing={files.publishing}
+                                note={files.siteNote}
+                                onPublish={() => void files.publishSite()}
+                                onContinue={files.proceed}
+                            />
+                        )}
                         <FileList
                             path={path}
                             mine={mine}

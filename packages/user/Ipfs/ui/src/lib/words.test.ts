@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import addressNames from "../../../vectors/address-names.json";
 import {
+    askedOf,
     copyName,
     folderAddress,
     inAddress,
@@ -17,7 +18,9 @@ import {
     priceOf,
     linkBytes,
     roomFault,
+    siteLine,
     siteOf,
+    siteState,
     sizeOf,
     why,
     within,
@@ -178,6 +181,36 @@ describe("what the page says of a price and of a failure", () => {
     it("never shows the raw number of a price", () => {
         expect(priceOf({ bytes: 10, billed: true, amount: "124830", complete: true })).toBe("not available yet");
         expect(priceOf({ bytes: 10, billed: false, amount: "0", complete: true })).toBeNull();
+    });
+    it("says which of the banner's three states a website is in, from the two ids read apart", () => {
+        expect(siteState("one", "")).toBe("none");
+        expect(siteState("one", "one")).toBe("same");
+        expect(siteState("two", "one")).toBe("differs");
+        // Nothing read at site, and nothing shown: nothing is published.
+        expect(siteState("", "")).toBe("none");
+        // Something shown and nothing kept is not "the same".
+        expect(siteState("", "one")).toBe("differs");
+        // Only the owner is told what Publish does.
+        expect(siteLine("none", "bob.example", false)).toBe("Nothing is published: bob.example shows no pages.");
+        expect(siteLine("differs", "bob.example", false)).not.toContain("Publish");
+        expect(siteLine("differs", "alice.example", true)).toContain("Publish shows these files there instead.");
+        expect(siteLine("same", "alice.example", true)).toBe(siteLine("same", "alice.example", false));
+    });
+    it("reads another app's question out of a call that ended for it, and nothing out of any other failure", () => {
+        const message = "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?";
+        // On a page at the top of its own host the library names where to go (a hop); the id is never shown.
+        const own = Object.assign(new Error(message), { name: "ClientPluginError", needs: { app: "accounts", hop: "hop-1" } });
+        expect(askedOf(own)).toEqual({ sentence: "Allow ipfs to publish the pages of alice?", hop: "hop-1" });
+        // In the dock: the same sentence, and no hop.
+        expect(askedOf(new Error(message))).toEqual({ sentence: "Allow ipfs to publish the pages of alice?", hop: "" });
+        expect(askedOf(new Error("declined: You did not allow ipfs to publish the pages of alice."))).toBeNull();
+        expect(askedOf(new Error("there is already a folder of that name"))).toBeNull();
+        expect(askedOf(null)).toBeNull();
+    });
+    it("says a person's no in the words of the app that asked", () => {
+        expect(why(new Error("declined: You did not allow ipfs to publish the pages of alice."))).toBe(
+            "You did not allow ipfs to publish the pages of alice.",
+        );
     });
     it("says a failure in plain words", () => {
         expect(why(Object.assign(new Error("x"), { source: "host", code: "timeout" }))).toContain("did not answer in time");
