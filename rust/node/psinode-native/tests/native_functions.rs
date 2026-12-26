@@ -8772,8 +8772,8 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 ///   for proofs hold a stack the engine allows, room for the code a claim
 ///   names, no more pages than a memory has, and the stack the entry of a
 ///   claim's code costs at least (which only limits held by hand fail,
-///   `Chain::hold_proofs_limits_by_hand`: twenty of the last twenty-three
-///   blocks);
+///   `Chain::hold_proofs_limits_by_hand`: twenty-five of the last
+///   thirty-three blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -8794,10 +8794,17 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// entry costs at the least and no more, which a block may write: what
 /// refuses there is a function of the claim's own code that costs more,
 /// and a claim whose code costs no more is accepted by both (two of the
-/// last blocks). So the two kinds differ in the blocks that loading a code
-/// or running it refuses, and in the words for a block that a run refuses
-/// BEFORE the rule the other node stops at is reached (one case below: the
-/// first claim never ends and the second names no code).
+/// last blocks). AND SO IS A BLOCK WITH A CLAIM ON A CHAIN WHOSE LIMITS
+/// FOR PROOFS GIVE A MEMORY NO PAGE, WHICH A BLOCK MAY WRITE TOO, and
+/// there whatever the claim's code is: admission refuses every module a
+/// claim can name under them, and admission reads the module. That is
+/// OPEN, and pinned here as it is (4.3, "Limits a block may write under
+/// which no claim is accepted": one of seventeen members of the limits
+/// that have such values; the last four blocks). So the two kinds differ
+/// in the blocks that loading a code or running it refuses, and in the
+/// words for a block that a run refuses BEFORE the rule the other node
+/// stops at is reached (one case below: the first claim never ends and
+/// the second names no code).
 ///
 /// Each block is made by a producer that checked none of its transactions
 /// (`Chain::take_block_unchecked`), on a chain built like the ones that
@@ -8828,6 +8835,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const NO_ROOM: &str = "exceeded maximum number of running services";
     const PAGES: &str = "native WASM policy exceeds memory32 page limit";
     const OVERFLOW: &str = "stack overflow";
+    const NO_PAGES: &str = "native WASM exceeds max_pages: 1 is more than 0";
+    const NO_MEMORY: &str = "host span is outside linear memory";
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
@@ -8835,7 +8844,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // made with three pages whose start section's function aborts with
     // "no": run at all, it says so; and a code that costs the least stack
     // an accepted code can: it accepts in the function its start section
-    // names, and its `called` has nothing but its parameters
+    // names, and its `called` has nothing but its parameters; and that
+    // same code with a memory of no page
     struct Twin {
         on: Changing,
         endless: u64,
@@ -8844,6 +8854,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         tail: u64,
         wide: u64,
         least: u64,
+        flat: u64,
     }
     let twin_with = |name: &str, proofs_limits: Option<&psibase::WasmConfigRow>| -> Twin {
         let mut on = Changing::new(name);
@@ -8898,6 +8909,17 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         )
         .unwrap();
         let least = stored(&mut on.chain, &least);
+        let flat = wat::parse_str(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 0)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 0))
+  (func $begin (call $setRetval (i32.const 0) (i32.const 1)))
+  (start $begin)
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+        )
+        .unwrap();
+        let flat = stored(&mut on.chain, &flat);
         Twin {
             on,
             endless,
@@ -8906,6 +8928,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             tail,
             wide,
             least,
+            flat,
         }
     };
     let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
@@ -8982,7 +9005,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 error.is_some(),
                 "{name}, {node}: a block refused is not applied"
             );
-            // THE CLASS OF THE REFUSAL, on every row (reading-3 T2). Each
+            // THE CLASS OF THE REFUSAL, on every row. Each
             // of these blocks breaks a rule, so its refusal is the
             // BLOCK'S OWN: the kind the block's door marks a block
             // invalid for. The same words in the kind of a failure of the
@@ -9134,7 +9157,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             },
             [Some(NO_CODE); 3],
         ),
-        // (asked where the full check asks them: after B0, B0a and B2)
+        // (asked where the full check asks them: after B0, B0a, B2 and
+        // B2a to B2d)
         (
             "a claim that names no code and the budget 0",
             &|at| {
@@ -9388,6 +9412,18 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // node differ, as declared.
     let mut the_floor = psibase::WasmConfigRow::default();
     the_floor.vmOptions.max_stack_bytes = 48;
+    // And limits a block may write UNDER WHICH NO CLAIM IS ACCEPTED,
+    // WHATEVER ITS CODE, AS IT IS TODAY: a memory of no page. Nothing
+    // that reads only the limits refuses there. What refuses reads the
+    // code or runs it: admission, of a module whose memory declares a
+    // page; and of one that declares none the run, which cannot hand the
+    // node the one byte of its memory that accepts. So a node that
+    // checks refuses every transaction with a claim whose code the chain
+    // holds, and a node that loads no code executes the block. OPEN
+    // (4.3, "Limits a block may write under which no claim is
+    // accepted"): the rule that closes it turns these rows.
+    let mut no_pages = psibase::WasmConfigRow::default();
+    no_pages.vmOptions.max_pages = 0;
     let with_a_claim: Made = &|at| vec![within(at)];
     let with_a_claim_and_the_budget_0: Made = &|at| {
         vec![claims_trx(
@@ -9405,6 +9441,24 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             None,
         )]
     };
+    // (the code the chain held and holds no more: its id is bound still)
+    let with_a_claim_of_code_not_held: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.gone, proof())],
+            None,
+        )]
+    };
+    // (the code admission refuses, for the tail call in it: V4)
+    let with_a_claim_of_code_not_admitted: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.tail, proof())],
+            None,
+        )]
+    };
     let with_no_claim: Made = &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)];
     let with_a_claim_of_the_least_code: Made = &|at| {
         vec![claims_trx(
@@ -9414,13 +9468,21 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             None,
         )]
     };
+    let with_a_claim_of_code_with_no_page: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.flat, proof())],
+            None,
+        )]
+    };
     type Limited<'a> = (
         &'a psibase::WasmConfigRow,
         &'a str,
         Made<'a>,
         [Option<&'a str>; 3],
     );
-    let under_other_limits: [Limited; 23] = [
+    let under_other_limits: [Limited; 33] = [
         (
             &over_the_ceiling,
             "a stack over the ceiling: a claim within its budget",
@@ -9437,6 +9499,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &over_the_ceiling,
             "a stack over the ceiling: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(STACK); 3],
+        ),
+        (
+            &over_the_ceiling,
+            "a stack over the ceiling: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
             [Some(STACK); 3],
         ),
         (
@@ -9465,6 +9533,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         ),
         (
             &no_room,
+            "room for no code: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NO_ROOM); 3],
+        ),
+        (
+            &no_room,
             "room for no code: no claim",
             with_no_claim,
             [None; 3],
@@ -9479,6 +9553,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &too_many_pages,
             "more pages than a memory has: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(PAGES); 3],
+        ),
+        (
+            &too_many_pages,
+            "more pages than a memory has: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
             [Some(PAGES); 3],
         ),
         // (B2a is asked before B2b, and B2b before B2c)
@@ -9512,6 +9592,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             with_a_claim_that_names_no_code,
             [Some(OVERFLOW); 3],
         ),
+        (
+            &no_stack,
+            "no stack: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(OVERFLOW); 3],
+        ),
         (&no_stack, "no stack: no claim", with_no_claim, [None; 3]),
         (
             &a_byte_short,
@@ -9529,6 +9615,15 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &a_byte_short,
             "a stack one byte short of the entry: a claim that names no code",
             with_a_claim_that_names_no_code,
+            [Some(OVERFLOW); 3],
+        ),
+        // (nor is a claim told that admission refuses its code: under
+        // the default limits the node that checks says so, the case `a
+        // claim whose code has a tail call in it` above)
+        (
+            &a_byte_short,
+            "a stack one byte short of the entry: a claim whose code admission refuses",
+            with_a_claim_of_code_not_admitted,
             [Some(OVERFLOW); 3],
         ),
         // (B2c is asked before B2d)
@@ -9555,6 +9650,38 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             "the stack of the entry and no more: a claim that names no code",
             with_a_claim_that_names_no_code,
             [Some(NO_CODE); 3],
+        ),
+        (
+            &the_floor,
+            "the stack of the entry and no more: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NOT_HELD); 3],
+        ),
+        // (limits a block may write, under which no claim is accepted:
+        // OPEN, pinned as it is)
+        (
+            &no_pages,
+            "no pages: a claim within its budget",
+            with_a_claim,
+            [None, None, Some(NO_PAGES)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim of the least code",
+            with_a_claim_of_the_least_code,
+            [None, None, Some(NO_PAGES)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim whose code has a memory of no page",
+            with_a_claim_of_code_with_no_page,
+            [None, None, Some(NO_MEMORY)],
+        ),
+        (
+            &no_pages,
+            "no pages: a claim that names code the chain does not hold",
+            with_a_claim_of_code_not_held,
+            [Some(NOT_HELD); 3],
         ),
     ];
     let rows = cases
