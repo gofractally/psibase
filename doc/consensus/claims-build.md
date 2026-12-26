@@ -1069,6 +1069,20 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   plays a host to it: the lines of its glue that read the list and the record and hand a
   member to the rules are held by reading only); and by one test of the query service in
   the tester (compiled where it was written, not run).
+  WHY A RECORD DID NOT COME, the query service says as a value: `standing(account)` answers
+  one word and is never refused. A read of an account is refused in THREE STATES, each in
+  a sentence of its own: `no-session` (nobody is signed in where it was asked), `no-record`
+  (the service holds no record of the account) and `not-member` (whoever asks is not one
+  of the account's people); the other two words are `public` and `member`. A reader goes
+  by the word and never by the words of a refusal, which a run that failed can carry too.
+  `proposalStanding(id)` answers `not-member` for a proposal that is not open as well: no
+  answer says whether a proposal somebody is not shown exists. WHAT THAT DOES NOT HIDE (by
+  reading, not measured): for an OPEN proposal, asked about by anybody signed in, the
+  record of its account is read and, where it names a definer, that is called before
+  anything is answered; and `record(account)` reads the same before it looks at who asks.
+  So a definer that aborts, or the time taken, can show somebody who is not shown a
+  proposal that its id is open, and somebody who is not signed in that an account has a
+  record.
   NOT MOVED: the pages that read and propose such a record
   (`packages/system/MultiAuth/ui/site/hooks.js`, and the People tab that calls it,
   `packages/system/AuthSig/ui/site/main.js`). They still carry a key's checker as an

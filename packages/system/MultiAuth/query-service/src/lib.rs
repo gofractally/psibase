@@ -16,6 +16,15 @@
 //! - `standing(account)`, `proposalStanding(id)`: anybody, and never
 //!   refused: how whoever asks stands to the account, as one word.
 //!
+//! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
+//!   `sendOutcome`, `sharedOf`, `invitesTo`: the person about itself.
+//!   (`invitesTo` says the members of an account to a person who is
+//!   invited to it and is no member yet: who they would join.)
+//!
+//! - `working(account, hash)`: anybody who is signed
+//!   in. The asker already knows the exact action; it is told a state
+//!   and one line, never a number or a name.
+//!
 //! A READ OF AN ACCOUNT IS REFUSED IN THREE STATES, AND EACH IS SAID AS
 //! WHAT IT IS (`auth_multi_core::Standing`): nobody is signed in; the
 //! service has no record of the account; whoever asks is not one of its
@@ -31,14 +40,15 @@
 //! whether a proposal they are not shown exists: `proposal(id)` refuses one
 //! that is not open in the words for one whose account the asker is no
 //! member of, and `proposalStanding` has one word for both.
-//! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
-//!   `sendOutcome`, `sharedOf`, `invitesTo`: the person about itself.
-//!   (`invitesTo` says the members of an account to a person who is
-//!   invited to it and is no member yet: who they would join.)
 //!
-//! - `working(account, hash)`: anybody who is signed
-//!   in. The asker already knows the exact action; it is told a state
-//!   and one line, never a number or a name.
+//! WHAT THAT DOES NOT HIDE (by reading, not measured). No ANSWER tells
+//! those two things; what is done before the answer can. For an open
+//! proposal, and for an account that has a record, the record is read
+//! and, where it names a definer, that is called before whoever asks is
+//! refused (`seen`): a definer that aborts, or the time taken, can show
+//! somebody who is not shown a proposal that its id is open, and somebody
+//! who is not signed in that an account has a record. Said at
+//! `proposalStanding` and at `record`.
 //!
 //! ONE ACCOUNT, ONE SERVICE. Everything here is what `auth-multi` itself
 //! holds. A proposal's `onBehalfOf`, `pointsAt` and `steps` are filled
@@ -612,6 +622,14 @@ mod service {
         /// `proposal` answers), or `not-member`, which is said of a
         /// proposal that is not open as well: nobody is told whether a
         /// proposal they are not shown exists. Never refused.
+        ///
+        /// NOT HIDDEN (by reading, not measured): for an OPEN proposal,
+        /// asked about by anybody signed in, the record of its account is
+        /// read and, where it names a definer, that is called (`seen`:
+        /// `read::controlling`, `read::set_of`, `ask_definer`) before the
+        /// word is answered, so a definer that aborts, or the time taken,
+        /// can show somebody who is not shown a proposal that its id is
+        /// open. (`proposal(id)` reads the same before it refuses.)
         fn proposalStanding(&self, id: u64) -> Answer<String> {
             let standing = match (self.user, read::proposal(id)) {
                 (None, _) => Standing::NoSession,
@@ -624,6 +642,17 @@ mod service {
         }
 
         /// Who controls `account`.
+        ///
+        /// NOT HIDDEN (by reading, not measured): the record is read and,
+        /// where it names a definer, that is called (`seen`) BEFORE the
+        /// state of whoever asks is looked at, signed in or not (a public
+        /// record is answered to anybody), so a definer that aborts, or
+        /// the time taken, can show
+        /// somebody who is refused here with nobody signed in that the
+        /// account has a record. (Whoever is signed in is told that
+        /// anyway, by `standing`.) It is the same reading that can show
+        /// somebody who is not shown a proposal that its id is open
+        /// (`proposalStanding`).
         fn record(&self, account: AccountNumber) -> Answer<RecordView> {
             let (standing, held) = self.seen(account);
             // In full to its people; without them where it is public, to
