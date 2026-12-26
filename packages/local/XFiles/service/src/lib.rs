@@ -591,7 +591,8 @@ mod tests;
 
 mod files {
     //! The node's file store, as this service uses it. "b" + the digest in
-    //! hex is a block; "p" + the same is one being written.
+    //! hex is a block; "p" + the same + 32 hex digits of one attempt's own
+    //! is one being written (`Pending`).
     #[link(wasm_import_module = "env")]
     extern "C" {
         fn fileAppend(name: *const u8, name_len: u32, data: *const u8, data_len: u32) -> i32;
@@ -658,6 +659,84 @@ mod files {
         (n >= 0).then_some(n as u64)
     }
 
+    /// A block's file being written by ONE ATTEMPT, under a pending name
+    /// of its own: "p", the block's digest, and 128 bits the node drew for
+    /// this attempt. The node runs requests on several threads, and two of
+    /// them may store one block at the same time. Under one name each
+    /// removed, continued or committed what the other wrote, and a file
+    /// that is not the block came to stand under the block's name
+    /// (gofractally/psibase#3353). Now each writes a file that no other
+    /// attempt names. A commit that finds the block's file there has its
+    /// own file dropped by the node and is answered yes; two commits in
+    /// the same instant may both rename, the second replacing the first's
+    /// file with the same bytes.
+    /// (Two attempts on one block draw the same bits with a chance of 1 in
+    /// 2^128. Nothing is kept to make the names differ, so they differ
+    /// across threads and across a restart of the node alike.)
+    ///
+    /// When this is dropped the file is removed from the node's store,
+    /// unless it was committed under its final name: whichever way `store`
+    /// returns, it leaves no pending file behind, unless the removal
+    /// itself fails (its answer is not looked at)
+    /// (gofractally/psibase#3346).
+    ///
+    /// NOT SO when the node ends the request during the append, between
+    /// it and the commit, or during the commit (the node stops there,
+    /// say): nothing is dropped, and the
+    /// file stays in the node's pending folder. No later attempt has its
+    /// name, and a service has no call that lists the folder: nothing in
+    /// this service removes that file.
+    struct Pending {
+        name: String,
+        committed: bool,
+    }
+
+    impl Pending {
+        /// A new attempt to store the block `digest`. (Its name is 97
+        /// characters, 1 + 64 + 32, of the 128 lower-case letters or
+        /// digits the node takes.)
+        fn new(digest: &[u8; 32]) -> Pending {
+            let mut attempt = [0u8; 16];
+            unsafe { psibase::native_raw::getRandom(attempt.as_mut_ptr(), attempt.len()) };
+            Pending {
+                name: format!("{}{}", name('p', digest), xfiles_wire::hex(&attempt)),
+                committed: false,
+            }
+        }
+
+        fn append(&mut self, data: &[u8]) -> bool {
+            unsafe {
+                fileAppend(
+                    self.name.as_ptr(),
+                    self.name.len() as u32,
+                    data.as_ptr(),
+                    data.len() as u32,
+                ) == 0
+            }
+        }
+
+        /// The file gets its final name. Refused, it is removed.
+        fn commit(mut self, final_name: &str) -> bool {
+            self.committed = unsafe {
+                fileCommit(
+                    self.name.as_ptr(),
+                    self.name.len() as u32,
+                    final_name.as_ptr(),
+                    final_name.len() as u32,
+                ) == 0
+            };
+            self.committed
+        }
+    }
+
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            if !self.committed {
+                unsafe { fileRemove(self.name.as_ptr(), self.name.len() as u32, 1) };
+            }
+        }
+    }
+
     /// Writes a whole block under its name, if it is not there yet (ONE
     /// COPY, however many accounts keep it; the owner: "the client should
     /// *think* it uploaded twice, but the server should still dedup").
@@ -666,23 +745,8 @@ mod files {
         if size(&final_name).is_some() {
             return true;
         }
-        let pending = name('p', digest);
-        unsafe {
-            // What an interrupted attempt left is not continued.
-            fileRemove(pending.as_ptr(), pending.len() as u32, 1);
-            fileAppend(
-                pending.as_ptr(),
-                pending.len() as u32,
-                data.as_ptr(),
-                data.len() as u32,
-            ) == 0
-                && fileCommit(
-                    pending.as_ptr(),
-                    pending.len() as u32,
-                    final_name.as_ptr(),
-                    final_name.len() as u32,
-                ) == 0
-        }
+        let mut pending = Pending::new(digest);
+        pending.append(data) && pending.commit(&final_name)
     }
 
     pub fn remove(digest: &[u8; 32]) {
@@ -691,6 +755,9 @@ mod files {
             fileRemove(final_name.as_ptr(), final_name.len() as u32, 0);
         }
     }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    mod host_tests;
 }
 
 fn digest_of(sum: &Checksum256) -> [u8; 32] {
