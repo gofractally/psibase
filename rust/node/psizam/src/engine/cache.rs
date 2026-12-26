@@ -544,6 +544,10 @@ pub fn artifact_key(key: &CodeKey, options: &EngineOptions) -> [u8; 32] {
     if options.fuel {
         // (only then: the keys of every other engine are as they were)
         field(b"fuel");
+        if options.costs == crate::engine::config::Costs::EveryOperator {
+            // (and only then: the keys of the index threads' engines too)
+            field(b"every operator");
+        }
     }
     field(build_identity().as_bytes());
     hash.finalize().into()

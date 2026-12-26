@@ -69,6 +69,44 @@ pub struct EngineOptions {
     /// index threads (`psinode-native/INDEX-THREADS.md`); off for every
     /// other, whose code and artifacts are as they were.
     pub fuel: bool,
+    /// With `fuel`: what one operator counts ([`Costs`]).
+    pub costs: Costs,
+}
+
+/// What the compiled code of an engine that counts fuel counts for each
+/// operator it executes. The engine has a table with one entry an operator
+/// (`wasmtime::OperatorCost`); these are the two the node uses.
+///
+/// Whatever the table says, the engine counts three things more, and they
+/// are the same under both: ONE FOR EACH FUNCTION OF THE MODULE THAT
+/// BEGINS TO RUN (called by the module or entered from the node); one for
+/// each byte of a `memory.fill`, `memory.copy` or `memory.init`, each page
+/// a `memory.grow` is granted, each element of a `table.fill`,
+/// `table.copy`, `table.init` or granted `table.grow`; and nothing for an
+/// operator in code that cannot be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Costs {
+    /// The engine's own table: one for each operator, and nothing for
+    /// `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `else` and
+    /// `end`. The gas of the index threads.
+    Engine,
+    /// One for EVERY operator the code executes, `nop`, `drop`, `block`,
+    /// `loop`, `return` and `unreachable` too. Nothing for `else` and
+    /// `end`, which are no instructions of their own: they mark where a
+    /// `block`, a `loop`, an `if` or a function body ends.
+    EveryOperator,
+}
+
+/// The table of [`Costs::EveryOperator`].
+pub fn every_operator_cost() -> wasmtime::OperatorCost {
+    let mut cost = wasmtime::OperatorCost::new();
+    cost.Nop = 1;
+    cost.Drop = 1;
+    cost.Block = 1;
+    cost.Loop = 1;
+    cost.Return = 1;
+    cost.Unreachable = 1;
+    cost
 }
 
 impl EngineOptions {
@@ -81,6 +119,7 @@ impl EngineOptions {
             pool_table_elements: 0,
             native_stack: SERVICE_NATIVE_STACK_BYTES,
             fuel: false,
+            costs: Costs::Engine,
         }
     }
 
@@ -96,6 +135,16 @@ impl EngineOptions {
     /// The same engine with fuel counted.
     pub fn metered(self) -> EngineOptions {
         EngineOptions { fuel: true, ..self }
+    }
+
+    /// The same engine with fuel counted, one for every operator
+    /// ([`Costs::EveryOperator`]).
+    pub fn metered_every_operator(self) -> EngineOptions {
+        EngineOptions {
+            fuel: true,
+            costs: Costs::EveryOperator,
+            ..self
+        }
     }
 
     /// `max_wasm_stack` as the C++ wrapper derives it
@@ -135,6 +184,10 @@ pub fn engine_config(options: &EngineOptions) -> Config {
 
     // (false is wasmtime's default: stated, as everything here is)
     c.consume_fuel(options.fuel);
+    if options.fuel && options.costs == Costs::EveryOperator {
+        // (the engine's own table where this is not called)
+        c.operator_cost(every_operator_cost());
+    }
 
     // engine_options::memory16 is false for the node.
     c.psizam_memory16(false);
@@ -487,6 +540,216 @@ mod tests {
         assert_eq!(plain.fuel(), None);
         plain.set_fuel(1);
         plain.call_dynamic("work", &[I32(1000)]).unwrap();
+    }
+
+    /// What a call of `export` with `argument` uses, in an engine made
+    /// with `options`, for each amount of gas in `given`: what is left
+    /// when it ends, `None` when it fails.
+    fn gas_left(
+        options: EngineOptions,
+        text: &str,
+        export: &str,
+        argument: i32,
+        given: &[u64],
+    ) -> Vec<Option<u64>> {
+        use crate::engine::runtime::{InstanceLimits, Runtime};
+        use crate::engine::Value::I32;
+        let runtime = if options.pool_instances != 0 {
+            Runtime::<()>::with_engine(EngineHandle::new(options).unwrap(), &[]).unwrap()
+        } else {
+            Runtime::<()>::new(options, &[]).unwrap()
+        };
+        let wasm = wat::parse_str(text).unwrap();
+        let limits = crate::admission::VmOptions::default();
+        let costs = crate::admission::admit_with(&wasm, &limits, 0, crate::admission::Scope::Module)
+            .unwrap()
+            .costs;
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
+        given
+            .iter()
+            .map(|&gas| {
+                // (a new instance each time: a call that failed leaves its
+                // memory as it was)
+                let mut instance = runtime
+                    .instantiate(&module, (), InstanceLimits::of(&limits))
+                    .unwrap();
+                instance.init_without_start(1 << 20).unwrap();
+                instance.set_fuel(gas);
+                instance
+                    .call_dynamic(export, &[I32(argument)])
+                    .ok()
+                    .map(|_| instance.fuel().unwrap())
+            })
+            .collect()
+    }
+
+    /// What a call uses, given far more than it needs.
+    fn gas_used(options: EngineOptions, text: &str, argument: i32) -> u64 {
+        const AMPLE: u64 = 1 << 40;
+        AMPLE - gas_left(options, text, "run", argument, &[AMPLE])[0].unwrap()
+    }
+
+    /// A loop of `n` turns of nine operators, in a block; then one
+    /// `local.get`. No operator in it is free under either table but
+    /// `block` and `loop` themselves.
+    const NINE_A_TURN: &str = r#"(module (memory (export "memory") 1)
+        (func (export "run") (param $n i32) (result i32) (local $i i32)
+          (block $done (loop $next
+            (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $next)))
+          (local.get $i)))"#;
+
+    /// WHAT EACH OF THE TWO COST TABLES COUNTS ([`Costs`]), operator by
+    /// operator, on modules small enough to count by hand. Under
+    /// [`Costs::EveryOperator`] a call that ends has used exactly: one for
+    /// each operator it executed (`else` and `end` are none), one for each
+    /// function that began to run, and one for each byte of a bulk
+    /// operator. Under the engine's own table `nop`, `drop`, `block`,
+    /// `loop` and `return` are free besides.
+    #[test]
+    fn what_each_cost_table_counts() {
+        let engine = EngineOptions::unpooled(FloatProfile::Strict, false).metered();
+        let every = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
+        // (module, argument, the engine's own table, every operator)
+        let cases: [(&str, &str, i32, u64, u64); 9] = [
+            // the function, and its one operator
+            (
+                "one operator",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+                0,
+                1 + 1,
+                1 + 1,
+            ),
+            // nop nop nop, const, drop, block, nop, const: eight operators,
+            // of which the engine's own table counts the two constants
+            (
+                "the operators the engine's table has free",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param i32) (result i32)
+                       nop nop nop (drop (i32.const 5)) (block nop) (i32.const 0)))"#,
+                0,
+                1 + 2,
+                1 + 8,
+            ),
+            (
+                "return",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param i32) (result i32) (return (i32.const 0))))"#,
+                0,
+                1 + 1,
+                1 + 2,
+            ),
+            // call, then the function called (one for it, one for its
+            // operator): three a call; twice, and an add
+            (
+                "a function that begins to run is one more",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (result i32) (i32.const 7))
+                     (func (export "run") (param i32) (result i32)
+                       (i32.add (call $leaf) (call $leaf))))"#,
+                0,
+                1 + 3 + 3 + 1,
+                1 + 3 + 3 + 1,
+            ),
+            // local.get, if, and the constant of the arm taken: `else` and
+            // `end` are nothing, whichever arm runs
+            (
+                "if, the first arm",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (if (result i32) (local.get $n)
+                         (then (i32.const 1)) (else (i32.const 2)))))"#,
+                1,
+                1 + 3,
+                1 + 3,
+            ),
+            (
+                "if, the other arm",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (if (result i32) (local.get $n)
+                         (then (i32.const 1)) (else (i32.const 2)))))"#,
+                0,
+                1 + 3,
+                1 + 3,
+            ),
+            // nine a turn, four for the turn that leaves, one local.get;
+            // `block` and `loop` once each, however many turns
+            ("a loop of 100 turns", NINE_A_TURN, 100, 1 + 900 + 4 + 1, 1 + 2 + 900 + 4 + 1),
+            ("a loop of no turn", NINE_A_TURN, 0, 1 + 4 + 1, 1 + 2 + 4 + 1),
+            // three constants or locals, the fill, a constant; and a byte
+            // each
+            (
+                "a fill of 4096 bytes",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
+                       (i32.const 0)))"#,
+                4096,
+                1 + 5 + 4096,
+                1 + 5 + 4096,
+            ),
+        ];
+        for (name, text, argument, by_engine, by_every) in cases {
+            assert_eq!(gas_used(engine, text, argument), by_engine, "{name}, the engine's table");
+            assert_eq!(gas_used(every, text, argument), by_every, "{name}, every operator");
+        }
+    }
+
+    /// The count does not hang on how the engine is set: the float
+    /// profile, service debugging, a pool.
+    #[test]
+    fn the_count_is_the_same_however_the_engine_is_set() {
+        let settings = [
+            EngineOptions::unpooled(FloatProfile::Strict, false),
+            EngineOptions::unpooled(FloatProfile::Performance, false),
+            EngineOptions::unpooled(FloatProfile::Strict, true),
+            EngineOptions::pooled(FloatProfile::Strict, false, 4),
+        ];
+        for options in settings {
+            assert_eq!(
+                gas_used(options.metered_every_operator(), NINE_A_TURN, 100),
+                908,
+                "{options:?}"
+            );
+            assert_eq!(gas_used(options.metered(), NINE_A_TURN, 100), 906, "{options:?}");
+        }
+    }
+
+    /// WHERE THE ENGINE STOPS IS NOT WHERE THE GAS RUNS OUT, AND HOW A
+    /// LIMIT IS HELD EXACTLY ALL THE SAME. The engine looks at what is
+    /// left at the head of a loop and where a function begins, and stops a
+    /// call that has used AS MUCH AS it was given or more. So a call given
+    /// a little less than it uses still ends (with nothing left). A limit
+    /// `R` is exact when the call is given `R + 1` and counted over where
+    /// it fails or ends with nothing left: that is so exactly when it uses
+    /// more than `R`.
+    #[test]
+    fn a_limit_is_exact_when_the_call_is_given_one_more() {
+        let every = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
+        let uses = gas_used(every, NINE_A_TURN, 100);
+        assert_eq!(uses, 908);
+        // The last place the engine looks is the head of the turn that
+        // leaves: 903 are used by then, and five more after it.
+        let given: Vec<u64> = (uses - 10..=uses + 3).collect();
+        let left = gas_left(every, NINE_A_TURN, "run", 100, &given);
+        for (&given, &left) in given.iter().zip(&left) {
+            let expected = if given <= 903 { None } else { Some(given.saturating_sub(uses)) };
+            assert_eq!(left, expected, "given {given}");
+        }
+        // Given one more than the limit, over is: failed, or nothing left.
+        for limit in uses - 10..=uses + 3 {
+            let over = !matches!(
+                gas_left(every, NINE_A_TURN, "run", 100, &[limit + 1])[0],
+                Some(left) if left > 0
+            );
+            assert_eq!(over, uses > limit, "a limit of {limit}");
+        }
     }
 
     /// The vectors of gas, for any node that runs this engine: a module, a

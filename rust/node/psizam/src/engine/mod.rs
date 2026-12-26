@@ -39,7 +39,7 @@ pub use cache::{
     ObtainError, Runtimes,
 };
 pub use config::{
-    build_identity, engine_config, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
+    build_identity, engine_config, Costs, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
     NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, WASMTIME_REVISION,
 };
 pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
