@@ -255,6 +255,8 @@ impl RateLimitPricing {
     /// The unit use is rounded up to and priced in. NEVER 0: it divides
     /// (`consume`, `get_cpu_cost`, `get_net_cost`, `cpu_limit`, the units
     /// a query says are available), and `init` writes none that is 0.
+    /// (The unit of CPU is also never more than a block's CPU capacity:
+    /// `cpu_min_unit` holds it to that before it comes here.)
     pub fn set_billable_unit(&mut self, unit: u64) {
         assert!(unit > 0, "Billable unit must be greater than 0");
         self.billable_unit = unit;

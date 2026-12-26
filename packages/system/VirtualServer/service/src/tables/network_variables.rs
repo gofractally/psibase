@@ -69,10 +69,16 @@ impl NetworkVariables {
         // (Neither the difference nor the division can fail: the check
         // above left a difference that is not below zero, and the first
         // check a factor that is not 0.)
-        NetworkSpecs::check_cpu_capacity(
-            (NetworkSpecs::SECOND_NS - new_vars.per_block_sys_cpu_ns)
-                / new_vars.block_replay_factor as u64,
-        );
+        let cpu_ns = (NetworkSpecs::SECOND_NS - new_vars.per_block_sys_cpu_ns)
+            / new_vars.block_replay_factor as u64;
+        NetworkSpecs::check_cpu_capacity(cpu_ns);
+
+        // AND AT LEAST THE CPU BILLABLE UNIT AS IT IS STORED
+        // (`NetworkSpecs::check_cpu_unit`, which says why): a share or a
+        // replay factor that leaves a block less than one unit would
+        // leave every payer a time limit of the leeway alone. Held
+        // again, in the same words, where the capacity is derived.
+        NetworkSpecs::check_cpu_unit_fits(cpu_ns);
 
         crate::db::write::<NetworkVariablesTable, _>()
             .put(new_vars)

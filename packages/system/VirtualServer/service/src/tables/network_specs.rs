@@ -1,4 +1,5 @@
 use crate::math_utils::sub_or_fail;
+use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use psibase::services::producers::Wrapper as Producers;
 use psibase::*;
@@ -80,14 +81,49 @@ impl NetworkSpecs {
         }
     }
 
-    /// A block's CPU capacity. NEVER WRAPPED, NEVER 0 AND NEVER UNDER THE
-    /// LEAST (`MIN_BLOCK_CPU_NS`): every block's start divides the use
-    /// of the block before by it (`RateLimitPricing::new_block`), so at
-    /// 0 no block after this one would start, and no transaction could
-    /// mend it; and under the least no billed transaction could. The
-    /// setter of the variables refuses a share or a replay factor that
-    /// leaves less (`NetworkVariables::set`); the three checks here hold
-    /// for a stored row no setter wrote.
+    /// THE CPU BILLABLE UNIT IS NEVER MORE THAN A BLOCK'S CPU CAPACITY.
+    /// Fails the transaction, in words, for a unit that is: `CPU
+    /// billable unit must not be more than the block CPU capacity`.
+    ///
+    /// A transaction's time limit counts the WHOLE units that fit a
+    /// block (`cpu_limit`). With a unit over the capacity none fits, and
+    /// every payer's limit is the 5 ms of leeway, whatever fuel it has:
+    /// the other road to a limit no transaction fits (the first is a
+    /// capacity under the least, `MIN_BLOCK_CPU_NS`). So it is refused
+    /// wherever either figure moves: by the unit's setter
+    /// (`cpu_min_unit`), by the setter of the variables
+    /// (`NetworkVariables::set`) and where the capacity is derived
+    /// (`derive_cpu`). A unit of exactly the capacity is taken: one unit
+    /// fits. NOTHING IS CORRECTED QUIETLY, here or where the limit is
+    /// counted. (A unit already stored over the capacity is not looked
+    /// for where the limit is counted: no chain exists that has one.)
+    pub(crate) fn check_cpu_unit(unit_ns: u64, cpu_ns: u64) {
+        if unit_ns > cpu_ns {
+            abort_message("CPU billable unit must not be more than the block CPU capacity");
+        }
+    }
+
+    /// The same, for the unit as it is stored and a capacity about to
+    /// be. (With no CPU pricing row `init` has not run and there is no
+    /// unit yet; `init` writes the unit before it derives the capacity.)
+    ///
+    /// [DB READ] One, of the CPU pricing row, and only where a setting
+    /// changes: no ordinary transaction comes here.
+    pub(crate) fn check_cpu_unit_fits(cpu_ns: u64) {
+        if let Some(pricing) = RateLimitPricing::get(ResourceType::Cpu) {
+            Self::check_cpu_unit(pricing.billable_unit, cpu_ns);
+        }
+    }
+
+    /// A block's CPU capacity. NEVER WRAPPED, NEVER 0, NEVER UNDER THE
+    /// LEAST (`MIN_BLOCK_CPU_NS`) AND NEVER UNDER THE CPU BILLABLE UNIT
+    /// (`check_cpu_unit`): every block's start divides the use of the
+    /// block before by it (`RateLimitPricing::new_block`), so at 0 no
+    /// block after this one would start, and no transaction could mend
+    /// it; and under the least, or under the unit, no billed
+    /// transaction could. The setter of the variables refuses a share
+    /// or a replay factor that leaves less (`NetworkVariables::set`);
+    /// the four checks here hold for a stored row no setter wrote.
     fn derive_cpu(vars: &NetworkVariables) -> u64 {
         // Reduce cpu ns to account for:
         // - per-block system functionality
@@ -99,6 +135,7 @@ impl NetworkSpecs {
 
         assert!(cpu_ns > 0, "CPU capacity must be greater than 0");
         Self::check_cpu_capacity(cpu_ns);
+        Self::check_cpu_unit_fits(cpu_ns);
 
         cpu_ns
     }

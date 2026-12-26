@@ -584,6 +584,11 @@ mod service {
     ///   50000000 ns`): with billing on no transaction's time limit is
     ///   more than that capacity, the limit of the one that sets these
     ///   variables among them (`NetworkSpecs::MIN_BLOCK_CPU_NS`);
+    /// * a share, or a replay factor, that leaves a block less CPU than
+    ///   the CPU billable unit as it is stored (`CPU billable unit must
+    ///   not be more than the block CPU capacity`): a transaction's time
+    ///   limit counts the whole units that fit a block
+    ///   (`NetworkSpecs::check_cpu_unit`);
     /// * an objective and a subjective storage allotment that are
     ///   together more than the server's storage, or whose sum passes 64
     ///   bits (`Total storage allocation must not exceed available server
@@ -852,11 +857,20 @@ mod service {
     ///
     /// This unit is also the minimum amount billed for CPU in a single transaction.
     /// 0 is refused (`Billable unit must be greater than 0`): use is
-    /// divided by the unit. The service itself sends this.
+    /// divided by the unit. A unit over a block's CPU capacity is
+    /// refused (`CPU billable unit must not be more than the block CPU
+    /// capacity`): a transaction's time limit counts the whole units
+    /// that fit a block, and none would (`NetworkSpecs::check_cpu_unit`).
+    /// A unit of exactly the capacity is taken. The service itself sends
+    /// this.
     #[action]
     fn cpu_min_unit(ns: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
-        RateLimitPricing::get_assert(Cpu).set_billable_unit(ns);
+        let mut pricing = RateLimitPricing::get_assert(Cpu);
+        // (The capacity is there wherever the pricing row is: `init`
+        // writes both.)
+        NetworkSpecs::check_cpu_unit(ns, NetworkSpecs::get_assert().cpu_ns);
+        pricing.set_billable_unit(ns);
     }
 
     /// Sets the processor time one unit of a transaction's stated proof gas
@@ -1279,7 +1293,10 @@ mod service {
         let ns_per_unit = cpu_pricing.billable_unit;
 
         let block_cpu_ns = NetworkSpecs::get_assert().cpu_ns;
-        let full_block_units = block_cpu_ns / ns_per_unit; // rounded down
+        // (Rounded down, and at least 1: every place that moves the unit
+        // or the capacity refuses a unit over the capacity,
+        // `NetworkSpecs::check_cpu_unit`. Nothing is corrected here.)
+        let full_block_units = block_cpu_ns / ns_per_unit;
         balance_cache::prepare(
             config,
             &payer,
