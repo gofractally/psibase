@@ -3667,6 +3667,41 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
     let output = script_in(&chain, DbMode::rpc(), asked.op(5).word(0).done()).unwrap();
     assert_eq!(output[24..28], 0u32.to_le_bytes());
+    // The same where the caller is in another run mode of a transaction
+    // (the service called itself there, with the flag value 1 or 2). It
+    // opens a database, asks, reads the clock, and has itself close its
+    // handle: the clock is not a transaction's to read, and the handle is
+    // this instance's, not that of the service in the transaction's own
+    // mode.
+    let closes = o().op(13).word(0).done();
+    for flags in [1, 2] {
+        let inner = o()
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(1)
+            .call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16)
+            .op(5)
+            .word(0)
+            .call(conf().value, conf().value, run, &closes, 0, 8)
+            .done();
+        let outer = o()
+            .call(conf().value, conf().value, run, &inner, flags, 48)
+            .done();
+        let output = script_in(&chain, DbMode::transaction(), outer).unwrap();
+        let (result, inner) = call_answer(&output, 0, 48);
+        assert_eq!(result, 48, "{flags}");
+        // (its handle; what it was answered; the clock's result; the
+        // result of the call that closed the handle)
+        assert_eq!(inner[..4], 0u32.to_le_bytes(), "{flags}");
+        assert_eq!(
+            call_answer(&inner, 4, 16),
+            (1, [vec![1], vec![0xEE; 15]].concat()),
+            "{flags}"
+        );
+        assert_eq!(inner[28..32], 0u32.to_le_bytes(), "{flags}");
+        assert_eq!(call_answer(&inner, 32, 8), (0, vec![0xEE; 8]), "{flags}");
+    }
     // Its count of services is its own again: with room for one code in
     // the limits for proofs, the caller asks and then calls an account it
     // has not called before.
