@@ -63,6 +63,8 @@ fn a_person_whose_name_is_hashed_trades_through_the_plugin_over_the_chain(
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();

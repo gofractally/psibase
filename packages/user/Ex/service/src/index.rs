@@ -90,11 +90,37 @@ pub const GAS: u64 = 1_000_000;
 /// fail if a rebuild ever passes it.
 pub const GAS_PAID: u64 = 140_000;
 
+/// The most gas the indexing of a record of kind [`COVER`] may use: a
+/// forced cover's row for the tape. Its work is the market's row read and
+/// put, and the ring's row read, one record of it overwritten in place,
+/// and put: no candle, no point, no line.
+///
+/// MEASURED (2026-12-23, by halving the limit under the two tape plays of
+/// `tests/vectors-2`): the worst is a cover's record that MAKES the
+/// market's ring, the first row of a tape: recorded at 210,937 and lost
+/// at 208,984 (`tape-first-row-a-cover`). A cover's record into a ring
+/// that is there is recorded at 125,000 (`tape-a-cover-after-a-trade`;
+/// not halved further). By the rule of [`GAS`]: the measured worst leaves
+/// 29.7% of this limit unused (the limit is the measured figure and 42%).
+/// The two plays fail if a rebuild ever passes it ("the tape of market 1
+/// is answered []").
+pub const GAS_COVER: u64 = 300_000;
+
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;
 /// Nothing the index keeps of a market changed: the record is handed for
 /// the sender's line alone (proceeds paid by a claim or a cancel).
 pub const PAID: u8 = 2;
+/// A FORCED COVER'S ROW FOR THE TAPE (event 13; the model's
+/// `tape::Row::of_cover`): `side`, `traded_base`, `traded_quote`, `px`,
+/// `seq` and `time` are the row's (the time is the cover's own: inside the
+/// gap for a cover interest made due). The index keeps the tape's row of
+/// it and NOTHING ELSE: the market's last price, the candles, the day's
+/// figures and the pool's points are a trade's and a pool change's, as
+/// they were. `fee`, `base`, `quote` and `shares` are 0, and it carries
+/// no line: a cover is nobody's own action. One record for each cover
+/// that has a row; a cover one of whose amounts is 0 has none.
+pub const COVER: u8 = 3;
 
 /// `Record.line`: the action leaves no line of the sender's.
 pub const LINE_NONE: u8 = 0;
@@ -117,6 +143,68 @@ pub const LINE_ENTERED: u8 = 3;
 /// The sender LEFT the market's pool (`exitPool`): `pooled` is what the
 /// shares were paid out of the pool, of each token.
 pub const LINE_EXITED: u8 = 4;
+
+/// A margin placing that traded nothing and BORROWED (`placeLimit`, mode
+/// 1): `side` and `order` are the resting order's; `loan.borrowed` is what
+/// it borrowed. `traded_base`, `traded_quote`, `fee`, `px` and `seq` are 0.
+pub const LINE_BORROWED: u8 = 5;
+/// The sender MOVED funds (`toMargin`, `toSpot`):
+/// `traded_base` or `traded_quote` is the atoms moved, under the token
+/// moved, the other 0; `loan.to` says where to.
+pub const LINE_MOVED: u8 = 6;
+
+/// `Loan.to`: where a move went. 0: the line is no move. (THERE IS NO
+/// NUMBER 3: it said "to the sender's own balance" while one action moved
+/// funds there; nothing writes it, and it is not given to another
+/// destination.)
+pub const TO_MARGIN: u8 = 1;
+pub const TO_SPOT: u8 = 2;
+
+/// Where a move went, as a reader of a line names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum To {
+    Margin,
+    Spot,
+}
+
+/// THE DESTINATION A LINE'S NUMBER NAMES (`Loan.to`), for every reader of
+/// a line: one place. None: 0, the line is no move; and a number that
+/// names no destination.
+pub fn to(number: u8) -> Option<To> {
+    match number {
+        TO_MARGIN => Some(To::Margin),
+        TO_SPOT => Some(To::Spot),
+        _ => None,
+    }
+}
+
+/// THE MARGIN PART OF A LINE: there, the line's mode is MARGIN (the action
+/// paid from or into the sender's margin rows, or moved funds); not there,
+/// SPOT. `borrowed`: the sum of the action's transfers that were a loan,
+/// atoms of the token handed over. `repaid`: the sum of its transfers that
+/// paid a loan back, atoms of the token owed. `interest`: the part of
+/// `repaid` that was interest: `repaid` less what the position's
+/// `principal` fell by (the principal before the action, plus `borrowed`,
+/// less the principal after it; never under 0). `token`: the token of the
+/// loan the action borrowed or paid back, 0: neither.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
+pub struct Loan {
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub interest: u64,
+    pub token: u32,
+    pub to: u8,
+}
 
 /// What an entry paid into a pool, or an exit was paid out of it.
 #[derive(
@@ -174,12 +262,15 @@ pub struct Record {
     /// with [`LINE_NONE`].
     pub sender: AccountNumber,
     /// What the sender's line is: [`LINE_NONE`], [`LINE_TOOK`],
-    /// [`LINE_PAID`], [`LINE_ENTERED`], [`LINE_EXITED`].
+    /// [`LINE_PAID`], [`LINE_ENTERED`], [`LINE_EXITED`], [`LINE_BORROWED`],
+    /// [`LINE_MOVED`].
     pub line: u8,
     /// The order of the line (see `line`); 0: none.
     pub order: u64,
     /// With [`LINE_ENTERED`] and [`LINE_EXITED`], and with no other line:
-    /// what was pooled. (The record's LAST field, and optional: a record
-    /// without it is the bytes it always was.)
+    /// what was pooled.
     pub pooled: Option<Pooled>,
+    /// The line's margin part ([`Loan`]); none: the line's mode is SPOT.
+    /// Always there with [`LINE_BORROWED`] and [`LINE_MOVED`].
+    pub loan: Option<Loan>,
 }

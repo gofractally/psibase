@@ -215,6 +215,8 @@ fn a_page_far_down_a_long_list_is_reached_page_after_page_and_nothing_is_said_to
                     base_amount: 10_000,
                     quote_amount: 10_000,
                     fee_ppm: fee,
+                    base_name: String::new(),
+                    quote_name: String::new(),
                 },
             )
             .unwrap();

@@ -79,6 +79,9 @@ pub struct Rig {
     late_reads: Vec<(u64, u32, String)>,
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
+    /// THE HOST HANDS NO ANSWERS (`Applied.answers` is none), as a node whose reply does not carry them:
+    /// the plugin then says "applied" and no more, and reads itself what it must know.
+    pub unanswered: bool,
     txs: BTreeMap<u64, Vec<Step>>,
     next_tx: u64,
     sleepers: Vec<(u64, u64)>,
@@ -87,6 +90,14 @@ pub struct Rig {
     pub under: Vec<String>,
     /// What the host's gate did not send, in its words.
     pub unsent: Vec<String>,
+    /// THE PERSON'S SWITCH "Background transactions" for the exchange, AS THE HOST KEEPS IT (its own
+    /// record: `host::background()` answers it, and no plugin writes it). None: the app never asked.
+    /// `Some(true)`: on. `Some(false)`: off. ON WHERE A TEST SAYS NOTHING; the tests of the switch set it.
+    pub background: Option<bool>,
+    /// The person presses "Allow" when the host puts its question (false: "Not now"). Either is kept.
+    pub allows: bool,
+    /// The app's reason with every `background_ask` the host took.
+    pub asked: Vec<String>,
     pub other: Vec<String>,
     pub items: BTreeMap<u64, Vec<Live>>,
     replies: BTreeMap<u64, Envelope>,
@@ -208,12 +219,16 @@ impl Rig {
             late_reads: Vec::new(),
             applied: Vec::new(),
             refused: Vec::new(),
+            unanswered: false,
             txs: BTreeMap::new(),
             next_tx: 1,
             sleepers: Vec::new(),
             slept: Vec::new(),
             under: Vec::new(),
             unsent: Vec::new(),
+            background: Some(true),
+            allows: true,
+            asked: Vec::new(),
             other: Vec::new(),
             items: BTreeMap::new(),
             replies: BTreeMap::new(),
@@ -312,7 +327,21 @@ impl Rig {
                 base_amount,
                 quote_amount,
                 fee_ppm,
-            } => b.create_market(sender, *base, *quote, *base_amount, *quote_amount, *fee_ppm),
+                base_name,
+                quote_name,
+            } => {
+                // The model writes no name as the empty text.
+                b.create_market_named(
+                    sender,
+                    *base,
+                    *quote,
+                    *base_amount,
+                    *quote_amount,
+                    *fee_ppm,
+                    (!base_name.is_empty()).then_some(base_name.as_str()),
+                    (!quote_name.is_empty()).then_some(quote_name.as_str()),
+                )
+            }
             A::EnterPool {
                 market,
                 base,
@@ -370,6 +399,11 @@ impl Rig {
                 to,
                 amount,
             } => return b.transfer(sender, *token, real(from), real(to), *amount),
+            A::Two(model::stage2::Action2::SetOpen { bits }) => b.set_open(sender, *bits),
+            A::Two(model::stage2::Action2::Poke { market }) => b.poke(sender, *market),
+            A::Two(model::stage2::Action2::SetParams { market, params }) => {
+                b.set_params(sender, *market, crate::MarginParams::of(params))
+            }
             other => panic!("the rig does not play {other:?}"),
         };
         done.refused
@@ -479,14 +513,53 @@ impl Rig {
             .expect("the mock's open block")
             .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        if packed.len() != ours.len() || packed.iter().zip(&ours).any(|(p, e)| *p != e.event) {
-            let theirs: Vec<String> = ours.iter().map(|e| hex(&e.event)).collect();
+        // (Stage 1's alone first, 0 to 6, against the list the mock's index reads: where
+        // these differ the cause is stage 1's, and it is said as that. Event 7 is a forced
+        // cover's no-chase row, not stage 1's: it is held with all the rest below.)
+        let stage1: Vec<&&EmittedEvent> = ours
+            .iter()
+            .filter(|e| {
+                event_wire::unpack(&e.event)
+                    .and_then(|(_, body)| event_wire::unpack_body(body))
+                    .is_some_and(|(_, index, _)| index < crate::ui::CHASE_CHANGED)
+            })
+            .collect();
+        if packed.len() != stage1.len() || packed.iter().zip(&stage1).any(|(p, e)| *p != e.event) {
+            let theirs: Vec<String> = stage1.iter().map(|e| hex(&e.event)).collect();
             let mine: Vec<String> = said
                 .iter()
                 .zip(&packed)
                 .map(|(e, p)| format!("{e:?} = {}", hex(p)))
                 .collect();
             panic!("block {block}: the chain's events are not the model's.\nthe chain: {theirs:#?}\nthe model: {mine:#?}");
+        }
+        // ALL THAT THE BLOCK SENT, BYTE FOR BYTE: the protections', the margin's and the forced covers'
+        // events among stage 1's, each action's in the fixed order of one action, as the mock sends them
+        // to the plugin's own tests (`Block::sent`). (The exit queue's two, 12 and 14, neither sends.)
+        let sent: Vec<Vec<u8>> = self
+            .mock
+            .blocks
+            .last()
+            .expect("the mock's open block")
+            .sent
+            .iter()
+            .filter_map(ex_mock_backends::ex::packed_sent)
+            .collect();
+        if sent.len() != ours.len() || sent.iter().zip(&ours).any(|(p, e)| *p != e.event) {
+            let number = |packed: &[u8]| {
+                event_wire::unpack(packed)
+                    .and_then(|(_, body)| event_wire::unpack_body(body))
+                    .map(|(_, index, _)| index)
+            };
+            let theirs: Vec<String> = ours
+                .iter()
+                .map(|e| format!("{:?} = {}", number(&e.event), hex(&e.event)))
+                .collect();
+            let mine: Vec<String> = sent
+                .iter()
+                .map(|p| format!("{:?} = {}", number(p), hex(p)))
+                .collect();
+            panic!("block {block}: what the chain sent is not what the mock sends.\nthe chain: {theirs:#?}\nthe mock: {mine:#?}");
         }
         assert!(
             ours.iter().all(|e| e.blockNum == block),
@@ -719,7 +792,12 @@ impl Rig {
             .into_iter()
             .map(|token| (token, self.held_of(&user, token)))
             .collect();
-        played::wallet_live_answer(query, !user.is_empty(), Some(Ok(rows)))
+        // (Where the wallet cannot say the rows, `fail_held`, it says so in its words: issue 3015.)
+        let rows = match &self.wallet.fail_held {
+            Some(words) => Err(words.clone()),
+            None => Ok(rows),
+        };
+        played::wallet_live_answer(query, !user.is_empty(), Some(rows))
     }
 
     /// A live query on the wallet's plugin, as the real one serves it: its
@@ -912,7 +990,13 @@ impl Rig {
     /// The plugin's transaction on the chain as ONE transaction of the
     /// person's (its own actions with the bytes it built; the wallet's
     /// payment as the real `tokens.transfer`), and in the model.
-    fn push_both(&mut self, steps: &[Step]) -> Result<(), String> {
+    ///
+    /// WHAT IT ANSWERS: what the REAL SERVICE returned of each action THE
+    /// PLUGIN ITSELF added, in the order it added them, as the node has it
+    /// in the transaction's trace (the root's packed list of every
+    /// action's result). Never an entry for the wallet's payment. It is
+    /// what a host hands the plugin as `Applied.answers`.
+    fn push_both(&mut self, steps: &[Step]) -> Result<Vec<Vec<u8>>, String> {
         let user = self.user.clone();
         let before = self.mock.clone();
         let said: Result<(), String> = match self.meant.take() {
@@ -973,13 +1057,26 @@ impl Rig {
             proofs: Default::default(),
             subjectiveData: None,
         });
-        Rig::agreed(&(user, steps), said, refusal(&trace))
+        // (Nothing at all where no action returned anything: then each one's entry is empty.)
+        let returned: Vec<Vec<u8>> = trace
+            .action_traces
+            .last()
+            .filter(|root| !root.raw_retval.is_empty())
+            .map(|root| psio::from_pssz(&root.raw_retval).expect("the actions' results"))
+            .unwrap_or_else(|| vec![Vec::new(); steps.len()]);
+        Rig::agreed(&(user, steps), said, refusal(&trace))?;
+        Ok(steps
+            .iter()
+            .zip(returned)
+            .filter(|(step, _)| matches!(step, Step::Ex(..)))
+            .map(|(_, answer)| answer)
+            .collect())
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
         let block = self.mock.block;
         match self.push_both(&steps) {
-            Ok(()) => {
+            Ok(answers) => {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
@@ -987,7 +1084,7 @@ impl Rig {
                         number: block,
                         id: format!("{block:08x}"),
                     }),
-                    answers: None,
+                    answers: (!self.unanswered).then_some(answers),
                 };
                 broker::reply(plugin, id, OK, psio::to_pssz(&done));
                 // The block it is in ends: its events follow.
@@ -1135,11 +1232,21 @@ impl Rig {
                         };
                         // THE TERMINAL'S OWN GATE (rust/clpsi/src/driver.rs) on a transaction no view's
                         // call accounts for: `submit` would have to ask and nobody is there;
-                        // `submit_under` is signed on the plugin's word.
+                        // `submit_under` is sent IN THE BACKGROUND, which the host does only while the
+                        // person's switch is on (rust/clpsi/src/background.rs: its words).
                         if envelope.on_behalf_of.is_none() && envelope.method == "submit" {
                             let text = "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked";
                             self.unsent.push(text.to_string());
                             broker::reply(plugin, id, ERROR, failure("needs-user", text));
+                            continue;
+                        }
+                        if envelope.on_behalf_of.is_none() && self.background != Some(true) {
+                            let text = format!(
+                                "no view asked for this transaction: \"Background transactions\" is not switched on for ex as {} on this device",
+                                self.user
+                            );
+                            self.unsent.push(text.clone());
+                            broker::reply(plugin, id, ERROR, failure("host", &text));
                             continue;
                         }
                         self.submit(
@@ -1188,6 +1295,28 @@ impl Rig {
                             id,
                         ));
                         continue;
+                    }
+                    // THE PERSON'S SWITCH (Supervisor/BACKGROUND-SEND.md): the host's own record, for who is
+                    // signed in. Nobody is asked.
+                    "background" => (
+                        OK,
+                        psio::to_pssz(&(self.background == Some(true) && !self.user.is_empty())),
+                    ),
+                    // THE ONE QUESTION: taken only inside a request the app's own view made. A row answers
+                    // it, on or off, with no question; an app that was never asked has the host put its
+                    // question, and the person's answer is kept.
+                    "background_ask" if envelope.on_behalf_of.is_none() => (
+                        ERROR,
+                        failure(
+                            "host",
+                            "background_ask: ex asks this from its own open view, inside a request that view made: nobody is asked otherwise",
+                        ),
+                    ),
+                    "background_ask" => {
+                        let a: args::background_ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.asked.push(a.reason);
+                        let on = *self.background.get_or_insert(self.allows);
+                        (OK, psio::to_pssz(&on))
                     }
                     other => {
                         self.other.push(other.to_string());
