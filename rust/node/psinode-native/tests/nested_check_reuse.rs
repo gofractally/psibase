@@ -561,6 +561,147 @@ fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
     }
 }
 
+/// (j) THE CALLED ID IS BOUND TO NOTHING ON THE BLOCK'S FORK. The third
+/// state the lookup of a called id can find, beside other code under the
+/// id (b) and the binding with no copy held (d): no binding at all. The
+/// claim's code is stored where both forks still are one chain. On one
+/// fork the next block stores the code it calls, and the pre-check runs
+/// there and accepts. The other fork is another block on the same parent,
+/// in which that code was never stored: table 31 has no row for its id
+/// there. Handed the token, the check on that fork runs the claim and
+/// refuses it in the node's words for a call of code the chain does not
+/// hold, as the node that holds nothing does.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF an id the state does not bind were passed over where the
+/// token is made again from the state (left out of the list, or given the
+/// hash the process remembers for it) in place of ending the lookup with
+/// "no remembered run": the node with the token would accept.
+#[test]
+fn a_called_id_bound_to_nothing_on_the_blocks_fork_is_run_and_refused_by_both_nodes() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-unbound", Path::Produced);
+    let leaf = row_of(&checker(1, ACCEPT));
+    let top = row_of(&calls(2, id_of(&leaf)));
+    pair.block(vec![stores(&top)]);
+    // (the transaction names the last block the two forks share)
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&top), b"a proof".to_vec())],
+        None,
+    );
+    let shared = [pair.with.head(), pair.without.head()];
+    let binding = psio::to_key(&psibase::code_id_key(psibase::code_id(&leaf.codeHash)));
+
+    // The fork of the pre-check: its next block stores the called code
+    pair.block(vec![stores(&leaf)]);
+    assert!(pair.with.native_row(&pair.with.head(), &binding).is_some());
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended, None);
+    let [with, without] = pair.checks(&trx, token);
+    assert!(without.result.is_ok(), "{:?}", without.result);
+    assert_eq!(with.result, without.result);
+
+    // The other fork: another block on the same parent, by the node's own
+    // hand, with nothing in it
+    let other = [
+        pair.with.hand(&shared[0], &[]),
+        pair.without.hand(&shared[1], &[]),
+    ];
+    assert_eq!(pair.with.native_row(&other[0], &binding), None);
+    assert_eq!(pair.without.native_row(&other[1], &binding), None);
+    let refused = Checked {
+        result: Err(CALLS_NOT_HELD.to_string()),
+        runs: 1,
+    };
+    assert_eq!(pair.without.check_at(&other[1], &trx, &[]), refused);
+    assert_eq!(pair.with.check_at(&other[0], &trx, &[token]), refused);
+}
+
+/// (k) THE CHAIN'S LIMITS FOR PROOFS CHANGED BETWEEN THE PRE-CHECK AND THE
+/// BLOCK, FOR A RUN THAT CALLS. The row of those limits is in what today's
+/// token commits to, and what a calling run is remembered under must keep
+/// it while it gains the list of called codes and the limit of open
+/// calls. Twice over. A row that changes no verdict (room for 31 codes in
+/// one check where a chain starts with 32): the node with the token RUNS
+/// the claim again, and both accept with the same left. Then a row under
+/// which the check cannot pass (room for ONE code, so none for the code
+/// the claim's code calls): both run it and both refuse, in the node's
+/// words for a code beyond the count.
+///
+/// That the change of the row reaches a token at all is shown in the same
+/// test by a checker that calls nothing: its remembered run, which would
+/// be taken, is not taken once the row has changed.
+///
+/// Passes today. For the run that calls it passes for a reason the thing
+/// to be built takes away: today such a run's token stands for nothing
+/// whatever the row says, so the claim is run again by both nodes in any
+/// case. Once calling runs are remembered, only the row in what the token
+/// commits to keeps it passing.
+///
+/// WOULD FAIL IF what a calling run's token commits to were made of the
+/// claim's code, the called codes and the limit of open calls WITHOUT the
+/// limits for proofs: the node with the token would take the remembered
+/// run after the row changed (no run where one is asked), and under the
+/// second row would accept what the other refuses.
+#[test]
+fn changed_limits_for_proofs_have_a_calling_checkers_claim_run_again() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-limits", Path::Produced);
+    let direct = row_of(&checker(1, ACCEPT));
+    let leaf = row_of(&checker(2, ACCEPT));
+    let top = row_of(&calls(3, id_of(&leaf)));
+    pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
+    let claim = |pair: &Pair, id: u64, proof: &[u8]| {
+        claims_trx(pair.slot(), ample(), &[(id, proof.to_vec())], None)
+    };
+    let room_for = |codes: u32| {
+        sets_proof_limits(&psibase::WasmConfigRow {
+            numExecutionMemories: codes,
+            ..Default::default()
+        })
+    };
+    let calls_nothing = claim(&pair, id_of(&direct), b"a proof");
+    let calling = claim(&pair, id_of(&top), b"a proof");
+    let (direct_token, ended) = pair.pre_check(&calls_nothing);
+    assert_eq!(ended, None);
+    let (calling_token, ended) = pair.pre_check(&calling);
+    assert_eq!(ended, None);
+    let [with, _] = pair.checks(&calls_nothing, direct_token);
+    assert_eq!(
+        with.runs, 0,
+        "remembered, and taken while the row is as it was"
+    );
+
+    // A ROW THAT CHANGES NO VERDICT
+    pair.block(vec![room_for(31)]);
+    let [with, without] = pair.checks(&calls_nothing, direct_token);
+    assert!(without.result.is_ok(), "{:?}", without.result);
+    assert_eq!(with, without, "the row is in what a token commits to");
+    assert_eq!(with.runs, 1);
+    let [with, without] = pair.claim(&calling, calling_token);
+    assert!(without.checked.is_ok(), "{:?}", without.checked);
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (1, 1));
+
+    // A ROW UNDER WHICH THE CHECK CANNOT PASS
+    let second = claim(&pair, id_of(&top), b"another proof");
+    let (token, ended) = pair.pre_check(&second);
+    assert_eq!(ended, None, "with room for 31 codes");
+    pair.block(vec![room_for(1)]);
+    let [with, without] = pair.claim(&second, token);
+    let refused = Err(NO_ROOM.to_string());
+    assert_eq!((&with.checked, &without.checked), (&refused, &refused));
+    assert_eq!(
+        (with.refused.as_deref(), without.refused.as_deref()),
+        (Some(NO_ROOM), Some(NO_ROOM))
+    );
+    assert_eq!((with.runs, without.runs), (1, 1));
+}
+
 /// What a token is the hash of, as the node packs it
 /// (`block_context::VerifyTokenData`, which is not public).
 #[derive(psio::PsszPack)]

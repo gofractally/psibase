@@ -48,6 +48,9 @@ pub const DEPTH_8: &str = "call depth exceeded: at most 8 nested calls";
 pub const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
 pub const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
 pub const OVER: &str = "a run is over the budget";
+/// The node's refusal of a code a check would enter beyond the count the
+/// chain's limits for proofs allow.
+pub const NO_ROOM: &str = "exceeded maximum number of running services";
 
 /// ONE TEST AT A TIME, in each of the two files. What a node remembers of
 /// its pre-checks is the process's, and tests here fill it and have a node
@@ -208,6 +211,14 @@ pub fn sets_depth(limit: u32) -> SignedTransaction {
     };
     let put = native_put(&psio::to_key(&psibase::config_key()), &psio::to_pssz(&row));
     claims_trx(0, 0, &[], Some(put))
+}
+
+/// A transaction with no claim that writes the chain's limits for proofs.
+pub fn sets_proof_limits(limits: &psibase::WasmConfigRow) -> SignedTransaction {
+    let key = psio::to_key(&psibase::WasmConfigRow::key(
+        psibase::PROOF_WASM_CONFIG_TABLE,
+    ));
+    claims_trx(0, 0, &[], Some(native_put(&key, &psio::to_pssz(limits))))
 }
 
 /// The budget a claim's transaction states where the budget is not what
@@ -592,6 +603,17 @@ impl Node {
             result: result.map_err(|e| e.what()),
             runs: claim_work().runs - before,
         }
+    }
+
+    /// The row of the native database under `key` on this state, as it is
+    /// stored: `None`, the state has no such row.
+    pub fn native_row(&self, revision: &ConstRevisionPtr, key: &[u8]) -> Option<Vec<u8>> {
+        let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc.db
+            .kv_get_raw(DbId::Native, key)
+            .unwrap()
+            .map(|row| row.to_vec())
     }
 
     /// THIS NODE'S CALLBACK HANDS THESE TOKENS TO ITS CHECKS: the first to
