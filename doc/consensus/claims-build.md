@@ -2199,59 +2199,106 @@ code is refused, for today's code and for code a key was once stored with; evide
 an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
 the three readers of an id give the vector's bytes.
 
-**Signers that state their budget by a count of claims** (step 4; LISTED HERE, NOT MENDED:
-each is mended by its owner). A transaction's header states a budget for the checks of its
+**Signers that state their budget by a count of claims** (step 4; LISTED HERE. One tool,
+the mining proxy, has moved; the others are not mended here: each is its owner's). A
+transaction's header states a budget for the checks of its
 claims (4.1, "The numbers", 1). The signers below state ONE FIGURE FOR EVERY CLAIM,
 50,000,000, whatever key signs: `claim_gas::SIGNATURE_CHECK` of the Rust library, with
 `SigningHead::signature_budget(count)` and `hash_tapos_for(count)` (the three are marked
 GOING); `SIGNATURE_CHECK_GAS` of the TypeScript and of the Python library;
-`claim_gas::signatureCheck` of the C++ library. The figure covers the check of a K1
-signature (by its type a signer states 7,000,000) and of an R1 one (13,000,000). IT IS
-UNDER WHAT THE CHECK OF A P-384 SIGNATURE NEEDS (131,000,000) AND OF A BLS ONE
-(390,000,000). A transaction whose one claim is such a check uses more than the budget it
-states, and a node that holds transactions to their budgets (4.3) refuses it with `a run
-is over the budget`. Among more claims it is taken only where the others leave it room:
-a run may use what the whole budget leaves after the setups, and so may the runs
-together.
+`claim_gas::signatureCheck` of the C++ library. Under the default pair the figure covers
+the check of a K1 signature by `verify-k1` (by its type a signer states 7,000,000) and of
+an R1 one by `verify-r1` (13,000,000). IT IS UNDER WHAT THE CHECK OF A P-384 SIGNATURE
+NEEDS (131,000,000) AND OF A BLS ONE (390,000,000). A transaction whose one claim is such
+a check uses more than the budget it states, and a node that holds transactions to their
+budgets (4.3) refuses it with `a run is over the budget`. Among more claims it is taken
+only where the others leave it room: the runs together may use what the whole budget
+leaves after the setups, and no more.
 
 BUILT in the Rust library, beside the two entry points by count: two BY THE TYPES OF THE
 KEYS, `SigningHead::key_signature_budget(keys)` and `SigningHead::hash_tapos_for_keys(keys)`.
 They take the keys the transaction's claims are for, each as its claim holds it (a DER
-SubjectPublicKeyInfo), in the claims' order, and state the sum of what the check of a key
-of each type needs and one `setup` for each claim, under the head's pair
-(`key_signature_budget(pair, keys)` of `rust/psibase/src/verifier.rs`). The need of a
-type is the need of its default verifier (`KeyType::check_need`), never of the id a claim
-names (4.1, "By the type of the key, never by the id"). Refused, and no header is made to
-sign:
+SubjectPublicKeyInfo), in the claims' order, ONE KEY FOR EACH CLAIM AND NO OTHER CLAIM, and
+state for each claim one `setup` and what the check of a key of its type needs, under the
+head's pair (`key_signature_budget(pair, keys)` of `rust/psibase/src/verifier.rs`). The
+need of a type is the need of its default verifier (`KeyType::check_need_parts`), never of
+the id a claim names (4.1, "By the type of the key, never by the id").
+
+WHAT HOLDS UNDER A HEAD'S PAIR. A need has two parts (`CheckNeed`): counted units, which
+are the same on every chain and carry the room of the rule the needs are made by, and the
+pages of the checker's instance, as a count. A node charges a page the chain's own `setup`
+divided by the divisor of a page (4 today: 4.1, "Memory"), so the need under a pair is the
+units and each page at that pair's price (`CheckNeed::under`):
+
+| Type of key | Units | Pages | Under the default pair (a page: 250,000) |
+| --- | --- | --- | --- |
+| K1 | 6,750,000 | 1 | 7,000,000 |
+| R1 | 12,750,000 | 1 | 13,000,000 |
+| P-384 | 126,750,000 | 17 | 131,000,000 |
+
+(`verify-bls`, which checks no account's key: 389,750,000 and 1 page, 390,000,000.) Under
+the default pair every need is what it was before it had two parts. A head whose `setup`
+is larger states more, by its pages, and that covers what the node charges the costliest
+check measured under that pair (`claim_gas::Run::used`). The functions that take a pair
+state under it (`signature_budget`, `key_signature_budget`, `check_needs_under`,
+`key_check_needs_under`); those that take none state under the default pair
+(`check_need`, `key_check_need`, their plurals).
+
+OPEN, IN THE LIBRARY'S OWN SIGNER: `sign_transaction` and `sign_login`
+(`rust/psibase/src/crypto.rs`) ask `key_check_need`, so they state the pages at the default
+price whatever the head's pair. On a chain whose `setup` is larger that is under what the
+check is charged, and a node refuses the transaction: under the default limit, first at a
+`setup` of 7,795,308 for a K1 key, 8,157,052 for a P-384 key and 14,047,216 for an R1 key
+(the pattern's rounding lets some later values through; from 7,808,416, 8,160,176 and
+14,060,324 on, every one is over). The library's test
+`a_head_states_the_pages_of_a_check_at_its_own_setup` has these numbers. NOT MENDED.
+
+Refused by the two entry points, and no header is made to sign:
 
 - bytes that are no key of a type the table names: `no verify service takes this kind of
   key`;
 - a key of a type whose check is not measured, in words that NAME THE TYPE: `what the
   check of a key of type R1 needs is not measured yet`. No type is without a need today
   (K1, R1 and P-384 each have one), so no key meets this refusal yet;
-- more checks than the chain's whole limit holds.
+- more checks than the chain's whole limit holds, counted BY THE NEED, which has the
+  rule's room, and not by the use measured: under the default pair the 33rd P-384 key is
+  refused, where the limit would hold 42 checks by the largest use measured. By design.
 
 A claim that is for no such key has no need there: a piece of an app's evidence, a proof a
-relay carries, a BLS key (it is no SubjectPublicKeyInfo; `check_need(VERIFY_BLS)` is the
-number of its verifier). Whoever signs with one states the needs of its claims itself
-(`claim_gas::budget(pair, needs)`). The two entry points by count STAY until the signers
-below have moved. Tests, seen failing first (they did not compile):
-`a_signer_states_by_the_types_of_its_keys_what_their_checks_need`,
-`a_type_of_key_whose_check_is_not_measured_is_refused_by_its_name`.
+relay carries, a BLS key (it is no SubjectPublicKeyInfo; `check_need_parts(VERIFY_BLS)` is
+the need of its verifier). Whoever signs with one states the needs of its claims itself:
+`key_check_needs_under(pair, keys)` for its keys, a need for each other claim, and
+`claim_gas::budget(pair, needs)`. The two entry points by count STAY until the signers
+below have moved. Tests of the library (`rust/psibase/src/verifier.rs`), each seen failing
+first: `a_signer_states_by_the_types_of_its_keys_what_their_checks_need`,
+`a_type_of_key_whose_check_is_not_measured_is_refused_by_its_name` and
+`a_need_is_held_in_two_parts_its_units_and_its_pages` (they did not compile);
+`a_head_states_the_pages_of_a_check_at_its_own_setup` (it failed by its assertion, at a
+`setup` of 7,795,308). `under_the_default_pair_every_need_is_what_it_was` pins the needs
+of the default
+pair, and `the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_p384_or_bls_one`
+what is said of the figure here.
 
-WHO HAS TO MOVE. A signer that can only ever sign with a K1 or an R1 key is covered by the
-figure: a node takes its transactions, and its senders state more than their checks use.
-Only a signer that can meet a P-384 key or a BLS claim makes a transaction a node refuses.
-Each row is read from the signer's own code (nothing was run for it); lines are of this
-tree.
+WHO HAS TO MOVE. What the figure holds is known for the four checkers that are measured,
+under the default pair: the check of a K1 or of an R1 signature BY THE DEFAULT VERIFIER OF
+ITS TYPE (`verify-k1`, `verify-r1`) is within it several times over, and the check of a
+P-384 or of a BLS signature is over it. It is NOT KNOWN for a check that is not measured:
+one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
+terminal signs for: `rust/clpsi/src/checker.rs:706`), and one of a claim that is for no
+key (an app's evidence, a carried proof, a witness). So a signer by count makes a
+transaction a node refuses where one of its claims is for a P-384 key, and may make one
+where a claim is checked by code that is not measured. A signer whose every claim is for a
+K1 or an R1 key checked by its type's default verifier is taken by a node, and its senders
+state more than their checks use. Each row is read from the signer's own code (nothing was
+run for it); lines are of this tree.
 
 | Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
 | --- | --- | --- | --- |
-| the terminal (`rust/clpsi`) | `rust/clpsi/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). An R1 key whose claim names the code of `verify-br1` is an R1 key: by its type it states 13,000,000 and is not refused. After the key's claim come the claims of an app's evidence (`rust/clpsi/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for its keys. Evidence: see below the table |
+| the terminal (`rust/clpsi`) | `rust/clpsi/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (`rust/clpsi/src/checker.rs:706`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/clpsi/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
 | Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:31` (hash mode) and `:33` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:87` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
-| the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1, R1 OR P-384: its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`: a key in WIF, a PEM file of any of the three types, a token's key of a type the table names). Before it, one claim for each relay proof it carries, which is for no key | P-384: YES. TO MOVE |
-| the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1, R1 OR P-384: keys loaded by the library (`main.rs:343`; the deprecated one `:78`). After them, one claim for each witness, checked by the bridge's own code: for no key | P-384: YES. TO MOVE |
-| the mining proxy | `rust/psibase_mining_proxy/src/main.rs:129` | K1, R1 OR P-384: one key, loaded by the library (`main.rs:207`). No other claim | P-384: YES. TO MOVE |
+| the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
+| the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
+| the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key` |
 | the node's admin page (its wasm) | `packages/local/XAdmin/ui/wasm/src/lib.rs:373`; its tests: `:743`, `:766`, `:785` | K1 or R1: one claim, the key of the producer's account. The proof is the node's vault's, and the page takes a signature of 64 bytes and no other (`packages/local/XAdmin/ui/src/lib/producer-send.ts:83`). The Rust node's vault makes P-256 keys (`rust/node/psinode-vault/src/lib.rs:850`) | No. NO MOVE NEEDED |
 | the TypeScript library | the figure, `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts:340`; `signatureBudget(limit, setup, count)`, `:360`; `budgetFor`, `tapos.ts:86`, which `hashTapos` (`:96`; no page calls it) and `sequencedTapos` (`:123`) state | It signs nothing: its callers are the three pages below | By its callers |
 | the Vault page | `packages/user/Vault/ui/src/passkey/signing.ts:48` (`oneSignatureBudget`), for a sign-up (`signup.ts:114`) and for an invite's first transaction (`invite.ts:172`) | K1 only: an account's key as the page makes it (`signing.ts:69`, `invite.ts:173`) | No. NO MOVE NEEDED |
@@ -2265,20 +2312,35 @@ tree.
 
 WHAT THE TABLE COMES TO:
 
-- TO MOVE, because they can sign with a P-384 key: the relay's carrier, the two bridge
-  relayers and the mining proxy. All four are Rust programs whose keys the library loads;
-  each has its keys' bytes where it states its budget.
+- MOVED: the mining proxy. It has one claim, its key's, and the head's entry points take
+  one key for each claim.
+- STAY BY COUNT FOR NOW: the relay's carrier and the two bridge relayers. Each has claims
+  that are for no key beside its keys': the carrier one for each relay proof, before its
+  key's; a relayer one for each witness, after its keys'. Called with the keys alone, the
+  head's entry points would state a budget with nothing in it for those claims, neither
+  their `setup` nor their checks. What these three need is `key_check_needs_under(pair,
+  keys)` and a number for each other claim. THAT NUMBER IS OPEN: what the checker of a
+  relay proof and of a witness uses is not measured, and it belongs to the relay's own
+  step.
+- THE FIGURE IS NOT WHAT STOPS A P-384 KEY IN THESE FOUR TODAY. None of them can load a
+  P-384 key from a file (no signer module); the relayers on Unix take keys from files
+  only; and what a token's P-384 key signs is refused for a reason of its own
+  (gofractally/psibase#3360). When that is mended, the carrier with a token's P-384 key
+  states the figure for a check that needs more: with one carried proof that check alone
+  is over the budget, and with more it is taken only where the proofs' checks leave it
+  room.
 - NO SIGNER ON THE LIST CAN SIGN WITH A BLS KEY.
-- NO MOVE NEEDED to be taken by a node: every other row signs with K1 or R1 only. They
-  move when the figure goes, so that their senders state what their checks need.
+- NO MOVE NEEDED to be taken by a node, for a key checked by its type's default verifier:
+  every other row signs with K1 or R1 only. They move when the figure goes, so that their
+  senders state what their checks need.
 - CLAIMS THAT ARE FOR NO KEY are given the same figure by count: an app's evidence in the
   terminal and in Transact's plugins, the proofs the carrier carries, the relayers'
   witnesses. What their checkers use is not measured, and nothing here says the figure
-  covers them. One such checker can be `verify-bls`: the browser's host lets an app prove
-  a BLS signature as evidence (`packages/user/Supervisor/ui/src/host/consent.ts:368`),
-  and its check needs 390,000,000. OPEN, for the owners of those signers: who states what
-  a claim that is for no key needs (`claims.md`, section 9: "how a wallet learns what a
-  proof needs").
+  covers them; the same holds for a check by `verify-br1`. One such checker can be
+  `verify-bls`: the browser's host lets an app prove a BLS signature as evidence
+  (`packages/user/Supervisor/ui/src/host/consent.ts:368`), and its check needs
+  390,000,000. OPEN, for the owners of those signers: who states what a claim that is for
+  no key needs (`claims.md`, section 9: "how a wallet learns what a proof needs").
 
 ### 3.5 A service has a claim checked: `call` in the run mode `verify`
 
@@ -3614,9 +3676,11 @@ before: 4.9). Each can change as is said with it.
      and `hash_tapos_for(count)`; the three are marked GOING in the library). THE LIST
      IS IN ONE PLACE: 3.4, "Signers that state their budget by a count of claims", each
      with the place where it does so, the types of key it can sign with, and whether it
-     has to move. What they move to is there too: the library's two entry points by the
-     types of the keys (`SigningHead::key_signature_budget(keys)`,
-     `hash_tapos_for_keys(keys)`).
+     has to move. What a signer whose claims are all its keys' moves to is there too: the
+     library's two entry points by the types of the keys
+     (`SigningHead::key_signature_budget(keys)`, `hash_tapos_for_keys(keys)`). Of the four
+     tools that load a key through the library that fits one, the mining proxy, which has
+     moved; the other three have claims that are for no key, and 3.4 says what they need.
 
      What they state covers a check by `verify-k1` or `verify-r1` several times over, so
      their senders are billed for more than their checks use. IT COVERS NO BLS CLAIM AND
@@ -3634,8 +3698,12 @@ before: 4.9). Each can change as is said with it.
    costs to make grows with its module's memory and data, which the limits for proofs
    bound, not `setup`. It does not cover compiling a module the node does not hold
    compiled (23 to 39 ms here, what a billion units take). THAT IS NOT ONCE FOR EACH CODE
-   A CHAIN STORES: it is once for each node PROCESS for each code, and again after every
-   restart. In the Rust node the cache of the claims' engines has no store on disk
+   A CHAIN STORES: it is for each node PROCESS, for each KEY a code is compiled under, and
+   again after every restart. The key is the code's hash with the limits and the version
+   it runs under (`CodeKey` of `rust/node/psizam/src/engine/cache.rs`), so the same bytes
+   under other limits are compiled again; and it is not once at most, since two threads
+   that need the same new module at the same time both compile it (the comment above
+   `obtain` there). In the Rust node the cache of the claims' engines has no store on disk
    (`WasmCache::claims` of `rust/node/psinode-native/src/vm_engine.rs`: the store a node
    was given is the other cache's); a thread keeps 64 compiled modules (`CLAIM_MODULES`)
    and finds what another thread compiled in a map of the process, which starts over,
