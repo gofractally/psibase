@@ -555,8 +555,22 @@ psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                     
                                             const std::vector<std::string_view>& next_prods);
 
 // Another block of the same producer, view and height as `block`, with a
-// greater id (the block that fork choice prefers of the two)
+// greater id (the block that fork choice prefers of the two). THROWS where
+// it finds none: only the time can be changed, and only by the few seconds
+// a node takes a block ahead of its clock, so a block whose own id is high
+// has no such sibling. A test that needs the two in the order of their ids
+// and does not need `block` itself to be the lesser asks makeSiblings.
 TestBlock makeSibling(const TestBlock& block);
+// Two blocks of one producer, view and height, in the order of their ids:
+// `block` and another dated one second later. `greater` is the one fork
+// choice prefers of the two. Which of them `block` is, is the luck of the
+// hash; that there is a greater one is not.
+struct TestSiblings
+{
+   TestBlock lesser;
+   TestBlock greater;
+};
+TestSiblings makeSiblings(const TestBlock& block);
 // Another block of the same producer, view and height as `block`, dated
 // `secondsLater` after it. Its id is another; which of the two is greater
 // is not said.
