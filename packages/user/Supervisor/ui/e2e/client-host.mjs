@@ -15,8 +15,9 @@
 // (with signup-steps.mjs beside it: the way through a sign-up is that file's).
 //
 // (On a chain whose certificate is the developer CA's, as tools/page-load/boot-chain.sh
-// boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: three steps ask the node
-// from this script's own process, which trusts only what Node does.)
+// boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: some steps ask the node
+// from this script's own process (the chain's id, a plugin's file, the supervisor's module,
+// the list of key checkers, an account's code row), which trusts only what Node does.)
 //
 // Every step asserts what it says and prints PASS or FAIL.
 //
@@ -41,7 +42,8 @@ import { carryOn } from "./signup-steps.mjs";
 import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
-const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
+// (`apiRequest`: a request from this script's own process with a cookie jar of its own, for what is asked AS NOBODY.)
+const { chromium, request: apiRequest } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
 // The port is always given: a default would be somebody's chain.
 const port = process.argv[2];
@@ -252,9 +254,11 @@ const pushedActions = (body) => {
     });
 };
 /**
- * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { service u64, rawData }` at the
- * end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
+ * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { checker (8 bytes), rawData }` at
+ * the end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
  * the signer's own and, at the same place among the proofs, its proof.
+ * `checker`: the claim's first 8 bytes AS THEY STAND. They name what checks the claim BY THE ID OF ITS CODE
+ * (gofractally/psibase#3275), never by an account: they are read as no number here, and compared with none.
  */
 const pushedClaims = (body) => {
     const items = (list) => {
@@ -263,7 +267,7 @@ const pushedClaims = (body) => {
         return Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length));
     };
     const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ service: u64(el, 4), data: el.subarray(4 + u32(el, 12)) }));
+    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ checker: el.subarray(4, 12), data: el.subarray(4 + u32(el, 12)) }));
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
@@ -287,8 +291,11 @@ const transferArgs = (d) => {
     };
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-// (The chain's checker ACCOUNTS, from the one table of them in JavaScript.)
+// (The chain's checker ACCOUNTS, from the one table of them in JavaScript; the one reader in JavaScript of the
+// packed list the node answers of them, and where it is answered; and the id of code from its hash.)
 import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
+import { CHECKERS_PATH, readCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers.ts";
+import { codeId } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -1614,8 +1621,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // does nothing), it is deployed here on the shop's account WITH THE VERIFY FLAG, and then a
             // transaction with evidence is APPLIED through the browser host, and one with a wrong proof is
             // signed and sent by the host (the bytes are the plugin's: no host reads them) and REFUSED BY THE
-            // CHAIN. Without them the node refuses both (the account runs nothing), which is the NODE's refusal
-            // of what the host signed and sent, and is said as that.
+            // CHAIN. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
+            // anything is signed: the plugin names the verify service by its account, and the host writes the
+            // claim's 8 bytes from the code that account holds NOW (gofractally/psibase#3275; src/host/key-ids.ts
+            // `readCodeId`). There is none to write: "evidence: <shop> holds no code", and NOTHING is pushed.
+            // That mode shows that rule, whatever the proof is.
             const prove = (verify, claim, proof, method = "anything") =>
                 pushedBy(() => shopTab.evaluate((args) => window.plugin.call("prove", args), { method, arguments: [], verify, claim, proof }));
             const verifyWasm = process.env.VERIFY_WASM;
@@ -1623,7 +1633,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // What these steps do NOT hold without the verify service, said where it is read: the count of steps is the same either way.
             if (!accepting)
                 console.log(
-                    `     NOTE EVIDENCE: ${verifyWasm || process.env.VERIFY_SCHEMA ? "VERIFY_WASM or VERIFY_SCHEMA names no file" : "VERIFY_WASM and VERIFY_SCHEMA are not set"}: the APPLIED-evidence checks are SKIPPED (no verify service is deployed on ${SHOP}: that the chain applies a right proof and that its verify service refuses a wrong one is not held). The steps below hold what is pushed and expect the node's refusal.`,
+                    `     NOTE EVIDENCE: ${verifyWasm || process.env.VERIFY_SCHEMA ? "VERIFY_WASM or VERIFY_SCHEMA names no file" : "VERIFY_WASM and VERIFY_SCHEMA are not set"}: no verify service is deployed on ${SHOP}, so its account holds NO CODE. In this mode the EVIDENCE and ATTACHED steps show THE HOST REFUSING EVIDENCE FOR AN ACCOUNT WITHOUT CODE ("evidence: ${SHOP} holds no code"), with nothing pushed. NOT held in it: what a pushed transaction with evidence carries, that the chain applies a right proof, and that its verify service refuses a wrong one.`,
                 );
             // Every evidence step needs the broker THIS tree builds: one from before evidence was wired has no
             // `host_lists_verifiers`, the host is never asked for an app's verify services, and every evidence is
@@ -1637,16 +1647,107 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 console.log(
                     `     NOTE EVIDENCE: the supervisor.wasm this chain serves is OLDER than this tree's broker (rust/psibase_broker: it exports no host_lists_verifiers/set_verifiers), so it refuses every evidence: the EVIDENCE steps below will FAIL with "no verify service is known to be ${SHOP}'s" until the chain's Supervisor package carries the tree's supervisor.wasm.`,
                 );
-            // (Every checker account of the table: verify-k1, verify-r1, verify-br1, verify-384. No list is kept here.)
-            const SIGNERS = checkerAccounts().map(accountNumber);
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
+            // WHAT A PUSHED CLAIM'S 8 BYTES ARE HELD TO (gofractally/psibase#3275). A claim names what checks it BY
+            // THE ID OF ITS CODE, never by an account: no account's number is compared with them anywhere here.
+            //   - THE SIGNER'S claim: an id the node's list of key checkers answers NOW for one of the table's
+            //     checker accounts (`keyCheckerOf`);
+            //   - an EVIDENCE claim: the id of the code its verify service's account holds NOW (`heldToCodeOf`).
+            // EACH READING IS MADE ANEW JUST BEFORE ITS COMPARISON, never once for the walk: the code an account
+            // holds can be replaced at any block. Each is asked from this script's own process, as its other
+            // questions to the node are, and AS NOBODY: a request context of its own, with no cookie of this
+            // browser and no token.
+            const asNobody = async (ask) => {
+                const nobody = await apiRequest.newContext();
+                try {
+                    return await ask(nobody);
+                } finally {
+                    await nobody.dispose();
+                }
+            };
+            /** The chain's checker accounts by their numbers, from the one table of them (verify-k1, verify-r1, verify-br1, verify-384). */
+            const CHECKER_ACCOUNTS = new Map(checkerAccounts().map((name) => [accountNumber(name), name]));
+            const AS_BYTES = "application/octet-stream";
+            /**
+             * THE SIGNER'S CLAIM (`claim.checker`, 8 bytes) against the list the node answers NOW: `GET
+             * /common/checkers` of transact's host, asked for as bytes, read by common-lib's own reader of the packed
+             * list (no parser of this script's). What makes an answer the list is the rule of
+             * doc/src/specifications/app-architecture/client-plugins/hosts.md, "Which code checks a key": status 200
+             * with the media type of bytes. Answers the NAME of the checker account of the table that holds the code
+             * of that id (a name to show: it is compared with nothing).
+             * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: the list DID NOT COME (not reached, another status,
+             * not bytes, bytes that are no packed list), or the claim carries AN ID NO CHECKER ACCOUNT HOLDS now.
+             * (An account's record may hold, beside a key, the id from before its checker account was given other
+             * code. This walk makes its account and replaces no checker's code, so the list's id it is.)
+             */
+            const keyCheckerOf = async (claim, which) => {
+                const from = `https://transact.${root}${CHECKERS_PATH}`;
+                let listed;
+                try {
+                    listed = await asNobody(async (nobody) => {
+                        const reply = await nobody.get(from, { headers: { Accept: AS_BYTES } });
+                        if (reply.status() !== 200) throw new Error(`status ${reply.status()}: ${(await reply.text()).slice(0, 200)}`);
+                        const type = reply.headers()["content-type"] ?? "";
+                        if (type.split(";")[0].trim().toLowerCase() !== AS_BYTES) throw new Error(`its answer is not bytes (${type.trim() ? type : "no content type"})`);
+                        return readCheckers(new Uint8Array(await reply.body()));
+                    });
+                } catch (e) {
+                    throw new Error(`${which}: THE LIST OF KEY CHECKERS DID NOT COME (GET ${from}): ${String(e?.message ?? e).slice(0, 240)}`);
+                }
+                const id = hexOf(claim.checker);
+                const holder = listed.find((checker) => CHECKER_ACCOUNTS.has(checker.account) && hexOf(checker.codeId) === id);
+                const now = listed.map((checker) => `${CHECKER_ACCOUNTS.get(checker.account) ?? `account #${checker.account}`} ${hexOf(checker.codeId)}`).join(", ") || "no entry";
+                expect(holder, `${which} carries AN ID NO CHECKER ACCOUNT HOLDS now: ${id}; the node's list: ${now}`);
+                return CHECKER_ACCOUNTS.get(holder.account);
+            };
+            /**
+             * AN EVIDENCE CLAIM (`claim.checker`, 8 bytes) against THE CODE `account` HOLDS NOW, as the host reads it
+             * to write those bytes (src/host/key-ids.ts `readCodeId`): setcode's `code(account) { codeHash vmType }`,
+             * and the id of that code is the first 8 bytes of its hash (common-lib `codeId`).
+             * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: the row DID NOT COME; the account holds NO CODE (no row,
+             * or the zeros of a row without code); its code is of A KIND that checks no claim (vmType not 0); or the
+             * claim carries ANOTHER ID.
+             */
+            const heldToCodeOf = async (claim, account, which) => {
+                const from = `https://setcode.${root}/graphql`;
+                let row;
+                try {
+                    row = await asNobody(async (nobody) => {
+                        const reply = await nobody.post(from, { headers: { "Content-Type": "application/graphql" }, data: `{ code(account: ${JSON.stringify(account)}) { codeHash vmType } }` });
+                        const text = await reply.text();
+                        if (reply.status() !== 200) throw new Error(`status ${reply.status()}: ${text.slice(0, 200)}`);
+                        const answer = JSON.parse(text);
+                        if (answer?.errors != null || typeof answer?.data !== "object" || answer.data === null || !("code" in answer.data)) throw new Error(`no answer to the question: ${text.slice(0, 200)}`);
+                        return answer.data.code;
+                    });
+                } catch (e) {
+                    throw new Error(`${which}: THE CODE ROW OF ${account} DID NOT COME (POST ${from}): ${String(e?.message ?? e).slice(0, 240)}`);
+                }
+                expect(row !== null, `${which}: ${account} holds NO CODE (setcode has no row of it)`);
+                expect(typeof row?.codeHash === "string" && /^[0-9a-fA-F]{64}$/.test(row.codeHash) && typeof row.vmType === "number", `${which}: THE CODE ROW OF ${account} DID NOT COME as one: ${String(JSON.stringify(row)).slice(0, 200)}`);
+                const id = hexOf(codeId(Buffer.from(row.codeHash, "hex")));
+                expect(/[^0]/.test(id), `${which}: ${account} holds NO CODE (its row is one without code: the hash begins with 8 zero bytes)`);
+                expect(row.vmType === 0, `${which}: the code of ${account} is of a kind (vmType ${row.vmType}) that checks no claim`);
+                expect(hexOf(claim.checker) === id, `${which} carries the id ${hexOf(claim.checker)}; the code ${account} holds now has the id ${id}`);
+            };
+            /** The host's own refusal of evidence whose verify service's account holds no code (src/host/consent.ts, EVIDENCE; key-ids.ts `readCodeId`). */
+            const NO_CODE = new RegExp(`evidence: ${SHOP} holds no code`);
             // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
             const CLAIM_TEXT = "a deposit of 7";
             const CLAIM = hexOf(Buffer.from(CLAIM_TEXT));
             const PROOF = [...CLAIM_TEXT].reverse().join("");
             /** CodeRow::isVerify (libraries/psibase/common/include/psibase/nativeTables.hpp). */
             const IS_VERIFY = 2;
-            await step(`EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof${accepting ? "; the shop's account runs a service with the VERIFY flag, and THE CHAIN APPLIES IT" : ""}`, async () => {
+            /** WITHOUT CODE on the shop's account: the shop's own call failed with the host's refusal, and nothing was pushed. */
+            const refusedForNoCode = (result, sent) => {
+                expect(!result.ok && sent.length === 0, `evidence for an account without code: the call ${result.ok ? "passed" : "failed"}, pushed ${sent.length} transaction(s)`);
+                expect(NO_CODE.test(result.error), `refused, but not in the host's words for an account without code: ${said(result)}`);
+                return `the host: ${said(result).slice(0, 120)}; nothing pushed`;
+            };
+            const firstEvidenceStep = accepting
+                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the shop's account runs a service with the VERIFY flag, and THE CHAIN APPLIES IT"
+                : "EVIDENCE: the shop's account holds NO CODE, and the host writes an evidence claim's 8 bytes from the code its account holds: the shop's own transaction with a claim for its own account is REFUSED BY THE HOST in its own words, and NOTHING is pushed";
+            await step(firstEvidenceStep, async () => {
                 if (accepting) {
                     P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
                     // The verify flag, as a package's install sets it: setcode's own action (a development chain: its account
@@ -1658,37 +1759,43 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
                 }
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);
+                if (!accepting) return refusedForNoCode(result, sent);
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
                 const [p] = sent;
                 expect(p.claims && p.proofs, "the pushed transaction's claims could not be read");
                 expect(p.actions.length >= 1 && p.actions.at(-1).service === SHOP_N && p.actions.at(-1).sender === ME, `the pushed actions are ${words(sent)}`);
                 expect(p.claims.length === 2 && p.proofs.length === 2, `pushed ${p.claims.length} claim(s) and ${p.proofs.length} proof(s)`);
-                expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
-                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
+                await heldToCodeOf(p.claims[1], SHOP, "the second claim (the evidence)");
+                expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
-                if (accepting) expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
-                else expect(!result.ok && !/^host: |evidence: /.test(said(result)), `expected the NODE's refusal (the shop's account runs no service); the call ${result.ok ? "passed" : `failed with: ${said(result)}`}`);
-                return `claims: [the signer's key (${p.claims[0].data.length} bytes), ${SHOP} "${CLAIM_TEXT}"]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; ${accepting ? `APPLIED (the node answered ${p.status})` : `the node: ${said(result).slice(0, 120)}`}`;
+                expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
+                return `claims: [the signer's key (${p.claims[0].data.length} bytes, checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (checked by the code ${SHOP} holds)]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; APPLIED (the node answered ${p.status})`;
             });
 
-            await step(`EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and ${accepting ? "THE CHAIN's verify service refuses it: nothing is applied" : "the node refuses it"}`, async () => {
+            const wrongProofStep = accepting
+                ? "EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and THE CHAIN's verify service refuses it: nothing is applied"
+                : "EVIDENCE: with a WRONG proof it is the same refusal: the host reads no proof, and refuses evidence for an account without code before anything is signed; NOTHING is pushed";
+            await step(wrongProofStep, async () => {
                 const wrong = `${PROOF.slice(0, -1)}!`;
                 const { result, sent } = await prove(SHOP, CLAIM, wrong);
+                if (!accepting) return refusedForNoCode(result, sent);
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
                 const [p] = sent;
                 expect(p.claims?.length === 2 && p.proofs?.length === 2 && p.proofs[1].toString("utf8") === wrong, `pushed ${p.claims?.length} claim(s), ${p.proofs?.length} proof(s)`);
                 expect(!result.ok && !applied(p), `a wrong proof was ${result.ok ? "accepted" : "refused"}; applied: ${applied(p)}`);
                 // The refusal is the chain's, not the host's: the host said nothing against it.
                 expect(!/^host: |evidence: /.test(said(result)), `refused by the host, not the chain: ${said(result)}`);
-                if (accepting) expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
+                expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
                 return `the node: ${said(result).slice(0, 160)}`;
             });
 
             await step("EVIDENCE: without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
                 const { result, sent } = await prove("", "", "");
                 expect(sent.length === 1 && sent[0].claims?.length === 1 && sent[0].proofs?.length === 1, `pushed ${sent.length}; claims ${sent[0]?.claims?.length}, proofs ${sent[0]?.proofs?.length}`);
-                expect(SIGNERS.includes(sent[0].claims[0].service), "the claim is not the signer's key");
+                const checkedBy = await keyCheckerOf(sent[0].claims[0], "the claim (the signer's key)");
                 if (accepting) expect(result.ok && applied(sent[0]), `the chain refused it: ${said(result)}`);
+                return `the claim is checked by the code ${checkedBy} holds`;
             });
 
             await step("EVIDENCE: a verify service that is not the app's by the chain (the wallet's account), one of the chain's key verifiers, and a claim out of bounds are refused, and NOTHING is pushed", async () => {
@@ -1714,21 +1821,31 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // `their_method`: the other plugin also adds that action of its own). Held to what is PUSHED.
             const OTHER_N = accountNumber(OTHER);
             const proveWith = (args) => pushedBy(() => otherTab.evaluate((args) => window.plugin.call("prove_with", args), { method: "anything", their_method: "", claim: CLAIM, proof: PROOF, ...args }));
-            await step(`ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`, async () => {
+            const attachedStep = accepting
+                ? `ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`
+                : `ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches a claim for ${SHOP}'s own account, which holds NO CODE: REFUSED BY THE HOST in its own words, and NOTHING is pushed`;
+            await step(attachedStep, async () => {
                 expect(!!otherTab, `the page of ${OTHER} was not opened`);
                 const { result, sent } = await proveWith({ with: SHOP, verify: SHOP });
                 expect(result.ok, `the call failed: ${said(result)}`);
-                const [, words_] = pair(result.value, "prove_with");
+                const [made, words_] = pair(result.value, "prove_with");
+                if (!accepting) {
+                    // (The opener's plugin answers what its submit was told: the host's refusal, as the shop's own call got it above.)
+                    expect(!made && sent.length === 0, `evidence for an account without code: ${made ? "applied" : "not applied"}, pushed ${sent.length} transaction(s): ${words_}`);
+                    expect(NO_CODE.test(words_), `refused, but not in the host's words for an account without code: ${words_}`);
+                    return `the host: ${words_.slice(0, 120)}; nothing pushed`;
+                }
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the plugin said: ${words_}`);
                 const [p] = sent;
                 expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
                 expect(p.claims?.length === 2 && p.proofs?.length === 2, `pushed ${p.claims?.length} claim(s) and ${p.proofs?.length} proof(s)`);
-                expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
-                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
+                await heldToCodeOf(p.claims[1], SHOP, "the second claim (the attached evidence)");
+                expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 // (Whether the chain applies it is the chain's: ${OTHER}'s account runs no service here. The host said nothing against it.)
                 expect(!/^host: |evidence: |declined: /.test(words_), `refused by the host: ${words_}`);
-                return `claims: [the signer's key, ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
+                return `claims: [the signer's key (checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin, checked by the code ${SHOP} holds)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
             });
             await step(`ATTACHED: refused, and NOTHING is pushed: ${OTHER}'s plugin attaching ${SHOP}'s verifier ITSELF; ${SHOP}'s plugin attaching a key verifier or another app's account; and the two that cannot share a transaction: attached evidence and the other plugin's own ACTION`, async () => {
                 const refused = [];
