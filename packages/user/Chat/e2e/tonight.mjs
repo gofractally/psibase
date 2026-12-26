@@ -20,8 +20,8 @@
 //
 // NEEDS: the chain's HTTPS port; PSIBASE_HOST (the network's host name) and PSIBASE_CA (the directory that holds
 // ca.pem, the CA that signed the node's certificate: Chromium pins the key the node presents, once it is checked
-// against that CA; the node is reached at this machine); the Chat package INSTALLED (`psibase
-// install Chat`: it is in no default set) and so listed in the App Store; the host's sign-up open with TWO
+// against that CA; the node is reached at this machine); the Chat package INSTALLED and so listed in the App Store
+// (where the set a chain was booted with lacks it: `psibase install Chat`); the host's sign-up open with TWO
 // invitations for each size walked (four for a run of both sizes); names are new each run (a letter, five letters,
 // two digits: a free name has a digit).
 //
@@ -29,9 +29,10 @@
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node packages/user/Chat/e2e/tonight.mjs <https-port>
 //
-// NOT RUN BY ITS WRITER (no chain was to be started): written from the pages' sources and from the walks it is
-// modelled on (Supervisor ui/e2e/two-accounts.mjs, Home ui/e2e/safari-walk.mjs). Where a page of Home or of the
-// App Store is not what those sources say, the step that meets it fails with what the page shows.
+// WHAT HAS BEEN RUN: in Chromium, at both sizes, on a production-mode chain made for the run (11 steps at each
+// size). NOT RUN: in WebKit. It was written from the pages' sources and from the walks it is modelled on
+// (Supervisor ui/e2e/two-accounts.mjs, Home ui/e2e/safari-walk.mjs): where a page of Home or of the App Store is
+// not what those sources say, the step that meets it fails with what the page shows.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
