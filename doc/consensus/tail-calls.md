@@ -102,10 +102,17 @@ stored, so that no block can lead to an account that verify mode cannot run:
 - THE NODE'S OWN CODE TABLE IS NOT UNDER THIS RULE. A node has a code table of its own beside
   the chain's (in its database `nativeSubjective`): the services of the node itself, and code
   the node runs in place of a chain service's where it answers for itself. The rows there are
-  written by the node's own services and are in no block, header or delta (and a part of a
-  snapshot that names that database is refused). Their write check asks the row's form and its
-  key and nothing else: no version is refused there, with the verify flag or without it. What
-  holds:
+  in no block, header or delta, and no snapshot brings one: a part of a snapshot that comes
+  from a PEER and names that database is refused, whatever it holds; a snapshot FILE may hold
+  rows of that database, but only the data of a block of the file's own block log, and every
+  other row of it in a file is refused, a code row among them. The node does not fix which
+  service writes the rows; it fixes the mode: each use of a handle on that database, to read
+  or to write, is refused outside the node's two own modes (a query, a callback). A handle on
+  it comes first from privileged code that itself came out of that table (nothing else may
+  open that database), and a handle can be passed on. The node also puts rows there itself,
+  through no handle: the services it is packaged with, under version 0, before it serves. The
+  write check of a code row written through a handle asks the row's form and its key and
+  nothing else: no version is refused there, with the verify flag or without it. What holds:
   - Verify mode never reads that table. The node looks there for an account's code only in
     the modes that are a node's own (a query, a callback); verify mode is not one of them and
     reads the chain's table alone.
@@ -113,8 +120,10 @@ stored, so that no block can lead to an account that verify mode cannot run:
     verify flag on a row of the node's own table means nothing.
   - So code of version 2 in that table runs, with tail calls, on that node, in those modes,
     and nothing of consensus reads it.
-  - Read from the code (`get_code` of the execution context, `verify_write_subjective`); no
-    test writes such a row.
+  - Read from the code (`get_code` of the execution context, `verify_write_subjective`,
+    `check_db_access` and `check_open`, `load_local_packages`, and of the two loaders of a
+    snapshot `refuse_own_rows` for a peer's and `is_block_data_of` for a file's); no test
+    writes a code row of version 2 there.
 - IS A HEADER'S LIST OF VERIFY SERVICES CHECKED AGAINST THE STORED CODE WHEN ITS BLOCK IS RUN?
   Yes, through the block's id. A node that runs a block takes no list from the header: it makes
   the list from the code rows of its own state that have the flag, and the id of the block it
