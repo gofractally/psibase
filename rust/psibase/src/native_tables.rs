@@ -70,6 +70,10 @@ pub const CODE_ID_TABLE: NativeTable = 31;
 /// row, which a service writes.
 pub const CLAIM_GAS_TABLE: NativeTable = 32;
 
+/// Node-owned deployment directory committed by the block header.
+pub const DEPLOYMENT_TABLE: NativeTable = 33;
+const _: () = assert!(DEPLOYMENT_TABLE != RECENT_BLOCK_TABLE);
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
 /// The key of the row of one slot of the record of recent blocks: the

@@ -767,3 +767,22 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     go.send(()).unwrap();
     owner.join().unwrap();
 }
+
+#[test]
+fn deployment_mode_is_fixed_from_genesis_before_execution() {
+    for enabled in [false, true] {
+        let mut c = chain(if enabled { "committed" } else { "legacy" });
+        let mut genesis = block(&GENESIS, 2, 1, 0, 1);
+        genesis.block.header.deploymentRoot = enabled.then(psibase::deployments::empty);
+        let id = id_of(&genesis);
+        assert_eq!(c.insert(&genesis), (Some(id), true));
+        let mut next = block(&id, 3, 1, 0, 1);
+        next.block.header.deploymentRoot = (!enabled).then_some([3; 32]);
+        let err = c.db.insert_block(next.clone()).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("deployment commitment mode changed"));
+        next.block.header.deploymentRoot = enabled.then_some([4; 32]);
+        assert_eq!(c.insert(&next), (Some(id_of(&next)), true));
+    }
+}

@@ -113,6 +113,8 @@ pub struct LightHeaderState {
     /// next number must build on it ([`HEADER_DOES_NOT_LINK`]). `None`:
     /// nothing is known (a validator made for one record).
     pub last_header: Option<(BlockNum, Checksum256)>,
+    /// Unknown only before seeing any real header, including genesis.
+    pub(super) deployment_mode: Option<bool>,
 
     /// Rust and C++ alike: what is held for the headers pushed since the
     /// last end of a change that was verified (from the start, before the
@@ -122,6 +124,12 @@ pub struct LightHeaderState {
 }
 
 impl LightHeaderState {
+    /// Check the mode even for headers that skip intermediate blocks,
+    /// including those from an attested delta set's finality proof.
+    pub fn check_deployment_mode(&self, header: &BlockHeader) -> Result<()> {
+        check_deployment_mode(self.deployment_mode, header)
+    }
+
     /// Holds the header of block `num` whose `previous` is `previous` to
     /// the last block known, if it is the next number.
     pub fn check_link(&self, num: BlockNum, previous: &Checksum256) -> Result<()> {
@@ -169,6 +177,8 @@ impl LightHeaderState {
                 .ok_or_else(|| Error::msg("the state of the block is not known"))?,
             records: PendingLightRecords::default(),
             last_header: Some((base.block_num(), *base.block_id())),
+            deployment_mode: (base.block_num() >= 2)
+                .then_some(base.info.header.deploymentRoot.is_some()),
             bytes_since_verified: 0,
         })
     }
@@ -556,6 +566,7 @@ impl ForkDb {
             return Ok(());
         }
         state.check_link(info.header.blockNum, &info.header.previous)?;
+        state.check_deployment_mode(&info.header)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(
@@ -660,6 +671,7 @@ impl ForkDb {
         }
         state.prev_block_num = info.header.blockNum;
         state.last_header = Some((info.header.blockNum, info.blockId));
+        state.deployment_mode = Some(info.header.deploymentRoot.is_some());
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(
             self.system_context.shared_database.clone(),
@@ -984,9 +996,12 @@ impl ForkDb {
         let records = validator.records.clone();
         {
             let status = self.get_status(Some(revision.clone()))?;
+            let head = status.head.as_ref().expect("get_status checked the head");
+            validator.check_deployment_mode(&head.header)?;
+            check(head.blockId == loader.block_id, "Wrong id in snapshot")?;
             // The last header given, if it is the snapshot's block or the
             // one before it, is that block or the one it builds on.
-            if let (Some((last, last_id)), Some(head)) = (&validator.last_header, &status.head) {
+            if let Some((last, last_id)) = &validator.last_header {
                 let linked = if *last == head.header.blockNum {
                     *last_id == head.blockId
                 } else {

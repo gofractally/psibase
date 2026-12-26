@@ -891,6 +891,11 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     }
     let table = native_table_of(key);
     let checked = (|| {
+        // Deployment rows can be removed when a branch collapses. Recent
+        // block slots have a different format and can never be removed.
+        if table == nt::DEPLOYMENT_TABLE {
+            return crate::deployments::validate(key, value);
+        }
         let Some(value) = value else {
             return check_as(
                 (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
@@ -1283,8 +1288,9 @@ fn verify_write_session(
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
 /// node's alone (the rows of the commits to delta sets, 25 and 26, the
-/// record of recent blocks, 30, and the binding of code ids, 31) or is not
-/// a table of this database: a service neither puts nor removes there.
+/// record of recent blocks, 30, the binding of code ids, 31, and the
+/// deployment tree, 33) or is not a table of this database: a service
+/// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
 /// removed by nobody ([`verify_remove_constrained`]).
 fn service_written_native_table(table: nt::NativeTable) -> bool {

@@ -3271,6 +3271,7 @@ pub struct KvResult {
 /// on it, sections on the node-local databases, and the `temporary`
 /// database.
 pub struct Database {
+    pub(crate) deployments: RefCell<crate::deployments::Changes>,
     imp: RefCell<DatabaseImpl>,
     /// For a test: the next put fails as the store would on an I/O error.
     #[doc(hidden)]
@@ -3400,6 +3401,7 @@ impl Database {
                 deferred: Default::default(),
                 owned: Default::default(),
             }),
+            deployments: Default::default(),
             fail_next_put: std::cell::Cell::new(false),
         }
     }
@@ -3671,6 +3673,9 @@ impl Database {
     }
 
     pub fn kv_put_raw(&self, db: DbId, key: &[u8], value: &[u8]) -> Result<()> {
+        if (db == DbId::Native && key.len() == 11) || (db == DbId::Service && key.len() == 19) {
+            self.deployments.borrow_mut().record(db, key);
+        }
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
         }
@@ -3742,6 +3747,9 @@ impl Database {
     }
 
     pub fn kv_remove_raw(&self, db: DbId, key: &[u8]) -> Result<()> {
+        if (db == DbId::Native && key.len() == 11) || (db == DbId::Service && key.len() == 19) {
+            self.deployments.borrow_mut().record(db, key);
+        }
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
         }

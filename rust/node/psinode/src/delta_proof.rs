@@ -377,6 +377,7 @@ pub fn verify(
     let mut headers: Vec<BlockInfo> = Vec::new();
     for bytes in &record.headers {
         let info = read_light_header(bytes).map_err(text)?;
+        state.check_deployment_mode(&info.header).map_err(text)?;
         match headers.last() {
             None => {
                 if info.header.blockNum != record.reveal || record.reveal <= state.prev_block_num {

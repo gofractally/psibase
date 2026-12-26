@@ -1804,6 +1804,26 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "slot {slot}, block {block}"
         );
     }
+    // Both kinds of node-owned row can occur in one delta.
+    let root = key_of(nt::DEPLOYMENT_TABLE);
+    assert_eq!(root, [0, 33, 0]);
+    let mut link = vec![0; 9];
+    link.extend_from_slice(&[7; 32]);
+    apply(&|delta| {
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(&row),
+        );
+        delta.put(state_delta::NATIVE, &root, &link);
+    })
+    .unwrap();
+    assert_eq!(
+        refused(root.clone(), psio::to_pssz(&row)),
+        "state delta: native table 33: invalid deployment link length"
+    );
+    apply(&|delta| delta.remove(state_delta::NATIVE, &root)).unwrap();
+
     // A row of the record is never removed.
     assert_eq!(
         apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
@@ -1983,7 +2003,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
     );
-    // A status row whose head's header has three more places, each
+    // A status row whose head's header has four more places, each
     // holding nothing: a reader that skips reads it as a status row whose
     // head has the id of its header packed again. The strict reader of
     // the row descends into the header and refuses the row, so it does
@@ -2004,22 +2024,22 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     };
     let packed = psio::to_pssz(&status);
     let plain = psio::to_pssz(&header);
-    let mut more = (152u32 + 8 + 12).to_le_bytes().to_vec();
+    let mut more = (152u32 + 8 + 16).to_le_bytes().to_vec();
     more.extend_from_slice(&plain[4..4 + 152]);
     for place in 0..2 {
         let at = 4 + 152 + 4 * place;
         more.extend_from_slice(
-            &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
+            &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 16).to_le_bytes(),
         );
     }
-    for _ in 0..3 {
-        more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+    for _ in 0..4 {
+        more.extend_from_slice(&((plain.len() - 4 + 16) as u32).to_le_bytes());
     }
     more.extend_from_slice(&plain[4 + 152 + 8..]);
     let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
     let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
     let mut other_row = packed[..4 + 40].to_vec();
-    other_row.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+    other_row.extend_from_slice(&((consensus - 4 + 16) as u32).to_le_bytes());
     other_row.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
     other_row.extend_from_slice(&more);
     other_row.extend_from_slice(&packed[consensus..]);
@@ -2208,4 +2228,81 @@ fn a_database_with_an_unfinished_join_is_opened_only_by_the_join() {
     assert!(!state_deltas::join_is_unfinished(&database));
     drop(SharedDatabase::open(&database, &config, OpenMode::Resize).unwrap());
     assert!(psinode_native::state_delta_prune::check(&deltas).is_ok());
+}
+
+#[test]
+fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
+    use psibase::{deployments, BlockHeader, BlockInfo, StatusRow};
+    let scratch = Scratch::new("deployment-join");
+    let (shared, system) = context(&scratch, OpenMode::CreateNew);
+    let writer = shared.create_writer();
+    let make = |root: Option<Checksum256>, row: Option<Checksum256>| {
+        let mut delta = state_delta::Writer::new(2, 2);
+        let header = BlockHeader {
+            blockNum: 2,
+            deploymentRoot: root,
+            ..Default::default()
+        };
+        let head = BlockInfo::new(header.clone());
+        let next = BlockHeader {
+            blockNum: 3,
+            previous: head.blockId,
+            deploymentRoot: root,
+            ..Default::default()
+        };
+        let status = StatusRow {
+            chainId: head.blockId,
+            current: next.clone(),
+            head: Some(head),
+            consensus: Default::default(),
+            debug: None,
+        };
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&status.key()),
+            &psio::to_pssz(&status),
+        );
+        if let Some(hash) = row {
+            let mut link = vec![0; 9];
+            link.extend_from_slice(&hash);
+            delta.put(
+                state_delta::NATIVE,
+                &[0, deployments::TABLE as u8, 0],
+                &link,
+            );
+        }
+        let bytes = delta.finish();
+        let mut next = next;
+        next.previousDelta = Some(state_delta::reference(&bytes));
+        (bytes, next)
+    };
+    for (root, row) in [
+        (Some([7; 32]), None),
+        (Some([7; 32]), Some([8; 32])),
+        (None, Some([9; 32])),
+    ] {
+        let (bytes, next) = make(root, row);
+        for err in [
+            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
+            state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
+        ] {
+            let message = err.expect("invalid deployment state accepted").to_string();
+            assert!(
+                message.contains("deployment directory disagrees"),
+                "{message}"
+            );
+            assert!(state_of(&shared, &shared.get_head()).is_empty());
+        }
+    }
+    let (bytes, mut next) = make(Some(deployments::empty()), None);
+    next.deploymentRoot = None;
+    let err = state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
+        .err()
+        .unwrap();
+    assert!(err
+        .to_string()
+        .contains("deployment commitment mode changed"));
+    assert!(state_of(&shared, &shared.get_head()).is_empty());
+    next.deploymentRoot = Some([1; 32]);
+    state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).unwrap();
 }

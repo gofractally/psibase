@@ -9,6 +9,24 @@ add_test(
 )
 set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
+# A collision can silently dispatch another table's state deltas to the
+# wrong validator. Check the two registries before compiling either node.
+set(native_table_check ${CMAKE_SOURCE_DIR}/tools/check-native-tables.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${native_table_check}
+    ${CMAKE_SOURCE_DIR}/rust/psibase/src/native_tables.rs
+    ${CMAKE_SOURCE_DIR}/libraries/psibase/common/include/psibase/nativeTables.hpp
+)
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+    COMMAND_ERROR_IS_FATAL ANY
+)
+add_test(
+    NAME native-tables-agree
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(native-tables-agree PROPERTIES LABELS rust-node)
+
 add_test(
     NAME rs-test-psibase-macros
     COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
