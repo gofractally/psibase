@@ -1246,6 +1246,51 @@ namespace
              600;
    }
 
+   // A sign-in as `account` under `keys`: the claim every signer of this
+   // tree forms for a key (the id of the code its checker's account
+   // holds, and the key) with the key's signature. `number` tells one
+   // sign-in from the next: one is exchanged once.
+   HttpReply signInUnder(TestChain&     t,
+                         AccountNumber  account,
+                         AccountNumber  anyService,
+                         const KeyPair& keys,
+                         std::uint32_t  number)
+   {
+      const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                          std::chrono::system_clock::now()) +
+                                      std::chrono::seconds(10),
+                        .flags = Tapos::do_not_broadcast_flag};
+      transactor<LoginInterface> login{account, anyService};
+      const std::vector<char>    key(keys.first.data.begin(), keys.first.data.end());
+      auto strx = signInWith(tapos, login.loginSys("psibase.io", number),
+                             {claimBy(idOfCode(t, requireVerifierFor(keys.first.data)), key)});
+      const auto proof = sign(keys.second, signedFor(strx));
+      strx.proofs.push_back(std::vector<char>(proof.begin(), proof.end()));
+      return t.post(Transact::service, "/login",
+                    RawBody{"application/octet-stream", psio::to_pssz(strx)});
+   }
+   // The token of a sign-in that was taken
+   std::string tokenOfSignIn(const HttpReply& reply)
+   {
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      return psio::from_json<LoginReply>(replyText(reply)).access_token;
+   }
+   // A transaction of one action, signed with `keys`, in a block of its
+   // own: whether it was applied
+   bool pushSigned(TestChain& t, Action action, const KeyPair& keys)
+   {
+      t.startBlock();
+      return TraceResult(t.pushTransaction(t.makeTransaction({std::move(action)}), KeyList{keys}))
+          .succeeded();
+   }
+   // A key pair made for a case, of the type of `aliceKeys`
+   KeyPair newKeys()
+   {
+      const auto priv = AuthSig::PrivateKeyInfo::create("secp256r1");
+      return KeyPair{AuthSig::getSubjectPublicKeyInfo(priv), priv};
+   }
+
    // A chain with two accounts that sign in without a key, and a service
    // that says whom a request is for
    struct SignIns
@@ -1279,13 +1324,11 @@ namespace
       DefaultTestChain t;
       AccountNumber    alice   = t.addAccount("alice"_a);
       AccountNumber    getUser = t.addService("get-user", "GetUser.wasm");
-      KeyPair          ownerKeys;
-      std::uint32_t    number = 0;
+      KeyPair          ownerKeys = newKeys();
+      std::uint32_t    number    = 0;
 
       KeyHolder()
       {
-         const auto priv = AuthSig::PrivateKeyInfo::create("secp256r1");
-         ownerKeys       = KeyPair{AuthSig::getSubjectPublicKeyInfo(priv), priv};
          t.from(getUser).to<HttpServer>().registerServer(getUser);
          REQUIRE(t.from(alice)
                      .to<AuthSig::AuthSig>()
@@ -1295,40 +1338,62 @@ namespace
          REQUIRE(t.from(alice).to<Accounts>().setAuthServ(AuthSig::AuthSig::service).succeeded());
       }
 
-      // A sign-in as alice under `keys`: the claim every signer of this
-      // tree forms for a key (the id of the code its checker's account
-      // holds, and the key) with the key's signature. Another sign-in
-      // each time: one is exchanged once.
+      // A sign-in as alice under `keys` (another each time)
       HttpReply signIn(const KeyPair& keys)
       {
-         const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
-                                             std::chrono::system_clock::now()) +
-                                         std::chrono::seconds(10),
-                           .flags = Tapos::do_not_broadcast_flag};
-         transactor<LoginInterface> login{alice, getUser};
-         const std::vector<char>    key(keys.first.data.begin(), keys.first.data.end());
-         auto strx = signInWith(tapos, login.loginSys("psibase.io", ++number),
-                                {claimBy(idOfCode(t, requireVerifierFor(keys.first.data)), key)});
-         const auto proof = sign(keys.second, signedFor(strx));
-         strx.proofs.push_back(std::vector<char>(proof.begin(), proof.end()));
-         return t.post(Transact::service, "/login",
-                       RawBody{"application/octet-stream", psio::to_pssz(strx)});
+         return signInUnder(t, alice, getUser, keys, ++number);
       }
-      // The token of a sign-in that was taken
-      std::string tokenOf(const HttpReply& reply)
-      {
-         INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
-         REQUIRE(static_cast<int>(reply.status) == 200);
-         return psio::from_json<LoginReply>(replyText(reply)).access_token;
-      }
-      // A transaction of one action, signed with `keys`, in a block of
-      // its own: whether it was applied
+      std::string tokenOf(const HttpReply& reply) { return tokenOfSignIn(reply); }
       bool push(Action action, const KeyPair& keys)
       {
-         t.startBlock();
-         return TraceResult(
-                    t.pushTransaction(t.makeTransaction({std::move(action)}), KeyList{keys}))
-             .succeeded();
+         return pushSigned(t, std::move(action), keys);
+      }
+      std::string who(std::vector<HttpHeader> headers = {})
+      {
+         return whoAnswer(t, getUser, std::move(headers));
+      }
+   };
+
+   // A chain with one account whose keys are with auth-sig and that has
+   // a recovery partner: an owner key made for the case, and `aliceKeys`
+   // as the active key. (A name auth-sig takes for a new account has 8
+   // characters or more.)
+   struct PartneredHolder
+   {
+      DefaultTestChain t;
+      AccountNumber    partner = t.addAccount("partner"_a);
+      AccountNumber    getUser = t.addService("get-user", "GetUser.wasm");
+      AccountNumber    holder{"keyholder"};
+      KeyPair          ownerKeys = newKeys();
+      std::uint32_t    number    = 0;
+
+      transactor<AuthSig::AuthSig> sig{holder, AuthSig::AuthSig::service};
+
+      PartneredHolder()
+      {
+         t.from(getUser).to<HttpServer>().registerServer(getUser);
+         REQUIRE(t.from(partner)
+                     .to<AuthSig::AuthSig>()
+                     .newAccount(holder, AuthSig::KeySpec::of(ownerKeys.first),
+                                 AuthSig::KeySpec::of(aliceKeys.first), partner)
+                     .succeeded());
+      }
+      // A sign-in as the account under `keys` (another each time)
+      HttpReply signIn(const KeyPair& keys)
+      {
+         return signInUnder(t, holder, getUser, keys, ++number);
+      }
+      // That nobody signs in under `keys` now: the auth service's no
+      void checkNoSignIn(const KeyPair& keys)
+      {
+         auto reply = signIn(keys);
+         INFO(replyText(reply));
+         CHECK(static_cast<int>(reply.status) == 400);
+         CHECK(replyText(reply).find("Login failed") != std::string::npos);
+      }
+      bool push(Action action, const KeyPair& keys)
+      {
+         return pushSigned(t, std::move(action), keys);
       }
       std::string who(std::vector<HttpHeader> headers = {})
       {
@@ -1617,6 +1682,46 @@ TEST_CASE("The visitor cookie with a token that has ended names nobody")
    CHECK(lookup(t, {visitorCookie(alices)}).visitor == "");
    // (bob's number did not move)
    CHECK(lookup(t, {visitorCookie(bobs)}).visitor == "bob");
+}
+
+// (xii) A FREEZE. Whatever makes a NEW sign-in refused ends the old ones.
+// A frozen account signs nobody in (auth-sig answers no to a sign-in
+// under any of its keys), so the freeze ends the sign-ins made before
+// it: the kept token is nobody DURING the freeze, and AFTER it, when the
+// recovery partner has given the account new keys.
+//
+// Before auth-sig counted a freeze: the kept token went on being the
+// account all through the freeze, while the account could not sign in.
+TEST_CASE("A sign-in ends when the account is frozen, and is not back when the account has new "
+          "keys")
+{
+   PartneredHolder f;
+   auto&           t = f.t;
+
+   const auto kept = tokenOfSignIn(f.signIn(aliceKeys));
+   REQUIRE(f.who({bearer(kept)}) == "200 \"keyholder\"");
+   REQUIRE(privateRead(t, {bearer(kept)}) == "200");
+
+   // The owner key freezes the account
+   REQUIRE(f.push(f.sig.freeze(), f.ownerKeys));
+
+   // DURING THE FREEZE: no new sign-in, and the kept token is nobody
+   f.checkNoSignIn(aliceKeys);
+   CHECK(f.who({bearer(kept)}) == "200 null");
+   CHECK(privateRead(t, {bearer(kept)}) == "401 Not authorized");
+
+   // AFTER IT: the partner gives the account new keys (the same owner
+   // key, and `bobKeys` as the active key)
+   REQUIRE(t.from(f.partner)
+               .to<AuthSig::AuthSig>()
+               .unfreezeWith(f.holder, AuthSig::KeySpec::of(f.ownerKeys.first),
+                             AuthSig::KeySpec::of(bobKeys.first))
+               .succeeded());
+   CHECK(f.who({bearer(kept)}) == "200 null");
+   CHECK(privateRead(t, {bearer(kept)}) == "401 Not authorized");
+   // A sign-in under the new active key is the account
+   const auto fresh = tokenOfSignIn(f.signIn(bobKeys));
+   CHECK(f.who({bearer(fresh)}) == "200 \"keyholder\"");
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
