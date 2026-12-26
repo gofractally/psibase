@@ -16,9 +16,9 @@ mod support;
 use psizam::admission::{admit_with, Scope, VmOptions};
 use psizam::engine::testing::{run_scenario, Double};
 use psizam::engine::{
-    artifact_key, host_imports, stack_meter, CodeKey, EngineHandle, EngineOptions, FloatProfile,
-    Host, HostContext, HostError, HostResult, InstanceLimits, Module, ModuleCache, ObtainError,
-    Ptr, Runtime, Runtimes, Span, Value, NATIVE_BYTES_PER_BUDGET,
+    artifact_key, host_imports, stack_meter, ArtifactCache, CodeKey, EngineHandle, EngineOptions,
+    FloatProfile, Host, HostContext, HostError, HostResult, InstanceLimits, Module, ModuleCache,
+    ObtainError, Ptr, Runtime, Runtimes, Span, Value, NATIVE_BYTES_PER_BUDGET,
 };
 use std::path::PathBuf;
 use support::{mutate, read_pack, Case};
@@ -26,13 +26,17 @@ use wasmparser::{Validator, WasmFeatures};
 
 const NOT_ENABLED: &str = "tail calls not enabled: tail calls not enabled";
 const OVERFLOW: &str = "trap:stack_overflow\tstack overflow";
+/// `psibase_alloc` itself did not fit in what the host function left it.
+const ALLOC_OVERFLOW: &str = "host\tpsibase_alloc: stack overflow";
+/// a = b = 1 + 2^-30, c = -(1 + 2^-29)
+const MADD: &str = "call:madd:f64:3ff0000000400000,f64:3ff0000000400000,f64:bff0000000800000";
 
 fn vectors_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors")
 }
 
 /// The modules of the vectors, in the file's order: `tail-calls/NAME.wat`.
-const MODULES: [&str; 20] = [
+const MODULES: [&str; 33] = [
     "recursion",
     "frames",
     "indirect",
@@ -53,6 +57,19 @@ const MODULES: [&str; 20] = [
     "indirect-missing-index",
     "indirect-bad-table-index",
     "indirect-externref-table",
+    "nested",
+    "madd",
+    "blocks",
+    "start",
+    "sixteen-results",
+    "indirect-order",
+    "host-table",
+    "host-alloc",
+    "order-result-argument",
+    "order-no-table-missing-index",
+    "order-missing-index-table-index",
+    "return-call-ref",
+    "call-ref",
 ];
 
 fn assemble(name: &str) -> Vec<u8> {
@@ -66,7 +83,7 @@ type Verdict = Result<&'static [u32], &'static str>;
 
 /// Admitted under version 2, with these costs (each is derived in the
 /// module's `.wat`); refused under versions 0 and 1.
-const ADMITTED: [(&str, &[u32]); 8] = [
+const ADMITTED: [(&str, &[u32]); 15] = [
     ("recursion", &[28, 28]),
     ("frames", &[280, 28, 24, 24, 284]),
     ("indirect", &[28, 280, 32, 32, 32]),
@@ -75,11 +92,18 @@ const ADMITTED: [(&str, &[u32]); 8] = [
     ("traps", &[24, 32, 28, 32, 40, 20]),
     ("host", &[56, 20, 128, 128]),
     ("dead-code", &[48, 16]),
+    ("nested", &[28, 40, 28, 264, 24, 20]),
+    ("blocks", &[20, 28, 32, 32, 28, 40]),
+    ("start", &[20, 16, 20]),
+    ("sixteen-results", &[144, 272]),
+    ("indirect-order", &[284, 32]),
+    ("host-table", &[48, 28, 24]),
+    ("host-alloc", &[48, 60, 20, 40, 104, 104]),
 ];
 
 /// Refused under version 2 with this text, said twice as every refusal of
 /// the parser is; refused under versions 0 and 1 for the tail call itself.
-const REFUSED: [(&str, &str); 10] = [
+const REFUSED: [(&str, &str); 13] = [
     (
         "bad-function-index",
         "return_call function index out of range",
@@ -99,6 +123,13 @@ const REFUSED: [(&str, &str); 10] = [
         "indirect-bad-table-index",
         "return_call_indirect table index out of range",
     ),
+    // Where two checks fail, the first of the rule's order gives the text.
+    ("order-result-argument", "return_call type mismatch"),
+    (
+        "order-no-table-missing-index",
+        "return_call_indirect requires a table",
+    ),
+    ("order-missing-index-table-index", "wrong type"),
 ];
 
 /// A table that does not hold `funcref` is refused under every version by
@@ -107,8 +138,16 @@ const REFUSED: [(&str, &str); 10] = [
 /// `call_indirect requires funcref table`) is never the text.
 const NO_FUNCREF_TABLE: &str = "native WASM requires a funcref table";
 
-/// `plain` holds no tail call: the same under every version.
-const PLAIN_COSTS: &[u32] = &[32, 28];
+/// No tail call in these: the same under every version. (`madd` is the
+/// float profile's, which the runs tell apart.)
+const ALIKE: [(&str, &[u32]); 2] = [("plain", &[32, 28]), ("madd", &[88])];
+
+/// The instructions of the typed-reference proposal are no version's:
+/// `call_ref` (0x14) and `return_call_ref` (0x15) are not instructions.
+const NO_INSTRUCTION: &str = "Illegal instruction: Illegal instruction";
+
+/// A version above 2 is none: nothing of the module is read.
+const NO_VERSION: &str = "vmVersion is not supported";
 
 fn twice(text: &'static str) -> &'static str {
     Box::leak(format!("{text}: {text}").into_boxed_str())
@@ -129,8 +168,18 @@ fn admission_cases() -> Vec<(&'static str, u8, Verdict)> {
     for version in [0, 1, 2] {
         cases.push(("indirect-externref-table", version, Err(NO_FUNCREF_TABLE)));
     }
-    for version in [0, 1, 2] {
-        cases.push(("plain", version, Ok(PLAIN_COSTS)));
+    for (module, costs) in ALIKE {
+        for version in [0, 1, 2] {
+            cases.push((module, version, Ok(costs)));
+        }
+    }
+    for module in ["return-call-ref", "call-ref"] {
+        for version in [0, 1, 2] {
+            cases.push((module, version, Err(NO_INSTRUCTION)));
+        }
+    }
+    for module in ["recursion", "plain"] {
+        cases.push((module, 3, Err(NO_VERSION)));
     }
     cases
 }
@@ -385,6 +434,196 @@ fn runs() -> Vec<Run> {
             ..run("plain", &["call:twice:i32:21"], &["ok i32:42"])
         },
         run("plain", &["call:twice:i32:21"], &["ok i32:42"]),
+        // The budget through calls and a tail call together (`nested.wat`
+        // says the arithmetic). `stage` says how far a run came: 1 outer,
+        // 2 f, 3 g, 4 leaf, 5 outer after f returned, 6 big. What an
+        // implementation with another rule would print, and where:
+        //
+        // | another rule | differs after |
+        // |---|---|
+        // | a tail call charged as a call (g entered with r - 24 - 28) | `stack=64`: stage 2, here 3 |
+        // | no check when a function is entered by a tail call | `stack=52`: stage 3, here 2 |
+        // | the function that makes the tail call not checked itself | `stack=24`: stage 2, here 1 |
+        // | g entered with the budget of the outermost call (r) | `stack=52`: stage 3, here 2 |
+        // | g checked but not charged (leaf entered with r - 24) | `stack=64`: stage 5, here 3 |
+        // | outer's budget wrong after f returned: too little | `stack=288`: a stack overflow, here `ok` |
+        // | the same, too much | `stack=287`: `ok`, here a stack overflow |
+        run(
+            "nested",
+            &[
+                "stack=23",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=24",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=51",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=52",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=63",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=64",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=91",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=92",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=287",
+                "call:outer:i32:5",
+                "call:stage",
+                "stack=288",
+                "call:outer:i32:5",
+                "call:stage",
+            ],
+            &[
+                OVERFLOW, "ok i32:0", OVERFLOW, "ok i32:1", OVERFLOW, "ok i32:1", OVERFLOW,
+                "ok i32:2", OVERFLOW, "ok i32:2", OVERFLOW, "ok i32:3", OVERFLOW, "ok i32:3",
+                OVERFLOW, "ok i32:5", OVERFLOW, "ok i32:5", "ok i32:5", "ok i32:6",
+            ],
+        ),
+        // The float profile of a version: (1 + 2^-30)^2 - (1 + 2^-29) is 0
+        // where the product is rounded before the sum (version 0, strict)
+        // and 2^-60 where it is not (versions 1 and 2, performance).
+        Run {
+            version: 0,
+            ..run("madd", &[MADD], &["ok f64:0000000000000000"])
+        },
+        Run {
+            version: 1,
+            ..run("madd", &[MADD], &["ok f64:3c30000000000000"])
+        },
+        run("madd", &[MADD], &["ok f64:3c30000000000000"]),
+        // Tail calls inside a block and a loop of another type, code after
+        // a tail call, two tail calls in one block: what each returns, and
+        // the budget each needs, which is its cost and no more (every
+        // function called costs less).
+        run(
+            "blocks",
+            &[
+                "stack=31",
+                "call:in_block:i32:9",
+                "stack=32",
+                "call:in_block:i32:9",
+                "call:in_loop:i32:9",
+                "stack=27",
+                "call:after:i32:4",
+                "stack=28",
+                "call:after:i32:4",
+                "stack=39",
+                "call:two",
+                "stack=40",
+                "call:two",
+            ],
+            &[
+                OVERFLOW, "ok i32:1", "ok i32:1", OVERFLOW, "ok i32:5", OVERFLOW, "ok i32:1",
+            ],
+        ),
+        // The start function ran, tail call and all, before `get`.
+        run("start", &["call:get"], &["ok i32:7"]),
+        run(
+            "sixteen-results",
+            &["stack=271", "call:tail16", "stack=272", "call:tail16"],
+            &[
+                OVERFLOW,
+                "ok i64:1 i64:2 i64:3 i64:4 i64:5 i64:6 i64:7 i64:8 i64:9 i64:10 i64:11 i64:12 \
+                 i64:13 i64:14 i64:15 i64:16",
+            ],
+        ),
+        // The traps of return_call_indirect are taken in the function that
+        // holds the instruction, which must itself fit (32); the function
+        // in slot 0 costs 284 and is of another type: a type mismatch, not
+        // a stack overflow.
+        run(
+            "indirect-order",
+            &[
+                "stack=31",
+                "call:via:i32:0,i32:1",
+                "stack=32",
+                "call:via:i32:0,i32:1",
+                "call:via:i32:1,i32:1",
+                "call:via:i32:2,i32:1",
+            ],
+            &[
+                OVERFLOW,
+                "trap:bad_signature\twasm trap: indirect call type mismatch",
+                "trap:indirect_call_to_null\twasm trap: uninitialized element",
+                "trap:table_out_of_bounds\twasm trap: undefined element: out of bounds table access",
+            ],
+        ),
+        // A host function in a table, reached by return_call_indirect.
+        Run {
+            mode: "service",
+            ..run(
+                "host-table",
+                &["call:by_table", "call:time"],
+                &["ok i32:0", "ok i64:81985529216486897"],
+            )
+        },
+        // A host function that runs `psibase_alloc` (60) for its answer:
+        // 4,096 of what remains, then the export. By a tail call from a
+        // function of 104 it is asked of the whole budget; by a call, of
+        // the budget less 104.
+        Run {
+            mode: "service",
+            ..run(
+                "host-alloc",
+                &[
+                    "call:put",
+                    "stack=4095",
+                    "call:get_by_tail_call",
+                    "call:allocs",
+                    "stack=4155",
+                    "call:get_by_tail_call",
+                    "call:allocs",
+                    "stack=4156",
+                    "call:get_by_tail_call",
+                    "call:allocs",
+                ],
+                &[
+                    "ok i64:-1",
+                    "host\tstack overflow",
+                    "ok i32:0",
+                    ALLOC_OVERFLOW,
+                    "ok i32:0",
+                    "ok i64:21474837504",
+                    "ok i32:1",
+                ],
+            )
+        },
+        Run {
+            mode: "service",
+            ..run(
+                "host-alloc",
+                &[
+                    "call:put",
+                    "stack=4199",
+                    "call:get_by_call",
+                    "call:allocs",
+                    "stack=4259",
+                    "call:get_by_call",
+                    "call:allocs",
+                    "stack=4260",
+                    "call:get_by_call",
+                    "call:allocs",
+                ],
+                &[
+                    "ok i64:-1",
+                    "host\tstack overflow",
+                    "ok i32:0",
+                    ALLOC_OVERFLOW,
+                    "ok i32:0",
+                    "ok i64:21474837504",
+                    "ok i32:1",
+                ],
+            )
+        },
     ]
 }
 
@@ -724,7 +963,14 @@ fn the_vectors_file_is_what_the_cases_say() {
     assert_eq!(vectors.modules.len(), MODULES.len());
     assert_eq!(vectors.admission.len(), admission_cases().len());
     assert_eq!(vectors.runs.len(), runs().len());
-    assert_eq!(vectors.admission.len(), 8 * 3 + 10 * 3 + 3 + 3);
+    // (admitted and refused under 2, each under three versions; the table of
+    // externref; those alike under every version; the two that are not
+    // instructions; version 3)
+    assert_eq!(
+        vectors.admission.len(),
+        15 * 3 + 13 * 3 + 3 + 2 * 3 + 2 * 3 + 2
+    );
+    assert_eq!((vectors.modules.len(), vectors.runs.len()), (33, 30));
 }
 
 /// Versions 0 and 1 refuse a tail call with the text they had; version 2
@@ -734,6 +980,8 @@ fn the_vectors_file_is_what_the_cases_say() {
 fn admission_follows_the_vectors() {
     let vectors = read_vectors();
     assert!(!vectors.admission.is_empty());
+    // (every entry is looked at; all that differ are named)
+    let mut differing = Vec::new();
     for entry in &vectors.admission {
         let (module, version) = (text_of(entry, "module"), number_of(entry, "version") as u8);
         let outcome = admit_with(
@@ -743,31 +991,35 @@ fn admission_follows_the_vectors() {
             Scope::Module,
         );
         let name = format!("{module} under version {version}");
-        match text_of(entry, "verdict") {
+        let stated = match text_of(entry, "verdict") {
             "accept" => {
                 let Field::Numbers(costs) = member(entry, "costs") else {
                     panic!("{name}: costs");
                 };
-                let admitted = outcome.unwrap_or_else(|r| panic!("{name}: refused: {r}"));
-                let found: Vec<u64> = admitted.costs.iter().map(|&c| c.into()).collect();
-                assert_eq!(&found, costs, "{name}: costs");
+                format!("costs {costs:?}")
             }
-            "refuse" => {
-                let refusal = match outcome {
-                    Err(refusal) => refusal,
-                    Ok(admitted) => panic!("{name}: admitted, costs {:?}", admitted.costs),
-                };
-                assert_eq!(refusal.reason, text_of(entry, "text"), "{name}");
-            }
+            "refuse" => format!("refused: {}", text_of(entry, "text")),
             other => panic!("{name}: verdict {other}"),
+        };
+        let found = match outcome {
+            Ok(admitted) => format!("costs {:?}", admitted.costs),
+            Err(refusal) => format!("refused: {}", refusal.reason),
+        };
+        if found != stated {
+            differing.push(format!("{name}: {found}; the vectors say: {stated}"));
         }
     }
+    assert!(differing.is_empty(), "\n{}", differing.join("\n"));
 }
 
 /// The budget at a tail call, at the exact byte: deep recursion in the
 /// budget of one function, a callee with a larger frame, through a table,
 /// into a host function; traps and the time limit in code reached by a
 /// tail call.
+///
+/// Every run of version 2 is made twice: on the engine a node has, and on
+/// the engine of a node that debugs services (`--debug`), which compiles
+/// other code and must print the same lines.
 #[test]
 fn runs_follow_the_vectors() {
     let vectors = read_vectors();
@@ -777,6 +1029,7 @@ fn runs_follow_the_vectors() {
     for (name, wasm) in &vectors.modules {
         std::fs::write(dir.join(format!("{name}.wasm")), wasm).expect("written");
     }
+    let (mut debugged, mut differing) = (0, Vec::new());
     for entry in &vectors.runs {
         let module = text_of(entry, "module");
         let mut args = vec![
@@ -787,16 +1040,74 @@ fn runs_follow_the_vectors() {
             dir.join(format!("{module}.wasm")).display().to_string(),
         ];
         args.extend(texts_of(entry, "steps").iter().cloned());
-        let name = args[..4].join(" ") + " " + module + " " + &texts_of(entry, "steps").join(" ");
-        let output = run_scenario(&args).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let calls: Vec<&str> = output.lines().filter(|l| l.contains(" -> ")).collect();
-        assert_eq!(
-            calls,
-            texts_of(entry, "expect"),
-            "{name}\nthe whole output:\n{output}"
-        );
+        let debugging = [vec!["--debug".to_string()], args.clone()].concat();
+        let engines = if number_of(entry, "version") == 2 {
+            vec![args, debugging]
+        } else {
+            vec![args]
+        };
+        debugged += engines.len() - 1;
+        for args in engines {
+            let name = args.join(" ");
+            let output = run_scenario(&args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let calls: Vec<&str> = output.lines().filter(|l| l.contains(" -> ")).collect();
+            if calls != texts_of(entry, "expect") {
+                differing.push(format!(
+                    "{name}\n  prints {calls:?}\n  the vectors say {:?}",
+                    texts_of(entry, "expect")
+                ));
+            }
+        }
     }
+    assert!(differing.is_empty(), "\n{}", differing.join("\n"));
+    assert!(debugged >= 20, "{debugged}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not in the vectors, which are admitted under the default limits: the
+/// results a tail call pushes are counted as every push is, and meet the
+/// limit of every push (`max_func_local_bytes`) with its text.
+#[test]
+fn the_results_of_a_tail_call_meet_the_limit_of_every_push() {
+    let wasm = wat::parse_str(
+        r#"(module
+             (func $two (result i64 i64) i64.const 1 i64.const 2)
+             (func (result i64 i64) (local i64 i64) return_call $two))"#,
+    )
+    .unwrap();
+    let admit = |limit: u32| {
+        let options = VmOptions {
+            max_func_local_bytes: limit,
+            ..VmOptions::default()
+        };
+        admit_with(&wasm, &options, 2, Scope::Module)
+    };
+    // The second function: 16 of locals, the two results the tail call
+    // leaves (16), and its own two results pushed at its end (16).
+    assert_eq!(admit(48).unwrap().costs, [32, 64]);
+    // (the parser's text twice, after the name of the limit)
+    const LIMIT: &str = "native WASM exceeds max_func_local_bytes: \
+                         local variable limit exceeded: local variable limit exceeded";
+    // One byte short at the function's end; and short at the tail call's
+    // own second result (16 + 8 + 8 is more than 31).
+    assert_eq!(admit(47).unwrap_err().reason, LIMIT);
+    assert_eq!(admit(31).unwrap_err().reason, LIMIT);
+    // With one result the same function fits in 32, its last byte the
+    // result pushed at its end: what is refused above is a push.
+    let one = wat::parse_str(
+        r#"(module
+             (func $one (result i64) i64.const 1)
+             (func (result i64) (local i64 i64) return_call $one))"#,
+    )
+    .unwrap();
+    let options = VmOptions {
+        max_func_local_bytes: 32,
+        ..VmOptions::default()
+    };
+    assert_eq!(
+        admit_with(&one, &options, 2, Scope::Module).unwrap().costs,
+        [24, 48]
+    );
 }
 
 /// The proposals the node's engines have for every version (the list of
@@ -826,8 +1137,12 @@ fn node_features() -> WasmFeatures {
 /// 2. Where version 1 stops at a tail call, version 2 admits nothing that
 ///    the WebAssembly validator, with the tail-call proposal on, refuses:
 ///    such a module would be stored and then fail to compile.
+///
+/// What it does not show: the COSTS of the modules with a tail call are
+/// compared with nothing here (the validator has none). The vectors hold
+/// costs, each derived by hand in its module's text.
 #[test]
-fn version_2_is_version_1_with_tail_calls_over_the_corpora() {
+fn over_the_corpora_version_2_admits_what_version_1_does_and_no_invalid_tail_call() {
     const MUTATIONS_PER_SEED: u32 = 14;
     let mut seeds = read_pack("structured.pack");
     seeds.extend(read_pack("spec.pack"));
@@ -1252,8 +1567,12 @@ fn a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off() {
 }
 
 /// The node's engines and its cache of compiled modules: version 2 has
-/// engines of its own, which differ from version 1's in the proposal alone,
-/// and the engines and keys of versions 0 and 1 are as they were.
+/// engines of its own, made from version 1's options with the proposal on;
+/// the engines of versions 0 and 1 are made from the plain options, and
+/// their keys hash the proposal set without the tail-call bit. (That the
+/// plain options compile what they compiled is not this test's to show: it
+/// has no earlier build to compare with.) An artifact of version 2 is
+/// stored under its key and found again by a second cache.
 #[test]
 fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
     let runtimes = Runtimes::new(false, 4, &host_imports::<Double>().unwrap()).unwrap();
@@ -1304,7 +1623,11 @@ fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
 
     // A service with a tail call: compiled and run under version 2, and
     // refused under versions 0 and 1 before any engine sees it.
-    let cache = ModuleCache::new(&runtimes, 4, None);
+    let directory = std::env::temp_dir().join(format!(
+        "psizam-tail-calls-artifacts-{}",
+        std::process::id()
+    ));
+    let cache = ModuleCache::new(&runtimes, 4, Some(ArtifactCache::in_directory(&directory)));
     let wasm = assemble("host");
     let obtain = |version: u8| {
         cache.obtain(
@@ -1343,6 +1666,22 @@ fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
     }
     assert_eq!(cache.stats().compiled, 1);
     assert!(matches!(obtain(3), Err(ObtainError::UnsupportedVersion)));
+
+    // A second cache over the same store finds version 2's artifact under
+    // its key and compiles nothing.
+    let second = ModuleCache::new(&runtimes, 4, Some(ArtifactCache::in_directory(&directory)));
+    let found = second.obtain(
+        &key(2),
+        &options,
+        Scope::DebugChain,
+        || Ok::<_, String>(wasm.clone()),
+        None,
+    );
+    assert!(found.is_ok());
+    let stats = second.stats();
+    assert_eq!((stats.compiled, stats.loaded), (0, 1));
+    drop((cache, second));
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// Where fuel is counted, a tail call counts one as a call does, and the
