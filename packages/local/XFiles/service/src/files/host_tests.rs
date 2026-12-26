@@ -1,0 +1,166 @@
+//! `store` against stand-ins for the node's file calls: a test built for
+//! the machine it runs on, with no node. (What the service does on a node
+//! is the chain tests': `tests.rs`. They cannot make a node's file store
+//! refuse.)
+//!
+//! The stand-ins keep what the node keeps, a pending file and a committed
+//! file by name, and refuse when a test tells them to. As on the node
+//! (`rust/node/psinode-native/src/file_store.rs`), an append that fails
+//! may have written a part, and a commit that fails leaves the pending
+//! file where it is.
+#![allow(non_snake_case)]
+
+use super::{name, read, store};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct Node {
+    pending: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
+    /// The next append writes this many bytes and fails.
+    append_fails_after: Option<usize>,
+    commit_fails: bool,
+}
+
+thread_local! {
+    // (each test runs on a thread of its own, and has a node of its own)
+    static NODE: RefCell<Node> = RefCell::new(Node::default());
+}
+
+unsafe fn text(pointer: *const u8, length: u32) -> String {
+    String::from_utf8(std::slice::from_raw_parts(pointer, length as usize).to_vec()).unwrap()
+}
+
+#[no_mangle]
+unsafe extern "C" fn fileAppend(n: *const u8, n_len: u32, data: *const u8, len: u32) -> i32 {
+    let data = std::slice::from_raw_parts(data, len as usize);
+    NODE.with_borrow_mut(|node| {
+        let fails_after = node.append_fails_after.take();
+        let file = node.pending.entry(text(n, n_len)).or_default();
+        match fails_after {
+            Some(written) => {
+                file.extend_from_slice(&data[..written.min(data.len())]);
+                -1
+            }
+            None => {
+                file.extend_from_slice(data);
+                0
+            }
+        }
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn fileCommit(p: *const u8, p_len: u32, n: *const u8, n_len: u32) -> i32 {
+    let (pending, name) = (text(p, p_len), text(n, n_len));
+    NODE.with_borrow_mut(|node| {
+        if node.commit_fails || !node.pending.contains_key(&pending) {
+            return -1;
+        }
+        let data = node.pending.remove(&pending).unwrap();
+        // (a file that is there already stays, and the pending one is dropped)
+        node.files.entry(name).or_insert(data);
+        0
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn fileRemove(n: *const u8, n_len: u32, pending: u32) -> i32 {
+    let name = text(n, n_len);
+    NODE.with_borrow_mut(|node| {
+        let from = if pending != 0 {
+            &mut node.pending
+        } else {
+            &mut node.files
+        };
+        if from.remove(&name).is_some() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn fileSize(n: *const u8, n_len: u32, pending: u32) -> i64 {
+    let name = text(n, n_len);
+    NODE.with_borrow(|node| {
+        let from = if pending != 0 {
+            &node.pending
+        } else {
+            &node.files
+        };
+        from.get(&name).map_or(-1, |data| data.len() as i64)
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn fileRead(n: *const u8, n_len: u32, at: u64, dest: *mut u8, room: i32) -> i64 {
+    let name = text(n, n_len);
+    NODE.with_borrow(|node| {
+        let Some(data) = node.files.get(&name) else {
+            return -1;
+        };
+        let from = (at as usize).min(data.len());
+        let count = (data.len() - from).min(room as usize);
+        std::ptr::copy_nonoverlapping(data[from..].as_ptr(), dest, count);
+        count as i64
+    })
+}
+
+/// The names of the pending files the node has.
+fn pending() -> Vec<String> {
+    NODE.with_borrow(|node| node.pending.keys().cloned().collect())
+}
+
+fn stored() -> Vec<String> {
+    NODE.with_borrow(|node| node.files.keys().cloned().collect())
+}
+
+const NONE: Vec<String> = Vec::new();
+
+// gofractally/psibase#3346
+#[test]
+fn a_store_whose_commit_is_refused_leaves_no_pending_file() {
+    let (id, block) = ([1u8; 32], b"a block".to_vec());
+    NODE.with_borrow_mut(|node| node.commit_fails = true);
+    assert!(!store(&id, &block));
+    assert_eq!(stored(), NONE);
+    assert_eq!(pending(), NONE, "the pending file of a store that failed");
+    // The next attempt stores the block
+    NODE.with_borrow_mut(|node| node.commit_fails = false);
+    assert!(store(&id, &block));
+    assert_eq!(read(&id), Some(block));
+    assert_eq!(pending(), NONE);
+}
+
+#[test]
+fn a_store_whose_append_is_refused_leaves_no_pending_file() {
+    let (id, block) = ([2u8; 32], b"a block".to_vec());
+    // (the node had written a part of the block when its disk refused)
+    NODE.with_borrow_mut(|node| node.append_fails_after = Some(3));
+    assert!(!store(&id, &block));
+    assert_eq!(stored(), NONE);
+    assert_eq!(pending(), NONE, "the pending file of a store that failed");
+    assert!(store(&id, &block));
+    assert_eq!(read(&id), Some(block));
+}
+
+#[test]
+fn a_block_is_stored_once_and_a_left_over_attempt_is_not_continued() {
+    let (id, block) = ([3u8; 32], b"a block".to_vec());
+    // What an attempt that was cut off left under the pending name
+    NODE.with_borrow_mut(|node| {
+        node.pending.insert(name('p', &id), b"half of ano".to_vec());
+    });
+    assert!(store(&id, &block));
+    assert_eq!(stored(), vec![name('b', &id)]);
+    assert_eq!(read(&id), Some(block.clone()));
+    assert_eq!(pending(), NONE);
+    // The block is there: a second store writes nothing and commits nothing
+    NODE.with_borrow_mut(|node| node.commit_fails = true);
+    assert!(store(&id, b"other bytes under the same name"));
+    assert_eq!(read(&id), Some(block));
+    assert_eq!(pending(), NONE);
+}

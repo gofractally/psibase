@@ -691,6 +691,9 @@ mod files {
             fileRemove(final_name.as_ptr(), final_name.len() as u32, 0);
         }
     }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    mod host_tests;
 }
 
 fn digest_of(sum: &Checksum256) -> [u8; 32] {
