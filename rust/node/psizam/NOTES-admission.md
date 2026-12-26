@@ -481,7 +481,9 @@ there, and three are refused in words that state the new number. THE C++ TOOL WA
 NOT RUN FOR IT: the member's line of `recorded/members.txt` and those five modules'
 lines of `recorded/ceilings.txt` were changed by hand to what this crate says, and
 the row "every member at its ceiling" above is of the comparison before. It is to be
-made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled.
+made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled. The
+six lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt`, which a test holds to
+the recorded files and which is deleted when the comparison is made.
 
 In addition:
 

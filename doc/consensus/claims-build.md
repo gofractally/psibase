@@ -4619,7 +4619,12 @@ node asks them is below ("What a check costs a node").
       six lines the recorded file is the Rust admission's word and not yet the
       other's: they are to be recorded again by the tool when the C++ number is
       compiled (`live_at_ceilings` and `live_tables` of
-      `tests/admission_differential.rs`, which compare the two line by line).
+      `tests/admission_differential.rs`, which compare the two line by line). THE SIX
+      ARE NAMED WHERE A READER OF THE RECORDED FILES MEETS THEM, in a list beside them
+      (`recorded/NOT-YET-PRINTED-BY-CPP.txt`: the file and the line as it holds it),
+      and a test fails if the list names a line its file does not hold, so that it
+      cannot go stale
+      (`the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files`).
 
     OPEN, two lines:
     - no other row of a snapshot's `native` database is held to the check of its write
@@ -6053,6 +6058,9 @@ BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase
     files, of which six lines were changed by hand (4.3, "Where limits are held").
     (Seen failing with the ceiling moved and the files as they were: the member's
     line, and ten judgments of five modules.)
+    `the_lines_not_yet_printed_by_the_cpp_tool_are_in_the_recorded_files` (the same
+    file) holds the list of those six lines to the recorded files: every line it
+    names is in the file it names. (Seen failing with one line of the list changed.)
 
 ### 4.9 The other half
 
@@ -6127,7 +6135,15 @@ step, from this text and the vector files:
   instance's size, and the case after it, of a table larger than a slot against a
   stored artifact) and are to be written again with it, as the Rust test of the same
   was. That program has the fault itself, the same engine and the same slot: until the
-  number is compiled, it takes limits above a slot;
+  number is compiled, it takes limits above a slot. WHAT IS TO BE DONE THERE, IN THIS
+  ORDER: compile the number; run `live_tables` and `live_at_ceilings` of the Rust
+  admission's tests against the reference tool of the C++ admission
+  (`rust/node/psizam/tests/admission_differential.rs`, whose head says how), which
+  compare the two line by line; then DELETE
+  `rust/node/psizam/tests/admission-data/recorded/NOT-YET-PRINTED-BY-CPP.txt`, the list
+  of the six recorded lines that were set by hand to the Rust admission's word (4.3,
+  "Where limits are held"). Until then those six lines are confirmed by nothing of the
+  C++ side;
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
