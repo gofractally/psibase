@@ -2664,6 +2664,16 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
 /// without `--blocks`: the state (a status row), the headers of blocks 2,
 /// 5 and 6, the block data rows given, the checksum and two signatures.
 fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    file_inside_a_change_with_rows(source, data, &[])
+}
+
+/// The same with more rows in the state's `native` database: `more`, in
+/// the order of their keys, each after the status row's.
+fn file_inside_a_change_with_rows(
+    source: &Script,
+    data: &[(u32, Vec<u8>)],
+    more: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<u8> {
     let info = BlockInfo::new(source.header(6).clone());
     let status = StatusRow {
         debug: None,
@@ -2683,6 +2693,10 @@ fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let mut native = psibase::KvMerkle::new();
     native.push(&key, &value).unwrap();
     rows.push((DbId::Native as u32, key, value));
+    for (key, value) in more {
+        native.push(key, value).unwrap();
+        rows.push((DbId::Native as u32, key.clone(), value.clone()));
+    }
     for num in [2u32, 5, 6] {
         rows.push((
             DbId::BlockLog as u32,
@@ -2801,6 +2815,136 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
             "{what}: kept"
         );
     }
+}
+
+/// THE LIMITS OF A FILE'S STATE ARE HELD TO WHAT A BLOCK COULD HAVE
+/// WRITTEN (doc/consensus/claims-build.md, 4.3). The rows of a snapshot
+/// file are stored as the file has them, with no service's write: the
+/// two rows of limits among them, those for services and those for
+/// proofs, are held to the check of that write, each as the bytes the
+/// file has, before anything of the file is kept. A file that fails is
+/// refused in the words of the check, and the database is as it was.
+///
+/// The file is the one of the test above (the state of block 6 of a
+/// chain, signed by two of its producers, who have no key) with rows of
+/// limits added to its state.
+#[test]
+fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let source = bft_chain_with_a_change_pending();
+    let key = |table| psio::to_key(&WasmConfigRow::key(table));
+    let row = |change: &dyn Fn(&mut WasmConfigRow)| {
+        let mut row = WasmConfigRow::default();
+        change(&mut row);
+        psio::to_pssz(&row)
+    };
+    // The number of the head a load gives, or what the file is refused
+    // with.
+    let load = |more: &[(Vec<u8>, Vec<u8>)]| -> Result<u32, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut notes = Vec::new();
+        let result = psinode::load_snapshot::load_snapshot(
+            &system_context,
+            &file_inside_a_change_with_rows(&source, &[], more),
+            &mut notes,
+        );
+        let database = Database::new(shared.clone(), shared.get_head());
+        let _session = database.start_read().unwrap();
+        let status: Option<StatusRow> = database
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap();
+        match result {
+            Ok(loaded) => {
+                assert!(status.is_some());
+                Ok(loaded.head.header.blockNum)
+            }
+            Err(refused) => {
+                assert!(status.is_none(), "nothing of a refused file is kept");
+                Err(refused.0)
+            }
+        }
+    };
+    let refused = |words: &str| {
+        Err(format!(
+            "Snapshot holds limits no block could have written: {words}"
+        ))
+    };
+    // Rows a block could have written: both tables at their defaults, and
+    // each stack at its floor.
+    assert_eq!(
+        load(&[
+            (key(TRANSACTION_WASM_CONFIG_TABLE), row(&|_| ())),
+            (key(PROOF_WASM_CONFIG_TABLE), row(&|_| ())),
+        ]),
+        Ok(6)
+    );
+    assert_eq!(
+        load(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 24)
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 48)
+            ),
+        ]),
+        Ok(6)
+    );
+    // Rows no block could have written.
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 0)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 0, under its floor of 48"),
+        "no stack for proofs"
+    );
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_table_elements = 1_048_577)
+        )]),
+        refused("wasm configuration: max_table_elements is 1048577, above its ceiling of 1048576"),
+        "a table over its ceiling, for proofs"
+    );
+    assert_eq!(
+        load(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_stack_bytes = 23)
+        )]),
+        refused("wasm configuration: max_stack_bytes is 23, under its floor of 24"),
+        "a byte less stack for services than the entry of a transaction costs"
+    );
+    assert_eq!(
+        load(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.numExecutionMemories = 0)
+        )]),
+        refused("numExecutionMemories too small for a service to run"),
+        "no execution memory, for services"
+    );
+    // The first of the two that fails is the one that is said (the
+    // limits for services are asked first).
+    assert_eq!(
+        load(&[
+            (
+                key(TRANSACTION_WASM_CONFIG_TABLE),
+                row(&|r| r.numExecutionMemories = 65)
+            ),
+            (
+                key(PROOF_WASM_CONFIG_TABLE),
+                row(&|r| r.vmOptions.max_stack_bytes = 0)
+            ),
+        ]),
+        refused("numExecutionMemories too big")
+    );
+    // Bytes that are no row of limits.
+    assert_eq!(
+        load(&[(key(PROOF_WASM_CONFIG_TABLE), vec![1, 2, 3])]),
+        refused("WasmConfigRow has invalid format")
+    );
 }
 
 // ---- the consensus data stored under a block's id (gofractally/psibase#2503) ----
