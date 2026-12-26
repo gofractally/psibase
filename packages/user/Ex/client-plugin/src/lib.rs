@@ -345,12 +345,43 @@ async fn restore_now() -> Result<()> {
     for row in all::<Unbound>().await? {
         Table::<Unbound>::new().erase(&row.key).await?;
     }
+    // (The person's switch, with their records: what is said of each goes by it.)
+    let background = background_said().await;
     let w = world();
     let mut w = w.borrow_mut();
     w.device = device;
     w.expiries = expiries.into_iter().map(|e| (e.order, e)).collect();
     w.stops = stops;
+    w.background = background;
     Ok(())
+}
+
+/// WHAT THE HOST SAYS OF THE PERSON'S SWITCH NOW ("Background
+/// transactions" for this app, for who is signed in, on this device:
+/// `host::background()`; nobody is asked). A call that fails is not a yes.
+async fn background_said() -> bool {
+    host::background().await.unwrap_or(false)
+}
+
+/// THE PERSON'S SWITCH, ASKED OF THE HOST NOW AND KEPT (`World::background`:
+/// what every view is told by). Asked where the device's records are read,
+/// in a view's call, and AT THE MOMENT SOMETHING WOULD BE SENT BY ITSELF (a
+/// stop's price reached, an order's time come): the switch is the host's
+/// record and the person changes it in the host's settings, of which no
+/// plugin is told. Never on a timer.
+async fn switch() -> bool {
+    let w = world();
+    let user = w.borrow().user;
+    let on = background_said().await;
+    // (Another person signed in meanwhile: this was not said of them.)
+    if w.borrow().user != user {
+        return false;
+    }
+    let was = std::mem::replace(&mut w.borrow_mut().background, on);
+    if was != on {
+        announce();
+    }
+    on
 }
 
 /// THE PLUGIN'S OWN INTEREST, for what the person permitted in advance
@@ -544,10 +575,14 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                     } = e
                     {
                         if of == market {
+                            // (Noted and nothing more: whether each is sent is the person's switch's to
+                            // say at this moment, and the host is asked where this is followed up: `after`.)
                             let (device, live) = (w.device.clone(), open.followed);
-                            for stop in w.stops.iter_mut().filter(|s| s.market == *market) {
-                                if auto::fire(stop, &device, live, *x, *y) {
-                                    w.fired.push(stop.id.clone());
+                            for stop in w.stops.iter().filter(|s| s.market == *market) {
+                                if auto::reached_armed(stop, &device, live, *x, *y)
+                                    && !w.triggered.contains(&stop.id)
+                                {
+                                    w.triggered.push(stop.id.clone());
                                 }
                             }
                         }
@@ -715,14 +750,28 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // A stop that fired: the take the person permitted when they placed it. (Each is out from here
-            // on, the ones that wait their turn too.)
-            let fired: Vec<Taking> = std::mem::take(&mut w.borrow_mut().fired)
-                .iter()
-                .map(|id| Taking::of(id))
-                .collect();
-            for out in fired {
-                send_fired(out).await?;
+            // AN ARMED STOP'S PRICE WAS REACHED. The person's switch decides at this moment, so the host is
+            // asked now, once for all of them. On: each fires, and the take the person permitted when they
+            // placed it is sent. Off: nothing is changed and nothing is sent; the views are told that these
+            // stops ask, and the person's press sends. (Each that fired is out from here on, the ones that
+            // wait their turn too.)
+            let reached = std::mem::take(&mut w.borrow_mut().triggered);
+            if !reached.is_empty() {
+                let on = switch().await;
+                let fired: Vec<Taking> = {
+                    let mut w = w.borrow_mut();
+                    let device = w.device.clone();
+                    w.stops
+                        .iter_mut()
+                        .filter(|stop| reached.contains(&stop.id))
+                        .filter_map(|stop| {
+                            auto::fire(stop, &device, on).then(|| Taking::of(&stop.id))
+                        })
+                        .collect()
+                };
+                for out in fired {
+                    send_fired(out).await?;
+                }
             }
         }
         Part::Mine(user) => {
@@ -2267,12 +2316,12 @@ impl Drop for Taking {
     }
 }
 
-/// The stop's take is out now ([`Taking`]), or the stop fired and its
-/// sending has not begun: an answer of it is still to come to this module.
-/// A SENT stop of which this is not true is one whose result is not known
-/// ([`auto::unknown`]).
-pub(crate) fn take_out(w: &World, stop: &str) -> bool {
-    w.fired.iter().any(|id| id == stop) || TAKING.with(|t| t.borrow().contains(stop))
+/// The stop's take is out now ([`Taking`], which begins where the stop
+/// becomes SENT in memory): an answer of it is still to come to this
+/// module. A SENT stop of which this is not true is one whose result is not
+/// known ([`auto::unknown`]).
+pub(crate) fn take_out(stop: &str) -> bool {
+    TAKING.with(|t| t.borrow().contains(stop))
 }
 
 // ------------------------------------------------------ expirations, stops
@@ -2280,8 +2329,13 @@ pub(crate) fn take_out(w: &World, stop: &str) -> bool {
 /// Looks at what is due (the wake-up, the app's opening, a change of the
 /// picture). Reads nothing from the node.
 ///
-/// `asked`: a view's call is being served (`tick`): a host that sends
-/// nothing a plugin starts of its own accord sends in it.
+/// `asked`: a view's call is being served (`tick`, `allow_auto`): a host
+/// that sends nothing a plugin starts of its own accord sends in it.
+///
+/// NOTHING IS SENT WHILE THE PERSON'S SWITCH IS OFF, in a view's call
+/// either (a host signs `submit_under` in a view's call on the plugin's
+/// word: the plugin is the one that keeps to the switch there). The order
+/// past its time stays, and its row asks.
 async fn due(asked: bool) -> Result<bool> {
     // A VIEW'S CALL THAT ARRIVES WHILE A CANCEL IS OUT WAITS FOR ITS ANSWER. At an order's time the plugin's
     // own wake-up and the page's call come together. A host that sends nothing a plugin starts refuses the
@@ -2299,15 +2353,27 @@ async fn due(asked: bool) -> Result<bool> {
     let now = now_s();
     let w = world();
     let records: Vec<Expiry> = w.borrow().expiries.values().cloned().collect();
-    let mut any = false;
-    for record in records {
-        let resting = w
-            .borrow()
+    let resting = |order: u64| {
+        w.borrow()
             .picture
             .mine
             .as_ref()
-            .map(|m| m.orders.contains_key(&record.order));
-        match auto::expiry_due(&record, now, resting) {
+            .map(|m| m.orders.contains_key(&order))
+    };
+    // THE PERSON'S SWITCH DECIDES AT THIS MOMENT. The host is asked in a view's call, and wherever a
+    // cancel would leave by itself now; else nothing is asked, and what was last said stands.
+    let would = records.iter().any(|record| {
+        (asked || !w.borrow().unsent.contains(&record.order))
+            && auto::expiry_due(record, now, resting(record.order), true) == auto::Due::Cancel
+    });
+    let on = if asked || would {
+        switch().await
+    } else {
+        w.borrow().background
+    };
+    let mut any = false;
+    for record in records {
+        match auto::expiry_due(&record, now, resting(record.order), on) {
             auto::Due::Wait => any |= now >= record.expires,
             auto::Due::Drop => {
                 w.borrow_mut().expiries.remove(&record.order);
@@ -2471,7 +2537,8 @@ async fn send_fired(out: Taking) -> Result<()> {
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(());
             };
-            let again = auto::heard(stop, heard::<wire::Taken>(result), false, now_s());
+            let said = heard::<wire::Taken>(result);
+            let again = auto::heard(stop, said, auto::By::Itself, now_s());
             (again, stop.clone())
         };
         if again {
@@ -3367,16 +3434,19 @@ impl ApiHandler for Ex {
         // SENT on the device BEFORE the take leaves (a take is not harmless twice), and becomes what the
         // take's own answer says, by the one rule of what the plugin sends by itself (`auto::heard`). Only
         // on the stop's own device (`auto::press`): another device's stop is refused as one there is not.
-        let stop = {
+        // (A stop the view was TOLD asks: by the person's switch as it was last said, as the view was. The
+        // press is one send of the stop's, counted on its record before it leaves, as every send is.)
+        let (stop, by) = {
             let mut w = w.borrow_mut();
-            let device = w.device.clone();
+            let (device, on) = (w.device.clone(), w.background);
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(Receipt::refused("no stop"));
             };
-            if !auto::press(stop, &device) {
+            let Some(by) = auto::press(stop, &device, on) else {
                 return Ok(Receipt::refused("no stop"));
-            }
-            stop.clone()
+            };
+            auto::sending(stop);
+            (stop.clone(), by)
         };
         // (Its take is out from here until its record says what became of it. Marked only now that the
         // press is taken: a press that is refused takes nothing of another sending's mark.)
@@ -3389,15 +3459,21 @@ impl ApiHandler for Ex {
                 let said = auto::Heard::of(&receipt);
                 (receipt, said)
             }
-            // NO REPLY CAME: the take left and may be in a block all the same. The person has the host's
-            // words as the receipt, and the stop is NOT put back to asking.
-            Err(error) if error.kind() == kind::UNKNOWN_OUTCOME => {
-                (refusal(&error), auto::Heard::NoReply)
-            }
+            // The host failed it. The person has its words as the receipt; what became of the SEND is read
+            // from the failure's kind, as of a send of the plugin's own (`send_permitted`).
             Err(error) => {
-                let receipt = refusal(&error);
-                let said = auto::Heard::of(&receipt);
-                (receipt, said)
+                let said = match error.kind() {
+                    // NO REPLY CAME: the take left and may be in a block all the same. The stop is NOT put
+                    // back to waiting.
+                    kind::UNKNOWN_OUTCOME => auto::Heard::NoReply,
+                    kind::CHAIN | kind::OUT_OF_FUEL | kind::KEY_REPLACED => {
+                        auto::Heard::Refused(error.text().to_string())
+                    }
+                    // Nothing left this device: it is not counted as a send.
+                    kind::DECLINED => auto::Heard::Declined,
+                    _ => auto::Heard::NotSent,
+                };
+                (refusal(&error), said)
             }
         };
         let record = {
@@ -3405,7 +3481,7 @@ impl ApiHandler for Ex {
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(receipt);
             };
-            auto::heard(stop, said, true, now_s());
+            auto::heard(stop, said, by, now_s());
             stop.clone()
         };
         Table::<StopRec>::new().put(&record).await?;
@@ -3423,7 +3499,7 @@ impl ApiHandler for Ex {
         // device whose take is not out now; it ends as what it is (`auto::dismiss`).
         let record = {
             let mut w = w.borrow_mut();
-            let (out, device) = (take_out(&w, &id), w.device.clone());
+            let (out, device) = (take_out(&id), w.device.clone());
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(Receipt::refused("no stop"));
             };
@@ -3444,6 +3520,55 @@ impl ApiHandler for Ex {
         let any = due(true).await?;
         announce();
         Ok(any)
+    }
+
+    async fn allow_auto(&self) -> Result<bool> {
+        own_view_only()?;
+        signed_in()?;
+        restore().await?;
+        // THE ONE QUESTION. The host puts it, in its own sentences, with the exchange's purposes set apart
+        // as the exchange's (`auto::REASON`); it is asked for HERE AND NOWHERE ELSE, in a call the person's
+        // own view makes at their press. The answer is the host's record, not the plugin's: the plugin
+        // keeps what it was last told. A call that fails (the question closed with the view's call, a host
+        // that has nowhere to put it) is not a yes.
+        let user = world().borrow().user;
+        let on = host::background_ask(auto::REASON).await.unwrap_or(false);
+        // (Another person signed in meanwhile: this was not said of them, as in `switch`.)
+        if world().borrow().user != user {
+            return Ok(false);
+        }
+        world().borrow_mut().background = on;
+        if on {
+            // ALLOWED: WHAT IS ALREADY DUE GOES NOW, IN THIS PRESS. An order past its time is cancelled;
+            // and an armed stop whose price the pool has reached, AS THE LIVE PICTURE HOLDS THE POOL (its
+            // last change heard), is sent: it is not left for the pool's next change, which a quiet pool
+            // may be long in making, under a row that says it sells when the price is reached. Only with
+            // a live picture of its market, as for a change of the pool (`auto::reached_armed`).
+            due(true).await?;
+            let fired: Vec<Taking> = {
+                let w = world();
+                let mut w = w.borrow_mut();
+                let w = &mut *w;
+                let device = w.device.clone();
+                let open = &w.picture.open;
+                w.stops
+                    .iter_mut()
+                    .filter(|stop| {
+                        open.get(&stop.market).is_some_and(|o| {
+                            auto::reached_armed(stop, &device, o.followed, o.market.x, o.market.y)
+                        })
+                    })
+                    .filter_map(|stop| {
+                        auto::fire(stop, &device, true).then(|| Taking::of(&stop.id))
+                    })
+                    .collect()
+            };
+            for out in fired {
+                send_fired(out).await?;
+            }
+        }
+        announce();
+        Ok(on)
     }
 
     async fn enter_pool(

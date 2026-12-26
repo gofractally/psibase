@@ -14,6 +14,18 @@
 //! without it sends nothing: at the time the view asks ("Expired: cancel?",
 //! "Stop reached: sell?") and the person's press sends.
 //!
+//! THE PERSON'S SWITCH DECIDES FOR EVERY RECORD OF THE DEVICE, AT THE
+//! MOMENT EACH IS REACHED. The host signs what the plugin sends by itself
+//! only while the person has "Background transactions" on for this app
+//! (`host::background()`; the plugin asks, and keeps the last answer: `on`
+//! below). While it is off, a record that carries the permission sends
+//! nothing either: its stop is said and treated as one that asks, its
+//! order's time as one that asks, and the person's press sends. The record
+//! itself is not changed by the switch: on again, it is armed again. A stop
+//! the person pressed meanwhile, whose take did not do it, waits again as
+//! its record was ([`heard`]): armed again with the switch. So no stop is
+//! in a state the person cannot see the reason for.
+//!
 //! WHAT A SEND OF THE PLUGIN'S OWN DID IS READ FROM THE ACTION'S ANSWER
 //! ([`Heard`]). In a block is not done: at the most one action may collect
 //! from covered borrowers the service accepts it AS A COLLECTION ONLY, and
@@ -26,13 +38,19 @@
 use crate::api::{outcome, state, Receipt};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-/// The permission in advance exists in this build: `autoPermission`.
-pub const PERMISSION: bool = true;
+/// WHY THE APP ASKS TO SEND BY ITSELF: its purposes, in its own words, as
+/// the host shows them set apart in its own question
+/// (`host::background_ask`; at most `host::BACKGROUND_REASON_MAX`
+/// characters, one line). THE ONE PLACE these words stand.
+pub const REASON: &str =
+    "Send your stop's order when its price is reached. Cancel your orders at the time you set.";
 
 /// THE MOST SENDS OF ONE STOP'S TAKE, OR OF ONE ORDER'S TIMED CANCEL, THAT
 /// THE PLUGIN MAKES BY ITSELF: the first, and one more after each that the
 /// service accepted as a collection only. 1: sent once, as before the rule
 /// of the most an action may collect. THE ONE PLACE this figure stands.
+/// OF A STOP, THE PERSON'S OWN PRESSES ARE COUNTED AMONG ITS SENDS: it
+/// goes by itself only while fewer than this were sent in all.
 /// (Built on the first option of the question put on it, 25 Dec: sent again
 /// by itself, a few times; then the view asks.)
 pub const AUTO_SENDS_MOST: u32 = 3;
@@ -225,10 +243,11 @@ pub struct StopRec {
     pub refused: Option<String>,
     /// When it became DONE, FAILED, CANCELLED or DISMISSED (0: it has not).
     pub ended: u32,
-    /// HOW MANY TIMES THIS DEVICE SENT ITS TAKE BY ITSELF, counted here
-    /// BEFORE each leaves (none: not once, or a record of before the count
-    /// was kept). Never more than [`AUTO_SENDS_MOST`]. A press is not
-    /// counted: it is the person's own.
+    /// HOW MANY TIMES THIS DEVICE SENT ITS TAKE IN ALL, by itself and at
+    /// the person's press, counted here BEFORE each leaves (none: not
+    /// once, or a record of before the count was kept). The stop goes BY
+    /// ITSELF only while this is under [`AUTO_SENDS_MOST`]; a press is the
+    /// person's own and is never held back by it.
     pub sends: Option<u32>,
     /// THE LAST SEND OF ITS TAKE THAT CAME INTO A BLOCK WAS ACCEPTED AS A
     /// COLLECTION ONLY, for this many covered borrowers: nothing was sold
@@ -242,12 +261,13 @@ pub struct StopRec {
     // as it did.)
 }
 
-/// What `Order.auto` says of an order with this record at `now`.
-pub fn order_state(record: Option<&Expiry>, now: u32) -> &'static str {
+/// What `Order.auto` says of an order with this record at `now`. `on`: the
+/// person's switch (the head of this file): armed only while it is.
+pub fn order_state(record: Option<&Expiry>, now: u32, on: bool) -> &'static str {
     match record {
         None => auto::NONE,
         Some(r) if now >= r.expires => auto::DUE,
-        Some(r) if r.permitted() => auto::ARMED,
+        Some(r) if r.permitted() && on => auto::ARMED,
         Some(_) => auto::ASK,
     }
 }
@@ -267,13 +287,14 @@ pub enum Due {
 }
 
 /// `resting`: the picture has the order; none: the person's orders are not
-/// pictured (nothing is decided without the picture).
-pub fn expiry_due(record: &Expiry, now: u32, resting: Option<bool>) -> Due {
+/// pictured (nothing is decided without the picture). `on`: the person's
+/// switch at this moment (the head of this file): off, the view asks.
+pub fn expiry_due(record: &Expiry, now: u32, resting: Option<bool>, on: bool) -> Due {
     match resting {
         None => Due::Wait,
         Some(false) => Due::Drop,
         Some(true) if now < record.expires => Due::Wait,
-        Some(true) if record.permitted() => Due::Cancel,
+        Some(true) if record.permitted() && on => Due::Cancel,
         Some(true) => Due::Wait,
     }
 }
@@ -302,8 +323,9 @@ pub fn reached(side: u8, x: u64, y: u64, trigger_quote: u64, trigger_base: u64) 
     }
 }
 
-/// The state a new stop has: ARMED with the person's permission for its
-/// one take, ASK without.
+/// The state a new stop's RECORD has: ARMED with the person's permission
+/// for its one take, ASK without. (What a view is told of it goes by the
+/// person's switch as well: [`said_state`].)
 pub fn armed_state(auto: bool) -> &'static str {
     if auto {
         stop::ARMED
@@ -312,67 +334,125 @@ pub fn armed_state(auto: bool) -> &'static str {
     }
 }
 
+/// WHAT A VIEW ON `device` IS TOLD OF A STOP'S STATE: the record's, but
+/// that an ARMED stop OF THIS DEVICE is one that ASKS while the person's
+/// switch is off here (`on`: the head of this file). Another device's stop
+/// goes by that device's switch, which this one does not know: its record's
+/// state is said. THE ONE PLACE the switch is put on a stop's state: what is
+/// said (`query.rs`) and what a press is taken on ([`press`]) are the same.
+pub fn said_state<'a>(stop: &'a StopRec, device: &str, on: bool) -> &'a str {
+    if stop.state == stop::ARMED && stop.device == device && !on {
+        stop::ASK
+    } else {
+        &stop.state
+    }
+}
+
 /// A `poolChanged` of the stop's market arrived on `device`, whose picture
-/// of it is `live`. True: the ONE take is to be sent now, and the stop is
-/// SENT (it never fires again). Only an ARMED stop fires, only on the
-/// device that armed it, only with a live picture.
-pub fn fire(stop: &mut StopRec, device: &str, live: bool, x: u64, y: u64) -> bool {
-    if stop.state != stop::ARMED || stop.device != device || !live {
-        return false;
-    }
-    if !reached(stop.side, x, y, stop.trigger_quote, stop.trigger_base) {
+/// of it is `live`: true where it REACHES THE PRICE OF A STOP THAT MAY GO BY
+/// ITSELF (an ARMED record, on the device that armed it, with a live
+/// picture). NOTHING IS CHANGED HERE: whether its take is sent is the
+/// person's switch's to say AT THIS MOMENT, so the host is asked first
+/// ([`fire`]).
+pub fn reached_armed(stop: &StopRec, device: &str, live: bool, x: u64, y: u64) -> bool {
+    stop.state == stop::ARMED
+        && stop.device == device
+        && live
+        && reached(stop.side, x, y, stop.trigger_quote, stop.trigger_base)
+}
+
+/// THE PRICE OF AN ARMED STOP WAS REACHED ([`reached_armed`]), and the host
+/// said whether the person's switch is on at that moment (`on`). True: the
+/// ONE take is to be sent now, and the stop is SENT (it never fires again).
+/// Off: nothing is sent and the record is not changed: it stays ARMED, the
+/// view is told it asks ([`said_state`]), and the person's press sends
+/// ([`press`]). Only an ARMED stop fires, only on the device that armed it.
+pub fn fire(stop: &mut StopRec, device: &str, on: bool) -> bool {
+    if !on || stop.state != stop::ARMED || stop.device != device {
         return false;
     }
     stop.state = stop::SENT.into();
     true
 }
 
-/// THE PERSON PRESSED ON A STOP THAT ASKS, on `device`: true, and the stop
-/// is SENT (the caller writes it to the device BEFORE its take leaves: a
-/// take is not harmless twice). Only a stop that asks is sent by a press,
-/// AND ONLY ON ITS OWN DEVICE, as it fires by itself only there: so the
-/// record's device is always the one that sent its take, and the one that
-/// may say what became of it ([`unknown`]).
-pub fn press(stop: &mut StopRec, device: &str) -> bool {
-    if stop.state != stop::ASK || stop.device != device {
-        return false;
-    }
-    stop.state = stop::SENT.into();
-    true
+/// WHO SENT ONE SEND OF A STOP'S TAKE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// The plugin, by itself: the stop fired ([`fire`]).
+    Itself,
+    /// The person's press ([`press`]). `armed`: the stop's RECORD was ARMED
+    /// (it carries the person's permission, and asked only because their
+    /// switch was off).
+    Press { armed: bool },
 }
 
-/// ONE SEND OF A SENT STOP'S TAKE BY THE PLUGIN ITSELF IS ABOUT TO LEAVE:
-/// it is counted on the record, which the caller writes to the device
-/// BEFORE the take leaves. Whatever becomes of the send or of the app
-/// after, no more than [`AUTO_SENDS_MOST`] ever leave for this stop.
+/// THE PERSON PRESSED ON A STOP THAT ASKS, on `device`: the stop is SENT
+/// (the caller counts the send, [`sending`], and writes it to the device
+/// BEFORE its take leaves: a take is not harmless twice), and what sent it
+/// is said, for [`heard`]. None: no press sends this stop. Only a stop
+/// that asks is sent by a press: one the view was TOLD asks
+/// ([`said_state`]: an ARMED record too, while the person's switch is off:
+/// `on`). AND ONLY ON ITS OWN DEVICE, as it fires by itself only there: so
+/// the record's device is always the one that sent its take, and the one
+/// that may say what became of it ([`unknown`]).
+pub fn press(stop: &mut StopRec, device: &str, on: bool) -> Option<By> {
+    if said_state(stop, device, on) != stop::ASK || stop.device != device {
+        return None;
+    }
+    let by = By::Press {
+        armed: stop.state == stop::ARMED,
+    };
+    stop.state = stop::SENT.into();
+    Some(by)
+}
+
+/// ONE SEND OF A SENT STOP'S TAKE IS ABOUT TO LEAVE, by itself or at the
+/// person's press: it is counted on the record, which the caller writes to
+/// the device BEFORE the take leaves. Whatever becomes of the send or of
+/// the app after, the stop goes by itself only while fewer than
+/// [`AUTO_SENDS_MOST`] were sent in all.
 pub fn sending(stop: &mut StopRec) {
     stop.sends = Some(stop.sends.unwrap_or(0) + 1);
 }
 
-/// WHAT BECAME OF ONE SEND OF A SENT STOP'S TAKE. `press`: the person's
-/// own press sent it (false: the plugin by itself, counted by [`sending`]).
-/// True: the SAME take is to be sent again by itself, at once.
+/// WHAT BECAME OF ONE SEND OF A SENT STOP'S TAKE. `by`: who sent it (each
+/// send was counted by [`sending`]). True: the SAME take is to be sent
+/// again by itself, at once.
+///
+/// WHERE THE STOP WAITS AGAIN after a send that did not do it, IT WAITS AS
+/// ITS RECORD WAS. A stop the person pressed while their switch was off
+/// (an ARMED record) is ARMED again: a waiting stop like any other, which
+/// goes by itself once the switch is on. What bounds it is what bounds
+/// every stop: the sends in all, the person's presses among them; when
+/// [`AUTO_SENDS_MOST`] were sent, it ASKS. Every other stop that waits
+/// again asks.
 ///
 /// - DONE: the stop is DONE with its transaction.
-/// - A COLLECTION ONLY: not done, never said as done. By itself it is sent
-///   again until [`AUTO_SENDS_MOST`] were sent; after the last, and after
-///   a press (which is one send), the stop is reached and ASKS, and the
-///   record says for how many it collected.
+/// - A COLLECTION ONLY: not done, never said as done, and the record says
+///   for how many it collected. By itself it is sent again, at once, until
+///   [`AUTO_SENDS_MOST`] were sent in all; after the last, and after a
+///   press (which is one send), the stop waits again.
 /// - NOT KNOWN (no answer handed, or one that cannot be read): nothing is
 ///   said of done. The stop stays SENT with its transaction and is not
 ///   sent again by itself.
 /// - NO REPLY CAME (to a press, or to what the plugin sent by itself): the
 ///   take may be in a block all the same. The stop stays SENT, with no
-///   transaction: it is not FAILED, it is not put back to asking, and
+///   transaction: it is not FAILED, it is not put back to waiting, and
 ///   nothing sends it again ([`unknown`]).
-/// - REFUSED: what the plugin sent by itself FAILED with the text. A press
-///   the chain refuses leaves the stop asking: the person has the refusal
-///   as their receipt.
-/// - Nothing left this device: the send is not counted, the stop asks.
-pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
+/// - REFUSED: what the plugin sent by itself FAILED with the text. After a
+///   press the chain refuses, the stop waits again: the person has the
+///   refusal as their receipt.
+/// - Nothing left this device: the send is not counted. The stop waits
+///   again (after what the plugin sent by itself: it asks).
+pub fn heard(stop: &mut StopRec, said: Heard, by: By, now: u32) -> bool {
     if stop.state != stop::SENT {
         return false;
     }
+    // (Looked at where it is used: after the count is put right.)
+    let waits = |stop: &StopRec| match by {
+        By::Press { armed: true } if stop.sends.unwrap_or(0) < AUTO_SENDS_MOST => stop::ARMED,
+        _ => stop::ASK,
+    };
     match said {
         Heard::Done(tx) => {
             stop.state = stop::DONE.into();
@@ -382,10 +462,10 @@ pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
         }
         Heard::Collected(count) => {
             stop.collected = Some(count);
-            if !press && stop.sends.unwrap_or(0) < AUTO_SENDS_MOST {
+            if by == By::Itself && stop.sends.unwrap_or(0) < AUTO_SENDS_MOST {
                 return true;
             }
-            stop.state = stop::ASK.into();
+            stop.state = waits(stop).into();
         }
         Heard::Unknown { tx, unread } => {
             stop.tx = Some(tx);
@@ -393,18 +473,16 @@ pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
             stop.collected = None;
         }
         Heard::NoReply => stop.collected = None,
-        Heard::Refused(_) if press => stop.state = stop::ASK.into(),
-        Heard::Refused(text) => {
+        Heard::Refused(text) if by == By::Itself => {
             stop.state = stop::FAILED.into();
             stop.refused = Some(text);
             stop.collected = None;
             stop.ended = now;
         }
+        Heard::Refused(_) => stop.state = waits(stop).into(),
         Heard::Declined | Heard::NotSent => {
-            if !press {
-                stop.sends = stop.sends.map(|n| n.saturating_sub(1)).filter(|n| *n > 0);
-            }
-            stop.state = stop::ASK.into();
+            stop.sends = stop.sends.map(|n| n.saturating_sub(1)).filter(|n| *n > 0);
+            stop.state = waits(stop).into();
         }
     }
     false

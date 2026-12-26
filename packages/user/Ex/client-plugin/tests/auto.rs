@@ -3,11 +3,15 @@
 //! the person's own choice when they placed; used once. With it the plugin
 //! sends ONE cancel at an order's time and ONE take when a stop's price is
 //! reached; without it (or withdrawn) it sends nothing and the view asks.
+//! AND THE PERSON'S SWITCH (the host's "Background transactions") decides
+//! for every record of the device at the moment each is reached: while it
+//! is off nothing is sent by itself and every row asks (the last section).
+//! The played host has it ON where a test says nothing.
 
 mod common;
 use common::*;
 use ex_client_plugin::api::{state, OrderInput as Order, RatioInput, StopInput};
-use ex_client_plugin::auto::{self, auto as order, stop, Due, Expiry, Heard, StopRec};
+use ex_client_plugin::auto::{self, auto as order, stop, By, Due, Expiry, Heard, StopRec};
 use serde_json::{json, Value};
 
 const ORDERS: &str = "{ orders { id remaining expires auto } autoPermission }";
@@ -43,40 +47,61 @@ fn record(expires: u32, auto: bool) -> Expiry {
 
 #[test]
 fn an_orders_expiration_is_none_ask_armed_or_due() {
-    assert_eq!(auto::order_state(None, 100), order::NONE);
+    assert_eq!(auto::order_state(None, 100, true), order::NONE);
     // Before its time: ARMED where the record carries the person's permission, ASK where it does not.
     assert_eq!(
-        auto::order_state(Some(&record(200, true)), 100),
+        auto::order_state(Some(&record(200, true)), 100, true),
         order::ARMED
     );
     assert_eq!(
-        auto::order_state(Some(&record(200, false)), 100),
+        auto::order_state(Some(&record(200, false)), 100, true),
+        order::ASK
+    );
+    // THE PERSON'S SWITCH IS OFF: the same record asks, whatever it carries.
+    assert_eq!(
+        auto::order_state(Some(&record(200, true)), 100, false),
         order::ASK
     );
     // At its time and after: DUE.
-    assert_eq!(auto::order_state(Some(&record(200, true)), 200), order::DUE);
     assert_eq!(
-        auto::order_state(Some(&record(200, false)), 999),
+        auto::order_state(Some(&record(200, true)), 200, true),
+        order::DUE
+    );
+    assert_eq!(
+        auto::order_state(Some(&record(200, false)), 999, true),
         order::DUE
     );
     // What is done about it: nothing without the picture; the record goes with the order;
     // a cancel only at the time, only with the record's permission, and ONCE.
-    assert_eq!(auto::expiry_due(&record(200, true), 300, None), Due::Wait);
     assert_eq!(
-        auto::expiry_due(&record(200, true), 100, Some(false)),
+        auto::expiry_due(&record(200, true), 300, None, true),
+        Due::Wait
+    );
+    assert_eq!(
+        auto::expiry_due(&record(200, true), 100, Some(false), true),
         Due::Drop
     );
     assert_eq!(
-        auto::expiry_due(&record(200, true), 199, Some(true)),
+        auto::expiry_due(&record(200, true), 199, Some(true), true),
         Due::Wait
     );
     assert_eq!(
-        auto::expiry_due(&record(200, true), 200, Some(true)),
+        auto::expiry_due(&record(200, true), 200, Some(true), true),
         Due::Cancel
     );
     assert_eq!(
-        auto::expiry_due(&record(200, false), 200, Some(true)),
+        auto::expiry_due(&record(200, false), 200, Some(true), true),
         Due::Wait
+    );
+    // AND ONLY WHILE THE PERSON'S SWITCH IS ON AT THAT MOMENT: off, nothing is sent (the row asks); the
+    // record of an order that is gone is dropped all the same.
+    assert_eq!(
+        auto::expiry_due(&record(200, true), 200, Some(true), false),
+        Due::Wait
+    );
+    assert_eq!(
+        auto::expiry_due(&record(200, true), 200, Some(false), false),
+        Due::Drop
     );
     assert_eq!(
         auto::expiry_due(
@@ -85,7 +110,8 @@ fn an_orders_expiration_is_none_ask_armed_or_due() {
                 ..record(200, true)
             },
             300,
-            Some(true)
+            Some(true),
+            true
         ),
         Due::Wait
     );
@@ -136,29 +162,44 @@ fn a_stop_fires_at_most_once_only_armed_only_on_the_arming_device_only_with_a_li
         "no overflow: the products are taken wide"
     );
 
+    // WHAT A CHANGE OF THE POOL REACHES: an armed stop's price, on the arming device, with a live picture.
     let mut s = a_stop(1, stop::ARMED);
     assert!(
-        !auto::fire(&mut s, "here", true, 2_000, 3_001),
+        !auto::reached_armed(&s, "here", true, 2_000, 3_001),
         "not reached"
     );
     assert!(
-        !auto::fire(&mut s, "another", true, 2_000, 2_000),
+        !auto::reached_armed(&s, "another", true, 2_000, 2_000),
         "another device holds no right to fire it"
     );
     assert!(
-        !auto::fire(&mut s, "here", false, 2_000, 2_000),
+        !auto::reached_armed(&s, "here", false, 2_000, 2_000),
         "a picture that is not live is not acted on"
     );
+    assert!(auto::reached_armed(&s, "here", true, 2_000, 2_000));
+    // REACHED, IT FIRES ONLY WHILE THE PERSON'S SWITCH IS ON AT THAT MOMENT, and only on its own device.
+    // Off: the record is not changed (it is armed again when the switch is on again).
+    assert!(
+        !auto::fire(&mut s, "here", false),
+        "the switch is off: nothing is sent"
+    );
+    assert!(
+        !auto::fire(&mut s, "another", true),
+        "another device holds no right to fire it"
+    );
     assert_eq!(s.state, stop::ARMED);
-    assert!(auto::fire(&mut s, "here", true, 2_000, 2_000));
+    assert!(auto::fire(&mut s, "here", true));
     assert_eq!(s.state, stop::SENT);
     assert!(
-        !auto::fire(&mut s, "here", true, 2_000, 1_000),
+        !auto::reached_armed(&s, "here", true, 2_000, 1_000) && !auto::fire(&mut s, "here", true),
         "it never fires again"
     );
     // A stop the view is to ask about does not fire.
     let mut asking = a_stop(1, stop::ASK);
-    assert!(!auto::fire(&mut asking, "here", true, 2_000, 2_000));
+    assert!(
+        !auto::reached_armed(&asking, "here", true, 2_000, 2_000)
+            && !auto::fire(&mut asking, "here", true)
+    );
     assert_eq!(asking.state, stop::ASK);
     assert!(
         auto::watching(&asking, "here", true)
@@ -166,21 +207,155 @@ fn a_stop_fires_at_most_once_only_armed_only_on_the_arming_device_only_with_a_li
             && !auto::watching(&asking, "here", false)
     );
     // The take's answer that says done ends it, once.
-    auto::heard(&mut s, Heard::Done("abcd".into()), false, 50);
+    auto::heard(&mut s, Heard::Done("abcd".into()), By::Itself, 50);
     assert_eq!(
         (s.state.as_str(), s.tx.as_deref(), s.ended),
         (stop::DONE, Some("abcd"), 50)
     );
-    auto::heard(&mut s, Heard::Refused("late".into()), false, 60);
+    auto::heard(&mut s, Heard::Refused("late".into()), By::Itself, 60);
     assert_eq!(s.state, stop::DONE);
     let mut failed = a_stop(0, stop::SENT);
-    auto::heard(&mut failed, Heard::Refused("slippage".into()), false, 70);
+    auto::heard(
+        &mut failed,
+        Heard::Refused("slippage".into()),
+        By::Itself,
+        70,
+    );
     assert_eq!(
         (failed.state.as_str(), failed.refused.as_deref()),
         (stop::FAILED, Some("slippage"))
     );
     assert_eq!(auto::armed_state(true), stop::ARMED);
     assert_eq!(auto::armed_state(false), stop::ASK);
+}
+
+#[test]
+fn while_the_switch_is_off_an_armed_stop_of_this_device_is_said_as_one_that_asks() {
+    let armed = a_stop(1, stop::ARMED);
+    // On: said as it is recorded. Off: said as one that asks (the record is not changed by saying it).
+    assert_eq!(auto::said_state(&armed, "here", true), stop::ARMED);
+    assert_eq!(auto::said_state(&armed, "here", false), stop::ASK);
+    // Another device's stop goes by that device's switch, which this one does not know: as recorded.
+    assert_eq!(auto::said_state(&armed, "another", false), stop::ARMED);
+    // Every other state is said as recorded, whatever the switch.
+    for state in [
+        stop::ASK,
+        stop::SENT,
+        stop::DONE,
+        stop::FAILED,
+        stop::CANCELLED,
+        stop::DISMISSED,
+    ] {
+        for on in [true, false] {
+            assert_eq!(auto::said_state(&a_stop(1, state), "here", on), state);
+        }
+    }
+}
+
+#[test]
+fn a_press_is_taken_on_a_stop_the_view_was_told_asks_an_armed_one_too_while_the_switch_is_off() {
+    // An armed one while the switch is off; not while it is on (it goes by itself); never on another device.
+    let mut s = a_stop(1, stop::ARMED);
+    assert_eq!(
+        auto::press(&mut s, "here", true),
+        None,
+        "armed with the switch on: no press sends it"
+    );
+    assert_eq!(
+        auto::press(&mut s, "another", false),
+        None,
+        "another device's stop"
+    );
+    assert_eq!(s.state, stop::ARMED);
+    assert_eq!(
+        auto::press(&mut s, "here", false),
+        Some(By::Press { armed: true }),
+        "and it is said that the record was armed"
+    );
+    assert_eq!(s.state, stop::SENT);
+    assert_eq!(
+        auto::press(&mut s, "here", false),
+        None,
+        "a sent stop is not sent again"
+    );
+    // A record that asks is pressed whatever the switch.
+    for on in [true, false] {
+        let mut asking = a_stop(1, stop::ASK);
+        assert_eq!(
+            auto::press(&mut asking, "here", on),
+            Some(By::Press { armed: false })
+        );
+        assert_eq!(asking.state, stop::SENT);
+    }
+}
+
+/// The person's press on `stop` while their switch is off, counted as every send is: who sent it.
+fn pressed(stop: &mut StopRec) -> By {
+    let by = auto::press(stop, "here", false).expect("a stop that asks");
+    auto::sending(stop);
+    by
+}
+
+#[test]
+fn a_pressed_stop_whose_take_did_not_do_it_waits_again_as_its_record_was_with_the_press_counted() {
+    // AN ARMED RECORD, PRESSED WHILE THE SWITCH WAS OFF, ONLY COLLECTED: it waits again, armed, the press
+    // counted among its sends, and the record says for how many it collected.
+    let mut s = a_stop(1, stop::ARMED);
+    let by = pressed(&mut s);
+    assert!(
+        !auto::heard(&mut s, Heard::Collected(2), by, 10),
+        "a press is one send: nothing is sent again at once"
+    );
+    assert_eq!(
+        (s.state.as_str(), s.sends, s.collected),
+        (stop::ARMED, Some(1), Some(2))
+    );
+    // THE SWITCH IS ON AND ITS PRICE IS REACHED AGAIN: it goes by itself, and the count carries over: two
+    // more, three in all, and then it asks.
+    assert!(auto::fire(&mut s, "here", true));
+    auto::sending(&mut s);
+    assert!(
+        auto::heard(&mut s, Heard::Collected(2), By::Itself, 11),
+        "the second send of three: sent again at once"
+    );
+    auto::sending(&mut s);
+    assert!(
+        !auto::heard(&mut s, Heard::Collected(2), By::Itself, 12),
+        "the third: no fourth by itself"
+    );
+    assert_eq!((s.state.as_str(), s.sends), (stop::ASK, Some(3)));
+
+    // A PRESS THE CHAIN REFUSED: it waits again, armed (the person has the refusal), and it is counted.
+    let mut s = a_stop(1, stop::ARMED);
+    let by = pressed(&mut s);
+    auto::heard(&mut s, Heard::Refused("slippage".into()), by, 10);
+    assert_eq!(
+        (s.state.as_str(), s.sends, s.refused.clone(), s.ended),
+        (stop::ARMED, Some(1), None, 0)
+    );
+    // A PRESS OF WHICH NOTHING LEFT THIS DEVICE (not sent; the person said no after all): armed, not counted.
+    for said in [Heard::NotSent, Heard::Declined] {
+        let by = pressed(&mut s);
+        auto::heard(&mut s, said, by, 10);
+        assert_eq!((s.state.as_str(), s.sends), (stop::ARMED, Some(1)));
+    }
+    // THE SENDS IN ALL BOUND IT, PRESSES AMONG THEM: after the third that did not do it, it asks.
+    let by = pressed(&mut s);
+    auto::heard(&mut s, Heard::Collected(1), by, 10);
+    assert_eq!((s.state.as_str(), s.sends), (stop::ARMED, Some(2)));
+    let by = pressed(&mut s);
+    auto::heard(&mut s, Heard::Refused("slippage".into()), by, 10);
+    assert_eq!((s.state.as_str(), s.sends), (stop::ASK, Some(3)));
+
+    // A RECORD THAT ASKS, pressed: it asks again, whatever was sent: a press arms nothing.
+    let mut asking = a_stop(1, stop::ASK);
+    let by = auto::press(&mut asking, "here", true).unwrap();
+    auto::sending(&mut asking);
+    auto::heard(&mut asking, Heard::Collected(1), by, 10);
+    assert_eq!(
+        (asking.state.as_str(), asking.sends, asking.collected),
+        (stop::ASK, Some(1), Some(1))
+    );
 }
 
 fn first(answer: &Value) -> Value {
@@ -213,10 +388,12 @@ fn placed(host: &mut Host, auto: bool) -> (Query, u64, u32) {
 
 fn placed_for(host: &mut Host, auto: bool, seconds: u32) -> (Query, u64, u32) {
     let orders = host.open(ORDERS);
+    // (The person's switch, as the host says it: on where a test says nothing.)
+    let on = host.background == Some(true);
     assert_eq!(
         host.latest(&orders)["autoPermission"],
-        json!(true),
-        "the permission in advance exists"
+        json!(on),
+        "the person's switch, as the host says it"
     );
     let expires = host.chain.time + seconds;
     assert_eq!(
@@ -233,7 +410,10 @@ fn placed_for(host: &mut Host, auto: bool, seconds: u32) -> (Query, u64, u32) {
     let shown = first(&host.latest(&orders));
     assert_eq!(
         (shown["expires"].clone(), shown["auto"].clone()),
-        (json!(expires), json!(if auto { "ARMED" } else { "ASK" }))
+        (
+            json!(expires),
+            json!(if auto && on { "ARMED" } else { "ASK" })
+        )
     );
     assert_eq!(
         (host.table_len("Expiry"), host.table_len("Unbound")),
@@ -791,8 +971,9 @@ fn a_stop_does_not_fire_from_a_picture_that_is_not_live() {
 
 // ------------------------------------------------ the host's own gate
 //
-// The played host keeps the two real hosts' rule for a transaction no view's call accounts for
-// (`Gate`): the terminal signs one sent under a permission; the browser's host sends none.
+// The played host keeps the real hosts' rule for a transaction no view's call accounts for (`Gate`): one
+// sent under a permission is signed while the person's switch is on; and a host that can tell nobody of it
+// (`Gate::Browser`: the app open at its own address only) sends none, whatever the switch.
 
 #[test]
 fn what_the_host_did_not_send_leaves_the_permission_unused_and_the_pages_own_call_sends_the_one_cancel(
@@ -1026,6 +1207,7 @@ fn a_time_beyond_the_hosts_longest_sleep_is_waited_for_one_sleep_at_a_time_that_
     let mut host = Host::with_market();
     let (orders, id, expires) = placed_for(&mut host, true, 3_600);
     host.reads_taken();
+    let switch_asked = host.switch_asked;
     let mut asked = host.slept.len();
     assert_eq!((asked, host.sleepers.len()), (1, 1));
     // Minute by minute (a block each) up to the last minute: each answer finds the time not come.
@@ -1055,6 +1237,11 @@ fn a_time_beyond_the_hosts_longest_sleep_is_waited_for_one_sleep_at_a_time_that_
         "nothing is sent before the time"
     );
     assert!(host.reads_taken().is_empty(), "and nothing is read");
+    // (Not by a minute's end, not by a change of the picture: only where something would be sent.)
+    assert_eq!(
+        host.switch_asked, switch_asked,
+        "nor is the host asked for the person's switch meanwhile"
+    );
     assert!(
         (59..=61).contains(&host.slept.len()),
         "an hour of the host's minutes: {}",
@@ -1909,6 +2096,397 @@ fn a_timed_cancel_whose_answer_was_not_handed_is_not_sent_again() {
         (cancels(&host), host.refused.len()),
         (vec![id], 0),
         "one cancel left, and no second"
+    );
+}
+
+// ------------------------------------------------ the person's switch
+//
+// "Background transactions" for the exchange on this device: THE HOST'S RECORD (`Host::background`), which
+// the plugin asks for and never writes. It decides for every record of the device, at the moment each is
+// reached: on, what the record permits is sent by itself; off, nothing is, in a view's call either, and
+// the row asks. The record is not changed by it.
+
+const SWITCH: &str = "{ stops { id state here watching } autoPermission }";
+
+/// The person's press on "Send without asking": whether it is on now.
+fn allow(host: &mut Host) -> bool {
+    psio::from_pssz(&host.view("allow_auto", psio::to_pssz(&())).unwrap()).unwrap()
+}
+
+/// (The stop's state as a view is told it, the person's switch as a view is told it.)
+fn said(host: &mut Host, stops: &Query) -> (Value, Value) {
+    let said = host.latest(stops);
+    (
+        said["stops"][0]["state"].clone(),
+        said["autoPermission"].clone(),
+    )
+}
+
+#[test]
+fn while_the_switch_is_off_an_order_past_its_time_asks_and_nothing_is_sent_in_a_views_call_either()
+{
+    let mut host = Host::with_market();
+    host.background = Some(false);
+    // (Placed with the permission on its record, and said as one that asks: `placed_for`.)
+    let (orders, id, expires) = placed(&mut host, true);
+    host.wait(61_000);
+    assert_eq!(
+        first(&host.latest(&orders))["auto"],
+        json!("DUE"),
+        "the row asks"
+    );
+    // The page's own call on seeing it due (in which a host signs on the plugin's word), a block, more time.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    host.block();
+    host.wait(600_000);
+    assert_eq!(
+        (cancels(&host), host.under.len(), host.unsent.len()),
+        (Vec::new(), 0, 0),
+        "off: the plugin sent nothing, and asked the host to send nothing"
+    );
+    assert_eq!(
+        expiry_on_device(&host),
+        Expiry {
+            order: id,
+            ..record(expires, true)
+        },
+        "the record is as the person made it: the switch does not change it"
+    );
+    // THE PERSON SWITCHES IT ON IN THE HOST'S SETTINGS, of which no plugin is told. The page's next call
+    // asks the host: the ONE cancel, with no press.
+    host.background = Some(true);
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    assert_eq!(cancels(&host), vec![id]);
+    assert_eq!(
+        host.under,
+        vec![format!("cancel order {id} at the time you set")]
+    );
+    assert_eq!(host.latest(&orders)["autoPermission"], json!(true));
+    host.block();
+    assert_eq!(host.latest(&orders)["orders"], json!([]));
+}
+
+#[test]
+fn the_host_is_asked_for_the_switch_at_an_orders_time_whatever_it_was_when_the_order_was_placed() {
+    // OFF WHEN PLACED, ON AT ITS TIME (switched on in the host's settings; no view's call since): the
+    // plugin's own wake-up asks the host at that moment, and the ONE cancel leaves.
+    let mut host = Host::with_market();
+    host.background = Some(false);
+    let (orders, id, _) = placed(&mut host, true);
+    host.background = Some(true);
+    host.wait(61_000);
+    assert_eq!(
+        cancels(&host),
+        vec![id],
+        "on at its time: sent, with no press and no view's call"
+    );
+    assert_eq!(
+        host.latest(&orders)["autoPermission"],
+        json!(true),
+        "and the views are told what the host said"
+    );
+
+    // ON WHEN PLACED, OFF AT ITS TIME: nothing leaves, and the host is not asked to send.
+    let mut host = Host::with_market();
+    let (orders, _, _) = placed(&mut host, true);
+    host.background = Some(false);
+    host.wait(61_000);
+    host.block();
+    assert_eq!(
+        (cancels(&host), host.under.len(), host.unsent.len()),
+        (Vec::new(), 0, 0)
+    );
+    let said = host.latest(&orders);
+    assert_eq!(
+        (first(&said)["auto"].clone(), said["autoPermission"].clone()),
+        (json!("DUE"), json!(false))
+    );
+}
+
+#[test]
+fn while_the_switch_is_off_a_reached_stop_asks_and_the_persons_press_sends_its_take() {
+    let mut host = Host::with_market();
+    host.background = Some(false);
+    let stops = host.open(SWITCH);
+    let id = host.intent("place_stop", stop_input(true)).id.unwrap();
+    let shown = host.latest(&stops);
+    assert_eq!(
+        (
+            shown["stops"][0]["state"].clone(),
+            shown["autoPermission"].clone(),
+            shown["stops"][0]["watching"].clone()
+        ),
+        (json!("ASK"), json!(false), json!(true)),
+        "the view is told it asks, and that its market is watched"
+    );
+    assert_eq!(
+        stop_on_device(&host).state,
+        stop::ARMED,
+        "the record is as the person placed it"
+    );
+    // The pool's price falls through the trigger, and goes on moving below it.
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    let pool = &host.chain.model.markets[&1];
+    assert!(
+        auto::reached(1, pool.x, pool.y, 195, 100),
+        "the trigger is reached"
+    );
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(
+        (takes(&host), host.under.len(), host.unsent.len()),
+        (Vec::new(), 0, 0),
+        "off: the plugin sent nothing, and asked the host to send nothing"
+    );
+    assert_eq!(
+        stop_on_device(&host).state,
+        stop::ARMED,
+        "reached with the switch off, the record is as it was"
+    );
+    // THE PERSON'S PRESS on the stop that asks: its take as recorded, as their own transaction.
+    let receipt = press(&mut host, &id);
+    assert_eq!(
+        (receipt.state.as_str(), takes(&host), host.under.len()),
+        (state::APPLIED, vec![recorded()], 0)
+    );
+    assert_eq!(said(&mut host, &stops).0, json!("DONE"));
+}
+
+#[test]
+fn the_host_is_asked_for_the_switch_when_a_stops_price_is_reached_whatever_it_was_when_it_was_placed(
+) {
+    // OFF WHEN PLACED, ON WHEN REACHED (switched on in the host's settings; no view's call since).
+    let mut host = Host::with_market();
+    host.background = Some(false);
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
+    host.background = Some(true);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    assert_eq!(
+        takes(&host),
+        vec![recorded()],
+        "on when reached: ONE take, with no press"
+    );
+    assert_eq!(
+        host.under,
+        vec!["your stop: sell when the price is reached".to_string()]
+    );
+    assert_eq!(said(&mut host, &stops), (json!("DONE"), json!(true)));
+
+    // ON WHEN PLACED, OFF WHEN REACHED: nothing leaves, and the host is not asked to send.
+    let mut host = Host::with_market();
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(said(&mut host, &stops), (json!("ARMED"), json!(true)));
+    host.background = Some(false);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(
+        (takes(&host), host.under.len(), host.unsent.len()),
+        (Vec::new(), 0, 0)
+    );
+    assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
+    // ON AGAIN, it is armed again (it was not changed): the pool's next change that reaches it sends it.
+    host.background = Some(true);
+    host.act("bob", take(1, 1, 5_000, 1, 1_000)).unwrap();
+    host.block();
+    assert_eq!(takes(&host), vec![recorded()]);
+    assert_eq!(said(&mut host, &stops), (json!("DONE"), json!(true)));
+}
+
+#[test]
+fn the_one_question_is_put_by_the_host_at_the_persons_press_and_never_before() {
+    let mut host = Host::with_market();
+    host.background = None;
+    let stops = host.open(SWITCH);
+    assert_eq!(
+        host.latest(&stops)["autoPermission"],
+        json!(false),
+        "never asked is off"
+    );
+    // The app's opening, the page's own call, a stop placed, a stop reached: nobody is asked.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    assert_eq!(
+        (host.asked.len(), takes(&host)),
+        (0, Vec::new()),
+        "the plugin has nobody asked by itself"
+    );
+    // THE PERSON'S PRESS: the host puts ITS question, with the exchange's purposes as the exchange's own.
+    assert!(allow(&mut host), "allowed");
+    assert_eq!(host.asked, vec![(auto::REASON.to_string(), true)]);
+    assert!(
+        (1..=psibase_client_plugin::host::BACKGROUND_REASON_MAX)
+            .contains(&auto::REASON.chars().count())
+            && !auto::REASON.chars().any(char::is_control),
+        "plain words of one line, within what a host takes"
+    );
+    // ALLOWED, WHAT IS ALREADY DUE GOES IN THAT SAME PRESS: the stop's price is reached by the pool as the
+    // live picture holds it, so its take left now, with no change of the pool to wait for.
+    assert_eq!(
+        (takes(&host), host.under.clone()),
+        (
+            vec![recorded()],
+            vec!["your stop: sell when the price is reached".to_string()]
+        )
+    );
+    assert_eq!(said(&mut host, &stops), (json!("DONE"), json!(true)));
+    // Pressed again while it is on: on, and the host asks nobody.
+    assert!(allow(&mut host));
+    assert_eq!(host.asked.last(), Some(&(auto::REASON.to_string(), false)));
+    assert_eq!(takes(&host).len(), 1);
+}
+
+#[test]
+fn allowed_a_stop_already_past_its_price_goes_in_that_press_only_from_a_live_picture() {
+    let mut host = Host::with_market();
+    host.background = None;
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // The node stops following: what the plugin holds of the pool is a snapshot, which may be old.
+    host.end_subscriptions("no-place");
+    host.follows = false;
+    assert!(allow(&mut host));
+    let shown = host.latest(&stops);
+    assert_eq!(
+        (
+            takes(&host),
+            shown["stops"][0]["state"].clone(),
+            shown["stops"][0]["watching"].clone(),
+            shown["autoPermission"].clone()
+        ),
+        (Vec::new(), json!("ARMED"), json!(false), json!(true)),
+        "a picture that is not live is not acted on: armed, not watched, nothing sent"
+    );
+}
+
+#[test]
+fn a_no_to_the_one_question_leaves_every_stop_asking_and_only_not_now_is_kept() {
+    // "NOT NOW": the host keeps it as off; asked again, it answers no and puts no question.
+    let mut host = Host::with_market();
+    host.background = None;
+    host.person = Person::NotNow;
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    assert!(!allow(&mut host));
+    assert!(!allow(&mut host));
+    assert_eq!(
+        host.asked,
+        vec![
+            (auto::REASON.to_string(), true),
+            (auto::REASON.to_string(), false)
+        ]
+    );
+    assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    assert_eq!(
+        (takes(&host), host.under.len()),
+        (Vec::new(), 0),
+        "not allowed: nothing is sent by itself"
+    );
+
+    // CLOSED WITH NOTHING PRESSED: no; nothing is kept, and the next press has the question put again.
+    let mut host = Host::with_market();
+    host.background = None;
+    host.person = Person::Closes;
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    assert!(!allow(&mut host));
+    assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
+    host.person = Person::Allows;
+    assert!(allow(&mut host));
+    assert_eq!(host.asked, vec![(auto::REASON.to_string(), true); 2]);
+    // ALLOWED: the stop the person already had is armed. Its price is not reached: nothing is sent.
+    assert_eq!(said(&mut host, &stops), (json!("ARMED"), json!(true)));
+    assert_eq!(takes(&host), Vec::new());
+}
+
+/// Pressed with the switch off and only collected; then the switch on, and reached again.
+#[test]
+fn a_stop_pressed_while_the_switch_was_off_that_only_collected_goes_by_itself_once_it_is_on_and_the_press_is_counted(
+) {
+    // (Dave's sale, which every send of only collects for ONE; his stop for it, which any price reaches.)
+    let mut host = a_sale_that_collects();
+    host.background = Some(false);
+    let id = host.intent("place_stop", sale_stop(true)).id.unwrap();
+    // THE PERSON'S PRESS (the switch is off: the stop asks): one send, a collection only. Not done: the
+    // stop waits again as it was placed, and the row asks and says for how many it collected.
+    let receipt = press(&mut host, &id);
+    assert_eq!(
+        (receipt.state.as_str(), receipt.collected),
+        (state::COLLECTED, Some(1))
+    );
+    let record = stop_on_device(&host);
+    assert_eq!(
+        (record.state.as_str(), record.collected),
+        (stop::ARMED, Some(1)),
+        "armed again"
+    );
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (shown["state"].clone(), shown["collected"].clone()),
+        (json!("ASK"), json!(1))
+    );
+    the_pool_changes(&mut host);
+    assert_eq!(takes(&host).len(), 1, "still off: nothing goes by itself");
+    // THE SWITCH IS TURNED ON, and the pool reaches it again: it goes by itself. THE COUNT CARRIES OVER: the
+    // press was one of its sends, so TWO more leave, three in all, and no fourth; then it asks.
+    host.background = Some(true);
+    the_pool_changes(&mut host);
+    assert_eq!(
+        (takes(&host), host.under.len()),
+        (vec![sale(); 3], 2),
+        "three in all, the press among them: {:?}",
+        host.refused
+    );
+    let record = stop_on_device(&host);
+    assert_eq!((record.state.as_str(), record.sends), (stop::ASK, Some(3)));
+    the_pool_changes(&mut host);
+    assert_eq!(takes(&host).len(), 3);
+}
+
+#[test]
+fn allowed_at_the_one_question_an_order_past_its_time_is_cancelled_in_that_call() {
+    let mut host = Host::with_market();
+    host.background = None;
+    let (orders, id, _) = placed(&mut host, true);
+    host.wait(61_000);
+    assert_eq!(
+        (first(&host.latest(&orders))["auto"].clone(), cancels(&host)),
+        (json!("DUE"), Vec::new())
+    );
+    assert!(allow(&mut host));
+    assert_eq!(
+        cancels(&host),
+        vec![id],
+        "what waited for the switch is looked at in the call that allowed it"
+    );
+    host.block();
+    assert_eq!(host.latest(&orders)["orders"], json!([]));
+}
+
+#[test]
+fn the_one_question_is_asked_for_by_the_exchanges_own_view_alone() {
+    let mut host = Host::with_market();
+    host.background = None;
+    assert!(host
+        .call_on("other", "other/view", "allow_auto", psio::to_pssz(&()))
+        .unwrap_err()
+        .contains(api::NOT_YOURS));
+    assert!(
+        host.asked.is_empty(),
+        "another app's view has nobody asked through the exchange's plugin"
     );
 }
 

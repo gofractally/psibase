@@ -175,8 +175,16 @@ pub struct World {
     pub held: Held,
     /// The cursor of a further page of the person's orders, to be read.
     pub orders_after: Option<String>,
-    /// Stops that fired and whose take is to be sent.
-    pub fired: Vec<String>,
+    /// Armed stops of this device whose price a change of the pool reached
+    /// (`auto::reached_armed`): the host is asked for the person's switch,
+    /// and each fires or stays as it is (`auto::fire`).
+    pub triggered: Vec<String>,
+    /// THE PERSON'S SWITCH "Background transactions" for this app on this
+    /// device, AS THE HOST LAST SAID IT (`host::background()`). False until
+    /// the host was asked. What is said of an order's time and of a stop
+    /// goes by it; what is SENT by itself goes by the host's answer at that
+    /// moment, which is kept here.
+    pub background: bool,
     /// Expirations written before their order's transaction was sent.
     pub unbound: Vec<crate::auto::Unbound>,
     /// Expirations just bound to an order: (the record's key, the order).
@@ -911,7 +919,7 @@ impl Root {
                         claimable: o.claimable(),
                         open: o.open,
                         expires: record.map(|r| r.expires),
-                        auto: auto::order_state(record, self.now).to_string(),
+                        auto: auto::order_state(record, self.now, w.background).to_string(),
                         mode: if o.margin() { "MARGIN" } else { "SPOT" }.to_string(),
                         cancel_repays: repays.map(|r| r.0),
                         claim_repays: repays.map(|r| r.1),
@@ -1036,7 +1044,8 @@ impl Root {
         Ok(rows
             .into_iter()
             .take(100)
-            .map(|s| Stop {
+            .map(|s| (s, auto::said_state(s, &w.device, w.background)))
+            .map(|(s, state)| Stop {
                 id: s.id.clone(),
                 market: s.market,
                 side: side_word(s.side),
@@ -1050,26 +1059,32 @@ impl Root {
                     base: s.worst_base,
                 },
                 at_least: s.at_least,
-                state: s.state.clone(),
+                state: state.to_string(),
                 made: s.made,
                 device: s.device.clone(),
                 here: s.device == w.device,
                 watching: auto::watching(s, &w.device, Self::live_market(&w, s.market)),
                 tx: s.tx.clone(),
                 refused: s.refused.clone(),
-                // (Said of a stop that asks, and of no other: while its take is out again nothing is asked.)
-                collected: s.collected.filter(|_| s.state == auto::stop::ASK),
+                // (Said of a stop that the view is told asks, and of no other: while its take is out again,
+                // and of a stop that goes by itself again, nothing is asked.)
+                collected: s.collected.filter(|_| state == auto::stop::ASK),
                 unread: s.state == auto::stop::SENT && s.unread == Some(true),
-                unknown: auto::unknown(s, &w.device, crate::take_out(&w, &s.id)),
+                unknown: auto::unknown(s, &w.device, crate::take_out(&s.id)),
             })
             .collect())
     }
 
-    /// True: this build sends an order's cancel at its time, and a stop's
-    /// take at its price, by itself, for a record that carries the person's
-    /// permission (plugin.schema LIMIT (ii)).
+    /// THE PERSON'S SWITCH: true while "Background transactions" is on for
+    /// the exchange, for who is signed in, on this device, as the host
+    /// last said it. Then an order's cancel at its time and a stop's take
+    /// at its price are sent by themselves, for a record that carries the
+    /// person's permission. False: nothing is sent by itself; every such
+    /// order and stop of this device asks (`Order.auto` and `Stop.state`
+    /// say ASK) and the person's press sends. `allow_auto` has the host
+    /// put its one question.
     fn auto_permission(&self) -> bool {
-        auto::PERMISSION
+        self.world.borrow().background
     }
 
     /// The person's funds per token, at most 100; `tokens` null: the

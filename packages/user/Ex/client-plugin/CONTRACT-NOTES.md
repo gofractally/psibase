@@ -202,9 +202,60 @@ point).
 THE PERMISSION IN ADVANCE IS BUILT (plugin.schema change (15), LIMIT (ii);
 confirmed by the owner 2026-12-18). What changed here on that day:
 
-- `autoPermission` answers true (`auto::PERMISSION`). The test-only door
-  (`auto::grant_for_tests`, the `permission` argument of the pure rules) is
-  gone: there is no switch left, in or out of an interface.
+- THE PERSON'S SWITCH DECIDES, FOR EVERY RECORD OF THE DEVICE, AT THE
+  MOMENT EACH IS REACHED (2026-12-26). It is the host's "Background
+  transactions" for this app, for who is signed in, on this device: the
+  HOST'S record, which the plugin asks for (`host::background()`) and never
+  writes. The plugin keeps the last answer (`World::background`) and
+  `autoPermission` says it. It asks where the device's records are read, in
+  a view's call (`tick`, `allow_auto`), and AT THE MOMENT SOMETHING WOULD BE
+  SENT BY ITSELF: an armed stop's price reached by a change of the pool
+  (`auto::reached_armed`, then `auto::fire` with the answer), an order's
+  time come (`lib.rs::due`). Never on a timer: the person changes the switch
+  in the host's settings, of which no plugin is told, so the plugin learns
+  it where it needs it.
+  - ON: as below. What a record permits is sent by itself.
+  - OFF (or never asked, or the call failed: a failure is not a yes):
+    NOTHING is sent by itself, IN A VIEW'S CALL EITHER. A host signs
+    `submit_under` in a view's call on the plugin's word, so the plugin is
+    the one that keeps to the switch there. A stop of this device whose
+    record is `ARMED` is said as `ASK` (`auto::said_state`), and the
+    person's press sends it (`auto::press` takes what the view was told
+    asks). An order with a time says `ASK` before it and `DUE` at it, and
+    its row asks.
+  - THE RECORD IS NOT CHANGED BY THE SWITCH: on again, an armed stop is
+    armed again and a permitted cancel is sent at the next look. A stop of
+    ANOTHER device is said as recorded: that device's switch is its own.
+  - A stop the person PRESSED while the switch was off, whose take did not
+    do it (refused, a collection only, not sent), WAITS AGAIN AS ITS RECORD
+    WAS: `ARMED` (`auto::By::Press { armed }`, `auto::heard`). It is a
+    waiting stop like any other: with the switch on it goes by itself when
+    reached again. WHAT BOUNDS IT IS WHAT BOUNDS EVERY STOP: the sends in
+    all (`StopRec::sends`, `AUTO_SENDS_MOST`), THE PERSON'S PRESSES COUNTED
+    AMONG THEM (a press is counted before it leaves, as every send; one of
+    which nothing left the device is not). When that many were sent it
+    `ASK`s. A press is never held back by the count. A stop whose record
+    asked when it was pressed asks again, as before.
+  - THE ONE QUESTION is the intent `allow_auto() -> bool`:
+    `host::background_ask(auto::REASON)` inside the view's call, which the
+    person's press makes; never at a view's opening, never by the plugin.
+    The question is the host's own, with the exchange's purposes set apart
+    (`auto::REASON`, the one place those words stand). True: on now. False:
+    not on, whatever the reason (said no now or earlier, closed, the host
+    could not ask): the plugin cannot tell these apart and says none.
+    ALLOWED, WHAT IS ALREADY DUE GOES IN THAT SAME PRESS: an order past its
+    time is cancelled, and an armed stop whose price the pool has reached,
+    as the LIVE picture holds the pool (its last change heard), is sent. It
+    is not left for the pool's next change. A market that is not held, or
+    held and not live, is not acted on, as everywhere. ONE WINDOW IS
+    ACCEPTED: until the host library notices a connection gone quiet, the
+    picture says live and its pool is older than a block; a stop past its
+    price by that pool is sent in the press, within its worst price. (A
+    view draws "Stop reached" from the same held pool: the press acts on
+    what the person sees.)
+  - There is no branch for a host without the call: the plugin imports it.
+- The test-only door (`auto::grant_for_tests`, the `permission` argument of
+  the pure rules) is gone.
 - THE PERMISSION IS PER RECORD and the person's own: the `auto` of the
   `Expiry` (through `Unbound`) or `StopRec` they made when placing, or when
   setting a time on a resting order. It is `Expiry::permitted()` = `auto`
@@ -271,8 +322,10 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   whichever device armed it: a stop that asks is sent by nothing but a
   press, and the press is the person's own order. The plugin does not
   ask whether the price is at the stop's: the view offers the press only
-  then, as before. A press is ONE send (`submit`; not counted in
-  `sends`). `DONE`: the stop is done. A collection only: the stop still
+  then, as before. A press is ONE send (`submit`), COUNTED in `sends`
+  since 2026-12-26 as every send is (the person's switch, above): the
+  count bounds what the stop sends by itself, never a press.
+  `DONE`: the stop is done. A collection only: the stop still
   asks, with the count, and the same press sends it again. No answer
   handed, or one that cannot be read: `SENT` with its transaction, never
   ended on "applied" alone. Refused by the chain: the stop STILL ASKS and

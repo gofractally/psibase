@@ -302,6 +302,21 @@ interface! {
         fn dismiss_stop(id: String) -> Receipt;
         /// The one wake-up: does what is due. Reads nothing from the node.
         fn tick() -> bool;
+        /// THE ONE QUESTION: the host asks the person, in the host's own
+        /// sentences, whether the exchange may send by itself (the host's
+        /// "Background transactions"), with the exchange's purposes set
+        /// apart as the exchange's own. Asked for by this call alone,
+        /// which the person's press in the exchange's own view makes:
+        /// never at a view's opening, never by the plugin itself. True: it
+        /// is on now (it was already, or the person allowed it):
+        /// `autoPermission` says true, and WHAT IS ALREADY DUE GOES IN THIS
+        /// CALL, as it would by itself: an order past its time is
+        /// cancelled, and a stop whose price the pool of a live market has
+        /// reached is sent. False: it is not, and nothing is sent. The
+        /// person said no, now or earlier (after a no the host asks nobody
+        /// again: only its own settings turn it on); or closed the
+        /// question; or the host could not ask.
+        fn allow_auto() -> bool;
         fn enter_pool(market: u32, base: u64, quote: u64, at_least: u64) -> Receipt;
         fn exit_pool(market: u32, shares: u64, at_least_base: u64, at_least_quote: u64) -> Receipt;
         /// Erases the device's cached history, trades, candles and pool points.

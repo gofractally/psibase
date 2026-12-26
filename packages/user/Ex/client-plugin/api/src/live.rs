@@ -200,6 +200,9 @@ shape! {
     /// One of the person's orders. `remaining`, `claimable`, `open` follow
     /// the public figures of its price level. `expires` and `auto` are this
     /// device's own record, not the service's: NONE, ARMED, ASK or DUE.
+    /// ARMED (its cancel is sent by itself at its time) is said only
+    /// while the person's switch is on (`autoPermission`): while it is
+    /// off the order says ASK, and at its time its row asks.
     /// `kind`: STANDARD or POST_ONLY. `mode`: SPOT, or MARGIN (an order of
     /// the person's margin account of its market: it pays from that
     /// account and is paid into it). `cancelRepays`, `claimRepays`: of a
@@ -231,6 +234,13 @@ shape! {
     /// person). `here`: this device armed it and alone may fire it, by
     /// itself or at the person's press (`send_stop`). `watching`: this
     /// device has a live picture of the market and would act on it.
+    ///
+    /// ARMED (its take is sent by itself when its price is reached) is
+    /// said of a stop of this device only while the person's switch is
+    /// on (`autoPermission`). While it is off the same stop says ASK: it
+    /// sends nothing by itself, and when its price is reached the
+    /// person's press sends it. The switch decides at that moment, for
+    /// every such stop of the device, whenever each was placed.
     ///
     /// DONE is said only where the take's own answer said done. `tx`: of
     /// a DONE stop, the transaction that did it; of a SENT stop, a

@@ -90,6 +90,14 @@ pub struct Rig {
     pub under: Vec<String>,
     /// What the host's gate did not send, in its words.
     pub unsent: Vec<String>,
+    /// THE PERSON'S SWITCH "Background transactions" for the exchange, AS THE HOST KEEPS IT (its own
+    /// record: `host::background()` answers it, and no plugin writes it). None: the app never asked.
+    /// `Some(true)`: on. `Some(false)`: off. ON WHERE A TEST SAYS NOTHING; the tests of the switch set it.
+    pub background: Option<bool>,
+    /// The person presses "Allow" when the host puts its question (false: "Not now"). Either is kept.
+    pub allows: bool,
+    /// The app's reason with every `background_ask` the host took.
+    pub asked: Vec<String>,
     pub other: Vec<String>,
     pub items: BTreeMap<u64, Vec<Live>>,
     replies: BTreeMap<u64, Envelope>,
@@ -218,6 +226,9 @@ impl Rig {
             slept: Vec::new(),
             under: Vec::new(),
             unsent: Vec::new(),
+            background: Some(true),
+            allows: true,
+            asked: Vec::new(),
             other: Vec::new(),
             items: BTreeMap::new(),
             replies: BTreeMap::new(),
@@ -1219,11 +1230,21 @@ impl Rig {
                         };
                         // THE TERMINAL'S OWN GATE (rust/clpsi/src/driver.rs) on a transaction no view's
                         // call accounts for: `submit` would have to ask and nobody is there;
-                        // `submit_under` is signed on the plugin's word.
+                        // `submit_under` is sent IN THE BACKGROUND, which the host does only while the
+                        // person's switch is on (rust/clpsi/src/background.rs: its words).
                         if envelope.on_behalf_of.is_none() && envelope.method == "submit" {
                             let text = "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked";
                             self.unsent.push(text.to_string());
                             broker::reply(plugin, id, ERROR, failure("needs-user", text));
+                            continue;
+                        }
+                        if envelope.on_behalf_of.is_none() && self.background != Some(true) {
+                            let text = format!(
+                                "no view asked for this transaction: \"Background transactions\" is not switched on for ex as {} on this device",
+                                self.user
+                            );
+                            self.unsent.push(text.clone());
+                            broker::reply(plugin, id, ERROR, failure("host", &text));
                             continue;
                         }
                         self.submit(
@@ -1272,6 +1293,28 @@ impl Rig {
                             id,
                         ));
                         continue;
+                    }
+                    // THE PERSON'S SWITCH (Supervisor/BACKGROUND-SEND.md): the host's own record, for who is
+                    // signed in. Nobody is asked.
+                    "background" => (
+                        OK,
+                        psio::to_pssz(&(self.background == Some(true) && !self.user.is_empty())),
+                    ),
+                    // THE ONE QUESTION: taken only inside a request the app's own view made. A row answers
+                    // it, on or off, with no question; an app that was never asked has the host put its
+                    // question, and the person's answer is kept.
+                    "background_ask" if envelope.on_behalf_of.is_none() => (
+                        ERROR,
+                        failure(
+                            "host",
+                            "background_ask: ex asks this from its own open view, inside a request that view made: nobody is asked otherwise",
+                        ),
+                    ),
+                    "background_ask" => {
+                        let a: args::background_ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.asked.push(a.reason);
+                        let on = *self.background.get_or_insert(self.allows);
+                        (OK, psio::to_pssz(&on))
                     }
                     other => {
                         self.other.push(other.to_string());

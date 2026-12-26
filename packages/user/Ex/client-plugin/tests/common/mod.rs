@@ -493,13 +493,41 @@ pub const LONGEST_SLEEP_MS: u32 = 60_000;
 /// What a real host does with a transaction that no view's call accounts for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Gate {
-    /// clpsi (`rust/clpsi/src/driver.rs`): `submit` would have to ask and nobody is there
-    /// (`needs-user`); `submit_under` is signed on the plugin's word.
+    /// A HOST THAT SENDS IN THE BACKGROUND (`Supervisor/BACKGROUND-SEND.md`, in clpsi's words:
+    /// `rust/clpsi/src/background.rs`): `submit_under` is signed ONLY WHILE THE PERSON'S SWITCH IS ON
+    /// ([`Host::background`]), else refused ([`switched_off`], kind `host`); `submit` would have to ask
+    /// and nobody is there (`needs-user`).
     #[default]
     Terminal,
-    /// The supervisor (`Supervisor/ui/src/host/host.ts`, `pageThatAsked`): refused, whichever it is
-    /// ("no page asked for this transaction", kind `host`).
+    /// A HOST THAT SENDS NOTHING IN THE BACKGROUND, WHATEVER THE SWITCH (the browser with the app open at
+    /// its own address only, where nobody could be told of it): refused, whichever it is ("no page asked
+    /// for this transaction", kind `host`).
     Browser,
+}
+
+/// What a host says of a transaction sent in the background while the person's switch is off (clpsi's
+/// words, `rust/clpsi/src/background.rs`; kind `host`).
+pub fn switched_off(user: &str) -> String {
+    format!(
+        "no view asked for this transaction: \"Background transactions\" is not switched on for ex as {user} on this device"
+    )
+}
+
+/// What a host says of `background_ask` outside a request the app's own view made (clpsi's words; kind
+/// `host`).
+pub const ASKED_BY_NOBODY: &str =
+    "background_ask: ex asks this from its own open view, inside a request that view made: nobody is asked otherwise";
+
+/// What the person does with the host's question (`background_ask` of an app that was never asked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Person {
+    /// "Allow": kept as on.
+    #[default]
+    Allows,
+    /// "Not now": kept as off, and nobody is asked again.
+    NotNow,
+    /// Closes it with nothing pressed: nothing is kept, and the next ask is put again.
+    Closes,
 }
 
 /// What a host hands of the answers of the plugin's own actions (`Applied.answers`).
@@ -584,6 +612,19 @@ pub struct Host {
     /// THE HOST'S OWN GATE on a transaction no view's call accounts for (one the plugin starts of its
     /// own accord: from a wake-up, from an event). As the two real hosts have it on this tree.
     pub gate: Gate,
+    /// THE PERSON'S SWITCH "Background transactions" for the exchange, AS THE HOST KEEPS IT (its own
+    /// record: `host::background()` answers it, and no plugin writes it). None: the app never asked.
+    /// `Some(true)`: on. `Some(false)`: off (the person said "Not now", or switched it off in the host's
+    /// settings). ON WHERE A TEST SAYS NOTHING: most tests here are of what the plugin sends by itself;
+    /// the tests of the switch set it.
+    pub background: Option<bool>,
+    /// What the person does when the host puts its question.
+    pub person: Person,
+    /// Every `background_ask` the host took: (the app's reason, whether the host PUT ITS QUESTION to the
+    /// person: only for an app that was never asked).
+    pub asked: Vec<(String, bool)>,
+    /// How many times the plugin asked the host for the switch (`host::background()`).
+    pub switch_asked: usize,
     /// The words of every transaction sent under a permission given before (`submit_under`).
     pub under: Vec<String>,
     /// What the gate did not send, in the host's words.
@@ -930,6 +971,10 @@ impl Host {
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
+            background: Some(true),
+            person: Person::default(),
+            asked: Vec::new(),
+            switch_asked: 0,
             under: Vec::new(),
             unsent: Vec::new(),
             hold: Vec::new(),
@@ -1567,19 +1612,22 @@ impl Host {
                             self.under.push(a.permission);
                             a.actions
                         };
-                        // The host's gate: is a view's call at the root of this one?
+                        // The host's gate: is a view's call at the root of this one? If none is, it is sent
+                        // IN THE BACKGROUND, which a host does only while the person's switch is on.
                         let refusal = match (envelope.on_behalf_of.is_some(), self.gate, envelope.method.as_str()) {
-                            (true, _, _) | (false, Gate::Terminal, "submit_under") => None,
-                            (false, Gate::Terminal, _) => Some(("needs-user", "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked")),
-                            (false, Gate::Browser, _) => Some(("host", "no page asked for this transaction")),
+                            (true, _, _) => None,
+                            (false, Gate::Terminal, "submit_under") if self.background == Some(true) => None,
+                            (false, Gate::Terminal, "submit_under") => Some(("host", switched_off(&self.user))),
+                            (false, Gate::Terminal, _) => Some(("needs-user", "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked".to_string())),
+                            (false, Gate::Browser, _) => Some(("host", "no page asked for this transaction".to_string())),
                         };
                         if let Some((kind, text)) = refusal {
-                            self.unsent.push(text.to_string());
+                            self.unsent.push(text.clone());
                             // (`hold`: the host's answer is on its way; the plugin's attempt is out.)
                             if self.hold.contains(&envelope.method.as_str()) {
-                                self.held.push((id, ERROR, failure(kind, text)));
+                                self.held.push((id, ERROR, failure(kind, &text)));
                             } else {
-                                broker::reply(plugin, id, ERROR, failure(kind, text));
+                                broker::reply(plugin, id, ERROR, failure(kind, &text));
                             }
                             continue;
                         }
@@ -1634,6 +1682,35 @@ impl Host {
                             id,
                         ));
                         continue;
+                    }
+                    // THE PERSON'S SWITCH (`Supervisor/BACKGROUND-SEND.md`): the host's own record, for who is
+                    // signed in. Nobody is asked.
+                    "background" => {
+                        self.switch_asked += 1;
+                        (
+                            OK,
+                            psio::to_pssz(
+                                &(self.background == Some(true) && !self.user.is_empty()),
+                            ),
+                        )
+                    }
+                    // THE ONE QUESTION: taken only inside a request the app's own view made. A row answers it,
+                    // on or off, with no question; an app that was never asked has the host put its question,
+                    // and "Allow" and "Not now" are kept.
+                    "background_ask" if envelope.on_behalf_of.is_none() => {
+                        (ERROR, failure("host", ASKED_BY_NOBODY))
+                    }
+                    "background_ask" => {
+                        let a: args::background_ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.asked.push((a.reason, self.background.is_none()));
+                        if self.background.is_none() {
+                            self.background = match self.person {
+                                Person::Allows => Some(true),
+                                Person::NotNow => Some(false),
+                                Person::Closes => None,
+                            };
+                        }
+                        (OK, psio::to_pssz(&(self.background == Some(true))))
                     }
                     other => {
                         self.other.push(other.to_string());
