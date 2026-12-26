@@ -72,12 +72,19 @@ export const hostQuestion = (el: El, at: HostAsked, held: boolean): Node[] => {
 
 /**
  * THE SHEET'S BODY: the dock's sentence of what "Approve" does, its line that says whose naming the list is, and the
- * list: every action on a line set apart as the app's own, its argument behind a closed "Details".
+ * list: every action on a line set apart as the app's own, its argument behind a closed "Details". UNDER AN ACTION
+ * ANOTHER APP'S PLUGIN ADDED: the dock's own line of who added it (`added`), which is not the app's and not set apart.
  */
 export const approvalBody = (el: El, sheet: ApprovalSheet): Node[] => [
     el("p", { id: "ask-approve-says" }, sheet.says),
     el("small", { id: "ask-approve-named" }, sheet.named),
-    el("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, ...sheet.actions.map((action) => el("li", {}, el("span", { class: "what app-said" }, action.line), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details))))),
+    el(
+        "ol",
+        { id: "ask-approve-list", "aria-label": "What is sent" },
+        ...sheet.actions.map((action) =>
+            el("li", {}, el("span", { class: "what app-said" }, action.line), ...(action.added ? [el("small", { class: "added-by" }, action.added)] : []), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details))),
+        ),
+    ),
 ];
 
 // ---------------------------------------------------------------------
