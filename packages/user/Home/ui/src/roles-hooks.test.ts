@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, PRODUCERS_AUTH, SHARED_AUTH, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -77,46 +77,70 @@ describe("the accounts an account may act as (roles-hooks rolesOf): only a list 
 
 describe("where an account stands (roles-hooks standingAsked, standingOf): the producers speak for it, or they do not", () => {
     afterEach(() => vi.unstubAllGlobals());
-    /** A chain: each account's auth service, and the owner of each account an owner speaks for. */
-    const chain = (auth: Record<string, string>, owner: Record<string, string>) => {
+    // THE CASES ARE THE VECTOR'S (packages/user/Home/test/vectors/standing.json, read, not copied): each is a chain of
+    // its own, who is asked about, and the answer. The file states the rule and its three constants, and every other
+    // reader of the rule is held to the same cases. Every case of the file is run here under its own name; what this
+    // file says more of a case, it says of the case it finds by that name.
+    type Case = { name: string; account: string; auth: Record<string, string>; owner: Record<string, string>; standing: Standing };
+    const vector = JSON.parse(readFileSync(new URL("../../test/vectors/standing.json", import.meta.url), "utf8")) as { producersAuth: string; ownedAuth: string; maxOwnerSteps: number; cases: Case[] };
+    const found = (name: string): Case => {
+        const one = vector.cases.find((each) => each.name === name);
+        if (!one) throw new Error(`standing.json has no case named "${name}"`);
+        return one;
+    };
+    /**
+     * A case's chain, as the rule asks it: each account's auth service, and the owner of each account an owner speaks
+     * for. Every question is noted. AN OWNER RECORD READ BEYOND THE FILE'S LIMIT IS REFUSED, in words that name it: a
+     * rule that follows owners without end fails its case, and does not run for ever.
+     */
+    const chain = (of: Case) => {
         const asked: string[] = [];
+        const owners = () => asked.filter((q) => q.startsWith("owner ")).length;
         return {
             asked,
-            authOf: async (account: string) => (asked.push(`auth ${account}`), auth[account]),
-            ownerOf: async (account: string) => (asked.push(`owner ${account}`), owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+            owners,
+            authOf: async (account: string) => (asked.push(`auth ${account}`), of.auth[account]),
+            ownerOf: async (account: string) => {
+                asked.push(`owner ${account}`);
+                if (owners() > vector.maxOwnerSteps) throw new Error(`the owner of ${account} was asked for: more than ${vector.maxOwnerSteps} owner records were read`);
+                const owner = of.owner[account];
+                return owner === undefined ? undefined : { owner, auth: of.auth[owner] };
+            },
         };
     };
-    const NETWORK = { accounts: "auth-delg", root: "auth-delg", "producers+3": "producers", alice: "auth-sig", shop: "auth-delg", mallory: "auth-sig", lookalike: "auth-delg", moved: "auth-sig" };
-    // (`moved`: it has a key of its own now, and the row of the owner it once had is still there.)
-    const OWNERS = { accounts: "root", root: "producers+3", shop: "alice", lookalike: "mallory", moved: "root" };
-    it("an account owned by the network's root, which the producers own: the producers speak for it", async () => {
-        const c = chain(NETWORK, OWNERS);
-        expect(await standingAsked("accounts", c.authOf, c.ownerOf)).toEqual({ there: true, producers: true });
-        expect(c.asked).toEqual(["auth accounts", "owner accounts", "owner root"]);
+    const ROOT = "owned by the network's root, which the producers own";
+    it("the rule's three constants are the file's: the producers' auth service, the auth service of an account its owner speaks for, and the most owner records read", () => {
+        expect([PRODUCERS_AUTH, OWNED_AUTH, MAX_OWNERS]).toEqual([vector.producersAuth, vector.ownedAuth, vector.maxOwnerSteps]);
     });
-    it("an account a PERSON owns, or one with a key of its own: there, and not the producers'", async () => {
-        const c = chain(NETWORK, OWNERS);
-        expect(await standingAsked("shop", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
-        expect(await standingAsked("lookalike", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
-        expect(await standingAsked("alice", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
-        expect(await standingAsked("moved", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+    for (const each of vector.cases) {
+        it(`${each.name}: ${each.standing.there ? (each.standing.producers ? "the producers speak for it" : "there, and not the producers'") : "not there"}`, async () => {
+            const c = chain(each);
+            expect(await standingAsked(each.account, c.authOf, c.ownerOf)).toEqual(each.standing);
+        });
+    }
+    it("WHAT IS ASKED, of the account the network's root owns: its auth service once, then the owner of each account in turn", async () => {
+        const one = found(ROOT);
+        const c = chain(one);
+        await standingAsked(one.account, c.authOf, c.ownerOf);
+        expect(c.asked).toEqual([`auth ${one.account}`, `owner ${one.account}`, `owner ${one.owner[one.account]}`]);
     });
-    it("NO SUCH ACCOUNT: not there, and nothing more is asked", async () => {
-        const c = chain(NETWORK, OWNERS);
-        expect(await standingAsked("ghost", c.authOf, c.ownerOf)).toEqual({ there: false, producers: false });
-        expect(c.asked).toEqual(["auth ghost"]);
+    it("NO SUCH ACCOUNT: nothing more is asked", async () => {
+        const one = found("no such account");
+        const c = chain(one);
+        await standingAsked(one.account, c.authOf, c.ownerOf);
+        expect(c.asked).toEqual([`auth ${one.account}`]);
     });
-    it("an owner that names no owner, and owners without end, are not the producers: the asking stops", async () => {
-        const orphan = chain({ a: "auth-delg" }, {});
-        expect(await standingAsked("a", orphan.authOf, orphan.ownerOf)).toEqual({ there: true, producers: false });
-        const ring = chain({ a: "auth-delg", b: "auth-delg" }, { a: "b", b: "a" });
-        expect(await standingAsked("a", ring.authOf, ring.ownerOf)).toEqual({ there: true, producers: false });
-        expect(ring.asked.filter((q) => q.startsWith("owner")).length).toBe(MAX_OWNERS);
+    it("OWNERS WITHOUT END: the asking stops at the file's limit, neither sooner nor later", async () => {
+        const one = found("owners without end: two accounts that own each other");
+        const c = chain(one);
+        await standingAsked(one.account, c.authOf, c.ownerOf);
+        expect(c.owners()).toBe(vector.maxOwnerSteps);
     });
     it("COULD NOT BE ASKED, at any step: the question fails; it is not 'not the producers'", async () => {
-        const c = chain(NETWORK, OWNERS);
-        await expect(standingAsked("accounts", c.authOf, async () => Promise.reject(new Error("no answer")))).rejects.toThrow();
-        await expect(standingAsked("accounts", async () => Promise.reject(new Error("no answer")), c.ownerOf)).rejects.toThrow();
+        const one = found(ROOT);
+        const c = chain(one);
+        await expect(standingAsked(one.account, c.authOf, async () => Promise.reject(new Error("no answer")))).rejects.toThrow();
+        await expect(standingAsked(one.account, async () => Promise.reject(new Error("no answer")), c.ownerOf)).rejects.toThrow();
     });
     it("ASKED OF THE CHAIN through the dock's own host: the accounts service, then the owner of each account in turn", async () => {
         const asked: string[] = [];

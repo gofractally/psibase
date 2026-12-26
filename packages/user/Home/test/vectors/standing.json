@@ -1,0 +1,96 @@
+{
+ "about": "Where an account stands: whether there is such an account (`there`), and whether the producers speak for it (`producers`). The dock frames a page as one of the network's own on this answer and on no name (packages/user/Home/ui/src/roles-hooks.ts `standingAsked`). Every reader of the rule is held to these cases, not to its own reading.",
+ "rule": [
+  "an account that has no auth service is no account: `there` is false, and `producers` is false with it",
+  "the producers speak for an account whose auth service is `producersAuth`: the chain lets no other account name that service as its own",
+  "they speak for an account whose auth service is `ownedAuth`, an account its owner speaks for whole, where they speak for its owner. The owner is the one its owner record names",
+  "at most `maxOwnerSteps` owner records are read, going up from the account asked about. Where no account of the producers' own is reached by then, the answer is no",
+  "an account on the way with any other auth service (a key of its own, members of its own) ends it, and the answer is no. An owner record it still has from before counts for nothing",
+  "an account whose auth service is `ownedAuth` and that has no owner record ends it, and the answer is no",
+  "no name decides anything: an account is the producers' own by its auth service alone",
+  "a case is a chain of its own. `auth` is the auth service of every account there is: an account it does not name does not exist. `owner` is every owner record: for an account, the account that speaks for it. `account` is who is asked about and `standing` the answer",
+  "a question that could not be asked is no case of this file: it is an error, never an answer"
+ ],
+ "producersAuth": "producers",
+ "ownedAuth": "auth-delg",
+ "maxOwnerSteps": 4,
+ "cases": [
+  {
+   "name": "owned by the network's root, which the producers own",
+   "account": "accounts",
+   "auth": { "accounts": "auth-delg", "root": "auth-delg", "producers+3": "producers" },
+   "owner": { "accounts": "root", "root": "producers+3" },
+   "standing": { "there": true, "producers": true }
+  },
+  {
+   "name": "an account of the producers' own, asked about itself",
+   "account": "producers+3",
+   "auth": { "producers+3": "producers" },
+   "owner": {},
+   "standing": { "there": true, "producers": true }
+  },
+  {
+   "name": "owned by a person",
+   "account": "shop",
+   "auth": { "shop": "auth-delg", "alice": "auth-sig" },
+   "owner": { "shop": "alice" },
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "owned by a person whose name looks like the producers'",
+   "account": "lookalike",
+   "auth": { "lookalike": "auth-delg", "producers3": "auth-sig" },
+   "owner": { "lookalike": "producers3" },
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "a person",
+   "account": "alice",
+   "auth": { "alice": "auth-sig" },
+   "owner": {},
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "a key of its own now, and the owner record it once had still there",
+   "account": "moved",
+   "auth": { "moved": "auth-sig", "root": "auth-delg", "producers+3": "producers" },
+   "owner": { "moved": "root", "root": "producers+3" },
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "no such account",
+   "account": "ghost",
+   "auth": { "accounts": "auth-delg", "root": "auth-delg", "producers+3": "producers" },
+   "owner": { "accounts": "root", "root": "producers+3" },
+   "standing": { "there": false, "producers": false }
+  },
+  {
+   "name": "an owner speaks for it, and no owner record names one",
+   "account": "orphan",
+   "auth": { "orphan": "auth-delg" },
+   "owner": {},
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "owners without end: two accounts that own each other",
+   "account": "a",
+   "auth": { "a": "auth-delg", "b": "auth-delg" },
+   "owner": { "a": "b", "b": "a" },
+   "standing": { "there": true, "producers": false }
+  },
+  {
+   "name": "the producers' own account is the fourth owner up",
+   "account": "deep",
+   "auth": { "deep": "auth-delg", "up1": "auth-delg", "up2": "auth-delg", "up3": "auth-delg", "producers+3": "producers" },
+   "owner": { "deep": "up1", "up1": "up2", "up2": "up3", "up3": "producers+3" },
+   "standing": { "there": true, "producers": true }
+  },
+  {
+   "name": "the producers' own account is the fifth owner up",
+   "account": "deep",
+   "auth": { "deep": "auth-delg", "up1": "auth-delg", "up2": "auth-delg", "up3": "auth-delg", "up4": "auth-delg", "producers+3": "producers" },
+   "owner": { "deep": "up1", "up1": "up2", "up2": "up3", "up3": "up4", "up4": "producers+3" },
+   "standing": { "there": true, "producers": false }
+  }
+ ]
+}
