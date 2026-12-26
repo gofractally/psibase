@@ -11,6 +11,7 @@ mod pass;
 mod psi;
 mod query;
 mod vm;
+mod wire;
 use psibase::{
     account, sha256, AccountNumber as Account, Action, ProcessTransactionArgs, Transaction,
 };
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use vm::{Chain, Runtime};
+use wire::Wire;
 
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -27,6 +29,8 @@ type R<T> = Result<T, String>;
 type Delta = (u32, String, Option<String>);
 #[derive(Deserialize)]
 struct Reference {
+    #[serde(default, rename = "transactionFormat")]
+    format: wire::Format,
     seed: Vec<(u32, String, String)>,
     steps: Vec<Example>,
     #[serde(rename = "chainId")]
@@ -164,32 +168,6 @@ fn check_size(state: &Chain) -> R<()> {
     Ok(())
 }
 
-// Verify each proof in the same isolated execution as the transaction.
-// This also keeps sender and proof checks identical on both test paths.
-fn transaction(tx: &Transaction, proofs: &[Vec<u8>]) -> R<([u8; 32], Vec<Action>)> {
-    if tx.claims.len() != proofs.len() {
-        return Err("Missing proof".into());
-    }
-    let digest = sha256(&to_pssz(tx));
-    let mut actions = Vec::with_capacity(proofs.len() + 1);
-    for (claim, proof) in tx.claims.iter().zip(proofs) {
-        if claim.service != account!("verify-tkt") {
-            return Err("Unrecognized proof verifier".into());
-        }
-        actions.push(psibase::make_verify(&digest, claim, proof));
-    }
-    let body = ProcessTransactionArgs {
-        transaction: psio::pssz::Nested::new(tx).map_err(err)?,
-    };
-    actions.push(Action {
-        sender: Account::default(),
-        service: account!("transact"),
-        method: Default::default(),
-        rawData: to_pssz(&body),
-    });
-    Ok((digest, actions))
-}
-
 fn return_values(rets: &[Vec<u8>], action_count: usize) -> R<Vec<String>> {
     let raw = rets.last().ok_or("Missing action results")?;
     if raw.is_empty() {
@@ -213,6 +191,7 @@ pub fn run(script: &str) -> R<Value> {
         return Err("Use the tickets suite with 1 to 64 steps.".into());
     }
     let (reference, mut manifest, mut state) = baseline()?;
+    let captured = Wire::from_state(reference.format, &state)?;
     let kit = kit_hash();
     if script.kit.as_ref().is_some_and(|k| k != &kit) {
         return Err("Scenario requires a different network kit.".into());
@@ -220,7 +199,14 @@ pub fn run(script: &str) -> R<Value> {
     if script.install.len() > 4 {
         return Err("Install up to four local modules.".into());
     }
-    let vm = Runtime::new(&script.install)?;
+    let mut vm = Runtime::new(&script.install)?;
+    let upgrade = !script.install.is_empty() && reference.format == wire::Format::Suffix;
+    let wire = if upgrade {
+        vm.upgrade_transact(&mut state, &mut manifest, false)?;
+        Wire::from_state(wire::Format::SignedHead, &state)?
+    } else {
+        Wire::from_state(reference.format, &state)?
+    };
     #[cfg(feature = "live")]
     if let Some(fixture) = script.fixture.as_deref() {
         if fixture != "psi" {
@@ -289,8 +275,7 @@ pub fn run(script: &str) -> R<Value> {
             .or(run.as_ref())
             .map(String::as_str)
             .unwrap_or("Transaction");
-        let mut tx: Transaction =
-            psio::from_pssz(&hex(&ex.transaction).map_err(err)?).map_err(err)?;
+        let mut tx = captured.decode(&ex.transaction)?;
         if let Some(items) = inputs {
             if items.is_empty() || items.len() > 32 {
                 return Err("Provide 1–32 actions".into());
@@ -306,13 +291,15 @@ pub fn run(script: &str) -> R<Value> {
                 action.sender = sender
             }
         }
-        if state.clock != reference.clock {
+        if upgrade {
+            tx.tapos = wire.tapos(state.clock, tx.claims.len())?;
+        } else if state.clock != reference.clock {
             tx.tapos.expiration = psibase::TimePointSec::from_ticks(i64::from(state.clock) + 2);
         }
         let exact = run.is_some()
             && actor == &ex.actor
             && expect == ex.error.as_deref().unwrap_or("ok")
-            && hx(to_pssz(&tx)) == ex.transaction;
+            && hx(wire.pack(&tx)) == ex.transaction;
         full = full && index == which && exact;
         let mut scan_trace = Vec::new();
         let scan = if exact && ex.name == "Admit once with the 72-byte pass" {
@@ -340,7 +327,7 @@ pub fn run(script: &str) -> R<Value> {
                 return Err("The 72-byte pass did not produce the native evidence".into());
             }
         }
-        let (_, actions) = transaction(&tx, &proofs)?;
+        let (_, actions) = wire.transaction(&tx, &proofs)?;
         let before = state.rows.clone();
         let mut exec = vm
             .transact(&mut state, &actions)
@@ -511,11 +498,11 @@ fn kit_hash() -> String {
 }
 
 pub fn generate_script() -> R<String> {
-    let reference: Reference = serde_json::from_slice(kit::FIXTURE).map_err(err)?;
+    let (reference, _, state) = baseline()?;
+    let wire = Wire::from_state(reference.format, &state)?;
     let mut steps = Vec::new();
     for example in reference.steps {
-        let tx: Transaction =
-            psio::from_pssz(&hex(&example.transaction).map_err(err)?).map_err(err)?;
+        let tx = wire.decode(&example.transaction)?;
         let mut calls = Vec::new();
         for action in tx.actions {
             let service = action.service.to_string();

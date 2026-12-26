@@ -156,6 +156,7 @@ impl Host {
                         assert_eq!(a.handle, 44);
                         self.submitted += 1;
                         to_pssz(&Applied {
+                            answers: None,
                             id: "applied".into(),
                             block: None,
                         })

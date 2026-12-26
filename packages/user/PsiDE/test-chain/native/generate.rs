@@ -91,26 +91,18 @@ fn rpc_query(chain: &Chain, actor: AccountNumber, name: &str, text: &str) -> Val
 // reference used by Transact in each run before comparing app results.
 #[derive(psio::PsszPack, psio::PsszUnpack)]
 struct Summary {
-    suffixes: [u32; 256],
     number: u32,
 }
-fn checked_metadata(status_hex: &str, summary_hex: &str) -> (StatusRow, [u32; 256], u32) {
+fn checked_metadata(status_hex: &str, summary_hex: &str) -> StatusRow {
     let mut st: StatusRow = psio::from_pssz(&psio::from_hex(status_hex).unwrap()).unwrap();
-    let mut summary: Summary = psio::from_pssz(&psio::from_hex(summary_hex).unwrap()).unwrap();
+    let summary: Summary = psio::from_pssz(&psio::from_hex(summary_hex).unwrap()).unwrap();
     let head = st.head.as_mut().unwrap();
     let num = head.header.blockNum;
-    assert!(num < 128 && num >= 2);
+    assert!(num >= 2);
     assert_eq!(num + 1, st.current.blockNum);
     assert_eq!(summary.number, st.current.blockNum);
     assert_eq!(head.blockId, st.current.previous);
     assert_eq!(head.blockId[..4], num.to_be_bytes());
-    let suffix = u32::from_le_bytes(head.blockId[28..].try_into().unwrap());
-    assert_eq!(summary.suffixes[num as usize], suffix);
-    assert_eq!(
-        summary.suffixes[2],
-        u32::from_le_bytes(st.chainId[28..].try_into().unwrap())
-    );
-    summary.suffixes[3..=num as usize].fill(0);
     st.current.previous = [0; 32];
     head.blockId = [0; 32];
     head.header.previous = [0; 32];
@@ -123,7 +115,7 @@ fn checked_metadata(status_hex: &str, summary_hex: &str) -> (StatusRow, [u32; 25
         d.id = [0; 32];
         d.size = 0; // Compressed length varies with the boot hashes.
     }
-    (st, summary.suffixes, suffix)
+    st
 }
 fn check_replay_header(chain: &Chain) {
     let Some(path) = std::env::var_os("PSIDE_TEST_HEADER") else {
@@ -137,10 +129,9 @@ fn check_replay_header(chain: &Chain) {
             &psio::to_key(&(account!("transact"), 2u16, 0u8)),
         )
         .unwrap();
-    let (a, x, _) = checked_metadata(&pinned_status, &pinned_summary);
-    let (b, y, _) = checked_metadata(&hx(&psio::to_pssz(&status(chain))), &hx(&summary));
+    let a = checked_metadata(&pinned_status, &pinned_summary);
+    let b = checked_metadata(&hx(&psio::to_pssz(&status(chain))), &hx(&summary));
     assert_eq!(a, b, "different test chain status");
-    assert_eq!(x, y, "different block summary");
     println!("PSIDE_CHECKED_HEADER");
 }
 
@@ -158,6 +149,12 @@ fn step(
         claims,
     };
     chain.fill_tapos(&mut tx, 2);
+    tx.tapos.claimBudget = chain.signature_budget(tx.claims.len());
+    let head = status(chain).head.unwrap();
+    assert_eq!(
+        tx.tapos.refBlockIndex,
+        psibase::recent_block_slots(head.header.blockNum).0
+    );
     let transaction = psio::to_pssz(&tx);
     let proof_data = proofs.iter().map(|p| hx(p)).collect::<Vec<_>>();
     let before = rows(chain, false);
@@ -553,7 +550,7 @@ fn pside_scenario() -> Result<(), psibase::Error> {
         })
         .map(|e| json!({"service":e.service.to_string(),"kind":e.kind,"bytes":hx(&e.event)}))
         .collect::<Vec<_>>();
-    let result = json!({"seed":seed,"steps":steps,"accounts":accounts,"clock":start,"chainId":hx(&st.chainId),"block":st.current.blockNum,"token":token,"nft":NFT,"codeHashes":services,"pass":hx(&code),"events":events});
+    let result = json!({"transactionFormat":"SignedHead","seed":seed,"steps":steps,"accounts":accounts,"clock":start,"chainId":hx(&st.chainId),"block":st.current.blockNum,"token":token,"nft":NFT,"codeHashes":services,"pass":hx(&code),"events":events});
     println!("PSIDE_JSON_START{}PSIDE_JSON_END", result);
     Ok(())
 }

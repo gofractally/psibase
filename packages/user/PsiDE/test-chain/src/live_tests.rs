@@ -18,7 +18,9 @@ fn read(session: &mut Option<Session>, user: &str, service: &str, query: &str) -
 }
 fn native_step(s: &mut Option<Session>, reference: &Reference, index: usize) -> Value {
     let step = &reference.steps[index];
-    let tx: Transaction = psio::from_pssz(&hex(&step.transaction).unwrap()).unwrap();
+    let (_, _, state) = baseline().unwrap();
+    let wire = Wire::from_state(reference.format, &state).unwrap();
+    let tx = wire.decode(&step.transaction).unwrap();
     let calls=tx.actions.iter().map(|a|json!({"service":a.service.to_string(),"method":a.method.to_string(),"bytes":hx(&a.rawData)})).collect::<Vec<_>>();
     let proofs = tx
         .claims
@@ -159,6 +161,29 @@ fn rebuilt_services_are_scoped_to_one_boot() {
         &include_bytes!("../kit/verify-tkt.z")[..],
     ]
     .map(|file| miniz_oxide::inflate::decompress_to_vec_zlib(file).unwrap());
+
+    if reference.format == wire::Format::Suffix {
+        // An intact historical release must still reach checkout using its
+        // original getTransaction layout, including when staged explicitly.
+        let mut historical = None;
+        let captured = modules.each_ref().map(|data| hx(sha256(data)));
+        STAGED.set(modules.clone());
+        request(
+            &mut historical,
+            json!({"op":"boot","now":now,"seed":true,"services":captured}),
+        );
+        native_step(&mut historical, &reference, 5);
+
+        let mut partial = modules.clone();
+        partial[0].extend_from_slice(b"\x00\x05\x03lab\x01");
+        let mixed = partial.each_ref().map(|data| hx(sha256(data)));
+        STAGED.set(partial);
+        let raw = serde_json::to_vec(&json!({"op":"boot","now":now,"seed":true,"services":mixed}))
+            .unwrap();
+        assert!(run(&mut historical, &raw)
+            .unwrap_err()
+            .contains("Cannot mix"));
+    }
 
     // Exercise a real service code change and a trailing custom section.
     let old = b"only the organizer";

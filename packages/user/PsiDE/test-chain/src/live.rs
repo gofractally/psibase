@@ -2,7 +2,7 @@
 //! service VM. An account selected by the test harness supplies every sender.
 use super::*;
 use psi::USERS;
-use psibase::{Claim, StatusRow, Tapos};
+use psibase::{Claim, StatusRow};
 use std::{cell::RefCell, rc::Rc};
 
 // Stage the compiled project as raw bytes outside the bounded script buffer.
@@ -116,6 +116,7 @@ struct Evidence {
 }
 
 pub struct Session {
+    format: wire::Format,
     app: Option<String>,
     vm: Rc<Runtime>,
     state: Chain,
@@ -256,7 +257,7 @@ impl Session {
         app: Option<String>,
         services: Option<Vec<String>>,
     ) -> R<(Self, Value)> {
-        let (reference, mut manifest, state) = baseline()?;
+        let (reference, mut manifest, mut state) = baseline()?;
         let project = project_modules(app.as_deref(), services, &mut manifest)?;
         if seed && app.is_some() {
             return Err("Sample events are available only in Tickets".into());
@@ -264,8 +265,26 @@ impl Session {
         if now < reference.clock || now > u32::MAX - 86400 {
             return Err("Test clock outside supported range".into());
         }
+        let mut vm = Runtime::live(&project, app.is_none())?;
+        let mut format = reference.format;
+        if format == wire::Format::Suffix && !project.is_empty() {
+            let pinned = manifest["services"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["source"] == "project" && m["sha256"] == m["kitSha256"])
+                .count();
+            if pinned != 0 && pinned != project.len() {
+                return Err("Cannot mix captured and rebuilt Tickets services".into());
+            }
+            if pinned == 0 {
+                vm.upgrade_transact(&mut state, &mut manifest, app.is_none())?;
+                format = wire::Format::SignedHead;
+            }
+        }
         let mut sess = Self {
-            vm: Runtime::live(&project, app.is_none())?,
+            format,
+            vm,
             app,
             state,
             block: reference.block - 1,
@@ -389,12 +408,8 @@ impl Session {
         let mut fork = self.state.clone();
         let mut status: StatusRow = psio::from_pssz(status_row(&mut fork)?).map_err(err)?;
         let head = status.head.as_ref().ok_or("Missing local head")?;
-        let tapos = Tapos {
-            expiration: psibase::TimePointSec::from_ticks(i64::from(fork.clock) + 2),
-            refBlockSuffix: u32::from_le_bytes(head.blockId[28..].try_into().unwrap()),
-            flags: 0,
-            refBlockIndex: (head.header.blockNum & 127) as u8,
-        };
+        let wire = Wire::new(self.format, head);
+        let tapos = wire.tapos(fork.clock, evidence.len())?;
         let mut claims = vec![];
         let mut proofs = vec![];
         for ev in evidence {
@@ -409,7 +424,7 @@ impl Session {
             claims,
             tapos,
         };
-        let (id, calls) = transaction(&tx, &proofs)?;
+        let (id, calls) = wire.transaction(&tx, &proofs)?;
         let exec = self.vm.transact(&mut fork, &calls)?;
         if let Some(reason) = exec.rejected {
             return Ok(

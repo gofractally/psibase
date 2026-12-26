@@ -62,6 +62,8 @@ for (const name of ["Supervisor", "Tickets", "Tokens", "Nft"]) {
 }
 writeFileSync(join(dir, "sdk/live.lock"), JSON.stringify(lock, null, 2) + "\n");
 await esbuild.build({
+  // Resolve the Supervisor imports through the selected checkout’s Yarn PnP map.
+  absWorkingDir: repo,
   stdin: {
     contents: `
 export {observePlugin} from "./wasm-module";

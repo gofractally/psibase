@@ -141,6 +141,56 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Migrate only the private VM that will run a project built by this
+    /// checkout. The old native replay always keeps its own Transact binary.
+    pub fn upgrade_transact(
+        self: &mut Rc<Self>,
+        state: &mut Chain,
+        manifest: &mut serde_json::Value,
+        replace_tickets: bool,
+    ) -> Result<(), String> {
+        let bytes = include_bytes!(
+            "../../../../../rust/node/psinode-native/tests/data/transact-service.wasm"
+        );
+        let vm = Rc::get_mut(self).ok_or("Runtime already shared")?;
+        let module = wasmi::Module::new(&vm.engine, kit::expose_memory(bytes)?)
+            .map_err(|e| format!("transact: {e}"))?;
+        vm.modules.insert(account!("transact").value, module);
+        let services = manifest["services"]
+            .as_array_mut()
+            .ok_or("Missing services")?;
+        let entry = services
+            .iter_mut()
+            .find(|s| s["account"] == "transact")
+            .ok_or("Missing Transact")?;
+        *entry = serde_json::json!({
+            "account":"transact","source":"sdk","kitSha256":entry["sha256"],
+            "sha256":psio::to_hex_lower(psibase::sha256(bytes)), "size":bytes.len()
+        });
+        if !replace_tickets {
+            // The historical Tickets service calls getTransaction and cannot
+            // decode the new header. Never run it under a different ABI.
+            for name in ["tickets", "tickets+1", "verify-tkt"] {
+                let id = Account::from_exact(name).map_err(|e| e.to_string())?;
+                vm.modules.remove(&id.value);
+                services.retain(|s| s["account"] != name);
+            }
+        }
+        // The chain keeps recent block IDs outside the new summary. Have
+        // the actual Transact service create its own block-number row.
+        let key = psio::to_key(&(account!("transact"), 2u16, 0u8));
+        state.rows.remove(&(0, key));
+        let start = Action {
+            sender: Account::default(),
+            service: account!("transact"),
+            method: Method::from_name("startBlock"),
+            rawData: psio::to_pssz(&()),
+        };
+        if let Some(reason) = self.transact(state, &[start])?.rejected {
+            return Err(format!("Could not start SDK Transact: {reason}"));
+        }
+        Ok(())
+    }
     pub fn transact(
         self: &Rc<Self>,
         chain: &mut Chain,
@@ -368,6 +418,11 @@ fn linker(engine: &Engine) -> R<Linker<Host>> {
         // SAFETY: the observer only reads these bytes synchronously.
         unsafe { observe(site, reg, bits, data.as_ptr(), data.len()) };
         Ok(())
+    });
+    // Rust's WASI shim can import this even when the service never reads
+    // a wall clock. Match the node's refusal in deterministic execution.
+    abi!("clockTimeGet", |_id: u32, _time: u32| -> R<i32> {
+        Err(bad("clockGetTime cannot be called in a deterministic context"))
     });
     // HTTP imports these for session mutation. RPCs must never enter
     // a subjective transaction in the browser chain.

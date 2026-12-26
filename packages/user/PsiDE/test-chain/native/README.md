@@ -4,6 +4,8 @@ This developer tool reproduces the fixture in `../kit/native.json` from an isola
 
 ## Reproduce the reference
 
+Use the checkout and mirror matching the capture. The original fixture omits `transactionFormat` and uses the earlier block suffix encoding. PsiDE and clpsi can still run that capture. Native comparison against a fresh boot of that older chain requires its original exporter. The current exporter creates `SignedHead` captures and checks them against the current Transact service.
+
 Use a disposable matching checkout with Tickets, the Rust build dependencies, cargo-psibase and psitest-rs. The prepared network package mirror must contain TestDefault, Tickets and their dependencies. Run from the repository root.
 
 ```sh
@@ -21,7 +23,7 @@ When adopting a new network kit, run the two Python commands in order with `--up
 
 ## What the exporter checks
 
-Each fresh native boot can have a different head block ID. The normal verification run hands the native test only the two pinned header rows for comparison. It verifies chain ID, block number, time, consensus, current-to-head linkage, the corresponding Transact summary slot and the TAPOS suffixes. It compares the remaining status fields after normalizing boot-dependent hashes, prior state delta references and block-summary history. It then compares the application inputs, proofs, queries, replies, ledger changes and event bytes with the fixture. The running native chain always uses its own valid header and TAPOS. Browser and clpsi use the same fixed captured block. An explicit fresh export can therefore differ in block metadata even when every application check passes.
+Each fresh native boot can have a different head block ID. The normal verification run hands the native test only the two pinned header rows for comparison. It verifies chain ID, block number, time, consensus, current-to-head linkage, the Transact summary's current block number and each transaction's TAPoS reference index. It compares the remaining status fields after normalizing boot-dependent hashes, and prior state delta references. It then compares the application inputs, proofs, queries, replies, ledger changes and event bytes with the fixture. The running native chain always uses its own valid header and TAPOS. Browser and clpsi use the same fixed captured block. An explicit fresh export can therefore differ in block metadata even when every application check passes.
 
 It boots TestDefault in psitest and installs Tokens, Nft and Tickets from the configured registry. It compares the 11 captured on-chain service code hashes with the selected modules, including the Tickets query service. Accounts and balances are synthetic. No live state, credentials, wallet or node connection is used. The existing Tickets tests provide the disposable signing key and the token, purchase and proof builders.
 

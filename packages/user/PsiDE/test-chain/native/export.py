@@ -113,23 +113,10 @@ def verify(fixture, manifest):
     return results
 
 
-def app_view(fixture, summary_key):
-    """Compare exact service effects after checking both native headers in Rust."""
-    # Steps refer to the native head from their own run. Its last four bytes
-    # appear in the corresponding slot in the Transact summary and TAPOS.
-    summary = next(bytes.fromhex(v) for db, k, v in fixture["seed"]
-                   if (db, k) == (0, summary_key))
-    index = (fixture['block'] - 1) & 127
-    expected = summary[2 + 4 * index:6 + 4 * index]
-    stripped = []
-    for step in fixture["steps"]:
-        packed = bytes.fromhex(step["transaction"])
-        if packed[12:16] != expected:
-            raise ValueError("Wrong transaction reference at " + step["name"])
-        stripped.append({**step, "transaction": (packed[:12] + packed[16:]).hex()})
-    rows = [row for row in fixture["seed"] if tuple(row[:2]) not in
-            {(2, "000100"), (0, summary_key)}]
-    return {**fixture, "steps": stripped, "seed": rows}
+def app_view(fixture):
+    """The head id is in status, no longer in Transact or transaction bytes."""
+    rows = [row for row in fixture["seed"] if row[:2] != [2, "000100"]]
+    return {**fixture, "seed": rows}
 
 
 def main():
@@ -146,6 +133,9 @@ def main():
         fixture = capture()
     else:
         pinned = json.loads(args.output.read_bytes())
+        if pinned.get("transactionFormat") != "SignedHead":
+            parser.error("A legacy fixture requires its original checkout for native capture. "
+                         "Use --update with a matching current network kit to upgrade.")
         # Only the two header inputs are available to the native test. The
         # driver compares all other rows and outputs after execution.
         summary = int(pinned["accounts"]["transact"]).to_bytes(8, "big").hex() + "000200"
@@ -159,7 +149,7 @@ def main():
     if args.update:
         args.output.write_bytes(data)
         print("Saved", args.output)
-    elif app_view(pinned, summary) != app_view(fixture, summary):
+    elif app_view(pinned) != app_view(fixture):
         raise ValueError("Native replay differs from the pinned fixture")
     else:
         print("Native replay matches", args.output)

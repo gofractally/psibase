@@ -12,6 +12,20 @@ For matching steps the runner checks Tickets, Tokens and NFT mutations against t
 
 The scripted runner is a scoped test environment. Genesis, peer networking, consensus, economic metering and live wallet login are outside its scope. The fixture uses AuthAny test accounts and has monitoring disabled. Storage usage counters read zero. A time jump changes the pending block time and leaves the committed head in place. Custom action modules must use the supported host ABI. Deployments are in-memory service registrations and never update a live CodeRow. A kit refresh is an explicit maintainer action.
 
+## Transaction compatibility
+
+The native fixture selects the transaction encoding for historical replay. Historical captures omit `transactionFormat` and use a block suffix. A `SignedHead` capture uses the SDK's current TAPoS header, a proof budget for the test chain's default gas schedule and a signing hash that includes the entire head block ID. Both paths retain the hash of the packed transaction as its ID. Scripts and live requests cannot select the format or provide the head.
+
+Run both paths with the WASI runner installed.
+
+```sh
+CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test --locked --release --target wasm32-wasip1 -p pside-test-chain --lib --features live
+```
+
+Project builds use the current ABI. When the capture predates that ABI, staged projects and scenarios with installed services use the repository's Rust Transact module from `rust/node/psinode-native/tests/data/transact-service.wasm`. The private VM calls `startBlock` to initialize its summary and reports the SDK service's actual code hash and the original kit hash. The original Tickets service reads the older `getTransaction` layout. The VM removes it and its companion services when installing an unrelated app and rejects partial mixtures of captured and rebuilt Tickets code. Replaying the original scenario or staging the entire unchanged Tickets set keeps the captured Transact module.
+
+The wire tests round-trip captured inputs, check the current transaction IDs and proof digests and call the real `getTransaction` service to verify the new header and replay protection. A fresh native capture is required to certify an entire upgraded package set.
+
 ## Interactive browser sessions
 
 Build the browser library with `--features live`. Its `chain_live` entry point shares the JSON input buffer and result encoding with `chain_test`. The worker owns the ledger and the fixed test identity at each call. Switching account replaces the client session and its subscriptions while keeping the same worker ledger. Booting again creates a clean ledger. Closing the worker discards it.
@@ -44,7 +58,7 @@ The browser host stages exactly three rebuilt services in a new local worker. It
 
 The next `boot` passes a `services` array of three lowercase SHA-256 hex strings in that order. The runtime consumes the buffers once, checks the raw hashes, validates Wasm and the service ABI, and installs the code before seeding example events. The interpreter may add a memory export to a private execution copy. Each project entry in the returned service list reports the supplied module’s `sha256`, its original `kitSha256` and `source` set to `project`. Incomplete or inconsistent replacements fail the boot. Without staged code or hashes the pinned deployment is used.
 
-The worker keeps other service identities, test permissions, action definitions and the baseline state fixed. Use compatible actions and tables or refresh the kit before testing an ABI change. Changing the compiled client or any of the three services starts a new session. UI-only rebuilds can keep the local ledger. The scripted `chain_test` runner and clpsi’s native parity reference always use their own locked modules.
+In addition to the Transact selection above, the worker retains the kit’s test permissions, action definitions and funded ledgers. Use compatible actions and tables or refresh the kit before testing an ABI change. Changing the compiled client or any of the three services starts a new session. UI-only rebuilds can keep the local ledger. The scripted `chain_test` runner and clpsi’s native parity reference always use their own locked modules.
 
 ## Rebuilding
 
