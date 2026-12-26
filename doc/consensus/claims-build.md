@@ -3184,8 +3184,10 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   first draw from its run. The pages a memory grew by are drawn AT THE INSTANCE'S NEXT
   CALL TO THE NODE, before that call is charged or looked at, and when the entry that
   grew it ends, however it ends: the node reads the size of the instance's memory, which
-  does not shrink, and draws for what is beyond the pages already paid. So a code the
-  run calls is given what is left AFTER its caller's growth. A RUN THAT CANNOT PAY IS
+  does not shrink, and draws for what is beyond the pages already paid. AN ABORT IS THE
+  ONE CALL TO THE NODE WITH NO DRAW BEFORE IT: `abortMessage` is charged nothing and ends
+  its entry at once, and what the entry grew by is drawn there, as for any entry that
+  ends. So a code the run calls is given what is left AFTER its caller's growth. A RUN THAT CANNOT PAY IS
   OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
   the budget`), whatever else the entry did.
 - **At the grow itself: a grow the run cannot pay ends it, before anything is mapped**
@@ -3200,7 +3202,9 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   to ask with: what the run had left when the node last set or charged the instance's
   gas (each entry, each call to the node, each return of a code it called), less the
   price of the pages granted since and not yet drawn. While code runs what is truly left
-  only falls, so the bound is never under it. A GROW THE BOUND DOES NOT COVER IS ONE THE
+  only falls, and a grant the engine then does not map is taken back before the next
+  grow is priced (below), so where a grow is priced the bound is never under what is
+  truly left. A GROW THE BOUND DOES NOT COVER IS ONE THE
   RUN CANNOT PAY, AND THE RUN ENDS THERE: over its budget, with nothing mapped and
   nothing after the grow run. A grow the bound covers is granted and taken from the
   bound.
@@ -3213,6 +3217,24 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     what it used before, and what is billed is the same. It is a node's own matter and
     no rule between nodes: another implementation may find the same run over at either
     place.
+  - A GRANT THE ENGINE DOES NOT MAP IS NOT OWED (BUILT:
+    `a_grant_the_host_did_not_map_is_not_owed`). The gate takes the price of a grow when
+    it grants it, before anything is mapped, and a host with no memory to give then
+    fails the grow: -1, and the memory as it was. The gate is told the size of the
+    memory at every grow, and a memory does not shrink: one that is smaller than the
+    last grant made it was not grown by that grant, whose price goes back before the new
+    grow is priced. (The engine also says when a grow failed. The gate does not go by
+    that: the engine says nothing when a grow is mapped, and it has a path that reports
+    the failure of a grow it never asked its limiter about, for a memory of 1-byte
+    pages, which this node's engine does not admit. Were that path ever taken, a
+    give-back there would hand back a grant that WAS mapped, and a run could map every
+    page the limits allow without the gas for one. No test can make a host fail to map
+    memory the limits allow, so this is held by a test of the gate itself, asked as the
+    engine asks it.)
+  - OPEN, NOT BUILT: A HOST THAT CANNOT MAP MEMORY THE LIMITS ALLOW answers -1 where
+    another host grants, and code can go another way by that answer, so two nodes can
+    differ on a verdict. Such a host should stop as a node at fault and give no
+    verdict.
   - WHAT HOLDS: in one run, the pages all its instances grow by, times `PAGE`, are never
     more than the gas the run was given, and a run given less than a grow costs maps
     nothing by it. With 4.3 ("What a check costs a node") that is of all the runs of
@@ -3236,9 +3258,9 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
 - **One rule wherever verify code runs:** a transaction's claim, the code a service asks
   with the flag value 3, each under the pair it is held to (4.3). A node's own pre-check
   has no pair in hand: it draws nothing for a page and keeps how many its run held, and
-  the claim is held to its budget by them where its transaction is checked (4.5). With no
-  price for a page its limiter is given no bound either: a pre-check's instances grow
-  within the limits for proofs, as before.
+  the claim is held to its budget by them where its transaction is checked (4.5). Its
+  gate is set like any other, with a price of 0 for a page: every grow the limits for
+  proofs allow is granted, as before.
 - **Tables.** A verify module's tables are bounded by the limits for proofs
   (`max_table_elements`, 8,192 by default, for each table at its making and through every
   `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
@@ -4375,11 +4397,21 @@ changes in both or the tests fail.
     the run ends at the grow: the memory is as it was, the byte the code writes after
     the grow is not written, the count is what it was when the grow was asked, and the
     limiter says it refused. A grow the memory's own maximum refuses answers -1 with
-    100 units of gas, is asked no price, and the run goes on. What was granted and not
+    100 units of gas, is asked no price, and the run goes on; so does one the LIMITS of
+    the instance refuse (an instance held to two pages, whose memory would let it have
+    eight). The first case is also the known gap of 4.1 ("WHAT DOES NOT, OPEN"), pinned
+    as it is: the run given two pages' price is three units short of it by the grow and
+    is granted all the same. What was granted and not
     yet drawn by the host is kept back from what the next entry is given, until the
     host says it has drawn. An instance with no gate grows as before. (Seen failing
     with the limiter granting whatever it was asked: one unit under, three pages and
     the byte written.)
+3i. `a_grant_the_host_did_not_map_is_not_owed` (a test of the gate itself, asked as the
+    engine asks it: 4.1, "A GRANT THE ENGINE DOES NOT MAP IS NOT OWED"). A page costs
+    10 and the run has 25: a grow by two pages is granted; the engine fails it and the
+    memory is as it was; THE SAME GROW AGAIN IS GRANTED WITHIN THE SAME GAS. And a grant
+    that was mapped stays owed whatever the engine reports afterwards: one page more is
+    refused. (Seen failing before the gate took a grant back: the second grow refused.)
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
@@ -4572,6 +4604,11 @@ pages of an instance not drawn, made with and grown by).
     over its budget, and ONE page (the one it was made with). Given exactly the two
     pages' price: the grow is granted (the run is three operators short by then, which
     the node cannot see) and the run is over at its next call to the node: three pages.
+    THAT CASE IS THE KNOWN GAP (4.1, "WHAT DOES NOT, OPEN"), PINNED AS IT IS AND NOT AS
+    IT SHOULD BE: with an engine that hands its limiter the gas of the run it becomes
+    ONE page. A code with no maximum of its own that asks for more than the limits for
+    proofs allow, given its count, its page and one unit: -1, no price asked, accepted
+    with its one page.
     A caller of that code, short by less than the two pages cost: the run ends at the
     callee's grow, two pages. A caller that grows by two itself and then calls it, short
     by more than one page's cost: its own grow is granted and drawn at its call, the

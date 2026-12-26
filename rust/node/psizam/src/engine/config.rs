@@ -797,7 +797,14 @@ mod tests {
         const WHOLE: u64 = 8;
         const TO_THE_GROW: u64 = 3;
 
-        // COVERED, to the unit: the run has what two pages cost
+        // COVERED BY THE BOUND, to the unit: the run was given what two
+        // pages cost. (THIS IS ALSO THE KNOWN GAP, pinned as it is and not
+        // as it should be: claims-build.md, 4.1, "At the grow itself",
+        // "WHAT DOES NOT, OPEN". By the grow the run has used three units
+        // of that, the function, `local.get` and `memory.grow`, so it is
+        // three short of the price and is granted the grow all the same;
+        // its host finds it over when it draws for the pages. An engine
+        // that hands its limiter the gas of the run refuses this grow.)
         assert_eq!(
             enter(&mut made(), 2 * PAGE, 2),
             (Some(1), WHOLE, 3, true, asked(1, 2, false))
@@ -823,6 +830,29 @@ mod tests {
         assert_eq!(
             enter(&mut made(), 100, 0),
             (Some(1), WHOLE, 1, true, asked(0, 0, false))
+        );
+        // THE SAME FOR A GROW THE LIMITS OF THE INSTANCE REFUSE, with little
+        // gas: this instance is held to two pages (its memory would let it
+        // have eight). A grow to three answers -1, is asked no price, and
+        // the run goes on; a grow to two is asked its price as any other.
+        let two_pages = crate::admission::VmOptions {
+            max_pages: 2,
+            ..crate::admission::VmOptions::default()
+        };
+        let mut held = runtime
+            .instantiate(&module, (), InstanceLimits::of(&two_pages))
+            .unwrap();
+        held.gate_grows(PAGE);
+        held.set_fuel(1 << 40);
+        held.init(1 << 20, START_ARGUMENT).unwrap();
+        assert_eq!(
+            enter(&mut held, 100, 2),
+            (Some(-1), WHOLE, 1, true, asked(0, 0, false))
+        );
+        assert_eq!(enter(&mut held, 100, 1).0, None);
+        assert_eq!(
+            enter(&mut held, PAGE, 1),
+            (Some(1), WHOLE, 2, true, asked(2, 1, true))
         );
         // WHAT IS GRANTED AND NOT YET DRAWN BY THE HOST IS KEPT BACK from
         // what the next entry is given: of 2 pages' worth, one page's is

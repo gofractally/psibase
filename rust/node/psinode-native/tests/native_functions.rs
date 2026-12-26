@@ -6894,12 +6894,39 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     assert_eq!(held(PAGE + 2 * PAGE - 1), over(1));
     // (with far less too)
     assert_eq!(held(PAGE + 100), over(1));
-    // WHAT THE NODE KNOWS IS WHAT THE RUN HAD WHEN ITS GAS WAS LAST SET:
-    // given exactly the two pages when the entry begins, the run has
-    // three units less at the grow (the function, the constant, the
-    // operator) and the grow is granted all the same. It is over at its
-    // next call to the node, where the two pages are drawn.
+    // THE KNOWN GAP, PINNED AS IT IS AND NOT AS IT SHOULD BE (4.1, "At
+    // the grow itself", "WHAT DOES NOT, OPEN"). What the node knows is
+    // what the run had when its gas was last set: given exactly the two
+    // pages when the entry begins, the run has three units less at the
+    // grow (the function, the constant, the operator) and the grow is
+    // granted all the same. Three pages are mapped, and the run is over
+    // at its next call to the node, where the two pages are drawn. With
+    // an engine that hands its limiter the gas of the run this run ends
+    // at the grow, and the figure here becomes ONE page.
     assert_eq!(held(PAGE + 2 * PAGE), over(3));
+
+    // A GROW THE LIMITS FOR PROOFS REFUSE IS ASKED NO PRICE, however
+    // little the run has: this code, made with one page and with no
+    // maximum of its own, asks for 512 more (the limits allow 512 in
+    // all). The grow answers -1 and the run goes on: given its count,
+    // its one page and one unit more, it is accepted with the one page.
+    let beyond = stored(
+        &mut chain,
+        &with_memory("1", "", "(drop (memory.grow (i32.const 512)))"),
+    );
+    assert_eq!(
+        claim_run_held(&chain, beyond, &[], counted + PAGE + 1, draws),
+        (
+            Ok(()),
+            Some(Run {
+                counted,
+                called: 0,
+                pages: 1
+            }),
+            1,
+            1
+        )
+    );
 
     // A CODE THE RUN CALLS DRAWS FROM THE SAME RUN: this caller (one
     // page) calls the code above. Short of what it all needs by less

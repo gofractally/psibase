@@ -370,7 +370,9 @@ pub struct Grows {
     /// The grows it was asked to pay for: those the instance's limits and
     /// the memory's own maximum allow.
     pub asked: u64,
-    /// The 64 KiB pages of the grows it granted.
+    /// The 64 KiB pages of the grows it granted. (Those of a grant the
+    /// engine then did not map are taken out again when the gate is next
+    /// asked.)
     pub granted: u64,
     /// It ended a run at a grow the run's gas did not cover.
     pub refused: bool,
@@ -391,12 +393,59 @@ pub struct Grows {
 /// grow the bound covers is granted and taken from the bound; the host
 /// draws its price from the real gas at its next chance
 /// ([`Instance::grown_paid`]).
+///
+/// THE PRICE OF A GRANT IS TAKEN BEFORE THE ENGINE MAPS ANYTHING, and the
+/// engine may then fail to map (a host with no memory to give): the
+/// `memory.grow` answers -1 and the memory is as it was. Such a grant is
+/// not owed, or the bound would be under what the run has. The gate goes
+/// by the one thing it is told for certain, the size of the memory at
+/// each grow: a memory does not shrink, so one that is smaller than the
+/// last grant made it was not grown by that grant, whose price goes back
+/// before the new grow is priced ([`GrowGate::not_mapped`]). (The engine
+/// also says when a grow failed, `memory_grow_failed`. The gate does not
+/// go by that: the engine says nothing when a grow is mapped, and it has
+/// a path that reports the failure of a grow it never asked its limiter
+/// about (a memory of 1-byte pages, which this engine's configuration
+/// does not admit). Were that path ever taken, a give-back there would
+/// hand back a grant that WAS mapped.)
+#[derive(Default)]
 struct GrowGate {
     /// The price of a 64 KiB page, in gas.
     page_gas: u64,
     left: u64,
     unpaid: u64,
     grows: Grows,
+    /// The last grant, while its price is in `unpaid`.
+    last: Option<Granted>,
+}
+
+/// A grant of a gate.
+struct Granted {
+    /// The size of the memory once it is mapped, in bytes.
+    to: usize,
+    price: u64,
+    pages: u64,
+}
+
+impl GrowGate {
+    /// The memory has `current` bytes: a last grant that would have made
+    /// it larger was not mapped, and is not owed.
+    fn not_mapped(&mut self, current: usize) {
+        if let Some(granted) = self.last.take() {
+            if current < granted.to {
+                self.left = self.left.saturating_add(granted.price);
+                self.unpaid = self.unpaid.saturating_sub(granted.price);
+                self.grows.granted -= granted.pages;
+            }
+        }
+    }
+
+    /// The host has drawn for every page the memory has: nothing of a
+    /// grant is owed, whether or not it was mapped.
+    fn paid(&mut self) {
+        self.unpaid = 0;
+        self.last = None;
+    }
 }
 
 /// What a gate ends a run with: a failure of the engine's limiter, which
@@ -446,6 +495,7 @@ impl wasmtime::ResourceLimiter for Limits {
         let Some(gate) = &mut self.gate else {
             return Ok(true);
         };
+        gate.not_mapped(current);
         let pages = (desired.saturating_sub(current) as u64).div_ceil(claim_draws::PAGE_BYTES);
         gate.grows.asked += 1;
         let price = u128::from(pages) * u128::from(gate.page_gas);
@@ -458,6 +508,11 @@ impl wasmtime::ResourceLimiter for Limits {
         gate.left -= price as u64;
         gate.unpaid += price as u64;
         gate.grows.granted += pages;
+        gate.last = Some(Granted {
+            to: desired,
+            price: price as u64,
+            pages,
+        });
         Ok(true)
     }
 
@@ -960,8 +1015,7 @@ impl<T: 'static> Instance<T> {
         self.store.data_mut().limits.gate = Some(GrowGate {
             page_gas,
             left,
-            unpaid: 0,
-            grows: Grows::default(),
+            ..GrowGate::default()
         });
     }
 
@@ -981,7 +1035,7 @@ impl<T: 'static> Instance<T> {
     /// page the gate granted so far.
     pub fn grown_paid(&mut self) {
         if let Some(gate) = &mut self.store.data_mut().limits.gate {
-            gate.unpaid = 0;
+            gate.paid();
         }
     }
 
@@ -1287,7 +1341,7 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// [`Instance::grown_paid`] of the instance that called.
     pub fn grown_paid(&mut self) {
         if let Some(gate) = &mut self.caller.data_mut().limits.gate {
-            gate.unpaid = 0;
+            gate.paid();
         }
     }
 
@@ -1435,5 +1489,62 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// empty without service debugging.
     pub fn backtrace(&self) -> Vec<Frame> {
         frames_of(Some(&WasmBacktrace::capture(&self.caller)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::ResourceLimiter;
+
+    /// A GRANT THE HOST THEN DOES NOT MAP IS NOT OWED
+    /// (doc/consensus/claims-build.md, 4.1, "Memory", "At the grow
+    /// itself"). The gate takes the price of a grow when it grants it,
+    /// before the engine maps anything; a host that cannot map the pages
+    /// leaves the memory as it was, and the run has not grown. The gate is
+    /// asked here as the engine asks it (no test can make a host fail to
+    /// map memory that the limits allow): a page costs 10, and the run has
+    /// 25.
+    #[test]
+    fn a_grant_the_host_did_not_map_is_not_owed() {
+        const PAGE: usize = 65536;
+        let mut limits = Limits {
+            store: StoreLimitsBuilder::new().build(),
+            gate: Some(GrowGate {
+                page_gas: 10,
+                left: 25,
+                ..GrowGate::default()
+            }),
+        };
+        let gate = |limits: &Limits| {
+            let gate = limits.gate.as_ref().unwrap();
+            (gate.left, gate.unpaid, gate.grows)
+        };
+        let asked = |asked: u64, granted: u64, refused: bool| Grows {
+            asked,
+            granted,
+            refused,
+        };
+        // From one page to three: granted, and 20 of the 25 are taken
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(gate(&limits), (5, 20, asked(1, 2, false)));
+        // The host cannot map them. The engine says so and answers -1;
+        // the memory is the one page it was.
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        // THE SAME GROW AGAIN, WITHIN THE SAME GAS: granted. The gate is
+        // told the memory still has one page, so the pages it granted
+        // before are not there and their price is the run's again.
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(gate(&limits), (5, 20, asked(2, 2, false)));
+        // A GRANT THAT WAS MAPPED STAYS OWED, whatever the engine reports
+        // afterwards: the memory has the three pages, and a fourth is more
+        // than the 5 that are left.
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        assert!(limits.memory_growing(3 * PAGE, 4 * PAGE, None).is_err());
+        assert_eq!(gate(&limits), (5, 20, asked(3, 2, true)));
     }
 }
