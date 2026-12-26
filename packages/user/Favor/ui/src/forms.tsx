@@ -10,6 +10,7 @@ import type { Model, Once, Snapshot } from "./model";
 import { decimal, percent, ppm, typed, unitTyped } from "./money.mjs";
 import type { Quote, Unit } from "./plugin";
 import type { Tie } from "./record";
+import { NotASecret, blank, secretOf, secretWritten } from "./secret";
 import { Field, Sheet, Switch } from "./ui";
 import { ACCOUNT, DEFAULT_UNIT, NOT_READY, accountTyped, amountOf, isZero, whenOf, why } from "./words";
 import { FOR_WHOM_WORDS, WHO_WORDS, quietProps } from "./quiet";
@@ -69,17 +70,21 @@ export const extendTyped = (units: readonly Unit[], me: string | undefined, name
     return { unit: unit.code, amount: typed(amount, unit), kept: ppm(kept) };
 };
 
-/** "Record a favor": the unit's code, the amount in whole steps, and the request's secret as its 64 hex digits, or null where none was given. */
+/**
+ * "Record a favor": the unit's code, the amount in whole steps, and the request's secret as the 64 hex digits the
+ * plugin takes, or null where none was given. A person types or pastes a secret in its written form (secret.ts),
+ * never as hex.
+ */
 export const recordTyped = (units: readonly Unit[], me: string | undefined, name: string, denomination: string, amount: string, memo: string, secret: string) => {
+    // THE SECRET IS READ FIRST, before anything else that may be wrong is said: a private key pasted in its box is
+    // named, and taken out of the box, whatever else the form holds. (Throws `NotASecret`.)
+    const given = blank(secret) ? null : secretOf(secret);
     anAccount(name, me);
     const unit = unitTyped(units, denomination);
     const asked = typed(amount, unit);
     if (asked <= 0n) throw new Error("Enter an amount greater than zero.");
     if (new TextEncoder().encode(memo).length > 256) throw new Error("A note is at most 256 bytes.");
-    // A secret is 32 bytes, which the plugin takes as their 64 hex digits.
-    const given = secret.trim();
-    if (given && !/^[0-9a-fA-F]{64}$/.test(given)) throw new Error("A request's secret is 64 characters: the digits 0 to 9 and the letters a to f.");
-    return { unit: unit.code, amount: asked, secret: given || null };
+    return { unit: unit.code, amount: asked, secret: given };
 };
 
 /** "Record a favor returned": the amount in whole steps of the tie's unit; more than nothing, and no more than the favors shown. */
@@ -246,8 +251,17 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, unit, amoun
 
     const ask = async (event: FormEvent) => {
         event.preventDefault();
-        const { said, wrong } = reading(() => recordTyped(snapshot.units, snapshot.user, name, denomination, amount, memo, secret));
-        if (said === null) return setFailure(wrong);
+        let said: ReturnType<typeof recordTyped>;
+        try {
+            said = recordTyped(snapshot.units, snapshot.user, name, denomination, amount, memo, secret);
+        } catch (error) {
+            // A private key in the secret's box: the sentence says it was sent nowhere, and the page keeps nothing
+            // of it either. (THIS LINE IS HELD BY NO TEST OF THIS FOLDER: they draw a form once and cannot press
+            // it. forms.test.tsx holds `recordTyped` to saying which refusal is a key's; a key left in its box is
+            // seen only in a browser.)
+            if (error instanceof NotASecret && error.privateKey) setSecret("");
+            return setFailure((error as Error).message);
+        }
         const quoted = await run(() => model.quote(name, said.unit, said.amount, said.secret));
         if (quoted) setQuote(quoted);
     };
@@ -301,7 +315,7 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, unit, amoun
                 </Field>
                 <details>
                     <summary>More options</summary>
-                    <Field label="Request secret" hint="If they gave you the secret of a request of theirs.">
+                    <Field label="Request secret" hint="If they gave you the secret of a request of theirs: 51 letters and digits that begin with 3.">
                         <input value={secret} onChange={(event) => setSecret(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} data-testid="field-secret" />
                     </Field>
                 </details>
@@ -381,12 +395,13 @@ const Copyable = ({ label, value, testid }: { label: string; value: string; test
     );
 };
 
-/** What is handed over of a request: its unit (by code), its amount in whole steps (0: any), its secret as hex digits, and when it runs out. */
+/** What is handed over of a request: its unit (by code), its amount in whole steps (0: any), its secret as the plugin's hex digits, and when it runs out. */
 export type Shared = { unit: number; amount: bigint; secret: string; expires_at: number };
 
-/** A request to hand over: its link (as text and as a code to scan) and its secret. */
+/** A request to hand over: its link (as text and as a code to scan) and its secret, both with the secret in its written form (secret.ts), never hex. */
 export const Share = ({ user, request }: { user: string; request: Shared }) => {
-    const link = requestLink(window.location.origin, { from: user, unit: request.unit, amount: request.amount, secret: request.secret });
+    const written = secretWritten(request.secret);
+    const link = requestLink(window.location.origin, { from: user, unit: request.unit, amount: request.amount, secret: written });
     const [code, setCode] = useState("");
     useEffect(() => {
         let live = true;
@@ -404,7 +419,7 @@ export const Share = ({ user, request }: { user: string; request: Shared }) => {
             <p className="lead">Give this to the person you showed the favor. Whoever has it can record that favor once, until {whenOf(request.expires_at)}.</p>
             {code && <img className="qr" src={code} width={220} height={220} alt="The request's link as a code to scan" data-testid="share-qr" />}
             <Copyable label="Link" value={link} testid="share-link" />
-            <Copyable label="Secret" value={request.secret} testid="share-secret" />
+            <Copyable label="Secret" value={written} testid="share-secret" />
         </div>
     );
 };

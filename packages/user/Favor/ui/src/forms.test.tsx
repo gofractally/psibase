@@ -7,8 +7,10 @@ import { test } from "node:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { EndForm, ExtendForm, RecordForm, RequestForm, ReturnForm, extendTyped, recordTyped, requestTyped, returnTyped } from "./forms";
+import { EndForm, ExtendForm, RecordForm, RequestForm, ReturnForm, Share, extendTyped, recordTyped, requestTyped, returnTyped } from "./forms";
+import { readRequestLink } from "./links";
 import { Model, type Snapshot } from "./model";
+import { NotASecret } from "./secret";
 import { BTC, FakePlugin, HOUR, JPY, PSI, UNITS, USD, heldTie, settle, tie } from "./test/fake-plugin";
 
 const UNWANTED = /\b(debt|owe[sd]?|iou|collect\w*|repay\w*|line of credit|credit\w*|scor\w*|rank\w*)\b/i;
@@ -19,6 +21,18 @@ const said = (fn: () => unknown): string => {
         return (error as Error).message;
     }
     return "(nothing was refused)";
+};
+// The 32 bytes 5b...5b as a person has a request's secret (secret.ts; worked out apart from it), and the same bytes
+// as a private key in Bitcoin's wallet import format. Neither opens anything anywhere.
+const SECRET = "3MmLwMwuXQDUHckDB5xd6jce19XADVqMRSUtW6YrrfnUwgaQHsA";
+const A_KEY = "5JWXAoykx5Sc7CT7khxaRLPZ7mEovLi94Wb8enSrWgAyZnMfZEG";
+const refusal = (fn: () => unknown): unknown => {
+    try {
+        fn();
+    } catch (error) {
+        return error;
+    }
+    return null;
 };
 const NO_UNIT = (letters: string) => `Favor has no unit written ${letters}. Enter one by its letters, such as PSI, USD or HOUR.`;
 
@@ -51,8 +65,8 @@ test("a favor to record is sent as the unit's code and whole steps, with the req
     assert.deepEqual(recordTyped(UNITS, "me", "bob", "USD", "19.50", "", ""), { unit: 840, amount: 1950n, secret: null });
     // (Space alone is no secret.)
     assert.deepEqual(recordTyped(UNITS, "me", "bob", "JPY", "1500", "", "  "), { unit: 392, amount: 1500n, secret: null });
-    const secret = "5B".repeat(32);
-    assert.deepEqual(recordTyped(UNITS, "me", "bob", "HOUR", "3", "Helped me move", ` ${secret} `), { unit: 1003, amount: 300n, secret });
+    // A secret is typed or pasted in its written form, and sent as the bytes it says (hex digits in lower case, for the host).
+    assert.deepEqual(recordTyped(UNITS, "me", "bob", "HOUR", "3", "Helped me move", ` ${SECRET}\n`), { unit: 1003, amount: 300n, secret: "5b".repeat(32) });
     assert.equal(recordTyped(UNITS, "me", "bob", "BTC", "90000000", "", "").amount, 9000000000000000n);
     assert.equal(said(() => recordTyped(UNITS, "me", "bob", "BTC", "90000000.00000001", "", "")), "The most is 90,000,000 BTC.");
     // Nothing is no favor, however it is written.
@@ -60,12 +74,32 @@ test("a favor to record is sent as the unit's code and whole steps, with the req
     assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "0.00", "", "")), "Enter an amount greater than zero.");
     assert.equal(recordTyped(UNITS, "me", "bob", "USD", "0.01", "x".repeat(256), "").amount, 1n);
     assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "x".repeat(257), "")), "A note is at most 256 bytes.");
-    const NOT_A_SECRET = "A request's secret is 64 characters: the digits 0 to 9 and the letters a to f.";
-    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "5b5b")), NOT_A_SECRET);
-    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "g".repeat(64))), NOT_A_SECRET);
-    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "5b".repeat(33))), NOT_A_SECRET);
+    // In no other form: its bytes as 64 hex digits (what this page showed before) are not a secret, nor is anything
+    // of another length or with a character the form never has (here "0").
+    const NOT_THE_FORM = "That is not a request's secret: one is 51 letters and digits and begins with 3.";
+    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "5b".repeat(32))), NOT_THE_FORM);
+    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "5b5b")), NOT_THE_FORM);
+    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", SECRET.replace("M", "0"))), NOT_THE_FORM);
+    // One character mistyped, and a whole code that is not Favor's.
+    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", `${SECRET.slice(0, -1)}B`)), "That is not a request's secret: a character in it is wrong or missing.");
+    assert.equal(said(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", "3PjbeSrobSCvoKZQA2enSPv1EttRCYCa1m3XPp7Q92QUX5YoWSH")), "That is not a request's secret: it is a code of some other kind.");
     assert.equal(said(() => recordTyped(UNITS, "me", "bob", "DOLLARS", "1", "", "")), NO_UNIT("DOLLARS"));
     assert.equal(said(() => recordTyped(UNITS, "me", "me", "USD", "1", "", "")), "Choose somebody other than yourself.");
+});
+
+test("a private key where a request's secret belongs is said to be one, before anything else the form holds is read", () => {
+    // Everything else in this form is wrong too: what is said is the key, so that it is taken out of its box (the
+    // form empties the box of a refusal that is `privateKey`).
+    const key = refusal(() => recordTyped(UNITS, "me", "me", "DOLLARS", "", "x".repeat(257), ` ${A_KEY} `));
+    assert.ok(key instanceof NotASecret);
+    assert.deepEqual([key.message, key.privateKey], ["That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself.", true]);
+    // What is not a secret for another reason is no key: it stays in its box, to be mended.
+    const mistyped = refusal(() => recordTyped(UNITS, "me", "bob", "USD", "1", "", `${SECRET.slice(0, -1)}B`));
+    assert.ok(mistyped instanceof NotASecret);
+    assert.equal(mistyped.privateKey, false);
+    // And a refusal of anything else is not about the secret at all.
+    assert.ok(!(refusal(() => recordTyped(UNITS, "me", "me", "USD", "1", "", SECRET)) instanceof NotASecret));
+    assert.equal(said(() => recordTyped(UNITS, "me", "me", "USD", "1", "", SECRET)), "Choose somebody other than yourself.");
 });
 
 test("a favor returned is read by the tie's own unit: more than nothing, and no more than the favors shown", () => {
@@ -132,9 +166,9 @@ test("the good will form opens on the unit asked for, by its letters, with what 
 });
 
 test("the record form opens on what a request's link asked: the unit's letters, the amount by its places, the secret; and has no reference to type", async () => {
-    const secret = "5b".repeat(32);
-    const usd = await drawn(acquainted(), (props) => <RecordForm {...props} peer="alice" unit={USD} amount={1950n} secret={secret} />);
-    assert.deepEqual([held(usd, "field-symbol"), held(usd, "field-amount"), held(usd, "field-secret")], ["USD", "19.5", secret]);
+    const usd = await drawn(acquainted(), (props) => <RecordForm {...props} peer="alice" unit={USD} amount={1950n} secret={SECRET} />);
+    assert.deepEqual([held(usd, "field-symbol"), held(usd, "field-amount"), held(usd, "field-secret")], ["USD", "19.5", SECRET]);
+    assert.match(text(usd), /If they gave you the secret of a request of theirs: 51 letters and digits that begin with 3\./);
     const btc = await drawn(acquainted(), (props) => <RecordForm {...props} peer="alice" unit={BTC} amount={1n} />);
     assert.deepEqual([held(btc, "field-symbol"), held(btc, "field-amount"), held(btc, "field-secret")], ["BTC", "0.00000001", ""]);
     const jpy = await drawn(acquainted(), (props) => <RecordForm {...props} peer="alice" unit={JPY} amount={1234567n} />);
@@ -151,6 +185,26 @@ test("the record form opens on what a request's link asked: the unit's letters, 
     assert.equal(held(plain, "field-reference"), undefined);
     assert.doesNotMatch(text(plain), /Reference/);
     assert.doesNotMatch(`${text(usd)} ${text(plain)}`, UNWANTED);
+});
+
+test("a request is handed over with its secret in its written form, by itself and in its link; what the link says is what the form sends", () => {
+    (globalThis as { window?: unknown }).window = { location: { origin: "http://favor.test" } };
+    let html: string;
+    try {
+        // (The plugin's bytes reach the page as hex digits; the model holds them in lower case.)
+        html = renderToStaticMarkup(<Share user="alice" request={{ unit: USD, amount: 1950n, secret: "5b".repeat(32), expires_at: 1796864400 }} />);
+    } finally {
+        delete (globalThis as { window?: unknown }).window;
+    }
+    const link = held(html, "share-link")!.replace(/&amp;/g, "&");
+    assert.equal(held(html, "share-secret"), SECRET);
+    assert.equal(link, `http://favor.test/#record?from=alice&unit=840&amount=1950&request=${SECRET}`);
+    // Hex digits of it are nowhere a person sees.
+    assert.doesNotMatch(html, /5b5b/i);
+    // The whole way round: the link opens the form on that text, and the form sends the bytes the plugin gave.
+    const asked = readRequestLink(new URL(link).hash)!;
+    assert.deepEqual(asked, { from: "alice", unit: 840, amount: 1950n, secret: SECRET });
+    assert.deepEqual(recordTyped(UNITS, "me", asked.from, "USD", "19.5", "", asked.secret), { unit: 840, amount: 1950n, secret: "5b".repeat(32) });
 });
 
 test("the forms about one tie say its figures in its own unit", async () => {
