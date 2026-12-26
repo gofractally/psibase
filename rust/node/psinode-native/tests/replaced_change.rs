@@ -702,9 +702,10 @@ fn the_writes_of_a_service_that_would_change_both() {
 /// IT IS (doc/consensus/claims-build.md, 4.3, "Where limits are held").
 /// What is in office (`consensus.current`: the producers, the verify
 /// services, the limits for proofs that the signatures of blocks are
-/// checked under) is the node's to write, where a change ends and where a
-/// block announces its verify services. A service asks for a CHANGE
-/// (`consensus.next`), and what it asks is held there. Outside the first
+/// checked under) is the node's to write, where a change ends. A service
+/// asks for a CHANGE (`consensus.next`), and what it asks is held there;
+/// the node announces one itself where the state's verify services or
+/// its limits for proofs are no longer those in office. Outside the first
 /// block a put of the status row whose `consensus.current` is not the
 /// row's as it was is refused, whatever it has as the change.
 ///

@@ -243,6 +243,9 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
         "StatusRow has invalid format",
     )?;
     // TODO (C++): Verify that only nextConsensus has changed
+    // (Of what a service's put may not change, `verify_status_change`
+    // holds the consensus in office and the chain's debug status. The
+    // row's other members are not held to the row before.)
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
         Cause::Argument,
@@ -258,6 +261,18 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
 /// one. The genesis block sets both.
+///
+/// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). Outside
+/// the first block a put whose `consensus.current` is not the row's as it
+/// was is refused, whatever it has as the change. The node writes what is
+/// in office, by its own hand, where a change ends: the change it then
+/// makes current is one a service asked for (the producers) or one the
+/// node announced from the state (the verify services, with the limits
+/// for proofs). Without this a service put limits into the consensus in
+/// office that nothing had asked anything of, alone or with a change that
+/// has them too (which the checks below take for no change of the
+/// services' side): the block's own header then announced them.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -265,7 +280,7 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
@@ -279,6 +294,13 @@ fn verify_status_change(
             .is_none_or(|old| old.is_debug() == status.is_debug()),
         Cause::Argument,
         "the chain's debug status does not change",
+    )?;
+    // What is in office stays as the row before has it
+    check_as(
+        old.as_ref()
+            .is_none_or(|old| old.consensus.current == status.consensus.current),
+        Cause::Argument,
+        CURRENT_NOT_WRITTEN,
     )?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {

@@ -4418,6 +4418,46 @@ node asks them is below ("What a check costs a node").
        two rows as they came, and for its state B2a to B2d were the only guard, not
        the second. Found by a reader of the commit that built the file's check.
 
+    THE STATUS ROW IS NOT A WAY IN. The limits a state's consensus has in office
+    (`consensus.current.wasmConfig` of the status row), with the producers and the
+    verify services in office, are the node's to write, by its own hand, where a change
+    ends: the change it makes current is one a service asked for (the producers) or
+    one the node announced from the state (the verify services, with the limits for
+    proofs it took from their row). A SERVICE'S PUT of the status row that changes
+    `consensus.current` in any member is refused, outside the first block, as `a
+    service does not write the consensus in office: it asks for a change of it`
+    (`native_functions::verify_status_change`;
+    `a_service_does_not_write_the_consensus_in_office`). What a service asks is a
+    change (`consensus.next`), and a change a service asks for is of the producers'
+    side alone: its verify services and its limits are those in office (`header-v2.md`,
+    L5, which the same check of the put asks). BUILT in the Rust node program; the
+    native node program written in C++ takes such a put until it asks the same (4.9),
+    so a block with one is refused by the one program and taken by the other.
+    - THIS PUT WAS NOT HELD WHEN THE THREE PLACES ABOVE WERE FIRST WRITTEN. The check
+      of the put held the row's form, its key and the change it asked for, and asked
+      nothing of `consensus.current`: a privileged service could put limits into the
+      consensus in office, alone, or with a change that had them too (which the check
+      of a change took for no change of the services' side). By reading, and not
+      run: the block's own header then announced those limits, and where no block
+      could have written them the block's end failed as the node's own for what a
+      transaction of the block did. Found by a reader of the commit that built the
+      header's check.
+    - No service of the repository makes such a put. `Producers` writes the change
+      (`consensus.next`), `Transact` the root of events of the header being built
+      (`current.eventMerkleRoot`, which is the row's block header and not its
+      consensus), and both hand `consensus.current` back as they read it; so does the
+      test service `MockTransact`.
+    - WHAT A NODE THAT LOADS A STATE HOLDS AS IN OFFICE
+      (`BlockAuthState::load_current`, which takes `consensus.current` and asks
+      nothing of it) is therefore what a node that followed the chain's headers
+      holds: no put of a block changes it. Before, this was the one place where two
+      Rust nodes could hold different limits as in force. It is this rule that keeps
+      it so, not a check where the state is loaded; the test above asserts the two
+      equal for the block its puts were tried in.
+    - A row of a state delta is not held to the row before it: the status row of a
+      delta is the node's own write of the block that made it, where the consensus in
+      office may have changed. It is held to its form and its key, as before.
+
     A NODE READING ITS OWN STATE asks the same of the limits its state's consensus
     announces, as a change from the all-zero limits a chain starts with
     (`header_validation::copy_services`: where a node loads a state, and where the
@@ -5665,6 +5705,9 @@ step, from this text and the vector files:
   "One place decides the order of these checks and their words" and "Where a node's
   pre-check is asked"); the budget of a service's question (4.3); a shortcut of its own
   under the budget (4.5: its own form, the same rule);
+- a service's put of the status row that changes the consensus in office refused, in
+  the words of 4.3 ("The status row is not a way in"), where the put's change is
+  checked, after the chain's debug status and before anything is asked of the change;
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
