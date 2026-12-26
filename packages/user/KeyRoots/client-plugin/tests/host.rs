@@ -397,6 +397,18 @@ fn an_apps_plugin_is_told_neither_the_block_a_key_was_first_read_at_nor_the_key_
 }
 
 #[test]
+fn an_apps_own_view_is_answered_as_its_plugin_is_without_the_block_and_the_key_used_before() {
+    // (An app's view is the app's code as its plugin is: only the directory's own view is answered whole.)
+    assert_eq!(
+        told_of_bob("notes/view"),
+        (
+            (key_state::KEY, 0),
+            (key_state::CHANGED, changed::ACCOUNT, 0, Vec::new())
+        )
+    );
+}
+
+#[test]
 fn the_directorys_own_view_is_told_the_block_and_the_key_used_before() {
     assert_eq!(
         told_of_bob(PANEL),

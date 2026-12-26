@@ -1139,9 +1139,9 @@ WHO IS ANSWERED (2026-12-26): an app's plugin or view ABOUT ITS OWN APP (`app` i
 `key_reply`), and the directory's own view about any. Another app's plugin is refused before the node or a table
 is read: it learns nothing of what this device holds for the app, and makes it remember nothing there
 (`asked_about`; `client-plugin/tests/host.rs`). The same holds for `review_key`. And since the account's key is
-remembered once for every app, an app's plugin is answered `block` 0 and no `was` (it is told `changed`, and which
-key changed): the block a key was first read at and the key used before are answered to the directory's own view
-alone.
+remembered once for every app, an app's plugin or view is answered `block` 0 and no `was` (it is told `changed`,
+and which key changed): the block a key was first read at and the key used before are answered to the directory's
+own view alone.
 
 WHO SHOWS A CHANGED KEY, AND WHAT THE PERSON SEES:
 

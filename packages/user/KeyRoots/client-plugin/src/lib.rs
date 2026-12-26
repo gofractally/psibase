@@ -857,9 +857,9 @@ impl ApiHandler for KeyRoots {
         {
             answer.ask = ask_for(&account, &app, &read, &by).await?;
         }
-        // WHAT THIS DEVICE HELD BEFORE IS THE PERSON'S TO SEE, in their account's panel: an app's plugin is told
-        // neither the block a key was first read at nor the key that was used before. (The account's key is
-        // remembered once for every app: either would tell an app that the person dealt with the account in
+        // WHAT THIS DEVICE HELD BEFORE IS THE PERSON'S TO SEE, in their account's panel: an app's plugin or view
+        // is told neither the block a key was first read at nor the key that was used before. (The account's key
+        // is remembered once for every app: either would tell an app that the person dealt with the account in
         // another app, and since when. `changed` it IS told: that is what stops it sealing to a changed key.)
         if !is_own_view(&host::sender()) {
             answer.block = 0;
