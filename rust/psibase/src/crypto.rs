@@ -15,7 +15,7 @@ use der::{
 use spki::SubjectPublicKeyInfo;
 
 #[cfg(not(target_family = "wasm"))]
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 #[cfg(not(target_family = "wasm"))]
 use subprocess::{Exec, Redirection};
@@ -152,28 +152,43 @@ fn group_order(spki: &[u8]) -> Option<[u8; 32]> {
     }
 }
 
-/// Rewrites a 64-byte r || s ECDSA signature into the low-S form, s <= n/2.
-/// The verifiers accept no other form. (r, n - s) is the same signature with
-/// the other of its two encodings.
+/// The group order n of P-384, big-endian
+#[cfg(not(target_family = "wasm"))]
+const P384_ORDER: [u8; 48] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+];
+
+/// Rewrites an r || s ECDSA signature (64 bytes; 96 for a P-384 key) into
+/// the low-S form, s <= n/2. The verifiers accept no other form. (r, n - s)
+/// is the same signature with the other of its two encodings.
 #[cfg(not(target_family = "wasm"))]
 fn normalize_signature(mut signature: Vec<u8>, pubkey: &[u8]) -> Vec<u8> {
-    let Some(order) = group_order(pubkey) else {
+    let order_256;
+    let order: &[u8] = if crate::key_type(pubkey) == Some(crate::KeyType::Secp384r1) {
+        &P384_ORDER
+    } else if let Some(order) = group_order(pubkey) {
+        order_256 = order;
+        &order_256
+    } else {
         return signature;
     };
-    if signature.len() != 64 {
+    let size = order.len();
+    if signature.len() != 2 * size {
         return signature;
     }
     // other = n - s
-    let mut other = [0u8; 32];
+    let mut other = vec![0u8; size];
     let mut borrow = 0i16;
-    for i in (0..32).rev() {
-        let d = order[i] as i16 - signature[32 + i] as i16 - borrow;
+    for i in (0..size).rev() {
+        let d = order[i] as i16 - signature[size + i] as i16 - borrow;
         borrow = (d < 0) as i16;
         other[i] = (d + 256 * borrow) as u8;
     }
     // s > n/2 exactly when n - s < s, because n is odd.
-    if other[..] < signature[32..] {
-        signature[32..].copy_from_slice(&other);
+    if other[..] < signature[size..] {
+        signature[size..].copy_from_slice(&other);
     }
     signature
 }
@@ -390,6 +405,20 @@ fn lookup_public_key(session: &Session, key: ObjectHandle) -> Result<ObjectHandl
     ])?)?)
 }
 
+/// What a token is handed to sign `data` with the key `pubkey`: the token
+/// signs the digest it is given as it is. For the 256-bit curves that is
+/// the transaction id, SHA-256 of the data. verify-384 holds a proof
+/// against SHA-384 of that id (what `P384PrivateKey` signs), so a P-384 key
+/// is handed that.
+#[cfg(not(target_family = "wasm"))]
+fn token_digest(pubkey: &[u8], data: &[u8]) -> Vec<u8> {
+    let id = Sha256::digest(data);
+    match crate::key_type(pubkey) {
+        Some(crate::KeyType::Secp384r1) => Sha384::digest(id).to_vec(),
+        _ => id.to_vec(),
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS11PrivateKey {
     fn get_claim(&self) -> crate::Claim {
@@ -399,7 +428,7 @@ impl Signer for PKCS11PrivateKey {
         }
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
-        let digest = Sha256::digest(data);
+        let digest = token_digest(&self.pubkey, data);
         let session = self.session.lock().unwrap();
         // The token returns whichever s it computed.
         let signature = session.sign(&Mechanism::Ecdsa, self.key, &digest).unwrap();
@@ -1348,6 +1377,41 @@ mod tests {
 
     const K1_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
     const R1_PARAMS: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const P384_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
+    /// What the verify-384 service does with a claim's key, a transaction
+    /// id and a proof, or the step that refuses them. It follows
+    /// `verify_message` of the verify-384 core
+    /// (packages/system/VerifyP384/core/src/lib.rs) step for step, in its
+    /// order: the proof's length, the key's encoding, the point's form, the
+    /// point on the curve, r and s in range, s low, and the signature
+    /// against SHA-384 of the id.
+    fn verify_384(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), &'static str> {
+        use p384::ecdsa::signature::hazmat::PrehashVerifier;
+        use p384::elliptic_curve::scalar::IsHigh;
+        if proof.len() != 96 {
+            return Err("the proof is not 96 bytes");
+        }
+        let point = crate::ec_point(spki, crate::KeyType::Secp384r1)
+            .ok_or("the key is not a P-384 SubjectPublicKeyInfo")?;
+        let prefix = if point.len() == 97 {
+            0x04
+        } else {
+            0x02 | (point[0] & 1)
+        };
+        if point[0] != prefix {
+            return Err("the point is in a form that is not accepted");
+        }
+        let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+            .map_err(|_| "the point is not on the curve")?;
+        let signature =
+            p384::ecdsa::Signature::from_slice(proof).map_err(|_| "r or s is out of range")?;
+        if bool::from(signature.s().is_high()) {
+            return Err("s is high");
+        }
+        key.verify_prehash(&sha2::Sha384::digest(id), &signature)
+            .map_err(|_| "not the key's signature over SHA-384 of the id")
+    }
 
     /// n / 2 for the curve of `pubkey`
     fn half_order(pubkey: &[u8]) -> [u8; 32] {
@@ -1423,6 +1487,133 @@ mod tests {
         }
     }
 
+    /// The SubjectPublicKeyInfo of a key on the curve `params` with the
+    /// encoded point `point`, byte by byte. Nothing that is given one of
+    /// these looks at the point, which need not be on the curve.
+    fn spki_of(params: &[u8], point: &[u8]) -> Vec<u8> {
+        // id-ecPublicKey
+        const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+        let algorithm = EC_PUBLIC_KEY.len() + params.len();
+        let mut key = vec![0x30, (2 + algorithm + 3 + point.len()) as u8];
+        key.extend_from_slice(&[0x30, algorithm as u8]);
+        key.extend_from_slice(&EC_PUBLIC_KEY);
+        key.extend_from_slice(params);
+        key.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+        key.extend_from_slice(point);
+        key
+    }
+
+    /// The low-S rewrite for a P-384 key, with no token: the order it uses
+    /// is the curve's, and what it makes of a 96-byte signature is what the
+    /// `p384` crate makes of it. A signature of another curve's size is not
+    /// its to rewrite.
+    #[test]
+    fn normalize_signature_picks_the_low_s_form_for_p384() {
+        use p384::elliptic_curve::bigint::{Encoding, U384};
+        use p384::elliptic_curve::scalar::IsHigh;
+        use p384::elliptic_curve::Curve;
+
+        let n = p384::NistP384::ORDER;
+        assert_eq!(P384_ORDER, n.to_be_bytes());
+
+        // A key with a compressed point and one with an uncompressed point
+        let keys = [
+            spki_of(&P384_PARAMS, &[&[0x02][..], &[0x11; 48]].concat()),
+            spki_of(&P384_PARAMS, &[&[0x04][..], &[0x11; 96]].concat()),
+        ];
+        for key in &keys {
+            assert_eq!(crate::key_type(key), Some(crate::KeyType::Secp384r1));
+        }
+        let signature_with = |s: &U384| [[7u8; 48], s.to_be_bytes()].concat();
+
+        let one = U384::ONE;
+        // (n - 1) / 2, the largest low s, and (n + 1) / 2, the smallest high
+        let half = n.shr_vartime(1);
+        let above = half.wrapping_add(&one);
+        let last = n.wrapping_sub(&one);
+        for (s, low) in [(one, one), (half, half), (above, half), (last, one)] {
+            assert_eq!(
+                normalize_signature(signature_with(&s), &keys[0]),
+                signature_with(&low)
+            );
+        }
+
+        // Those and a few others (the last borrows in every byte), each
+        // with its other encoding, against the crate's own answer
+        let mut borrows = [0xffu8; 48];
+        borrows[0] = 0x80;
+        let others = [[0x5a; 48], [0xa5; 48], borrows].map(|s| U384::from_be_slice(&s));
+        for s in [one, half, above, last].into_iter().chain(others) {
+            let pair = [s, n.wrapping_sub(&s)]
+                .map(|s| p384::ecdsa::Signature::from_slice(&signature_with(&s)).unwrap());
+            // Exactly one of the two encodings is high.
+            assert_ne!(
+                bool::from(pair[0].s().is_high()),
+                bool::from(pair[1].s().is_high())
+            );
+            for signature in pair {
+                let low = signature.normalize_s().unwrap_or(signature);
+                for key in &keys {
+                    assert_eq!(
+                        normalize_signature(signature.to_bytes().to_vec(), key),
+                        low.to_bytes().to_vec()
+                    );
+                }
+            }
+        }
+
+        // A signature of the 256-bit curves' size under a P-384 key, and
+        // one of P-384's size under a key of those curves, come back as
+        // they are. (Their s would be a high one: a rewrite would show.)
+        for key in &keys {
+            assert_eq!(normalize_signature(vec![0xa5; 64], key), vec![0xa5; 64]);
+        }
+        let point = [&[0x04][..], &[0x11; 64]].concat();
+        for (params, key_type) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1),
+        ] {
+            let key = spki_of(params, &point);
+            assert_eq!(crate::key_type(&key), Some(key_type));
+            assert_eq!(normalize_signature(vec![0xa5; 96], &key), vec![0xa5; 96]);
+        }
+    }
+
+    /// What a token is handed for a key of each type, with no token: the
+    /// transaction id (SHA-256 of the data) for the two 256-bit curves,
+    /// SHA-384 of that id for P-384. The digests here are of "abc" and were
+    /// made by another program (`openssl dgst`), not by this one's hashes.
+    #[test]
+    fn a_token_is_handed_the_digest_its_key_type_signs() {
+        fn unhex(text: &str) -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        // SHA-256("abc"), and SHA-384 of those 32 bytes
+        let id = unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let id_384 = unhex(concat!(
+            "707c665f3478082cad5b4e4c2e616b4672949438b4811f82",
+            "6031de3a6f5ac1d46b019655abfd5802adafe4b5bc2f61a7"
+        ));
+        for (params, key_type, coordinate, digest) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1, 32, &id),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1, 32, &id),
+            (&P384_PARAMS[..], crate::KeyType::Secp384r1, 48, &id_384),
+        ] {
+            // the key with a compressed point, and with an uncompressed one
+            for point in [
+                [&[0x02][..], &vec![0x11; coordinate]].concat(),
+                [&[0x04][..], &vec![0x11; 2 * coordinate]].concat(),
+            ] {
+                let key = spki_of(params, &point);
+                assert_eq!(crate::key_type(&key), Some(key_type));
+                assert_eq!(&token_digest(&key, b"abc"), digest, "{key_type:?}");
+            }
+        }
+    }
+
     #[test]
     fn p256_key_file_signs_low_s() {
         let (_public, private) = generate_keypair().unwrap();
@@ -1440,7 +1631,10 @@ mod tests {
 
     /// Signs with keys held by a PKCS #11 token (SoftHSM). A token returns
     /// whichever s it computed and cannot be told otherwise, so this checks
-    /// that the signer normalizes afterwards.
+    /// that the signer normalizes afterwards. It also holds every proof of
+    /// a P-384 key on the token to verify-384's rule (`verify_384`): such a
+    /// key is handed another digest than the 256-bit curves' keys are, and
+    /// its proof is 96 bytes.
     ///
     /// Runs when PSIBASE_TEST_SOFTHSM2 is the path of libsofthsm2.so.
     #[test]
@@ -1487,7 +1681,7 @@ mod tests {
             session
                 .login(UserType::User, Some(&AuthPin::from_str(PIN).unwrap()))
                 .unwrap();
-            for (label, params) in keys {
+            for (label, params) in keys.into_iter().chain([("p384", &P384_PARAMS[..])]) {
                 session
                     .generate_key_pair(
                         &Mechanism::EccKeyPairGen,
@@ -1553,5 +1747,62 @@ mod tests {
                 "{label}: the token never returned a high-S signature"
             );
         }
+
+        // A P-384 key on the token signs for verify-384, whose rule is not
+        // the 256-bit verifiers': the digest is SHA-384 of the transaction
+        // id, and the proof is 96 bytes (gofractally/psibase#3360). Every
+        // proof is put to that rule; the refusals are counted by the step
+        // that refused.
+        let uri =
+            format!("pkcs11:token=psibase-test;object=p384?module-path={module}&pin-value={PIN}");
+        let signer = load_private_key(&uri).unwrap();
+        let claim = signer.get_claim();
+        assert_eq!(claim.service, crate::VERIFY_384);
+        let pubkey = claim.rawData;
+        let mut refused = std::collections::BTreeMap::<&str, u32>::new();
+        for i in 0u32..64 {
+            let data = i.to_le_bytes();
+            let id: [u8; 32] = Sha256::digest(data).into();
+            if let Err(why) = verify_384(&pubkey, &id, &signer.sign(&data)) {
+                *refused.entry(why).or_default() += 1;
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "verify-384 refuses proofs of the token's P-384 key, of 64: {refused:?}"
+        );
+
+        // What the token returns for that digest before normalization. If
+        // these were all high-S or all low-S, the loop above would not have
+        // met both.
+        let mut modules = PKCS11ModuleSet::instance().lock().unwrap();
+        let (context, sessions) = modules.get_or_create(module.clone()).unwrap();
+        let slot = context.get_slots_with_initialized_token().unwrap()[0];
+        let session = get_session(context, sessions, slot)
+            .unwrap()
+            .lock()
+            .unwrap();
+        let key = extract_first(
+            session
+                .find_objects(&[
+                    Attribute::Class(ObjectClass::PRIVATE_KEY),
+                    Attribute::Label("p384".into()),
+                ])
+                .unwrap(),
+        )
+        .unwrap();
+        let high = (0u32..64)
+            .filter(|i| {
+                use p384::elliptic_curve::scalar::IsHigh;
+                let digest = sha2::Sha384::digest(Sha256::digest(i.to_le_bytes()));
+                let raw = session.sign(&Mechanism::Ecdsa, key, &digest).unwrap();
+                let raw = p384::ecdsa::Signature::from_slice(&raw).unwrap();
+                bool::from(raw.s().is_high())
+            })
+            .count();
+        assert!(
+            high > 0 && high < 64,
+            "p384: the token returned {high} high-S signatures of 64"
+        );
     }
 }
