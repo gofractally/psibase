@@ -667,6 +667,9 @@ add_user_workspace_tests(UserCores-tests
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
+# rs-test-XFiles; a chain test cannot make a node's file store refuse).
+add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
 
