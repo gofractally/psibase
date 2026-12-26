@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <psibase/BlockContext.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvents.hpp>
@@ -24,7 +25,6 @@
 #include <psibase/peer_manager.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
-#include <psio/annotate.hpp>
 #include <span>
 #include <string>
 #include "close.hpp"
@@ -146,8 +146,8 @@ namespace psibase::http
       // and reason (uiTooSlow) are written in place of the service's
       // whenever the node has set them by then.
       //
-      // The three checks are made in this order, length, code, reason, and
-      // the first that fails is the one said. They are made for every
+      // The payload's form is checked by the one function that checks it
+      // where socketSend is entered (closePayloadRefusal), for every
       // payload, also for one that is not kept.
       //
       // A payload given after the socket's close was asked (onClose), or
@@ -156,20 +156,14 @@ namespace psibase::http
       // depend on how far the close has come when a late payload arrives.
       void keepClosePayload(std::span<const char> payload)
       {
-         if (payload.size() < 2)
-            abortMessage(closePayloadHasNoCode);
-         const auto code =
-             static_cast<std::uint16_t>((static_cast<unsigned char>(payload[0]) << 8) |
-                                        static_cast<unsigned char>(payload[1]));
-         if (code < minServiceCloseCode || code > maxServiceCloseCode)
-            abortMessage(closeCodeIsNotAServices);
-         const auto reason = payload.subspan(2);
-         if (reason.size() > maxCloseReason || !psio::utf8_spec::validate(reason).ok())
-            abortMessage(closeReasonIsNotText);
+         if (const auto words = closePayloadRefusal(payload); !words.empty())
+            psibase::fail(Cause::argument, words);
+         const auto      reason = payload.subspan(2);
          std::lock_guard l{mutex};
          if (closeAsked || state != StateType::normal)
             return;
-         serviceClose = ServiceClose{code, std::string{reason.begin(), reason.end()}};
+         serviceClose =
+             ServiceClose{closeCodeOf(payload), std::string{reason.begin(), reason.end()}};
       }
       void send(Writer&, std::span<const char> data, std::uint32_t flags) override
       {

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <optional>
 #include <psibase/Rpc.hpp>
+#include <psio/annotate.hpp>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -27,13 +29,22 @@ namespace psibase
       /// keeps it and does nothing else; the socket is closed as it ever
       /// is (x-http: `send` with this flag does both).
       ///
-      /// The node refuses, and the call aborts, in these words. The checks
-      /// are made in this order and the first that fails is the one said:
+      /// The node refuses, and the call aborts, in these words
+      /// (`closePayloadRefusal`). The checks are made in this order and
+      /// the first that fails is the one said:
       /// - a payload of fewer than 2 bytes: `closePayloadHasNoCode`;
       /// - a code outside 4000 to 4999, the range a protocol leaves to
       ///   those who use it: `closeCodeIsNotAServices`;
       /// - a reason of more than 123 bytes, or one that is not UTF-8:
       ///   `closeReasonIsNotText`.
+      ///
+      /// THE PAYLOAD'S FORM IS CHECKED AT THE CALL: in `socketSend` itself,
+      /// once the caller is known to be one that may send, and before the
+      /// socket is looked at. So the caller is told whatever the socket is
+      /// and whichever thread has it, and also when the send is one the
+      /// node holds until its block is the head. (For any OTHER flag a
+      /// socket does not take, a send that was held is refused only when
+      /// it is let go, and that refusal reaches no service.)
       ///
       /// What the client is sent:
       /// - the node's own code and reason where the node has set them by
@@ -52,6 +63,15 @@ namespace psibase
       ///   is the one written.
       /// - Every message the socket had accepted is written before the
       ///   close frame, as for any close.
+      ///
+      /// The two node programs do the same in all of this. The one thing
+      /// in which they differ is a send with this flag, and a payload of
+      /// the right form, to a socket that is NO WebSocket: it is refused
+      /// as a flag that kind of socket does not take, in that socket's
+      /// own words. In the node program written in C++ that is at the
+      /// call; in the one written in Rust it is on the socket's own
+      /// thread (rust/node/psinode-http/src/websocket.rs). x-http lets no
+      /// service get that far: its `send` takes a WebSocket only.
       static constexpr std::uint32_t close = 8;
       static constexpr std::uint32_t ping  = 9;
       static constexpr std::uint32_t pong  = 10;
@@ -82,5 +102,31 @@ namespace psibase
       result.push_back(static_cast<char>(code & 0xff));
       result.insert(result.end(), reason.begin(), reason.end());
       return result;
+   }
+
+   /// The code in a close frame's payload of at least 2 bytes
+   inline std::uint16_t closeCodeOf(std::span<const char> payload)
+   {
+      return static_cast<std::uint16_t>((static_cast<unsigned char>(payload[0]) << 8) |
+                                        static_cast<unsigned char>(payload[1]));
+   }
+
+   /// The words the node refuses `payload` in, as the payload a service
+   /// gives its socket's close frame; no words when the node takes it. The
+   /// three checks in their order: length, code, reason. It reads nothing
+   /// but the payload: the node calls it where `socketSend` is entered and
+   /// again where a socket keeps a payload, and a service's test can ask
+   /// it what the node will say.
+   inline std::string_view closePayloadRefusal(std::span<const char> payload)
+   {
+      if (payload.size() < 2)
+         return closePayloadHasNoCode;
+      const auto code = closeCodeOf(payload);
+      if (code < minServiceCloseCode || code > maxServiceCloseCode)
+         return closeCodeIsNotAServices;
+      const auto reason = payload.subspan(2);
+      if (reason.size() > maxCloseReason || !psio::utf8_spec::validate(reason).ok())
+         return closeReasonIsNotText;
+      return {};
    }
 }  // namespace psibase
