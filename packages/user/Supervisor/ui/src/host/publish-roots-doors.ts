@@ -11,8 +11,6 @@ import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
-/** What verifies an account's key where the chain's record does not name it. */
-const VERIFIER = "verify-sig";
 const text = new TextEncoder();
 
 /** A key as the node writes it (PEM, or hex DER), as lowercase hex DER. */
@@ -62,7 +60,8 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             });
             const active = res.ok ? ((await res.json()) as { data?: { account?: { active?: { key?: unknown; verifier?: unknown } } | null } }).data?.account?.active : undefined;
             if (typeof active?.key !== "string") throw new Error(failure("host", "the account's key could not be read"));
-            return { verifier: typeof active.verifier === "string" && active.verifier ? active.verifier : VERIFIER, der: derHex(active.key) };
+            // (What the record answered beside the key, as it came: where it gave none, none is handed on and nothing is signed.)
+            return { checker: active.verifier, der: derHex(active.key) };
         },
         // (The node's packed head, asked now and never out of a cache; its three ways of giving none are the reader's own sentences.)
         head: () =>
