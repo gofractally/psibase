@@ -237,45 +237,50 @@ const hostFrame = async (mode, during) => {
 
 // ---------------------------------------------------------------------
 // THE PUSHED TRANSACTION, read from the bytes that leave the browser.
-// A reader of its own (not src/host/transaction.ts, which is what is under
-// test): the packed `SignedTransaction` and `Transaction` of
-// rust/psibase/src/block.rs. A record is `u32 size of its fixed part`, the
-// fixed part (a member of no fixed size is a u32 offset from the fixed
-// part's start), then the members' bytes; a list of such records is its
-// u32 offsets (from the list's start; the first says how many) and then
-// the records; the last member ends where its container ends.
+// THE PACKED `Transaction` IS READ BY THE ONE READER OF ITS FORM, the shared
+// library's (common-lib src/transaction-bytes.ts `readTransaction`: strict,
+// it throws on bytes that are not exactly a transaction in its one form), so
+// a change of the form turns this walk with it and no place inside a
+// transaction is counted here. (It is not src/host/transaction.ts, which is
+// what is under test.)
+// THE ENVELOPE around it, `SignedTransaction { transaction, proofs, .. }` of
+// rust/psibase/src/block.rs, has no reader in the shared library yet, so its
+// two members are taken out here: a record is `u32 size of its fixed part`,
+// the fixed part (a member of no fixed size is a u32 offset from the fixed
+// part's start), then the members' bytes; the list of proofs is its u32
+// offsets (from the list's start; the first says how many) and then each
+// proof's bytes; the last member ends where its container ends. THESE LINES
+// GO when the shared library reads the envelope too.
 const u32 = (b, at) => b.readUInt32LE(at);
 const u64 = (b, at) => b.readBigUInt64LE(at);
-const pushedActions = (body) => {
-    // SignedTransaction { transaction (nested), proofs, .. }
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    // Transaction { tapos (15 bytes, fixed), actions, claims }
-    const list = tx.subarray(4 + u32(tx, 19), 4 + u32(tx, 23));
-    if (list.length === 0) return [];
-    const count = u32(list, 0) / 4;
-    return Array.from({ length: count }, (_, i) => {
-        const el = list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length);
-        // Action { sender u64, service u64, method u64, rawData }
-        return { sender: u64(el, 4), service: u64(el, 12), method: u64(el, 20), data: el.subarray(4 + u32(el, 28)) };
-    });
+/** The same bytes as a Buffer: the steps read numbers and text out of them. */
+const buffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** The envelope's two members: the packed transaction's bytes, and the proofs (each its bytes), in order. */
+const pushedEnvelope = (body) => {
+    const proofsAt = 4 + u32(body, 8);
+    const list = body.subarray(proofsAt);
+    const count = list.length === 0 ? 0 : u32(list, 0) / 4;
+    return {
+        transaction: body.subarray(4 + u32(body, 4), proofsAt),
+        proofs: Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length)),
+    };
 };
 /**
- * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { checker (8 bytes), rawData }` at
- * the end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
- * the signer's own and, at the same place among the proofs, its proof.
- * `checker`: the claim's first 8 bytes AS THEY STAND. They name what checks the claim BY THE ID OF ITS CODE
- * (gofractally/psibase#3275), never by an account: they are read as no number here, and compared with none.
+ * What a pushed `SignedTransaction` says, in order: `actions` (each `{ sender, service, method, data }`), `claims`
+ * (each `{ checker, data }`) and `proofs` (each its bytes). For EVIDENCE: a claim after the signer's own and, at the
+ * same place among the proofs, its proof.
+ * `checker`: the claim's first 8 bytes AS THEY STAND (the shared reader's `verifier`). They name what checks the claim
+ * BY THE ID OF ITS CODE (gofractally/psibase#3275), never by an account: they are read as no number here, and
+ * compared with none.
  */
-const pushedClaims = (body) => {
-    const items = (list) => {
-        if (list.length === 0) return [];
-        const count = u32(list, 0) / 4;
-        return Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length));
+const pushedBody = (body) => {
+    const { transaction, proofs } = pushedEnvelope(body);
+    const { actions, claims } = readTransaction(new Uint8Array(transaction));
+    return {
+        actions: actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, data: buffer(a.rawData) })),
+        claims: claims.map((c) => ({ checker: buffer(c.verifier), data: buffer(c.rawData) })),
+        proofs,
     };
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ checker: el.subarray(4, 12), data: el.subarray(4 + u32(el, 12)) }));
-    const proofs = items(body.subarray(4 + u32(body, 8)));
-    return { claims, proofs };
 };
 /**
  * tokens's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments: the fixed part
@@ -298,10 +303,11 @@ const transferArgs = (d) => {
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 // (The chain's checker ACCOUNTS, from the one table of them in JavaScript; the one reader in JavaScript of the
-// packed list the node answers of them, and where it is answered; and the id of code from its hash.)
+// packed list the node answers of them, and where it is answered; the id of code from its hash; and the one reader of
+// a packed transaction, for what is pushed, above.)
 import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
 import { CHECKERS_PATH, readCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers.ts";
-import { codeId } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
+import { codeId, readTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -311,11 +317,19 @@ const pushes = [];
 context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
-    const entry = { url: request.url(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
+    const entry = { url: request.url(), actions: undefined, status: undefined, error: undefined };
     try {
-        Object.assign(entry, body ? pushedClaims(body) : {});
-    } catch {
-        // (What cannot be read is left out: a step that reads the claims says so.)
+        Object.assign(entry, body ? pushedBody(body) : {});
+    } catch (e) {
+        // A BODY THE ONE READER REFUSES is not an empty transaction: a step that asks for its actions is told the
+        // reader's own words and fails with them (a check that "no action is a refill" must not pass on nothing read).
+        // Its claims and proofs are left out: a step that reads them says so.
+        const why = `a pushed body was not read: ${e?.message ?? e}`;
+        Object.defineProperty(entry, "actions", {
+            get() {
+                throw new Error(why);
+            },
+        });
     }
     pushes.push(entry);
     request
