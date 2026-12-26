@@ -551,6 +551,114 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(served({**cookie, **labelled('same-site', 'no-cors', 'empty', supervisor + '/')}), served(cookie))
 
     @testutil.psinode_test
+    def test_cookie_that_is_nobody_at_a_node_services_host_is_charged_to_no_account(self, cluster):
+        # WHO PAYS for what the case above asks. An account is charged for a
+        # request only when the request is served as that account
+        # (gofractally/psibase#2328), and x-http counts a request before any
+        # service has seen it: so it reads the request's session by the rule
+        # of whoever answers the host. At a host that one of the node's own
+        # services answers that is the node rule (`nodeSessionUser`): a
+        # cookie on a request that names no origin, and that the browser
+        # labels as caused by a page of another host, is nobody's. Such a
+        # request is counted as one with no session is: against the address
+        # it came from, and not against the account the cookie names.
+        #
+        # What is charged to the account at that host, as before: the
+        # cookie on a request with no label, and on a link the person
+        # followed; a token in a header whatever the label. And at an APP'S
+        # host nothing changes: the cookie with no Origin is the account
+        # there whatever the label, served as it and charged to it.
+        #
+        # Fails if x-http reads the session by the app hosts' rule at every
+        # host (`sessionUser`): the seven requests of the first block are
+        # answered as the address and counted against alice. Fails too if
+        # it asks the node rule at every host (the request to the app's
+        # host is then counted against the address and that host), or
+        # charges no cookie at a node service's host (alice's count does
+        # not rise at the second block).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        address = '203.0.113.62'
+        def asks(headers):
+            api = forwarded_api(a, address)
+            api.session.headers.update(headers)
+            return me(api)['identity']
+        def requests_of(name):
+            row = identity(a, name)
+            return int(row['total']['requests']) if row else 0
+        def settled(name):
+            """The count of an identity once it has stopped changing (rows are
+            written once a second)"""
+            last = requests_of(name)
+            while True:
+                time.sleep(1.5)
+                now = requests_of(name)
+                if now == last:
+                    return now
+                last = now
+        def charged():
+            # (to alice, to the address)
+            return requests_of('account:alice'), requests_of('ip:' + address)
+        bearer = {'Authorization': 'Bearer ' + token}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        other = 'https://%s.%s' % (SERVICE, a.hostname)
+        def labelled(site, mode=None, dest=None, referer=None):
+            headers = {'Sec-Fetch-Site': site}
+            if mode:
+                headers['Sec-Fetch-Mode'] = mode
+            if dest:
+                headers['Sec-Fetch-Dest'] = dest
+            if referer:
+                headers['Referer'] = referer
+            return headers
+        alice_before = settled('account:alice')
+        self.assertEqual(requests_of('ip:' + address), 0)
+
+        # Nobody at x-usage's host: answered as the address, and counted
+        # against the address
+        unnamed = [labelled('same-site', 'no-cors', 'image', other + '/page'),
+                   labelled('same-site', 'no-cors', 'empty', other + '/page'),
+                   labelled('same-site', 'no-cors', 'script', other + '/page'),
+                   labelled('same-site', 'navigate', 'iframe', other + '/page'),
+                   labelled('same-site'),
+                   labelled('cross-site', 'no-cors', 'image'),
+                   labelled('cross-site')]
+        for headers in unnamed:
+            self.assertEqual(asks({**cookie, **headers}), 'ip:' + address, headers)
+        # (counted, to one or the other: rows are written once a second)
+        wait_for(lambda: sum(charged()) >= alice_before + len(unnamed))
+        self.assertEqual((settled('account:alice'), requests_of('ip:' + address)),
+                         (alice_before, len(unnamed)))
+
+        # The account at x-usage's host: answered as alice, and counted
+        # against alice
+        link = labelled('same-site', 'navigate', 'document', other + '/')
+        own = [cookie, {**cookie, **link},
+               {**bearer, **labelled('same-site', 'no-cors', 'empty', other + '/')}]
+        for headers in own:
+            self.assertEqual(asks(headers), 'account:alice', headers)
+        wait_for(lambda: sum(charged()) >= alice_before + len(unnamed) + len(own))
+        self.assertEqual((settled('account:alice'), requests_of('ip:' + address)),
+                         (alice_before + len(own), len(unnamed)))
+
+        # An app's host, as before: the supervisor's page's fetch of a file
+        # ahead of its use (no-cors, the cookie, no Origin) is alice's, and
+        # is counted against alice and not against the host asked
+        supervisor = 'https://supervisor.%s' % a.hostname
+        host_before = requests_of('host:explorer')
+        api = forwarded_api(a, address)
+        api.session.headers.update(
+            {**cookie, **labelled('same-site', 'no-cors', 'empty', supervisor + '/')})
+        with api.get('/common/whoami', service='explorer') as reply:
+            self.assertEqual((reply.status_code, reply.json().get('account')), (200, 'alice'))
+        wait_for(lambda: sum(charged()) >= alice_before + len(unnamed) + len(own) + 1)
+        self.assertEqual((settled('account:alice'), requests_of('ip:' + address)),
+                         (alice_before + len(own) + 1, len(unnamed)))
+        self.assertEqual(requests_of('host:explorer'), host_before)
+
+    @testutil.psinode_test
     def test_failed_trial(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
