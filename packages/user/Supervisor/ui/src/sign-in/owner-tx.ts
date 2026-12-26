@@ -6,18 +6,48 @@
 // here, and the vault signs the transaction's digest (gofractally/
 // psibase#2334): the key never comes to this page or the supervisor's key
 // store.
+//
+// THE PAGE PACKS THE TRANSACTION ITSELF (gofractally/psibase#3275): the
+// header, the actions by their numbers, the claim and the outer record that
+// is pushed are written here, with the shared library's packer. The node
+// packs an action's own arguments (the auth service's `pack_action`) and
+// nothing else: a claim's 8 bytes are never handed to it as text.
 // (These modules of the shared library, from their source: with the one of the refusals' words they read, they
-// import nothing else, and the sign-in pages take nothing more with them.)
+// import nothing else, and the sign-in pages take nothing more with them. The method's number is this package's
+// ../method-number.ts, which brings the name codec of psio and nothing else of it.)
+import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
-import { whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { noteResponse, noteSending } from "../host/signed-log";
+import { actionMethod } from "../method-number";
+import { storedChecker } from "../stored-checker";
+import type { ChainRecord } from "./device";
 import { requestFailed } from "./failed";
-import { bytesToHex, hexToBytes } from "./key-format";
+import { hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
 import { requireInBlock } from "./push-reply";
 
-const VERIFIER_K1 = "verify-k1";
 const AUTH_SERVICE = "auth-sig";
+
+/** The bytes of hex text; undefined for text that is not whole bytes in hex, and for none. */
+const wholeBytes = (hex: unknown): Uint8Array | undefined => (typeof hex === "string" && /^(?:[0-9a-fA-F]{2})+$/.test(hex) ? hexToBytes(hex) : undefined);
+
+/** An account's number from its name. Throws for what is no account's name: nothing is packed for it. */
+const numberOf = (name: string): bigint => {
+    const number = accountNumber(name);
+    if (!number) throw new Error(`${name} is not an account's name`);
+    return number;
+};
+
+/** A claim's 8 bytes from the number they are: least significant first, as the chain writes a 64-bit number. */
+const eightBytes = (number: bigint): Uint8Array => {
+    const out = new Uint8Array(8);
+    new DataView(out.buffer).setBigUint64(0, number, true);
+    return out;
+};
+
+/** What the person reads where the account's record gave no checker beside the key that would sign. */
+export const keyNotRead = (account: string) => `The key of ${account} could not be read. Nothing was signed.`;
 
 export interface OwnerAction {
     method: string;
@@ -49,8 +79,12 @@ const postForBytes = async (
 
 /** Whatever signs a transaction: the claim it makes and how it proves it. */
 export interface TxSigner {
-    /** The verify service for the key. */
-    verifier: string;
+    /**
+     * WHAT THE ACCOUNT'S RECORD ANSWERED BESIDE THE KEY (gofractally/psibase#3275), as it came: the checker the
+     * chain holds with that key. Never a constant, never one worked out from the key's type; ../stored-checker.ts
+     * makes the claim's 8 bytes of it, and where it gives none nothing is signed.
+     */
+    checker: unknown;
     /** The public key exactly as the chain stores it, hex DER. */
     claimHex: string;
     /**
@@ -105,6 +139,22 @@ const chainSequence = async (net: { siblingOrigin: (service: string) => string; 
  * person is told in a plain sentence. AFTER ANY OTHER REFUSAL NOTHING IS
  * SIGNED AGAIN BY ITSELF (one that says the transaction names a block the
  * chain does not hold among them): the person reads the node's words.
+ *
+ * THE CLAIM'S CHECKER is the one the account's record holds beside the key
+ * (`signer.checker`). A record that gave none: the person reads that the
+ * key could not be read, and the node is asked nothing. It is the one read
+ * for the action, also for the second signing after a refusal for the
+ * sequence: the record is not read anew between the two, and if the
+ * account's keys changed meanwhile the node refuses the claim and the
+ * person reads that. ITS 8 BYTES GO INTO THE CLAIM AS THEY ARE: the number
+ * `storedChecker` gave, written as a number, never by way of a name (a
+ * number does not in general spell a name that reads back as it).
+ *
+ * WHAT IS NOT WHOLE IS NOT PACKED. A key that is not whole bytes in hex:
+ * the same sentence as for no checker, and the node is asked nothing. A
+ * name that is no account's, a method that is none: refused before the
+ * node is asked anything. A signature that is not whole bytes in hex:
+ * nothing is pushed.
  */
 export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
@@ -112,40 +162,34 @@ export const pushSignedToBlock = async (
     signer: TxSigner,
     actions: OwnerAction[],
 ): Promise<void> => {
+    const checker = storedChecker(signer.checker);
+    const key = wholeBytes(signer.claimHex);
+    if (checker === undefined || key === undefined) throw new Error(keyNotRead(account));
+    const claims = [{ verifier: eightBytes(checker), rawData: key }];
+    // The numbers the chain reads, all of them before the node is asked anything. The account the sequence is of:
+    // the sender of the first action, by its name.
+    const first = actions[0].sender ?? account;
+    const service = numberOf(AUTH_SERVICE);
+    const numbered = actions.map((action) => ({ sender: numberOf(action.sender ?? account), service, method: actionMethod(action.method) }));
+    // (The node packs each action's own arguments, as the auth service reads them; nothing else.)
     const packedActions = await Promise.all(
-        actions.map(async (action) => ({
-            sender: action.sender ?? account,
-            service: AUTH_SERVICE,
-            method: action.method,
-            rawData: bytesToHex(
-                await postForBytes(
-                    `${net.siblingOrigin(AUTH_SERVICE)}/pack_action/${action.method}`,
-                    action.data,
-                    net.token,
-                ),
-            ),
+        actions.map(async (action, i) => ({
+            ...numbered[i],
+            rawData: await postForBytes(`${net.siblingOrigin(AUTH_SERVICE)}/pack_action/${action.method}`, action.data, net.token),
         })),
     );
-    // The account the sequence is of: the sender of the first action.
-    const first = packedActions[0].sender;
     for (let signing = 0; ; ++signing) {
         // One reading of the head for this signing; one claim, the key's, so the budget for one signature (where
         // the chain's limit gives none, `sequencedTapos` throws that sentence and no sequence is used).
         const head = await fetchHead();
-        const { sequence: _sequence, ...tapos } = sequencedTapos(head, first, 1);
-        const transaction = {
-            tapos,
-            actions: packedActions,
-            claims: [{ service: signer.verifier, rawData: signer.claimHex }],
-        };
-        const packed = await postForBytes("/common/pack/Transaction", transaction);
-        // (Read back from the bytes the node packed: a header that does not name the head's block is not signed.)
+        const { sequence, flags, refBlockIndex, claimBudget } = sequencedTapos(head, first, 1);
+        // (A sequenced transaction's header carries its sequence where another's carries the time it expires.)
+        const packed = packTransaction({ tapos: { expiration: BigInt(sequence), flags, refBlockIndex, claimBudget }, actions: packedActions, claims });
+        // (Read back from the bytes this page packed: a header that does not name the head's block is not signed.)
         const { signedHash } = await whatAKeySigns(packed, head);
-        const proof = await signer.sign(signedHash);
-        const signed = await postForBytes("/common/pack/SignedTransaction", {
-            transaction,
-            proofs: [proof],
-        });
+        const proof = wholeBytes(await signer.sign(signedHash));
+        if (proof === undefined) throw new Error(`The key of ${account} did not sign. Nothing was sent.`);
+        const signed = packSignedTransaction(packed, [proof]);
         const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
         const res = await fetch(
             `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
@@ -172,18 +216,23 @@ export const pushSignedToBlock = async (
     }
 };
 
-/** `pushSignedToBlock` with the account's owner key, which signs in the vault. */
+/**
+ * `pushSignedToBlock` with the account's owner key, which signs in the vault. `record`: the account's record as the
+ * chain has it, read for this action. The claim is the owner key and the checker the record holds beside THE OWNER
+ * KEY, not the one beside the key the account's devices sign with.
+ */
 export const pushAsOwnerToBlock = (
     net: { siblingOrigin: (service: string) => string; token: string },
     account: string,
     keys: AccountKeys,
+    record: Pick<ChainRecord, "owner">,
     actions: OwnerAction[],
 ): Promise<void> =>
     pushSignedToBlock(
         net,
         account,
         {
-            verifier: VERIFIER_K1,
+            checker: record.owner.checker,
             claimHex: keys.owner.key,
             sign: (digest) => keys.signAsOwner(digest),
         },

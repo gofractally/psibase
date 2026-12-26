@@ -625,6 +625,10 @@ namespace psibase::vm_wasmtime
                c = database.kvGet<CodeByHashRow>(
                    db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
                check(c.has_value(), Cause::code, "service code record is missing");
+               // The row holds the module compressed; it was held to its
+               // stated size when it was written. From here on `c->code`
+               // is the module, which is what is admitted and compiled.
+               c->code = storedCodeModule(c->code, c->inflatedSize);
             }
          };
          check(code.vmType == 0, Cause::code, "vmType is not 0");

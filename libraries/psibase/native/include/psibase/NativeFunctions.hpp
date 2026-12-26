@@ -298,4 +298,33 @@ namespace psibase
    // The removal of a row of `native` likewise: the key is of one of the
    // tables above.
    void verifyNativeRemovalOfDelta(std::span<const char> key);
+
+   // WHAT A ROW COSTS in the count of storage
+   // (doc/consensus/storage-billing.md): storageCost of its key and its
+   // value, but a row of stored code (table 3 of `native`) counts as the
+   // larger of its value and 4 times the size it states
+   // (doc/consensus/claims.md, section 5).
+   std::uint64_t storedRowCost(DbId db, std::span<const char> fullKey, std::span<const char> value);
+
+   // WHAT ONE WRITE ADDS TO THE TWO COUNTERS of the objective databases,
+   // for the row under `fullKey` that was `before` and is `after` (none:
+   // no row): the difference of what the two cost, to one counter or the
+   // other.
+   //
+   // A ROW OF STORED CODE IS NEVER COUNTED AS REMOVED, whether it is
+   // removed or written over by a row that counts less. Code is shared:
+   // an account that sets code another uploaded writes no code row and is
+   // counted nothing, so whoever let go of it last would be counted the
+   // removal of what another's transaction was counted for, or of what
+   // nobody was (the rows the first block writes). Code is counted once,
+   // when its row is written. (The Rust node's twin is `counted_change`.)
+   struct CountedChange
+   {
+      std::uint64_t added   = 0;
+      std::uint64_t removed = 0;
+   };
+   CountedChange countedChange(DbId                                        db,
+                               std::span<const char>                       fullKey,
+                               const std::optional<std::span<const char>>& before,
+                               const std::optional<std::span<const char>>& after);
 }  // namespace psibase

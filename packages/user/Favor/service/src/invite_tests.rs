@@ -96,14 +96,14 @@ impl World {
             )
             .get()
             .unwrap();
+        let queries: &[u8] = include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE"));
         psibase::services::setcode::Wrapper::push_from(&chain, FAVOR_QUERIES)
             .setCode(
                 FAVOR_QUERIES,
                 0,
                 0,
-                include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE"))
-                    .to_vec()
-                    .into(),
+                queries.len() as u32,
+                psibase::code_not_compressed(queries).into(),
             )
             .get()
             .unwrap();

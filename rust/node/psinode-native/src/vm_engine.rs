@@ -26,6 +26,7 @@ pub fn set_code(
     service: AccountNumber,
     vm_type: u8,
     vm_version: u8,
+    inflated_size: u32,
     code: &[u8],
 ) -> Result<()> {
     check(!code.is_empty(), "native setCode can't clear code")?;
@@ -51,6 +52,7 @@ pub fn set_code(
             codeHash: code_hash,
             vmType: vm_type,
             vmVersion: vm_version,
+            inflatedSize: inflated_size,
             code: code.to_vec(),
         },
     };

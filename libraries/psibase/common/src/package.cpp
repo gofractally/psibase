@@ -2,6 +2,7 @@
 #include <psibase/check.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/package.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/semver.hpp>
 #include <psio/to_hex.hpp>
 #include <psio/json_value.hpp>
@@ -370,12 +371,17 @@ namespace psibase
             abortMessage("Service with filename: " + filename + " has invalid account name");
          }
 
+         // (A package holds each module as it was built. It goes into a
+         // stream as it is: this runs as a wasm too, and no compressor is
+         // run there.)
+         auto stated = notCompressed(archive.getEntry(index).read());
          out.push_back(GenesisService{
-             .service   = account,
-             .flags     = info.parseFlags(),
-             .vmType    = 0,
-             .vmVersion = defaultVmVersion,
-             .code      = archive.getEntry(index).read(),
+             .service      = account,
+             .flags        = info.parseFlags(),
+             .vmType       = 0,
+             .vmVersion    = defaultVmVersion,
+             .inflatedSize = stated.inflatedSize,
+             .code         = std::move(stated.code),
          });
       }
    }
@@ -400,8 +406,9 @@ namespace psibase
             abortMessage("Service with filename: " + filename + " has invalid account name");
          }
 
+         auto stated = notCompressed(archive.getEntry(index).read());
          actions.push_back(transactor<SetCode>(account, SetCode::service)
-                               .setCode(account, 0, 0, archive.getEntry(index).read()));
+                               .setCode(account, 0, 0, stated.inflatedSize, stated.code));
          if (auto flags = info.parseFlags())
          {
             actions.push_back(

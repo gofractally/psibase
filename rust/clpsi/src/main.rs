@@ -19,6 +19,7 @@ mod appkeys;
 mod apps;
 mod background;
 mod brokerd;
+mod checker;
 
 mod config;
 mod driver;
@@ -1346,8 +1347,8 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
     // which is the only thing the vault is reached through.
     let mut broker = psibase_broker::broker::Broker::new(account, &chain);
     let token = node
-        .login(user, |transaction, sign_for| {
-            let signing = vault.prepare(key, transaction, sign_for)?;
+        .login(user, |transaction, sign_for, stored| {
+            let signing = vault.prepare(key, transaction, sign_for, stored)?;
             let call = broker
                 .sign_in(signing.signed_hash.to_vec())
                 .map_err(|why| anyhow!("{why}"))?;

@@ -152,7 +152,12 @@ impl ExecutionContext {
                             // run compiles here, waits or does not go on is the
                             // node's rule; this node compiles here.
                             tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
-                            Ok(row.code)
+                            // The row holds the module compressed; it was
+                            // held to its stated size when it was written.
+                            crate::native_functions::stored_code_module(
+                                &row.code,
+                                row.inflatedSize,
+                            )
                         })
                     })
                     .map_err(|e| match e {

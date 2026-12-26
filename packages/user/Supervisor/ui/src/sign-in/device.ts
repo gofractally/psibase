@@ -646,8 +646,12 @@ export const forgetAccount = (account: string) =>
 export interface ChainKey {
     key: string;
     seq: bigint;
-    /** The service that verifies signatures made with the key. */
-    verifier?: string;
+    /**
+     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME (the keys of a
+     * pending change and of a recovery request are not asked for one). A claim's 8 bytes are made of it in one
+     * place, ../stored-checker.ts; nothing here reads it.
+     */
+    checker?: unknown;
 }
 
 export interface ChainRecord {
@@ -701,11 +705,11 @@ const pointOf = (key: string): string => {
 
 export const sameKey = (a: string, b: string) => pointOf(a) === pointOf(b);
 
-type RawKey = { key: string; seq: string | number; verifier?: string };
+type RawKey = { key: string; seq: string | number; verifier?: unknown };
 const chainKey = (raw: RawKey): ChainKey => ({
     key: raw.key,
     seq: BigInt(String(raw.seq)),
-    verifier: raw.verifier,
+    checker: raw.verifier,
 });
 
 const toRecord = (raw: any): ChainRecord => ({
