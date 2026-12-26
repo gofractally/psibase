@@ -23,10 +23,12 @@
 // against that CA; the node is reached at this machine); the Chat package INSTALLED and so listed in the App Store
 // (where the set a chain was booted with lacks it: `psibase install Chat`); the host's sign-up open with TWO
 // invitations for each size walked (four for a run of both sizes); names are new each run (a letter, five letters,
-// two digits: a free name has a digit).
+// two digits: a free name has a digit). In WebKit: a chain whose name is lvh.me-shaped, never *.localhost (Home
+// ui/e2e/figures.mjs says why), and, where no name server is to be asked for that name, WALK_PROXY.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
 //       node packages/user/Chat/e2e/tonight.mjs <https-port>
 //
 // WHAT HAS BEEN RUN: in Chromium, at both sizes, on a production-mode chain made for the run (11 steps at each
@@ -143,9 +145,12 @@ else {
     });
     browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
 }
+// (WALK_PROXY, in WebKit: where no name server is to be asked for the chain's names, a proxy on this machine that
+// takes the browser's connections to them to the node. The browser's own TLS goes through it untouched.)
+const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 /** A person: a browser profile of their own, their own passkey device, one tab. */
 const person = async (label, name) => {
-    const context = await browser.newContext(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, viewport: { width: W, height: H } } : { viewport: { width: W, height: H } });
+    const context = await browser.newContext(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, viewport: { width: W, height: H }, ...proxied } : { viewport: { width: W, height: H } });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
     const p = { label, name, context, soft, opened: undefined, page: undefined, questions: [], pushes: [] };

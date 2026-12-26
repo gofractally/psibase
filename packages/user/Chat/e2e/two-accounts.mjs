@@ -73,11 +73,14 @@
 // ends: passed, failed, out of time (WALK_LIMIT_S, 1200 s) or stopped by a signal. KEEP=1 leaves it after a failure.
 //
 // NEEDS: the chain's HTTPS port; PSIBASE_HOST and PSIBASE_CA (the directory that holds ca.pem); the Chat package
-// installed; the host's sign-up open with three invitations. One size a run (VIEW, 1280x800 unless said).
+// installed; the host's sign-up open with three invitations. One size a run (VIEW, 1280x800 unless said). In WebKit:
+// a chain whose name is lvh.me-shaped, never *.localhost (Home ui/e2e/figures.mjs says why), and, where no name
+// server is to be asked for that name, WALK_PROXY.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit]
 //   [VIEW=390x844] [A_LEAVES=home] [KEEP=1] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<a directory that holds
 //   node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
 //       node packages/user/Chat/e2e/two-accounts.mjs <https-port>
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -178,8 +181,9 @@ const removeRun = () => {
 // THE NODE IS THIS MACHINE, and no name is looked up (as Mail e2e/tonight.mjs has it). Chromium is told the public key
 // of the node's own certificate, which is first CHECKED AGAINST THE CA here, and that the network's names are this
 // machine and no other name is anywhere. WebKit cannot be told a key: its pages accept the node's certificate, and
-// the names are looked up as the machine does.
-const WEBKIT = { headless: true };
+// the names are looked up as the machine does; or, with WALK_PROXY, are asked of that proxy on this machine, which
+// takes the browser's connections to the chain's names to the node (the browser's own TLS goes through it untouched).
+const WEBKIT = { headless: true, ...(process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {}) };
 let nodeKey;
 const launch = async (dir) => {
     fs.mkdirSync(dir);
