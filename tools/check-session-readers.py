@@ -83,12 +83,27 @@ NAMED = [
     ('packages/system/HttpServer/src/HttpServer.cpp', 'before', 'SessionInfo sessionOf(',
      "the chain's HTTP service's one read; `serve`, its caller, passes the result "
      'through sessionUser'),
+    # The two reads of the sign-up service take the guest as it comes, a
+    # cookie too, and are not passed through sessionUser (it gives an
+    # account, and they read none). What stands between them and a page of
+    # another host is the shape of the request each road takes, which
+    # TestSignup.test_guest_roads_from_another_hosts_page
+    # (programs/psinode/tests/test_signup.py) holds road by road. A road
+    # added under either read is in nobody's hands until it is named in that
+    # test.
     ('packages/local/XSignup/src/XSignup.cpp', 'line', '.getSession(req).guest',
-     "the guest of the session only, never its account. NOT HELD for a guest's cookie "
-     "on a request from another host's page: left as it is until that is decided"),
+     'the guest of the session only, never its account, for the write of the guest\'s '
+     'account list. A page of another host cannot make it act: the write is a PUT, its '
+     'body is taken as application/json and as nothing else (refused on the line before '
+     'the read), a browser asks before it sends either and is answered for the '
+     "supervisor's origin alone, and the write is signed by the session's own key"),
     ('packages/local/XSignup/src/XSignup.cpp', 'before', 'acting for a guest',
-     "the guest of the session only, never its account. NOT HELD for a guest's cookie "
-     "on a request from another host's page: left as it is until that is decided"),
+     'the guest of the session only, never its account. A page of another host cannot '
+     'make these roads act: the ones that act are POST with a body taken as '
+     'application/json and as nothing else (refused before the guest is looked at), a '
+     "browser asks before it sends that and is answered for the supervisor's origin "
+     'alone; /status, the one that reads, changes nothing and names no reader for a '
+     "request from another host's page"),
 ]
 
 # From the repository's top. '*' crosses folders in a git pathspec.
