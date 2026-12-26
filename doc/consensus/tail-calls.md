@@ -13,12 +13,18 @@ and what each must do; section 9 says how to read it.
   the node) and the Rust `setcode` service.
 - NOT BUILT: the native node program written in C++ and the C++ services. They refuse version 2
   as they did. What they must do is section 10.
-- WHAT THAT MEANS FOR A NETWORK OF BOTH PROGRAMS: storing code under version 2 takes one ordinary
-  transaction by any account, for its own code (`setCode` naming 2; nothing more is asked than
-  for version 1). The Rust node admits it. A node program that does not know version 2 refuses
-  that transaction (`vmVersion is not supported`), so from the block that holds it on, that
-  program cannot follow the chain: any one account can part the two. This is accepted for the
-  branch both halves are built on, and for no chain that both programs are to follow.
+- WHAT THAT MEANS FOR A NETWORK OF BOTH PROGRAMS depends on which `setcode` service the chain
+  runs.
+  - With the Rust `setcode` service, storing code under version 2 takes one ordinary transaction
+    by any account, for its own code (`setCode` naming 2; nothing more is asked than for
+    version 1). The Rust node admits it. A node program that does not know version 2 refuses
+    that transaction (`vmVersion is not supported`), so from the block that holds it on, that
+    program cannot follow the chain: any one account can part the two.
+  - With the C++ `setcode` service, the service itself refuses a named 2, and 2 as the default
+    (`unsupported type or version`: `SetCode.cpp`, `resolveVersion` and `setDefaultVmVersion`),
+    on every node alike. Code comes to version 2 there only in the first block.
+  - This is accepted for the branch both halves are built on, and for no chain that both
+    programs are to follow.
 
 ## 1. Code versions
 
@@ -44,32 +50,69 @@ make a tail call, whatever a chain's default becomes. The node holds this where 
 stored, so that no block can lead to an account that verify mode cannot run:
 
 - The node refuses an account's code row that is flagged for verify mode (`isVerify`) and whose
-  `vmVersion` admits tail calls (2), with
+  `vmVersion` is not 0 or 1, with
 
       verify code is stored without tail calls: name version 1
 
-  The row is looked at as it would be after the write, in three places:
+  That is version 2, which admits tail calls, and 3 to 255, which no node knows. (At the write
+  check and in a delta, a flagged row of 3 to 255 used to pass, and to fail only where it was
+  run, with `vmVersion is not supported`. A row without the flag still does: the rule is of
+  verify code.)
+
+  The row is looked at as it would be after the write, in every place where the node writes a
+  code row or takes one:
 
   1. A write of the row in a block: the check of a row of the code table, after the check of the
      row's form and before every other check of it. So a transaction fails that stores code
      under version 2 for a flagged account (by `setCode` or `setCodeStaged`, the version named
      or the chain's default), and so does one that sets the flag (`setFlags`) on an account
      whose code is of version 2. Nothing of the transaction stays.
-  2. The services of the first block: one that has the flag and version 2 fails the block, with
-     the same text.
+  2. The services of the first block: one that has the flag and another version than 0 or 1
+     fails the block, with the same text. The rule of the row comes before the code is looked
+     at: a flagged service of version 3 gets this text, one without the flag
+     `vmVersion is not supported` as before.
   3. A row of the code table in a state delta: refused as every row of a delta is, with
-     `state delta: native table 2: ` before the text.
+     `state delta: native table 2: ` before the text. A record that puts such a row, and a
+     record that changes bytes of a stored row so that it becomes one. (Held on the node's
+     function that applies a delta, with deltas the test makes. The test in which one node
+     joins another's chain by deltas, `the_fallback_case_both_nodes_run` of
+     `rust/node/psinode/tests/delta_join.rs`, does not pass on the branch this is built on,
+     for a reason that is not this rule; so the refusal is not shown from node to node.)
+  4. The verify services a header names. A header that changes the verify services
+     (`newConsensus.services`, their code in `authCode`) makes the node write rows flagged for
+     verify mode into the database that block signatures are checked with, before the block is
+     run, and on a node that never runs it. A header that names a verify service under another
+     version than 0 or 1 is refused with the text. So is a state whose consensus names one,
+     where the node builds that database from a state.
 
+- A SNAPSHOT is the one way rows come into a node that are not looked at one by one: its rows
+  are stored as the file has them. What holds them there: the rows must hash to the state
+  checksum the producers signed; the code rows of the state that have the flag must be exactly
+  the verify services its consensus names (`Auth services in chain state do not match block
+  header`); and those services go through place 4. So a snapshot that holds a flagged row of
+  another version than 0 or 1 is refused when it is loaded. This is read from the code of the
+  loader; no test loads such a snapshot. Behind it stands the refusal of verify mode, below.
+- IS A HEADER'S LIST OF VERIFY SERVICES CHECKED AGAINST THE STORED CODE WHEN ITS BLOCK IS RUN?
+  Yes, through the block's id. A node that runs a block takes no list from the header: it makes
+  the list from the code rows of its own state that have the flag, and the id of the block it
+  made, whose hash covers `newConsensus`, has to be the id the header chain has
+  (`blockId does not match`). `authCode` is not under the id. It is held where the header is
+  taken: every code in it is the code a named service's hash names (`Wrong code`,
+  `Missing required code`).
 - What follows for a chain that makes 2 its default: code for an account that is flagged for
   verify mode is stored naming version 1. Stored without a version it would be of version 2,
-  and the transaction fails; the account keeps the code it had.
+  and the transaction fails; the account keeps the code it had. The same for taking its code
+  away: `setcode` keeps the row of a flagged account that has no code, under the version the
+  request resolves to, so a removal that names no version is refused and the account keeps its
+  code; a removal that names version 1 is taken.
 - VERIFY MODE itself still refuses to run an account whose code row is of version 2, with
   `service account NAME cannot be used in verify mode: its code version admits tail calls`
   (after the check that the account is flagged for verify mode, which has the text it had). No
-  block can lead there now; it is kept as the second lock, and the test reaches it by writing
-  the row into the database directly. The check is on the account's row, which is where the
-  node finds the code to run. A way to pick the code that checks a claim by anything else than
-  that row (there is none in this tree) has to hold the same there.
+  block, header or delta leads there, nor a snapshot the loader takes. It is the last lock, and
+  the one that is live for a row that came into a database in any other way; the test reaches
+  it by writing the row into the database directly. The check is on the account's row, which is
+  where the node finds the code to run. A way to pick the code that checks a claim by anything
+  else than that row (there is none in this tree) has to hold the same there.
 
 ## 2. Admission
 
@@ -139,7 +182,9 @@ The function called may be an import (a host function), named or through a table
 `host-table`). No other instruction is added: `call_ref` (0x14) and `return_call_ref` (0x15)
 stay what they were under every version, no instructions, refused with
 `Illegal instruction: Illegal instruction` (`call-ref`, `return-call-ref`), and so does
-everything else version 1 refuses.
+everything else version 1 refuses. (Nothing in admission names these two: they are refused as
+every byte is that is no instruction. The vectors are what holds that, and they do: with
+0x14 made an instruction that admission passes over, the three lines of `call-ref` fail.)
 
 A module with no tail-call instruction is admitted under version 2 exactly as under version 1,
 with the same costs, and is refused with the same text where version 1 refuses it (`plain`,
@@ -165,6 +210,12 @@ parameter (4), the operand (4), which the tail call replaces by its result (4, s
 and the function's result pushed at its end (4). The same function with `call $g` costs 24.
 The vectors pin this for every module they hold (`admission`, member `costs`), and each
 module's `.wat` derives its costs by hand.
+
+Costs under version 2 were not compared with the C++ engine; it follows. The test that runs
+the Rust admission against the C++ one over the corpora (`admission_differential.rs`) does so
+under versions 0 and 1 and leaves version 2 out: the C++ engine it runs has no version 2. What
+holds the costs of version 2 are the vectors' costs, derived by hand, and that a module without
+a tail call costs under version 2 what it costs under version 1.
 
 Two things follow that section 5 uses:
 
@@ -251,20 +302,61 @@ replaced by a tail call. For the live functions of a run, with `cost` as in sect
 
 `frame(F)` is what `F` takes where no tail call is compiled: its ordinary frame. `room(F)` is
 what tail calls add to it, which is room for arguments and nothing else (N2). The first term is
-the engine's bound for ordinary frames, which the node takes to be at most 16 native bytes for a
+the engine's bound for ordinary frames, which the node takes to be at most 8 native bytes for a
 byte of cost; this work does not touch that and does not prove it (see NOT SHOWN). The second
-term is new, and the node gives it room of its own:
+term is new, and the node gives it room of its own.
 
-| Engines of | Native bytes for a byte of budget | Native stack |
+THE LIMITS, AND THE ARITHMETIC THEY ARE MADE BY. `C` is the largest `max_stack_bytes` a chain
+may set, 16 MiB.
+
+| | Versions 0 and 1, as before | Version 2 |
 |---|---|---|
-| versions 0 and 1 | 16, as before | 256 MiB = 16 x the largest `max_stack_bytes` (16 MiB) |
-| version 2 | 18: 16 for ordinary frames, 2 for `room` | 288 MiB = 18 x 16 MiB |
+| The limit of one entry into a service | 128 MiB = 8 x `C` | 160 MiB = 8 x `C` + 2 x `C` |
+| Native bytes an entry has for a byte of budget | 8 | 10: 8 for ordinary frames, 2 for `room` |
+| The stack the engine is given | 256 MiB = 16 x `C` | 288 MiB = 16 x `C` + 2 x `C` |
 
-So what ordinary frames were given is not made less by tail calls. A thread maps one stack for
-its outermost call into a service, and services of every version run nested on it, so that stack
-is mapped at 288 MiB whichever version is entered first. The engine's own limit for one entry
-into a service stays half of what the engine is given (128 MiB; 144 MiB for version 2), as it
-was.
+- ONE ENTRY. The engine has one limit for the native stack: each time the host enters an
+  instance that is not running, the code of that entry traps with `stack overflow` once the
+  machine's stack is more than the limit below where the entry began (a call back into a
+  running instance stays under the limit of its first entry). The budget in use inside one
+  entry is at most `max_stack_bytes`, so at most `C`. Ordinary frames, at 8 native bytes for a
+  byte of cost, then take at most 8 x `C` = 128 MiB: the limit of versions 0 and 1, unchanged.
+  `room` takes at most 2 x the budget in use (the bound above), so at most 2 x `C` = 32 MiB.
+  The limit of version 2 is the sum, 160 MiB. So by construction a tail call cannot bring an
+  entry to the native limit before the budget: what ordinary frames are given, 8 for a byte of
+  budget, is the same under every version, and all the room tail calls can take is given
+  beside it.
+- BOTH OVERFLOWS READ THE SAME. Running out of budget and meeting the native limit are the
+  same trap, with the same words (`stack overflow`): nothing in the outcome of a transaction
+  says which one it was. A run that met the native limit first on one machine and the budget
+  first on another would end at different depths on the two, and be a disagreement nobody is
+  told of. That is why the native limit has to be the one that is never met first, and why
+  it is made by arithmetic from the bound and not by measuring frames.
+- NESTED ENTRIES SHARE THE MAPPED STACK. A thread maps one stack for its outermost entry. A
+  service that calls another service enters it on the same stack, below its own frames and the
+  host's, and that entry has a limit of its own from where it began. So the limits of the
+  entries do not bound the whole: three entries of 128 MiB do not fit in 256 MiB, and never
+  did. What bounds the whole is the budget, which is ONE number for all the nested entries of
+  a transaction: an entry is given what its caller had left, less 4,096. Over every entry on
+  the thread together, the costs of the live functions are at most `C`: their ordinary frames
+  take at most 8 x `C` = 128 MiB, and their `room` at most 2 x `C` = 32 MiB. The stack of
+  versions 0 and 1 is 256 MiB: the 128 MiB, and 128 MiB more for all else that is on it (the
+  frames of the host between the entries are). With version 2 it is 288 MiB: the same two, and
+  the 32 MiB of `room`. A thread maps its stack at 288 MiB whichever version is entered first,
+  because a service of version 1 may call one of version 2. Below it is a guard page: running
+  into it is a fault that ends the process, not a trap.
+- THE NODE'S CHECK. Before it runs code the node holds `max_stack_bytes` x 8 (10 for code of
+  version 2) to be at most the limit of one entry, else `max_stack_bytes is larger than the
+  wasmtime engine's native stack allows`. Under both versions that says `max_stack_bytes` is at
+  most `C`, which the ceiling of that limit says already where a chain sets it: the check
+  refuses only a setting that came into a state without the ceiling being asked (as with a
+  snapshot). The node's test `a_budget_above_the_ceiling_runs_no_code` writes one into a
+  database and sees code of version 1 and of version 2 run at `C` and not one byte above.
+- Each constant is held to its formula by the unit tests of the engine's configuration
+  (`the_stack_ceiling_fits_the_native_stack`,
+  `an_engine_with_tail_calls_is_given_the_larger_native_stack`): `C` to the ceiling admission
+  has for `max_stack_bytes`, the limits and the mapped stack to the products above, and the
+  engines to the limits.
 
 The three statements the bound rests on, each about the code an engine compiles to:
 
@@ -273,21 +365,11 @@ The three statements the bound rests on, each about the code an engine compiles 
   chain of tail calls is that of one function at a time, as the budget is.
 - **(N2) What tail calls add to a live function is room for stack-passed arguments, once.**
   A function entered by a tail call may have more stack-passed arguments than the function its
-  caller first called had room for, and a function that makes tail calls may reserve room for
-  the stack-passed arguments of the callee that has the most. That room, with the fixed bytes
-  the calling convention puts around it, is at most twice the bytes of the function's
-  parameters as the cost counts them, plus 16. (Why twice: a slot is 8 bytes, which is twice an
-  i32 or f32 and no more than an i64 or f64; a v128 takes 16 and may be moved 8 to be aligned.
-  Why the rest fits: the arguments passed in registers take no slot and are counted in the
-  bound. Where any argument is passed on the stack, six integers or eight floats are in
-  registers on aarch64, which is 24 bytes of the parameters or more, so 48 of the bound or more
-  beside its 16: 64 for what is not a slot. That is the area rounded up to 16, 8 at most, and
-  the fixed bytes: measured there, 32 where a function is entered by a tail call, and no more
-  than 48 where a function keeps the room for a tail call it can make. So the list that leaves
-  the least to spare is 64 i32, the most parameters a function may have: 32 bytes to spare as
-  measured below, and 8 or more by this count.) When the tail call is made, the callee's
-  arguments take the place of the caller's: the areas do not add up along a chain, and
-  `room(F)` is at most the larger of the two.
+  caller first called had room for, and a function that makes tail calls keeps room for the
+  stack-passed arguments of the callee that has the most. That room is at most twice the bytes
+  of the callee's parameters as the cost counts them, plus 16: `2 x P + 16`. When the tail
+  call is made, the callee's arguments take the place of the caller's: the areas do not add up
+  along a chain, and `room(F)` is at most the larger of the two.
 - **(N3) So `room(F) <= 2 x cost(F) - 16`.** For the arguments of `F` itself: (B) gives
   `cost(F) >= 16 + P`, `P` the bytes of its parameters, so `2 x P + 16 <= 2 x cost(F) - 16`.
   For the arguments of a function `F` can tail-call: (A) gives the same with that function's
@@ -302,50 +384,111 @@ No module has to be refused at admission for its tail calls. The case that could
 a small function that tail-calls a function with a much larger frame, is stopped by rule 2 of
 section 4 when the larger frame does not fit, and by (N3) for the arguments.
 
+HOW THE PINNED COMPILER PASSES ARGUMENTS, AND WHY THAT IS WITHIN (N2). Read from its source for
+aarch64 and for x86_64 (the `tail` calling convention in `cranelift/codegen/src/isa/aarch64/
+abi.rs` and `isa/x64/abi.rs`; the signature of a wasm function in `crates/cranelift/src/
+lib.rs`). `stack_argument_bytes` of the test is this as code.
+
+- Every wasm function is compiled to the compiler's `tail` convention, with the proposal on or
+  off. Its machine arguments are two pointers of the engine's, then the wasm parameters in
+  order, then THE STACK BUDGET, one more 64-bit integer after the last parameter.
+- Integers (i32, i64) go in registers while there are any, then on the stack. Both machines
+  have six integer registers for arguments (aarch64 x2 to x7; x86_64 rdi, rsi, rdx, rcx, r8,
+  r9), and the two pointers take two: FOUR are left for the wasm integers and the budget.
+- A function that returns more than registers return (more than 6 integers on aarch64, 8 on
+  x86_64, or more than 8 floats) is passed a pointer to where its results go. On aarch64 that
+  pointer has a register of its own (x8). On x86_64 it takes the first of the six, which
+  leaves THREE.
+- Floats and vectors (f32, f64, v128) go in eight registers of their own, then on the stack.
+- On the stack an argument takes a slot of 8 bytes; a v128 takes 16, at a multiple of 16. The
+  whole area is rounded up to a multiple of 16.
+- A function that makes tail calls is compiled to make the area it was entered with as large
+  as the largest area of the tail calls compiled in it, moving its return address down. It
+  adds nothing else.
+
+Call `P` the bytes of a function's parameters as the cost counts them, and `T` those of the
+parameters passed on the stack. A slot is 8 bytes: twice an i32 or f32, and no more than an i64
+or f64; a v128 takes 16 and at most 8 more to be aligned, less than twice 16. So the slots of
+the parameters take at most `2 x T`.
+
+- The budget is on the stack. Then four integers are in registers (three, with the pointer on
+  x86_64): 16 bytes of `P`, or 12, take no slot. The area is `2 x T + 8` at most before it is
+  rounded, so at most `2 x T + 16`: at most `2 x P - 16`, or `2 x P - 8` with the pointer.
+- The budget is in a register and some parameter is on the stack. Then it is a float or a
+  vector, and eight of them are in registers: 32 bytes of `P` or more. The area is at most
+  `2 x T + 8`, so at most `2 x P - 56`.
+- Else nothing is on the stack.
+
+So the area is nothing, or at most `2 x P - 16` (aarch64; x86_64 without the pointer) or
+`2 x P - 8` (x86_64 with it): under the `2 x P + 16` of (N2) by 32 and by 24, for any number of
+parameters. Both are met: by four i32 (the budget's slot, rounded: 16 bytes) and, on x86_64,
+by three i32 with sixteen results. The test
+`the_compilers_argument_area_is_within_twice_the_parameters` holds the arithmetic on every
+list of up to nine parameters and on lists of two runs of up to forty of a type each, with and
+without the pointer.
+
 WHAT IS PROVEN, WHAT IS ARGUED, WHAT IS MEASURED:
 
 - HELD AT THE EXACT BYTE, by the vectors, for any implementation that runs them: the budget
   rules of section 4.
-- ARITHMETIC, true of every admitted module: (A) and (B), and so (N3) wherever (N2) holds.
+- ARITHMETIC, true of every admitted module: (A) and (B), and so (N3) wherever (N2) holds; and
+  the limits from the bound, above.
 - READ FROM THE COMPILER, not proven here: (N1), (N2) and (N2'). In the pinned wasmtime fork,
-  tail calls use the `tail` calling convention, in which the callee removes its own stack
-  arguments, and code after an instruction that ends reachable code is not compiled. A second
-  engine has to establish them for itself.
+  the callee of the `tail` convention removes its own stack arguments, the arguments are laid
+  out as said above, and code after an instruction that ends reachable code is not compiled.
+  A second engine has to establish them for itself.
 - MEASURED, on aarch64 and on no other architecture, on the modules of the test
   (`rust/node/psizam/tests/tail_calls.rs`; the modules are the test's own, not the vectors').
-  The tests hold the bounds on whatever machine runs them, so they are the measure for another
-  architecture too, and have to pass there before a node on it takes code of version 2: the
-  registers that carry arguments and the fixed bytes differ from one architecture to the next.
+  X86_64 HAS NOT RUN. The tests hold what they measure on whatever machine runs them, the
+  layout above included, so they are the measure for x86_64 too, and they have to pass there
+  before a node on it takes code of version 2. In `rust/node`:
+
+      cargo test --locked -p psizam --features psizam/engine --lib --test tail_calls -- --nocapture
+
+  (`--nocapture` prints what each call measured.) A machine that is neither is refused by the
+  test: the layout was not read for it.
   - (N1), `a_chain_of_tail_calls_uses_the_native_stack_of_one_function`: the machine's stack
     pointer inside a function reached through 1,000,000 tail calls is the one after a single
     tail call, also where the functions of the chain have different parameter lists; through
     1,000 ordinary calls it is lower by at least 16 bytes a call.
   - (N2) and (N3),
-    `a_tail_call_into_a_larger_frame_adds_room_for_its_arguments_and_leaves_no_frame`, on four
-    parameter lists: a function entered by a tail call runs at most `2 x P + 16` bytes lower
-    than the same function called directly, and never higher. The function that makes the tail
-    call holds 150 values across calls, so that its own frame is more than that room (the test
-    holds that it is, by the same function making a call): were its frame left behind, the
-    bound would fail. What was measured:
+    `a_tail_call_into_a_larger_frame_adds_room_for_its_arguments_and_leaves_no_frame`, on
+    seven functions: a function entered by a tail call runs lower than the same function
+    called directly by EXACTLY the bytes the layout above gives its arguments (and so by at
+    most `2 x P + 16`), and never higher. The function that makes the tail call holds 150
+    values across calls, so that its own frame is more than that bound (the test holds that it
+    is, by the same function making a call): were its frame left behind, neither could hold.
+    What the layout gives on each machine, what was measured (on aarch64), and the bound:
 
-    | Parameters of the function entered | `P` | Lower by | `2 x P + 16` | By a call, lower by |
-    |---|---|---|---|---|
-    | 40 i64 | 320 | 304 | 656 | 1,536 |
-    | i64, 24 i32, 24 f32, 4 f64, 2 v128 | 264 | 368 | 544 | 1,600 |
-    | 64 i32 (the most parameters there are) | 256 | 496 | 528 | 1,728 |
-    | 40 i64, through `return_call_indirect` | 320 | 304 | 656 | 1,536 |
+    | Function entered | `P` | aarch64 | x86_64 | Measured | `2 x P + 16` | By a call |
+    |---|---|---|---|---|---|---|
+    | 40 i64 | 320 | 304 | 304 | 304 | 656 | 1,536 |
+    | i64, 24 i32, 24 f32, 4 f64, 2 v128 | 264 | 368 | 368 | 368 | 544 | 1,600 |
+    | 64 i32 | 256 | 496 | 496 | 496 | 528 | 1,728 |
+    | 40 i64, through `return_call_indirect` | 320 | 304 | 304 | 304 | 656 | 1,536 |
+    | 4 i32 | 16 | 16 | 16 | 16 | 48 | 1,248 |
+    | 41 i64, returning 16 i64 | 328 | 304 | 320 | 304 | 672 | 1,616 |
+    | 3 i32, returning 16 i64 | 12 | 0 | 16 | 0 | 40 | 1,312 |
+
+    (40 i64: 36 on the stack and the budget are 296, rounded 304. The two that return sixteen
+    i64 are passed a pointer to their results; x86_64 gives it a register an argument would
+    have had. "By a call": how much lower the function runs when the function that reaches it
+    calls it, with its own frame in place.)
+  - What a tail call added is, in each of the seven, within 2 native bytes for a byte of the
+    budget then in use, less 16: the 2 that the engines of version 2 are given for `room`.
   - (N2'), `a_tail_call_the_cost_does_not_count_takes_no_room`: a function with a tail call
     into the function of 40 i64 after its `return` runs exactly where the same function without
     that tail call runs. With the same tail call where it can be reached, and not made, it runs
-    320 bytes lower (272 are the 34 arguments passed on the stack), of the 656 that (N2) allows
-    for those arguments: the room is kept while the function is live.
-  - in each of these the native bytes used are at most 18 for a byte of budget used, and at
-    most 16 where no tail call is made.
+    320 bytes lower (304 are the arguments as laid out; the rest is what differs between two
+    functions that are not the same), of the 656 that (N2) allows: the room is kept while the
+    function is live.
 - NOT SHOWN, and not changed by this work: that an ordinary frame, on every machine and for
-  every admitted function, takes at most 16 native bytes for each byte of its cost. That is the
+  every admitted function, takes at most 8 native bytes for each byte of its cost. That is the
   margin the node relies on for all code, with or without tail calls; gofractally/psibase#2279
-  is where it is followed. The tests above measure it on the modules they run; they are not a
-  proof for all modules.
+  is where it is followed. Nothing here holds the 8: the frames these tests run take less than
+  2, and no test that measures a few frames can fail for it, so the tests no longer assert a
+  ratio for ordinary frames. What is held is what tail calls add, and the arithmetic that puts
+  it beside the 8 and not inside it.
 
 ## 6. Traps, the time limit, fuel
 
@@ -376,14 +519,34 @@ WHAT IS PROVEN, WHAT IS ARGUED, WHAT IS MEASURED:
     runs every line on an engine without tail calls. Held by
     `fuel_follows_the_gas_vectors_of_version_2`; the host function, which no line of that form
     can reach, by `a_host_function_reached_by_a_tail_call_takes_gas_from_what_is_left`.
+  - WHAT IN THAT FILE IS BY HAND. Its lines are what the Rust engine did when the file was
+    written, so the file alone holds an engine to itself. What ties it to the rule is in the
+    test: for each of the five modules that end, the count of its call and the least gas it
+    ends with, each counted by hand from the module's instructions, and every line of the
+    file follows from those two (below the second the call fails; from it on it ends with what
+    was given less the first, or with nothing). The test holds each line to them. The form has
+    no line that is not a vector, so the file itself cannot say this.
+
+    | Module (argument) | Counts | Ends from | By hand |
+    |---|---|---|---|
+    | `tail-down` (100) | 805 | 802 | 100 levels of 8, the bottom 5; last compared entering it |
+    | `call-down` (100) | 805 | 802 | the same: a call counts what a tail call counts |
+    | `tail-indirect` (100) | 905 | 902 | a level has the index into the table more: 9 |
+    | `tail-alternate` (101) | 966 | 963 | 51 links of 11, 50 of 8, the bottom 5 |
+    | `tail-into-loop` (20) | 189 | 185 | 3, 1, 20 turns of 9, 4, 1; last compared at a loop head |
+
+    `fails-endless-chain` and `fails-trap-after-tail-call` end with no gas at all, by what
+    they are. The endless chain of `fuel_is_counted_through_tail_calls` is by hand too: with
+    `g` given, it makes `(g - 1) / 9` links, rounded up.
 
 ## 7. Engines
 
 The engine (wasmtime) takes its set of WebAssembly proposals for a whole engine, not for a
 module. So the node has engines of its own for version 2: the configuration of version 1 with
-the tail-call proposal on and the native stack of section 5, and nothing else different. The
-engines of versions 0 and 1 are configured exactly as before, with the proposal off: they refuse
-to compile a module with a tail call even if one reached them.
+the tail-call proposal on and the limits of section 5 (160 MiB for one entry, of a stack of
+288 MiB), and nothing else different. The engines of versions 0 and 1 are configured exactly as
+before, with the proposal off: they refuse to compile a module with a tail call even if one
+reached them.
 
 - WHAT IT COSTS A NODE: a node makes six engines at start where it made four (for each version,
   one with a pool of instances and one without), whether or not its chain stores any code under
@@ -397,7 +560,8 @@ to compile a module with a tail call even if one reached them.
   tail calls included, must change the revision in the key (`ARTIFACT_REVISION`).
 - Not in the vectors: held by `the_module_cache_keeps_version_2_on_engines_of_its_own`,
   `only_the_engine_of_version_2_compiles_a_tail_call` and the unit tests of the engine's
-  configuration (`an_engine_with_tail_calls_is_given_the_larger_native_stack`,
+  configuration (`the_stack_ceiling_fits_the_native_stack`,
+  `an_engine_with_tail_calls_is_given_the_larger_native_stack`,
   `a_thread_maps_one_stack_for_the_engines_of_every_version`).
 - NOT DECIDED HERE: whether the proposal, were it on for all versions, would change how a module
   with no tail call is compiled. Nothing here depends on it. For what it is worth, the test
@@ -452,6 +616,13 @@ state), the node's refusals of section 1 (held by the node's tests,
 `rust/node/psinode-native/tests/tail_calls.rs` and the `setcode` tests of `system_services.rs`
 beside it), and `setcode`'s own checks (the same file).
 
+The `setcode` tests run a stored module of the Rust `setcode` service
+(`rust/node/psinode-native/tests/data/setcode-service.wasm`), built again here for the two
+constants this work changes in that service. It is 2,133 bytes smaller than the module it
+replaces (160,736 for 162,869). That is not the two constants: the module it replaces had been
+built by another state of the toolchain, and the service's source as it was before this work
+builds here to 160,726 bytes.
+
 ## 10. What the native node program written in C++ must do
 
 Nothing of this is built. From this text and the vectors:
@@ -464,10 +635,11 @@ Nothing of this is built. From this text and the vectors:
    `return_call_indirect type index out of range`.
 4. The measuring code writer of admission counts nothing for a tail call (as for `return`).
 5. Engines for version 2: the engine options of version 1 with the tail-call bit (bit 6) in the
-   feature set and the native stack of section 5 (18 native bytes for a byte of budget where 0
-   and 1 have 16; the check of `max_stack_bytes` against the native stack by version; the stack
-   a thread maps large enough for a version 2 service called by a service of another version);
-   `Runtimes` and the artifact key by version.
+   feature set and the limits of section 5: the limit of one entry 160 MiB where 0 and 1 have
+   128 (it is not half of the stack the engine is given: it is the 128 and the whole 32 MiB of
+   `room`); the stack a thread maps 288 MiB, whichever version is entered first; the check of
+   `max_stack_bytes` against the limit of one entry, by version; `Runtimes` and the artifact
+   key by version.
 6. THE ENGINES, each for itself. The node program written in C++ is built with one of several
    engines, or with several to choose from when it starts (`external/psizam-core.cmake`:
    WASMTIME, LLVM_AOT, JIT2, JIT1). For each engine it can be built with, either that engine
@@ -485,10 +657,12 @@ Nothing of this is built. From this text and the vectors:
 7. `SetCode.cpp`: the two checks against `vmVersionPerformance` accept 2
    (`setDefaultVmVersion`, and where a requested version is resolved); a constant for 2 beside
    `vmVersionPerformance`.
-8. THE NODE REFUSES THE WRITE of a code row that is flagged for verify mode and names a version
-   that admits tail calls, with the text of section 1, in the three places section 1 names: the
-   write check of the code table, the services of the first block, a row of a state delta. This
-   is a consensus rule: a transaction fails on one program and not on the other without it.
+8. THE NODE REFUSES a code row that is flagged for verify mode and names another version than
+   0 or 1, with the text of section 1, in the four places section 1 names: the write check of
+   the code table, the services of the first block, a row of a state delta, and the verify
+   services a header or a state's consensus names (`writeCode` of `headerValidation.hpp`).
+   This is a consensus rule: a transaction or a header fails on one program and not on the
+   other without it.
 9. Verify mode refuses to run an account whose code is of version 2, with the text of section 1,
    in BOTH places that program checks an account for verify mode, each beside its check of
    `isVerify`: the execution context of the wasmtime engine
