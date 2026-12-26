@@ -194,35 +194,18 @@ pub struct ProofsChecked {
 }
 
 /// WHAT A NODE REMEMBERS OF ITS OWN PRE-CHECKS OF CLAIMS
-/// (doc/consensus/claims-build.md, 4.5): for the token of a run that
-/// accepted and called no other code, what the run left. A check that is
-/// handed the token takes the run from here and holds the claim to its
-/// budget by it; a token this process does not remember stands for
-/// nothing, and the claim is run. The node's own matter: nothing of it
-/// leaves the process.
-fn claim_runs(
-) -> std::sync::MutexGuard<'static, std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>
-{
-    static RUNS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>,
-    > = std::sync::OnceLock::new();
-    RUNS.get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-/// More pre-checks than a node has waiting; beyond it the memory starts
-/// over, and the claims whose runs are forgotten are run where they are
-/// checked.
-const CLAIM_RUNS_MAX: usize = 1 << 16;
-
-/// Remembers what the pre-check that left `token` used.
+/// (doc/consensus/claims-build.md, 4.5) is in `claim_memory`: for the
+/// token of a run that accepted, what the run left, whether it made a
+/// call and the codes it called. A check that is handed the token takes
+/// the run from there and holds the claim to its budget by it
+/// (`BlockContext::remembered_run`); a token the process does not
+/// remember stands for nothing, and the claim is run. The node's own
+/// matter: nothing of it leaves the process.
+///
+/// This door remembers what the pre-check that left `token` used, of a
+/// run that MADE NO CALL.
 pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
-    let mut runs = claim_runs();
-    if runs.len() >= CLAIM_RUNS_MAX {
-        runs.clear();
-    }
-    runs.insert(*token, run);
+    crate::claim_memory::remember(token, run, None);
 }
 
 /// WHAT THE RUNS OF CLAIMS' CODE COST THIS THREAD, summed since the thread
@@ -307,7 +290,7 @@ fn check_no_claim_budget(budget: u16) -> std::result::Result<(), psibase::claim_
 /// started again remembers. Every claim is then run where it is checked,
 /// whatever token comes with it.
 pub fn forget_claim_runs() {
-    claim_runs().clear();
+    crate::claim_memory::forget();
 }
 
 pub struct BlockContext {
@@ -1118,11 +1101,14 @@ impl BlockContext {
     /// everything of the chain's state that the outcome of the run hangs
     /// on, as a hash. That is the code the claim's id names (the hash the
     /// id is bound to, where the chain holds a row of it that it runs) and
-    /// the chain's limits for proofs, for a run that called no other code.
+    /// the chain's limits for proofs, FOR A RUN THAT MADE NO CALL
+    /// (`called` false): the bytes such a token has always been.
     ///
-    /// A run that made a call hangs on the code it called too, which this
-    /// does not name. `called` gives such a run a value that no check of a
-    /// claim ever expects, so its claim is run again where it is checked.
+    /// A run that made a call hangs on more, which this does not name:
+    /// where it accepted, its token is made over
+    /// [`claim_calling_context`](Self::claim_calling_context). `called`
+    /// true is the value of a run that made a call and did NOT accept,
+    /// which no check of a claim ever expects.
     ///
     /// `None`: the chain does not hold the code (V1 to V3).
     pub fn claim_run_context(
@@ -1130,6 +1116,42 @@ impl BlockContext {
         named: AccountNumber,
         called: bool,
     ) -> Result<Option<Checksum256>> {
+        Ok(self
+            .claim_code_and_limits(named)?
+            .map(|(code, limits)| psibase::sha256(&psio::to_pssz(&(code, limits, called)))))
+    }
+
+    /// WHAT THE TOKEN OF A RUN THAT MADE A CALL AND ACCEPTED STANDS FOR
+    /// besides its action (3.2, 4.5): the code the claim's id names and
+    /// the limits for proofs, as for any run, and the two things more
+    /// that such a run's outcome hangs on. `depth_limit`: the chain's
+    /// limit of calls open one inside another. `called`: each code the
+    /// run called, as its id and the hash the id names where a copy of
+    /// the code is held (`claim_memory::calling_context` has the form).
+    ///
+    /// A pre-check makes it from what its run read; a check makes it from
+    /// what the state it checks on gives (`remembered_run`).
+    ///
+    /// `None`: the chain does not hold the claim's code (V1 to V3).
+    pub fn claim_calling_context(
+        &self,
+        named: AccountNumber,
+        depth_limit: u32,
+        called: &[crate::claim_memory::Called],
+    ) -> Result<Option<Checksum256>> {
+        Ok(self.claim_code_and_limits(named)?.map(|(code, limits)| {
+            crate::claim_memory::calling_context(&code, &limits, depth_limit, called)
+        }))
+    }
+
+    /// What every token of a claim's run is made over: the hash the
+    /// claim's id is bound to, where the chain holds a row of that code
+    /// which it runs, and the hash of the chain's limits for proofs as
+    /// they are stored. `None`: the chain does not hold the code.
+    fn claim_code_and_limits(
+        &self,
+        named: AccountNumber,
+    ) -> Result<Option<(Checksum256, Checksum256)>> {
         check(
             self.current.borrow().transactions.is_empty(),
             "Internal error: a block context used to verify signatures should not have any \
@@ -1155,9 +1177,7 @@ impl BlockContext {
                 limits
             }
         };
-        Ok(Some(psibase::sha256(&psio::to_pssz(&(
-            code_hash, limits, called,
-        )))))
+        Ok(Some((code_hash, limits)))
     }
 
     /// Asks the node-local `preverifyTransaction` callback for verify
@@ -2269,9 +2289,18 @@ impl BlockContext {
             return Ok(None);
         }
         // The run is not made again: this node made it, with these
-        // arguments, on this code under these limits, and it called no
-        // other code.
-        Ok(claim_runs().get(token).copied())
+        // arguments, on this code under these limits, and it made no
+        // call. (The token of a run that made a call is another hash,
+        // and equals nothing made above.)
+        let remembered =
+            crate::claim_memory::recall(token, |id| crate::claim_memory::held_copy(&self.db, id))?;
+        let run = remembered
+            .filter(|remembered| remembered.called.is_none())
+            .map(|remembered| remembered.run);
+        if run.is_some() {
+            crate::claim_memory::count_taken();
+        }
+        Ok(run)
     }
 
     /// One claim's code run under the budget: given `left`, what the runs
@@ -2305,6 +2334,7 @@ impl BlockContext {
                 units: so_far.units + (given - t.fuel.get().unwrap_or(0)),
             });
         });
+        crate::claim_memory::count_at_block();
         if result.is_ok() && !t.subjective_data.borrow().is_empty() {
             result = Err(Error::msg("proof called a subjective service"));
         }
