@@ -26,6 +26,7 @@ pub fn set_code(
     service: AccountNumber,
     vm_type: u8,
     vm_version: u8,
+    inflated_size: u32,
     code: &[u8],
 ) -> Result<()> {
     check(!code.is_empty(), "native setCode can't clear code")?;
@@ -51,6 +52,7 @@ pub fn set_code(
             codeHash: code_hash,
             vmType: vm_type,
             vmVersion: vm_version,
+            inflatedSize: inflated_size,
             code: code.to_vec(),
         },
     };
@@ -59,7 +61,8 @@ pub fn set_code(
 }
 
 /// The engines of this process (C++ `runtimes(debug)`, a function-local
-/// static): four, for strict and performance floats, each with and without
+/// static): six, for the three code versions (strict floats, performance
+/// floats, and performance floats with tail calls), each with and without
 /// an instance pool, with the node's host functions registered. Making them
 /// checks the host functions against the admission table; a node whose
 /// engine disagrees with the admission rule must not start.

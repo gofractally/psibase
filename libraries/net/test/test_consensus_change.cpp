@@ -94,17 +94,21 @@ namespace
 
    // The code of a verify service: a module the chain admits. (No block
    // of these chains is verified with it.)
+   // The code of a service as it is stored: the module of `file` in a
+   // stream, the hash of that stream, and what it inflates to
    struct Code
    {
       std::vector<char> bytes;
       Checksum256       hash;
+      std::uint32_t     inflatedSize;
    };
    Code codeOf(const std::string& file)
    {
-      auto bytes = fileBytes(file);
-      REQUIRE(!bytes.empty());
-      auto hash = sha256(bytes.data(), bytes.size());
-      return {std::move(bytes), hash};
+      auto module = fileBytes(file);
+      REQUIRE(!module.empty());
+      auto stated = compressCode(module, true);
+      auto hash   = sha256(stated.code.data(), stated.code.size());
+      return {std::move(stated.code), hash, stated.inflatedSize};
    }
 
    // One write of a service: a row put, or (no value) removed
@@ -145,10 +149,11 @@ namespace
    // The rows that make `name` a verify service with `code`
    std::vector<Write> verifyService(std::string_view name, const Code& code)
    {
-      return {row(CodeByHashRow{.codeHash  = code.hash,
-                                .vmType    = 0,
-                                .vmVersion = 0,
-                                .code      = {code.bytes.begin(), code.bytes.end()}}),
+      return {row(CodeByHashRow{.codeHash     = code.hash,
+                                .vmType       = 0,
+                                .vmVersion    = 0,
+                                .inflatedSize = code.inflatedSize,
+                                .code         = {code.bytes.begin(), code.bytes.end()}}),
               row(codeRow(name, code, CodeRow::isVerify))};
    }
    BlockHeaderAuthAccount serviceOf(std::string_view name, const Code& code)

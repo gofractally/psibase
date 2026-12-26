@@ -40,12 +40,13 @@
 //     supervisor and names the account all the same.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { S, SIGN_IN, T, browser, carryOn as carry, check, person, rand, results, root, sessionSub as sessionOf, signUp, snap, step, visible, wallet, welcome } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, accounts, browser, carryOn as carry, check, person, readableName, results, root, sessionSub as sessionOf, signUp, snap, step, visible, wallet, welcome } from "./signin-lib.mjs";
 
 // (The first argument, the port of the chain under test, is the library's.)
-const A = process.argv[3] ?? `ha${rand()}1`;
-const B = process.argv[4] ?? `hb${rand()}1`;
-const C = process.argv[5] ?? `hc${rand()}1`;
+const A = process.argv[3] ?? readableName("ha1");
+const B = process.argv[4] ?? readableName("hb1");
+const C = process.argv[5] ?? readableName("hc1");
+accounts({ A, B, C });
 // The app whose page is made to use only the host: one that has a client
 // plugin and the shared account menu in its top bar. The wallet.
 const app = wallet;

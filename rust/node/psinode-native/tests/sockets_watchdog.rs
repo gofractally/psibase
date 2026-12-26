@@ -67,7 +67,8 @@ impl Node {
     /// A node-local service, as `load_local_packages` stores one.
     fn install(&self, name: &str, privileged: bool, wat: &str) {
         let code = wat::parse_str(wat).unwrap();
-        let hash = psibase::sha256(&code);
+        let by_hash = CodeByHashRow::of_module(&code, 0, 0);
+        let hash = by_hash.codeHash;
         let row = CodeRow {
             codeNum: account(name),
             flags: if privileged {
@@ -78,12 +79,6 @@ impl Node {
             codeHash: hash,
             vmType: 0,
             vmVersion: 0,
-        };
-        let by_hash = CodeByHashRow {
-            codeHash: hash,
-            vmType: 0,
-            vmVersion: 0,
-            code,
         };
         let shared = &self.system.shared_database;
         shared

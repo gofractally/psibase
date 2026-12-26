@@ -96,13 +96,7 @@ fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: psibase::TRANSACTION_SERVICE,
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 1,
-            code: wat::parse_str(TRANSACT).unwrap(),
-        }],
+        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT).unwrap())],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -1812,6 +1806,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         codeHash: [9u8; 32].into(),
         vmType: 0,
         vmVersion: 0,
+        inflatedSize: 0,
         code: b"not this".to_vec(),
     };
     assert_eq!(
@@ -1829,6 +1824,52 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     longer.push(0);
     assert_eq!(
         refused(psio::to_key(&hashed_code.key()), longer),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // A CODE ROW IS HELD TO THE STORED-CODE RULE as a write in a block is
+    // (doc/consensus/claims.md, section 5), after its form, hash and key:
+    // the stated size within the limit, the code one Brotli stream, and
+    // that stream inflating to exactly the size. No block could have left
+    // another row, and a node that took one would count and load it by a
+    // size that is not its code's.
+    let code_row = |inflated_size: u32, code: Vec<u8>| nt::CodeByHashRow {
+        codeHash: psibase::sha256(&code),
+        vmType: 0,
+        vmVersion: 0,
+        inflatedSize: inflated_size,
+        code,
+    };
+    let stream = psibase::code_not_compressed(b"sixteen bytes!!!");
+    for (row, why) in [
+        // (bytes that are no stream: the row of the right form above)
+        (hashed_code.clone(), psibase::NotCode::NotAStream),
+        (code_row(15, stream.clone()), psibase::NotCode::OtherSize),
+        (code_row(17, stream.clone()), psibase::NotCode::OtherSize),
+        (
+            code_row(16, [&stream[..], &[0][..]].concat()),
+            psibase::NotCode::BytesAfterTheEnd,
+        ),
+        (
+            code_row(psibase::MAX_INFLATED_CODE + 1, stream.clone()),
+            psibase::NotCode::AboveTheLimit,
+        ),
+    ] {
+        assert_eq!(
+            refused(psio::to_key(&row.key()), psio::to_pssz(&row)),
+            format!("state delta: native table 3: {}", why.text()),
+            "stated {}, {} bytes of code",
+            row.inflatedSize,
+            row.code.len()
+        );
+    }
+    // The hash and the key come first: a row that is wrong both ways is
+    // told of its hash.
+    let both = nt::CodeByHashRow {
+        codeHash: [9u8; 32].into(),
+        ..code_row(15, stream.clone())
+    };
+    assert_eq!(
+        refused(psio::to_key(&both.key()), psio::to_pssz(&both)),
         "state delta: native table 3: CodeByHashRow has incorrect codeHash"
     );
     // Any 44 bytes are a row of a commit (it has no member of variable size).
@@ -1935,10 +1976,9 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     // form under their keys, the notify table unchecked, a removal.
     config.maxKeySize = 64;
     let commit_key = psio::to_key(&nt::delta_commit_key(commit.through, commit.producer));
-    let hashed = nt::CodeByHashRow {
-        codeHash: psibase::sha256(b"not this"),
-        ..code.clone()
-    };
+    // (A code row: a stream that inflates to the size stated. What it
+    // inflates to is not looked at: code is not admitted here.)
+    let hashed = code_row(16, stream.clone());
     let mut records: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
         (psio::to_key(&config.key()), Some(psio::to_pssz(&config))),
         (commit_key, Some(psio::to_pssz(&commit))),

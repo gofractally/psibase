@@ -425,17 +425,39 @@ export type Parted = "agree" | "unknown" | "nobody" | "another";
 export const parted = (who: string | null, device: string | undefined): Parted => (!who || device === undefined ? "unknown" : device === who ? "agree" : device === "" ? "nobody" : "another");
 
 /**
+ * THE DOCK COMES BACK BY ITSELF (gofractally/psibase#3208). The node was asked again who this page's host is entered
+ * as, and this device's supervisor still does not say the dock's account `who` (`how`: "nobody" or "another").
+ * `confirmed`: the node ANSWERED, and named `who`; false: it could not be asked. A browser that keeps a
+ * framed page's storage apart has that state after every restart: what the frames under this page had stored is
+ * gone, and the cookie and the sign-in pages' own records are not. Then the tab makes the round a sign-in ends
+ * with, quietly (common-lib `account.returnQuietly`): it asks nothing, and comes straight back where a question
+ * would be needed.
+ *
+ * - "by-itself": the node confirmed the account, NOBODY is on this device, and no such round was made for this
+ *   account in this tab (`mark`, common-lib `account.returnedQuietlyAs`: none, or one that names another account).
+ * - "note": the dock says it, with the one press, as before. ANOTHER ACCOUNT on this device is never put right
+ *   unasked: who to continue as is the person's to say. And where the round WAS made for this account in this tab
+ *   and the device still says nobody (`mark` names `who`), it is not made again: the round could not give what is
+ *   missing without a question. The mark is let go as soon as the frame says the account (`account.returnSettled`).
+ */
+export type ComesBack = "by-itself" | "note";
+export const comesBack = (how: Parted, confirmed: boolean, mark: string | null, who: string): ComesBack => (how === "nobody" && confirmed && mark !== who ? "by-itself" : "note");
+
+/**
  * The dock's words for an account whose two keepers differ, and the presses it offers: each a round as that account
- * at the network's sign-in page, at the top, which comes back to the dock's address as it is. Where this device's
- * supervisor holds nobody, that page knows no account here and asks for the name and then the account's own
- * confirmation (its passkey): it takes no account's name from an address, and the dock does not pretend otherwise.
+ * at the network's sign-in page, at the top, which comes back to the dock's address as it is.
+ *
+ * - NOBODY ON THIS DEVICE (and the dock did not come back by itself, `comesBack`): a greeting and the one press.
+ *   NO LINE EXPLAINS: `hint` is empty, and no paragraph is drawn in its place (`noteLines`). What the round asks
+ *   for is the sign-in page's to say, where it asks for it.
+ * - ANOTHER ACCOUNT ON THIS DEVICE: who to continue as is the person's to say, and both are offered.
  */
 export const partedNote = (who: string, device: string): { said: string; hint: string; presses: { account: string; label: string }[] } =>
     device === ""
         ? {
-              said: `This browser cannot act as ${who} here yet.`,
-              hint: `You are signed in as ${who} on this network, but this browser has not signed in at this address (a sign-in is kept for each address, port included). Sign in here once: type ${who}, then confirm with your passkey. You come straight back.`,
-              presses: [{ account: who, label: `Sign in here as ${who}` }],
+              said: "Welcome back",
+              hint: "",
+              presses: [{ account: who, label: `Sign in as ${who}` }],
           }
         : {
               said: `This browser is signed in as ${device}, and this page as ${who}.`,
@@ -445,6 +467,9 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
                   { account: device, label: `Continue as ${device}` },
               ],
           };
+
+/** THE NOTE'S PARAGRAPHS, in order: what is said, and the hint ONLY WHERE THERE IS ONE (an empty hint is not drawn, and no box holds its place). */
+export const noteLines = (words: { said: string; hint: string }): { text: string; hint: boolean }[] => [{ text: words.said, hint: false }, ...(words.hint ? [{ text: words.hint, hint: true }] : [])];
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a

@@ -62,6 +62,7 @@
 //
 //   [ENGINE=webkit] [STOP=<step number>] [GO_ON=1: past a failed step] node session-life.mjs
 import { HOST, ROOT, handOff } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
+import { kindOf } from "../../../Tokens/ui/e2e/names.mjs";
 import {
     ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, hostOf, note, notes, person, press, reads, red, reds, refusedNames, shot, signUp, since,
     step, tally, toldTo, type, until, words,
@@ -272,6 +273,7 @@ let one;
 try {
     const hand = handOff();
     const A = freeName("t1"), B = freeName("t2"), OWNED = freeName("ow"); // prettier-ignore
+    console.log(`names: A = ${kindOf(A)}; B = ${kindOf(B)}; OWNED = ${kindOf(OWNED)}`);
     console.log(`the walk: ${ENGINE}; ${A} and then ${B}, one person's, at https://${HOME_APP}.${ROOT}`);
     console.log(
         `the keeper's part (once for the chain, in Chromium): the admin's passkey enrolled and the node's vault unlocked by it, the chain booted from the admin page: ${hand.walk.passed} steps passed, ${hand.walk.failed.length} failed, ${hand.walk.seconds} s; touches of the admin's passkey ${JSON.stringify(hand.walk.touches)}; admin.development ${hand.admin.development}`,

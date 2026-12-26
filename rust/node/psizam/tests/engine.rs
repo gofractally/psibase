@@ -311,8 +311,9 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
     smaller.max_pages = 16;
     assert_ne!(key, key_of(&host, &smaller, 0));
 
-    // A version that names no float profile is not compiled.
-    let unknown = key_of(&host, &options, 2);
+    // A version this node does not know is not compiled. (Version 2 is
+    // version 1 with tail calls: tests/tail_calls.rs.)
+    let unknown = key_of(&host, &options, 3);
     assert!(matches!(
         cache.obtain(&unknown, &options, Scope::Local, no_code, None),
         Err(ObtainError::UnsupportedVersion)
@@ -426,7 +427,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
     }
     // Directly, the pooled engine refuses the second instance without
     // running anything.
-    let pooled = runtimes.pooled(FloatProfile::Strict);
+    let pooled = runtimes.pooled(0).unwrap();
     match pooled.instantiate(&compiled.module, Double::default(), limits()) {
         Err(CallError::Instantiation(_)) => {}
         Err(other) => panic!("not an instantiation error: {other:?}"),

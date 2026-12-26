@@ -21,13 +21,14 @@
 // Screenshots go to SHOTS (default /tmp/progress-shots).
 import fs from "node:fs";
 
-import { S, SIGN_IN, check, done, person, rand, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
+import { S, SIGN_IN, accounts, check, done, person, readableName, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
 
 const shots = process.env.PROGRESS_SHOTS ?? "/tmp/progress-shots";
 fs.mkdirSync(shots, { recursive: true });
 const HOME = `${S}://www.${root}/`;
 const WALLET = `${S}://${wallet}.${root}/`;
-const A = `pg${rand()}1`;
+const A = readableName("pg1");
+accounts({ A });
 
 const p = await person("A", true);
 // What each top-level page saw of the strip and of the supervisor's reports.

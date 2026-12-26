@@ -115,13 +115,7 @@ fn genesis_with(transact: Vec<u8>) -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: psibase::TRANSACTION_SERVICE,
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 1,
-            code: transact,
-        }],
+        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &transact)],
     };
     signed(Transaction {
         tapos: Default::default(),

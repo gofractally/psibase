@@ -8,9 +8,10 @@
 //
 // (with signin-lib.mjs beside it). The app is the network's wallet, and the
 // transaction is creating a token there.
-import { PROVIDER, S, T, carryOn, check, done, person, prompts, rand, root, sessionSub, step, wallet, welcome } from "./signin-lib.mjs";
+import { PROVIDER, S, T, accounts, carryOn, check, done, person, prompts, readableName, root, sessionSub, step, wallet, welcome } from "./signin-lib.mjs";
 
-const A = `vl${rand()}1`;
+const A = readableName("vl1");
+accounts({ A });
 const WALLET = `${S}://${wallet}.${root}`;
 const a = await person("A", true);
 

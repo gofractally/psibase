@@ -519,6 +519,14 @@ impl TransactionContext {
                         .is_none(),
                     "account already created",
                 )?;
+                // Verify code is stored without tail calls, in the first
+                // block as in every other. (Before the code is looked at:
+                // a flagged service of a version the node does not know
+                // is refused by this rule.)
+                crate::native_functions::check_verify_code_version(
+                    service.flags,
+                    service.vmVersion,
+                )?;
                 let account = CodeRow {
                     codeNum: service.service,
                     flags: service.flags,
@@ -533,10 +541,16 @@ impl TransactionContext {
                         .borrow_mut()
                         .insert(service.service);
                 }
+                // The first block's code is held to the checks of any
+                // stored code: one stream, the stated size, admission.
+                let module = crate::native_functions::stored_code_module(
+                    &service.code,
+                    service.inflatedSize,
+                )?;
                 if service.vmType == 0 {
                     self.admit_code(
                         &psibase::sha256(&service.code),
-                        &service.code,
+                        &module,
                         service.vmVersion,
                         false,
                     )?;
@@ -546,6 +560,7 @@ impl TransactionContext {
                     service.service,
                     service.vmType,
                     service.vmVersion,
+                    service.inflatedSize,
                     &service.code,
                 )?;
             }

@@ -30,6 +30,8 @@ namespace SystemService
          uint8_t                  vmType    = 0;
          uint8_t                  vmVersion = 0;
 
+         // The code AS IT IS STORED, in hex: the Brotli stream the
+         // hash is of, not the module it inflates to.
          std::string codeHex() const
          {
             auto codeByHasRow = Native::tables(KvMode::read)

@@ -16,7 +16,7 @@
 //! (speculative runs, producer deferral, compile threads, abandon, retry
 //! memory).
 
-use crate::admission::{admit_with, FloatProfile, Refusal, Scope, VmOptions};
+use crate::admission::{admit_with, admits_tail_calls, FloatProfile, Refusal, Scope, VmOptions};
 use crate::engine::config::{build_identity, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES};
 use crate::engine::error::CallError;
 use crate::engine::host::Import;
@@ -35,13 +35,22 @@ fn profile_index(profile: FloatProfile) -> usize {
     }
 }
 
-/// The engines of one debugging mode (`Runtimes`): for each float profile
+/// The code versions that have engines: the positions of `Runtimes`' arrays.
+const VERSIONS: [u8; 3] = [0, 1, 2];
+
+/// The engines of one debugging mode (`Runtimes`): for each code version
 /// one with an instance pool and one without, importing the same host
-/// functions. They run the same compiled code; an instance the pool cannot
-/// provide is created on the engine without one.
+/// functions. The two of a version run the same compiled code; an instance
+/// the pool cannot provide is created on the engine without one.
+///
+/// A version is a float profile (strict for 0, performance for 1 and 2)
+/// and, for version 2, the tail-call proposal. wasmtime takes both for an
+/// engine and not for a module, which is why version 2 has engines of its
+/// own and the engines of versions 0 and 1 are configured as they were.
 pub struct Runtimes<T: 'static> {
-    pooled: [Runtime<T>; 2],
-    unpooled: [Runtime<T>; 2],
+    /// By code version.
+    pooled: [Runtime<T>; 3],
+    unpooled: [Runtime<T>; 3],
     debug: bool,
 }
 
@@ -71,26 +80,37 @@ impl<T: 'static> Runtimes<T> {
         fuel: bool,
         imports: &[Import<T>],
     ) -> Result<Runtimes<T>, String> {
-        let with = |options: EngineOptions| if fuel { options.metered() } else { options };
-        let pooled = |profile| {
+        // What a code version asks of its engines: `pool` is the number of
+        // pool slots, none for the engine without a pool.
+        let options = |vm_version: u8, pool: Option<u32>| -> Result<EngineOptions, String> {
+            let profile = FloatProfile::of_vm_version(vm_version)
+                .ok_or_else(|| "vmVersion is not supported".to_string())?;
+            let mut options = match pool {
+                Some(slots) => EngineOptions::pooled(profile, debug, slots),
+                None => EngineOptions::unpooled(profile, debug),
+            };
+            if admits_tail_calls(vm_version) {
+                options = options.with_tail_calls();
+            }
+            Ok(if fuel { options.metered() } else { options })
+        };
+        let pooled = |vm_version: u8| {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time
             // (`pooledRuntime`).
-            match EngineHandle::new(with(EngineOptions::pooled(profile, debug, pool_instances))) {
+            match EngineHandle::new(options(vm_version, Some(pool_instances))?) {
                 Ok(handle) => Runtime::with_engine(handle, imports),
-                Err(_) => Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports),
+                Err(_) => Runtime::new(options(vm_version, None)?, imports),
             }
         };
-        let unpooled =
-            |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
+        let unpooled = |vm_version: u8| Runtime::new(options(vm_version, None)?, imports);
+        let [strict, performance, tail_calls] = VERSIONS;
         Ok(Runtimes {
-            pooled: [
-                pooled(FloatProfile::Strict)?,
-                pooled(FloatProfile::Performance)?,
-            ],
+            pooled: [pooled(strict)?, pooled(performance)?, pooled(tail_calls)?],
             unpooled: [
-                unpooled(FloatProfile::Strict)?,
-                unpooled(FloatProfile::Performance)?,
+                unpooled(strict)?,
+                unpooled(performance)?,
+                unpooled(tail_calls)?,
             ],
             debug,
         })
@@ -101,12 +121,15 @@ impl<T: 'static> Runtimes<T> {
         Runtimes::new(debug, DEFAULT_POOL_INSTANCES, imports)
     }
 
-    pub fn pooled(&self, profile: FloatProfile) -> &Runtime<T> {
-        &self.pooled[profile_index(profile)]
+    /// The engine with a pool that runs code of this version; none for a
+    /// version this node does not know.
+    pub fn pooled(&self, vm_version: u8) -> Option<&Runtime<T>> {
+        self.pooled.get(usize::from(vm_version))
     }
 
-    pub fn unpooled(&self, profile: FloatProfile) -> &Runtime<T> {
-        &self.unpooled[profile_index(profile)]
+    /// The same, without a pool.
+    pub fn unpooled(&self, vm_version: u8) -> Option<&Runtime<T>> {
+        self.unpooled.get(usize::from(vm_version))
     }
 
     pub fn debug(&self) -> bool {
@@ -160,7 +183,7 @@ pub struct Compiled {
 /// Why [`ModuleCache::obtain`] produced no module.
 #[derive(Debug)]
 pub enum ObtainError<E> {
-    /// The code version names no float profile this node knows.
+    /// The code version is none this node knows.
     UnsupportedVersion,
     /// The caller could not supply the code.
     Code(E),
@@ -346,11 +369,13 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         code: impl FnOnce() -> Result<Vec<u8>, E>,
         cancel: Option<&CompileCancel>,
     ) -> Result<Compiled, ObtainError<E>> {
-        let Some(profile) = FloatProfile::of_vm_version(key.vm_version) else {
+        let (Some(pooled), Some(unpooled)) = (
+            self.runtimes.pooled(key.vm_version),
+            self.runtimes.unpooled(key.vm_version),
+        ) else {
             return Err(ObtainError::UnsupportedVersion);
         };
-        let pooled = self.runtimes.pooled(profile).engine();
-        let unpooled = self.runtimes.unpooled(profile).engine();
+        let (pooled, unpooled) = (pooled.engine(), unpooled.engine());
         let artifact_key = artifact_key(key, pooled.options());
         if let Some(artifacts) = &self.artifacts {
             if let Some(stored) = artifacts.load(&artifact_key) {
@@ -424,7 +449,7 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
 
     /// The module as the engine without an instance pool holds it
     /// (`WasmCacheImpl::unpooled`).
-    fn unpooled(&self, key: &CodeKey, profile: FloatProfile, module: &Module) -> Option<Module> {
+    fn unpooled(&self, key: &CodeKey, unpooled: &Runtime<T>, module: &Module) -> Option<Module> {
         {
             let inner = self.lock();
             if let Some(module) = inner
@@ -437,7 +462,7 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         let artifact = module.serialize().ok()?;
         // SAFETY: the bytes were produced by `serialize` on the line above,
         // by an engine of the same build and options apart from the pool.
-        let loaded = unsafe { self.runtimes.unpooled(profile).engine().load(&artifact) }.ok()?;
+        let loaded = unsafe { unpooled.engine().load(&artifact) }.ok()?;
         let mut inner = self.lock();
         if let Some(at) = inner.position(key) {
             if inner.entries[at].unpooled.is_none() {
@@ -459,30 +484,21 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
         host: impl Fn() -> T,
         limits: InstanceLimits,
     ) -> Result<Instance<T>, CallError> {
-        let Some(profile) = FloatProfile::of_vm_version(key.vm_version) else {
+        let (Some(pooled), Some(unpooled)) = (
+            self.runtimes.pooled(key.vm_version),
+            self.runtimes.unpooled(key.vm_version),
+        ) else {
             return Err(CallError::Engine("vmVersion is not supported".into()));
         };
         if compiled.poolless {
-            return node_failure(self.runtimes.unpooled(profile).instantiate(
-                &compiled.module,
-                host(),
-                limits,
-            ));
+            return node_failure(unpooled.instantiate(&compiled.module, host(), limits));
         }
-        match self
-            .runtimes
-            .pooled(profile)
-            .instantiate(&compiled.module, host(), limits)
-        {
+        match pooled.instantiate(&compiled.module, host(), limits) {
             Err(CallError::Instantiation(message)) => {
-                let Some(module) = self.unpooled(key, profile, &compiled.module) else {
+                let Some(module) = self.unpooled(key, unpooled, &compiled.module) else {
                     return Err(CallError::Instantiation(message));
                 };
-                node_failure(
-                    self.runtimes
-                        .unpooled(profile)
-                        .instantiate(&module, host(), limits),
-                )
+                node_failure(unpooled.instantiate(&module, host(), limits))
             }
             other => other,
         }
@@ -537,7 +553,9 @@ pub fn artifact_key(key: &CodeKey, options: &EngineOptions) -> [u8; 32] {
         field(&option.to_le_bytes());
     }
     field(&[key.vm_version]);
-    field(&EngineOptions::FEATURE_BITS.to_le_bytes());
+    // (FEATURE_BITS for every engine but code version 2's, which has the
+    // tail-call bit as well: the keys of the others are as they were)
+    field(&options.feature_bits().to_le_bytes());
     field(&[profile_index(options.profile) as u8]);
     // backtrace_details and debug_info: both follow service debugging.
     field(&[u8::from(options.debug), u8::from(options.debug)]);

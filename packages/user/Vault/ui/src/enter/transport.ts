@@ -46,6 +46,13 @@
 // is sealed), and the message. The node holds a sealed key. A page in
 // between holds at most a sealed message. A request made by anything but
 // the vault's frame leads nowhere: its maker cannot take the sealed key.
+//
+// WHAT CROSSES THIS WAY: a grant for an app's pages (grant.ts), what a
+// passkey unlocked on the vault's passkey page (passkey/held.ts), and an
+// account's signing key for the vault's frame under the sign-in pages (the
+// carried key, at the end of this file). Each under a purpose of its own:
+// what was sealed as one opens as no other.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { POINT_BYTES, open as hpkeOpen, seal as hpkeSeal } from "../cli-login/hpke";
 
 export const REQUEST_VERSION = 1;
@@ -217,4 +224,72 @@ export const openWith = async (
     } finally {
         raw.fill(0);
     }
+};
+
+// ------------------------------------------ the sign-in pages' own copy
+//
+// THE CARRIED KEY (gofractally/psibase#3252): what the vault's own page
+// hands the vault's frame under Supervisor's sign-in pages, in a browser
+// that keeps that frame's storage apart. That frame signs an account's
+// sign-in to an app, and a sign-up, which makes the passkey on the vault's
+// own page, puts no key under it. What is handed over is the account's
+// ACTIVE signing key and the epoch it was handed on at, and nothing else of
+// the account: not what a passkey unlocked, not the owner key, not the
+// vault's secret. It is sealed as everything here is (`sealFor`), under
+// the purpose below and the account's name, to a request that frame made
+// for that account.
+//
+// THE ENCODING IS VERSIONED AND CLOSED, as a grant's is (grant.ts):
+//
+//     u8        1
+//     [32]      chain id
+//     name      account            (u8 length, then that many bytes; 1 to 24)
+//     u32le     epoch              (the account's, when the key was handed on)
+//     u8        curve of the signing key: 1 = secp256k1, 2 = P-256
+//     [32]      the account's signing (active) key
+
+/** The purpose a carried key is sealed under: a grant, or what a passkey unlocked, does not open as one. */
+export const CARRIED_KEY = "sign-in-key";
+const CARRIED_VERSION = 1;
+
+export interface CarriedKey {
+    chainId: Uint8Array;
+    account: string;
+    /** The account's epoch when the key was handed on (epoch.ts). */
+    epoch: number;
+    curve: "k1" | "r1";
+    /** The active key's scalar, 32 bytes. The holder wipes it. */
+    secret: Uint8Array;
+}
+
+export const encodeCarriedKey = (k: CarriedKey): Uint8Array => {
+    if (!(k.chainId instanceof Uint8Array) || k.chainId.length !== 32) throw new Error("a carried key's chain id is 32 bytes");
+    if (!accountNamePattern.test(k.account)) throw new Error("a carried key is for an account");
+    if (!Number.isInteger(k.epoch) || k.epoch < 0 || k.epoch > 0xffffffff) throw new Error("a carried key's epoch is a 32-bit number");
+    if (!(k.secret instanceof Uint8Array) || k.secret.length !== 32) throw new Error("a signing key is 32 bytes");
+    const name = ascii(k.account);
+    const epoch = new Uint8Array(4);
+    new DataView(epoch.buffer).setUint32(0, k.epoch, true);
+    return concat(Uint8Array.of(CARRIED_VERSION), k.chainId, Uint8Array.of(name.length), name, epoch, Uint8Array.of(k.curve === "k1" ? 1 : 2), k.secret);
+};
+
+/** What `encodeCarriedKey` wrote. Throws for anything else: another version, a field cut short, bytes after the last. */
+export const decodeCarriedKey = (bytes: Uint8Array): CarriedKey => {
+    let at = 0;
+    const take = (n: number) => {
+        if (at + n > bytes.length) throw new Error("a carried key that is cut short");
+        const out = bytes.slice(at, at + n);
+        at += n;
+        return out;
+    };
+    if (take(1)[0] !== CARRIED_VERSION) throw new Error("a carried key of a version this vault does not read");
+    const chainId = take(32);
+    const account = new TextDecoder("utf-8", { fatal: true }).decode(take(take(1)[0]));
+    if (!accountNamePattern.test(account)) throw new Error("a carried key that is for no account");
+    const epoch = new DataView(take(4).buffer).getUint32(0, true);
+    const curve = take(1)[0];
+    if (curve !== 1 && curve !== 2) throw new Error("a carried key of a curve this vault does not know");
+    const secret = take(32);
+    if (at !== bytes.length) throw new Error("a carried key with more in it than its version has");
+    return { chainId, account, epoch, curve: curve === 1 ? "k1" : "r1", secret };
 };

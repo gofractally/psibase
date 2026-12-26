@@ -106,7 +106,49 @@ pub struct GenesisService {
     pub flags: u64,
     pub vmType: u8,
     pub vmVersion: u8,
+    /// What `code` inflates to, in bytes: the first block's code is held
+    /// to the checks of any stored code (doc/consensus/claims.md,
+    /// section 5).
+    pub inflatedSize: u32,
+    /// The module, compressed: one Brotli stream
     pub code: Vec<u8>,
+}
+
+impl GenesisService {
+    /// A service of the first block whose code is given as it is stored:
+    /// one Brotli stream that inflates to `inflated_size` bytes. (A
+    /// package holds plain modules: [`GenesisService::of_module`] is for
+    /// those.)
+    pub fn of_code(
+        service: AccountNumber,
+        flags: u64,
+        vm_version: u8,
+        code: Vec<u8>,
+        inflated_size: u32,
+    ) -> Self {
+        GenesisService {
+            service,
+            flags,
+            vmType: 0,
+            vmVersion: vm_version,
+            inflatedSize: inflated_size,
+            code,
+        }
+    }
+
+    /// A service of the first block whose module is compressed here,
+    /// quickly ([`crate::compress_code_quick`]): whoever boots a chain
+    /// makes the first block's code where it is used.
+    pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
+        let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+        Self::of_code(
+            service,
+            flags,
+            vm_version,
+            crate::compress_code_quick(module),
+            size,
+        )
+    }
 }
 
 #[derive(

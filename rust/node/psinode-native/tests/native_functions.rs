@@ -66,6 +66,27 @@ impl Chain {
     /// A chain whose genesis record has this debug status and this code
     /// for the conformance service, or what its genesis failed with.
     fn with(name: &str, debug: Option<bool>, conformance: &[u8]) -> Result<Chain, String> {
+        Chain::with_service(name, debug, Chain::conformance_service(conformance))
+    }
+
+    /// The conformance service of a chain's first block, with this module:
+    /// it calls itself in both run modes (gofractally/psibase#2416).
+    fn conformance_service(module: &[u8]) -> GenesisService {
+        GenesisService::of_module(
+            conf(),
+            CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
+            1,
+            module,
+        )
+    }
+
+    /// A chain whose first block has this record for the conformance
+    /// service, or what its genesis failed with.
+    fn with_service(
+        name: &str,
+        debug: Option<bool>,
+        conformance: GenesisService,
+    ) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -109,30 +130,19 @@ impl Chain {
         self.revision = revision;
     }
 
-    fn genesis(&mut self, debug: Option<bool>, conformance: &[u8]) -> Result<(), String> {
+    fn genesis(&mut self, debug: Option<bool>, conformance: GenesisService) -> Result<(), String> {
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
-        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code: code.to_vec(),
-        };
         let data = GenesisActionData {
             debug,
             memo: String::new(),
             services: vec![
-                service(
+                GenesisService::of_module(
                     psibase::TRANSACTION_SERVICE,
                     CodeRow::IS_PRIVILEGED,
+                    1,
                     &transact,
                 ),
-                // It calls itself in both run modes (gofractally/psibase#2416)
-                service(
-                    conf(),
-                    CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
-                    conformance,
-                ),
+                conformance,
             ],
         };
         let transaction = Transaction {
@@ -323,12 +333,7 @@ fn write_console_is_imported_on_a_debug_chain_only() {
             .unwrap()
     };
     let status_key = psio::to_key(&psibase::status_key());
-    let code_row = psibase::CodeByHashRow {
-        codeHash: psibase::sha256(CONFORMANCE_DEBUG_WASM),
-        vmType: 0,
-        vmVersion: 1,
-        code: CONFORMANCE_DEBUG_WASM.to_vec(),
-    };
+    let code_row = psibase::CodeByHashRow::of_module(CONFORMANCE_DEBUG_WASM, 0, 1);
     let set_code = put(&psio::to_key(&code_row.key()), &psio::to_pssz(&code_row));
 
     // A genesis service that imports it, on a chain that is not one
@@ -399,6 +404,369 @@ fn write_console_is_imported_on_a_debug_chain_only() {
         );
     }
     assert!(status(&chain).is_debug());
+}
+
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and puts one row.
+fn native_put(key: &[u8], value: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 16);
+    word(&mut data, 0);
+    bytes(&mut data, key);
+    bytes(&mut data, value);
+    word(&mut data, 0);
+    data
+}
+
+/// Stored code (doc/consensus/claims.md, section 5): a code row holds one
+/// Brotli stream that inflates to exactly the size the row states, within
+/// the limit, or the write fails and its transaction with it. The cases
+/// are those of `stored-code.json`, which the C++ node reads too. The
+/// first block's code is held to the same.
+#[test]
+fn a_code_row_is_held_to_the_size_stated_for_it() {
+    const ABOVE: &str = "the code states a size above the limit for a module";
+    const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
+    const NOT_A_STREAM: &str = "the code is not one complete Brotli stream";
+    const AFTER_THE_END: &str = "bytes follow the end of the code's Brotli stream";
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/stored-code.json"
+    ))
+    .unwrap();
+    // The limit: the file's, the library's, and the ceiling of the
+    // engine's own limit for a module are one number.
+    let ceiling = psizam::admission::VmOptions::MEMBERS
+        .iter()
+        .find(|member| member.name == "max_module_bytes")
+        .unwrap()
+        .ceiling;
+    assert_eq!(psibase::MAX_INFLATED_CODE, ceiling);
+    assert_eq!(file["limit"].as_u64(), Some(u64::from(ceiling)));
+    let mut chain = Chain::new("stored-code");
+    chain.set_privileged(true);
+    let row_of = |code: &[u8], stated: u32, vm_type: u8| {
+        let row = psibase::CodeByHashRow {
+            codeHash: psibase::sha256(code),
+            vmType: vm_type,
+            vmVersion: 1,
+            inflatedSize: stated,
+            code: code.to_vec(),
+        };
+        native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row))
+    };
+
+    // The vector's cases, as rows of a kind of code the chain does not run
+    // (vmType 1): held to the stream and the size, and to nothing else.
+    let (mut taken, mut refused) = (0, 0);
+    for case in file["stated"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let code = unhex(case["code"].as_str().unwrap());
+        let stated = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
+        let error = chain.run(row_of(&code, stated, 1)).error_text();
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(error, None, "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                // The text is the file's: the same in both nodes.
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                assert!(case["why"].is_string(), "{name}");
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+
+    // A row's own checks come first, in their order: its form, its hash,
+    // its key, the limit; then its code. Every refused row of the file is
+    // wrong in one of them and holds code that is no stream.
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let key = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        let error = chain.run(native_put(&key, &value)).error_text();
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => assert_eq!(error, None, "{name}"),
+            "refused" => {
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                texts.insert(error.unwrap());
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert_eq!(texts.len(), 5, "form, hash, key, limit, stream: {texts:?}");
+
+    // The file's streams, good and damaged, as such rows: a stream that is
+    // code is taken at its size, and one that is not is taken at no size
+    // (the sizes tried: nothing, those of the file's two small modules,
+    // the stream's own length).
+    let (mut taken, mut refused) = (0, 0);
+    for case in file["streams"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let code = unhex(case["code"].as_str().unwrap());
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                let size = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
+                assert_eq!(chain.run(row_of(&code, size, 1)).error_text(), None, "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                for stated in [0, 16, 41, code.len() as u32] {
+                    let error = chain.run(row_of(&code, stated, 1)).error_text();
+                    assert!(
+                        matches!(error.as_deref(), Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)),
+                        "{name}, stated {stated}: {error:?}"
+                    );
+                }
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
+
+    // The limit itself may be stated (the stream is then held to it), and
+    // one byte above it is refused before anything is inflated.
+    let empty = unhex("06");
+    assert_eq!(
+        chain
+            .run(row_of(&empty, psibase::MAX_INFLATED_CODE, 1))
+            .error_text()
+            .as_deref(),
+        Some(OTHER_SIZE)
+    );
+    assert_eq!(
+        chain
+            .run(row_of(&empty, psibase::MAX_INFLATED_CODE + 1, 1))
+            .error_text()
+            .as_deref(),
+        Some(ABOVE)
+    );
+
+    // The file's row: code the chain runs, under version 1. The node
+    // takes exactly that key and value.
+    let (key, value) = (
+        unhex(file["row"]["key"].as_str().unwrap()),
+        unhex(file["row"]["value"].as_str().unwrap()),
+    );
+    assert_eq!(chain.run(native_put(&key, &value)).error_text(), None);
+    let stored: psibase::CodeByHashRow = psio::from_pssz(&value).unwrap();
+    assert_eq!((stored.vmType, stored.vmVersion), (0, 1));
+    assert_eq!(psio::to_key(&stored.key()), key);
+
+    // A module the chain runs: the same, and then the admission rule.
+    let module = CONFORMANCE_WASM;
+    let size = module.len() as u32;
+    let code = psibase::compress_code_quick(module);
+    assert_eq!(chain.run(row_of(&code, size, 0)).error_text(), None);
+    for wrong in [size - 1, size + 1, 0] {
+        assert_eq!(
+            chain.run(row_of(&code, wrong, 0)).error_text().as_deref(),
+            Some(OTHER_SIZE),
+            "{wrong} stated for {size}"
+        );
+    }
+    assert_eq!(
+        chain
+            .run(row_of(&code, psibase::MAX_INFLATED_CODE + 1, 0))
+            .error_text()
+            .as_deref(),
+        Some(ABOVE)
+    );
+    // The module as it was built, not compressed, is not code.
+    let plain = chain.run(row_of(module, size, 0)).error_text();
+    assert!(
+        matches!(plain.as_deref(), Some(NOT_A_STREAM) | Some(OTHER_SIZE)),
+        "{plain:?}"
+    );
+    // Bytes that are no module, compressed and at their size: the stream
+    // and the size are right, and admission refuses them.
+    let no_module = psibase::compress_code_quick(b"not a module");
+    let admission = chain
+        .run(row_of(&no_module, 12, 0))
+        .error_text()
+        .expect("bytes that are no module are not admitted");
+    assert!(
+        ![ABOVE, OTHER_SIZE, NOT_A_STREAM].contains(&admission.as_str()),
+        "{admission}"
+    );
+    assert_eq!(chain.run(row_of(&no_module, 12, 1)).error_text(), None);
+
+    // The first block: its services' code is held to the same.
+    let service = |stated: u32| GenesisService {
+        inflatedSize: stated,
+        ..Chain::conformance_service(module)
+    };
+    assert!(Chain::with_service("stored-code-first", None, service(size)).is_ok());
+    for (wrong, why) in [
+        (size + 1, OTHER_SIZE),
+        (size - 1, OTHER_SIZE),
+        (psibase::MAX_INFLATED_CODE + 1, ABOVE),
+    ] {
+        let refused = Chain::with_service("stored-code-first-refused", None, service(wrong)).err();
+        assert_eq!(refused.as_deref(), Some(why), "{wrong} stated for {size}");
+    }
+    let plain = GenesisService {
+        code: module.to_vec(),
+        ..Chain::conformance_service(module)
+    };
+    let refused = Chain::with_service("stored-code-first-plain", None, plain).err();
+    assert!(
+        matches!(refused.as_deref(), Some(NOT_A_STREAM) | Some(OTHER_SIZE)),
+        "{refused:?}"
+    );
+}
+
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and removes one row.
+fn native_remove(key: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 17);
+    word(&mut data, 0);
+    bytes(&mut data, key);
+    data
+}
+
+/// Storage billing of stored code (doc/consensus/claims.md, section 5;
+/// storage-billing.md): a code row is counted as its key and the larger of
+/// its value's length and 4 times the size its code inflates to, when it
+/// is written where no row was, and nothing is taken off when it is
+/// removed or written over. A stream that
+/// carries bytes which give no output is counted by its length: nothing is
+/// stored for less than its bytes.
+#[test]
+fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
+    let mut chain = Chain::new("stored-code-counted");
+    chain.set_privileged(true);
+    let none = psibase::StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    // The sizes and what each is counted as are the vector file's: the
+    // node's count is held to numbers a third reading of the rule wrote.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/stored-code.json"
+    ))
+    .unwrap();
+    let cases = file["counted"].as_array().unwrap();
+    assert!(cases.len() >= 13);
+    let (mut by_value, mut by_size) = (0, 0);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let size = case["inflatedSize"].as_u64().unwrap() as usize;
+        // (a kind of code the chain does not run: no admission rule)
+        let stored = match case["code"].as_str() {
+            // the stream is the file's
+            Some(code) => psibase::CodeByHashRow::of_code(unhex(code), size as u32, 1, 1),
+            // a larger module: any stream that is not longer than 4 times it
+            None => psibase::CodeByHashRow::of_module(&vec![7u8; size], 1, 1),
+        };
+        let key = psio::to_key(&stored.key());
+        let value = psio::to_pssz(&stored);
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{name}");
+        match case["valueLen"].as_u64() {
+            Some(len) => assert_eq!(len, value.len() as u64, "{name}"),
+            None => assert!(value.len() <= 4 * size, "{name}"),
+        }
+        if value.len() >= 4 * size {
+            by_value += 1;
+        } else {
+            by_size += 1;
+        }
+        let by_its_size = value.len() < 4 * size;
+        let size = name;
+        let counted = case["counted"].as_u64().unwrap();
+        // (where 4 times the size is the larger, the row's own length
+        // would count less)
+        assert_eq!(
+            counted != psibase::storage_cost(key.len() as u64, value.len() as u64),
+            by_its_size,
+            "{size}"
+        );
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(
+            usage,
+            psibase::StorageUsage {
+                objectiveAdded: counted,
+                ..none.clone()
+            },
+            "{size}: written"
+        );
+        // the same row again: nothing is added
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(usage, none, "{size}: written again");
+        // REMOVED: NOTHING IS COUNTED. Code is shared between the accounts
+        // that run it, and the one that lets go of it last is not counted
+        // the removal of what another's upload was counted for (the file's
+        // `removed`, which is 0 for every row of code).
+        let removed = case["removed"].as_u64().unwrap();
+        assert_eq!(removed, 0, "{size}");
+        let (trace, usage) = chain.run_usage(native_remove(&key));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(
+            usage,
+            psibase::StorageUsage {
+                objectiveRemoved: removed,
+                ..none.clone()
+            },
+            "{size}: removed"
+        );
+        // (and it is gone: written again, it is counted again)
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(usage.objectiveAdded, counted, "{size}: written after it was removed");
+        assert_eq!(chain.run(native_remove(&key)).error_text(), None, "{size}");
+    }
+    // Both sides of the rule were among the cases.
+    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // A row that is not code is counted when it is removed, as ever: the
+    // account's code row (table 2) beside it.
+    let account = psibase::CodeRow {
+        codeNum: psibase::AccountNumber::new(0x7777),
+        flags: 0,
+        codeHash: Default::default(),
+        vmType: 0,
+        vmVersion: 0,
+    };
+    let (key, value) = (psio::to_key(&account.key()), psio::to_pssz(&account));
+    let cost = psibase::storage_cost(key.len() as u64, value.len() as u64);
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage.objectiveAdded, cost);
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveRemoved: cost,
+            ..none.clone()
+        }
+    );
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach

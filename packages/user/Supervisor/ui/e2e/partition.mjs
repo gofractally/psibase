@@ -11,16 +11,56 @@
 // Vault/e2e/partitioned.mjs (VAULT_ENTER_STANDIN=1, VAULT_TRANSIT_STANDIN=1);
 // VAULT_PARTITIONED and VAULT_APPROVE are not wanted: this suite sets the
 // switch itself and presses the vault's page itself.
+//
+// A SIGN-UP ENDS IN HOME, in the vault's window (gofractally/psibase#2532): the steps that begin with one are held to
+// that. The visitor's page is then that window (`p.page`), and the app the visitor was on the way to is entered by a
+// round of its own.
+//
+// OPEN CHECKS (open-lines.mjs: red for a filed fault of a page, said as OPEN, and a failure the day they hold) are
+// listed below the accounts, each with its issue.
+//
+// ONE PART NEEDS A PAGE THAT IS NOT ON THE NETWORK (OUTSIDE_PAGE,
+// outside-page.mjs): a window of another site, which posts to the frames
+// under the wallet's page. THAT PAGE IS SERVED OVER https, on a host name
+// that is not the network's, with a leaf of the rig's own CA:
+// OUTSIDE_PAGE=https://<that host>[:<port>]/. There is no default address:
+// where OUTSIDE_PAGE is not set, or nothing answers at it, that part is
+// NOT WALKED and the run says why. An OUTSIDE_PAGE that is not an https
+// address is refused: the run ends with 2 and says why, before anything
+// is walked and before a browser is started.
 import crypto from "node:crypto";
 
-import { PROVIDER, S, SIGN_IN, T, app, carryOn, check, done, person, prompts, rand, root, sessionSub, signOutEverywhere, step, wallet, welcome } from "./signin-lib.mjs";
+import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
+
+// BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
+// here, with the reason (outside-page.mjs).
+const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
+const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, sessionSub, signOutEverywhere, step, wallet, welcome } = await import("./signin-lib.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
 const WALLET = `${S}://${wallet}.${root}`;
+const HOME = `${S}://home.${root}`;
 const APP = `${S}://${app}.${root}`;
 const rootName = root.replace(/:\d+$/, "");
-const A = `pa${rand()}1`;
+// THE ACCOUNTS: five, each drawn of the readable kind (names.mjs), and the run says so. (The walk reads an account's
+// name off pages and out of a statement's bytes, where it stands as it is spelled.)
+const A = readableName("pa1");
+const B = readableName("pb1");
+const C1 = readableName("pc1");
+const C2 = readableName("pd1");
+const D = readableName("pe1");
+accounts({ A, B, C1, C2, D });
+// (After a sign-up, which ends in Home, an account's first entry into another app takes no passkey: the vault's own
+// page hands its frame under the sign-in pages the account's signing key in the visit in which it gives Home's pages
+// theirs, gofractally/psibase#3252. The three checks that were open for it are held as every other.)
+openOn({
+    // OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet
+    // that needs a key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left
+    // on the page.
+    "no-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with no key for \S+ under the wallet's pages: led nowhere, the page is still \/issuer$/] },
+    "vault-locked-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with \S+'s vault locked: led nowhere, the page is still \/issuer$/] },
+});
 
 /** A visitor whose browser keeps the vault's storage apart under each site. */
 const visitor = async (label) => {
@@ -39,7 +79,8 @@ const visitor = async (label) => {
  * Watches for the vault's page on the way into an app (`/grant.html`) and
  * does what a visitor would: where it asks, presses the control once it is
  * active (`approve`) or the way out; where it only shows, waits. What it
- * showed is noted in `p.grants`.
+ * showed is noted in `p.grants`. (`approve` null: it only looks, and
+ * presses nothing.)
  */
 const atGrantPage = (p, approve = true) => {
     let seen = "";
@@ -60,10 +101,14 @@ const atGrantPage = (p, approve = true) => {
                 // (Seen as it is first shown: the control is not active yet.)
                 const early = await p.page.isDisabled("#act").catch(() => undefined);
                 seen = key;
-                const lede = ((await p.page.textContent("#lede")) ?? "").trim();
+                // NOTED AS IT IS SEEN, before the control is waited for: what carries a sign-up on presses the control
+                // of the vault's pages too (signup-steps.mjs `carryOn`) and may be the first to; the page asked all the same.
+                const asked = { kind: "asked", title, lede: "", inactiveAtFirst: early };
+                p.grants.push(asked);
+                asked.lede = ((await p.page.textContent("#lede", { timeout: 500 }).catch(() => "")) ?? "").trim();
+                if (approve === null) return;
                 await p.page.waitForSelector("#act:not([disabled])", { timeout: 5000 });
-                p.grants.push({ kind: "asked", title, lede, inactiveAtFirst: early });
-                await p.page.click(approve ? "#act" : "#cancel");
+                await p.page.click(approve ? "#act" : "#cancel", { timeout: 5000 });
             }
         } catch {
             // Between pages.
@@ -115,11 +160,11 @@ const asVault = async (p, fn, arg) => {
         await tab.close();
     }
 };
-/** Deletes the copies of grants kept under `origin`'s pages (as when the browser clears that storage). Returns how many there were. */
-const dropGrantsUnder = (p, origin) =>
+/** Deletes what the vault's frame keeps under `origin`'s pages of one kind (the records whose id begins with `kind`). Returns how many there were. */
+const dropUnder = (p, origin, kind) =>
     asVault(
         p,
-        async (name) => {
+        async ([name, kind]) => {
             const db = await new Promise((ok, no) => {
                 const r = indexedDB.open(name);
                 r.onsuccess = () => ok(r.result);
@@ -131,13 +176,37 @@ const dropGrantsUnder = (p, origin) =>
                     q.onsuccess = () => ok(q.result);
                     q.onerror = () => no(q.error);
                 });
-            const ids = (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith("grant:"));
+            const ids = (await run("readonly", (st) => st.getAllKeys())).map(String).filter((id) => id.startsWith(kind));
             for (const id of ids) await run("readwrite", (st) => st.delete(id));
             db.close();
             return ids.length;
         },
-        `psibase-vault@${origin}`,
+        [`psibase-vault@${origin}`, kind],
     );
+/** Deletes the copies of grants kept under `origin`'s pages (as when the browser clears that storage). Returns how many there were. */
+const dropGrantsUnder = (p, origin) => dropUnder(p, origin, "grant:");
+
+// THE SIGN-IN PAGES' OWN COPY (gofractally/psibase#3252). The vault's frame under the sign-in pages signs an app's
+// login with the account's signing key, which it keeps in its own place there. A sign-up's passkey is made on the
+// vault's own page, so the vault's own page hands that frame the key: sealed for a request of the frame's, which the
+// sign-in page carries to it in its address (`signer`), in the visit in which it gives an app's pages theirs. The
+// sealed text comes back in the fragment of the sign-in page's address (`vk`), and its sealed one-time key waits with
+// the node under a name of its own (`signer`).
+const SIGN_IN_PAGES = `${S}://supervisor.${root}`;
+/** The signing keys the vault's frame keeps under `origin`'s pages. */
+const keysIn = (keeps, origin) => partitionOf(keeps, origin).filter((r) => r.id.startsWith("key:"));
+/**
+ * EVERYTHING the vault's frame keeps under the sign-in pages that is of an account's signing key: the keys, and THE
+ * REQUEST IT KEEPS WAITING for one to be carried to it (Vault passkey/ops.ts `pk/key-begin`: its private half, the
+ * account's name, the time). A round that hands the frame nothing leaves neither.
+ */
+const keyThingsUnderSignIn = (keeps) => partitionOf(keeps, SIGN_IN_PAGES).filter((r) => r.id.startsWith("key:") || r.id === "signer-key");
+/** Deletes the signing keys kept under the sign-in pages (as when the browser clears that storage, or ends and drops what a framed page had stored). Returns how many there were. */
+const dropKeysUnderSignIn = (p) => dropUnder(p, SIGN_IN_PAGES, "key:");
+/** How long the sealed signing key of `name` is, as text: a version byte, a 12-byte nonce, the key with its chain, name, epoch and curve (71 bytes and the name), a 16-byte tag. Nothing more fits. */
+const sealedKeyLength = (name) => Math.ceil(((100 + name.length) * 4) / 3);
+/** The account's epoch in this browser, as the vault's host keeps it. */
+const epochOf = async (p, name) => Number((await p.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${name}`)?.value);
 const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 /** The note that an account was chosen for an app, as the vault's frame in the sign-in page leaves it. */
 const leaveChosen = (p, note) =>
@@ -152,22 +221,30 @@ const forgedRequest = async () => {
     const point = new Uint8Array(await crypto.webcrypto.subtle.exportKey("raw", pair.publicKey));
     return { pair, request: b64url(Buffer.concat([Buffer.from([1, 0]), point, crypto.randomBytes(16)])) };
 };
-/** The vault's page on the way into `forApp`, opened by an address alone, with a request. Returns what it showed and where it led. */
-const openGrantPage = async (p, forApp, request, approve) => {
+/**
+ * The vault's page on the way into `forApp`, opened by an address alone, with a request; and, where `signer` is
+ * given, with a request for the sign-in pages' own copy too, as any page can write one into that address. Returns
+ * what it showed and where it led: the sealed grant that came back (`sealed`), the sealed signing key that came back
+ * (`carried`), and the reason where nothing did.
+ */
+const openGrantPage = async (p, forApp, request, approve, signer) => {
     p.grants.length = 0;
     p.visited.length = 0;
     const stop = atGrantPage(p, approve);
     try {
         const back = `${SIGN_IN}?${new URLSearchParams({ step: "manage", app: forApp, path: "/" })}`;
-        await p.page.goto(`${VAULT}/grant.html?${new URLSearchParams({ account: A, app: forApp, enter: request, owner: "0", active: "0", return: back })}`);
+        await p.page.goto(`${VAULT}/grant.html?${new URLSearchParams({ account: A, app: forApp, enter: request, owner: "0", active: "0", return: back, ...(signer ? { signer } : {}) })}`);
         await p.page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
         await p.page.waitForTimeout(300);
     } finally {
         stop();
     }
     const returned = p.visited.find((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.get("vg") === "1") ?? "";
-    return { showed: p.grants.map((g) => g.kind), sealed: new URLSearchParams(new URL(returned || SIGN_IN).hash.slice(1)).get("vg"), error: new URL(returned || SIGN_IN).searchParams.get("vg_error") };
+    const fragment = new URLSearchParams(new URL(returned || SIGN_IN).hash.slice(1));
+    return { showed: p.grants.map((g) => g.kind), sealed: fragment.get("vg"), carried: fragment.get("vk"), error: new URL(returned || SIGN_IN).searchParams.get("vg_error") };
 };
+/** What `openGrantPage` gave, with a length in the place of each sealed text: for a line of the run. */
+const inShort = (did) => JSON.stringify({ ...did, sealed: did.sealed?.length ?? null, carried: did.carried?.length ?? null });
 
 /**
  * Waits until the visitor is on a page of `host` that is the app's own: not
@@ -208,10 +285,36 @@ const toIssue = async (page) => {
     await page.getByRole("link", { name: "Issue", exact: true }).first().click({ timeout: T });
     await page.locator("#create-precision").waitFor({ timeout: T });
 };
+/** (A token has its issuer's name for it, which is asked for with the rest: "ta", "tb", ... as they are asked for here.) */
+let tokensNamed = 0;
 const createToken = async (page) => {
+    await page.fill("#create-name", `t${String.fromCharCode(97 + tokensNamed++)}`);
     await page.fill("#create-precision", "4");
     await page.fill("#create-max", "1000");
     await page.getByRole("button", { name: "Create token" }).click();
+};
+/**
+ * After "Create token" where the wallet's pages hold no key that stands: whether the visitor is led on from the page
+ * they are on (`led`: they are at the vault's), and where they are if they are not. A minute is waited; where the
+ * form shows that it was refused, five seconds more are enough. (What the form says is not read: it is not this walk's.)
+ */
+const ledOn = async (page) => {
+    for (const end = Date.now() + 60000; Date.now() < end; ) {
+        if (new URL(page.url()).host === `vault.${root}`) return { led: true };
+        if ((await page.locator('[data-testid="create-refused"]').count().catch(() => 0)) > 0) {
+            await page.waitForTimeout(5000);
+            if (new URL(page.url()).host === `${wallet}.${root}`) break;
+        }
+        await page.waitForTimeout(200);
+    }
+    return { led: false, at: new URL(page.url()).pathname };
+};
+/** What a person can do where they are led nowhere: the accounts, "Continue as" `name` for the wallet, and on to it. */
+const chosenAgain = async (p, name) => {
+    await p.page.goto(`${SIGN_IN}?step=account&app=${wallet}&path=/`);
+    await p.page.locator(`#acct-list button:has-text("Continue as ${name}")`).first().click({ timeout: T });
+    await carryOn(p, name, { host: `${wallet}.${root}`, switching: true });
+    await arrived(p.page, wallet);
 };
 const tokens = (page) => page.locator("main [data-token]").evaluateAll((els) => [...new Set(els.map((e) => e.getAttribute("data-token")))]);
 const tokenMade = (page, before) =>
@@ -225,6 +328,58 @@ const route = (p) =>
 const sealedSeen = (p) => [...new Set(p.visited.map((u) => new URLSearchParams(new URL(u).hash.slice(1))).flatMap((f) => [f.get("vg"), f.get("grant")]).filter(Boolean))];
 const transit = (p, what) => p.requests.filter((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === `/common/transit/${what}`);
 const posted = (p, host) => p.requests.filter((r) => r.method === "POST" && r.url.split("#")[0] === `${S}://${host}.${root}/common/enter`);
+const pageOf = (u) => new URL(u).host.split(".")[0] + new URL(u).pathname;
+/**
+ * The account's signing key, sealed for the vault's frame under the sign-in pages, as it passed through addresses in
+ * this step (`vk` in a fragment): each text, and EVERY page whose address had that text anywhere in it.
+ */
+const carriedSeen = (p) =>
+    [...new Set(p.visited.map((u) => new URLSearchParams(new URL(u).hash.slice(1)).get("vk")).filter(Boolean))].map((text) => ({ text, at: [...new Set(p.visited.filter((u) => u.includes(text)).map(pageOf))] }));
+/** The requests of this step that had `text` in their address (the fragment is in no request) or in what they sent. */
+const requestsWith = (p, text) => p.requests.filter((r) => r.url.split("#")[0].includes(text) || r.body.includes(text));
+/** What `p`'s browser left with the node under `slot` in this step: `times` times, each left and then taken before the next. Returns what was left. */
+const leftAndTaken = (p, slot, times) => {
+    const puts = transit(p, slot).filter((r) => r.method === "PUT");
+    const takes = transit(p, `${slot}/take`).filter((r) => r.method === "POST");
+    check(puts.length === times && takes.length === times, `${slot} was left ${puts.length} time(s) and taken ${takes.length}, not ${times} each`);
+    const order = [...puts, ...takes].sort((x, y) => p.requests.indexOf(x) - p.requests.indexOf(y)).map((r) => r.method);
+    check(order.join() === Array.from({ length: times }, () => "PUT,POST").join(), `${slot} was not left and then taken, each in turn: ${order}`);
+    return puts.map((r) => r.body);
+};
+/** The requests of this step that opened the vault's own page with a request of the sign-in pages' frame in the address. */
+const askedForKey = (p) => p.requests.filter((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === "/grant.html" && new URL(r.url).searchParams.has("signer"));
+// WHEN AN APP'S LOGIN IS MADE, as the node sees it. The plugins under the sign-in pages sign a login with the
+// account's key and have the node exchange it for a session (`POST /login`), unless they still hold a session they
+// made for that app before; either way they then give the session to the app's host
+// (`POST <app>/common/set-host-cookie`), and take it back by the same address.
+/** The logins signed with an account's key that the node was asked to exchange in this step: where each stands among the step's requests. */
+const loginsSigned = (p) => p.requests.flatMap((r, i) => (r.method === "POST" && new URL(r.url).pathname === "/login" ? [i] : []));
+/** The times `host` was given a session by the sign-in pages in this step, or had one taken back: where each stands among the step's requests. */
+const sessionsSet = (p, host) => p.requests.flatMap((r, i) => (r.method === "POST" && r.url === `${S}://${host}.${root}/common/set-host-cookie` ? [i] : []));
+/** Where among this step's requests the visitor came back from the vault's own page (the sign-in page, marked so in its address); -1: they did not. */
+const cameBackAt = (p) => p.requests.findIndex((r) => r.method === "GET" && new URL(r.url).host === `supervisor.${root}` && new URL(r.url).pathname === "/sign-in.html" && new URL(r.url).searchParams.get("vg") === "1");
+/** What is said of a round that was still going from page to page when the wait for it ended. */
+const STILL_GOING = "no page: it was still going round";
+/** Where a round comes to rest: on the sign-in page's accounts ("the accounts"), or in the app `host` (its name). */
+const cameToRest = async (page, host, ms = 60000) => {
+    const inApp = async () => {
+        const at = new URL(page.url());
+        return at.host === `${host}.${root}` && !at.pathname.startsWith("/common/enter") && (await page.locator('script[src="/common/enter.js"]').count()) === 0;
+    };
+    for (const end = Date.now() + ms; ; ) {
+        try {
+            if (new URL(page.url()).host === `supervisor.${root}` && (await page.locator("#view-account:not([hidden]) #acct-list button").count()) > 0) return "the accounts";
+            if (await inApp()) {
+                await page.waitForTimeout(400);
+                if (await inApp()) return host;
+            }
+        } catch {
+            // Between pages.
+        }
+        if (Date.now() > end) throw new Error(`the round did not come to rest; at ${page.url().slice(0, 120)}`);
+        await page.waitForTimeout(150);
+    }
+};
 
 /** The statements (that an app is entered as an account whose keys its pages hold: Vault enter/statement.ts) that passed through addresses in this step. */
 const statementsSeen = (p) => sealedSeen(p).filter((g) => g.startsWith("s1."));
@@ -247,61 +402,158 @@ const continueAs = async (p, name, host) => {
     await arrived(p.page, host);
 };
 
+/** The keys `rows` name, for a line of the run: the head of each key's public name, its epoch and its account. */
+const named = (rows) => rows.map((r) => `${r.id.slice(0, 14)}… (epoch ${r.epoch}, ${r.account})`).join(", ") || "nothing";
+/** What kinds of record `rows` are, for a line of the run: the head of each record's name. */
+const kinds = (rows) => rows.map((r) => r.id.slice(0, 14)).join(", ") || "nothing";
+/** The signing keys of `account` that the vault's origin keeps, in every place of its: under each site's pages and (`own`) in the place of its own pages. Each with its place. */
+const keysOf = (keeps, account, { own = true } = {}) =>
+    Object.entries(keeps)
+        .filter(([place]) => place.startsWith("psibase-vault@") || (own && place === "psibase-vault"))
+        .flatMap(([place, rows]) => rows.filter((r) => r.id.startsWith("key:") && r.account === account).map((r) => `${r.id.slice(0, 14)}… (epoch ${r.epoch}) in ${place}`));
+/** The sealed one-time keys left with the node in this step, for an app's pages (`key`) and for the sign-in pages' frame (`signer`): which, each time. */
+const leftSealed = (p) => ["signer", "key"].flatMap((slot) => transit(p, slot).filter((r) => r.method === "PUT").map(() => slot));
+/**
+ * A round nobody pressed for, into `host`: the sign-in page's address as an app's own page writes it by itself
+ * (common-lib account.ts `quietPage`). Returns where the visitor came to rest. (Some seconds pass first: a visitor
+ * who is back on the sign-in page within eight seconds of being sent into an app is taken to have been sent back by
+ * the app, which this is not.)
+ */
+const quietRound = async (p, host) => {
+    await p.page.waitForTimeout(8500);
+    await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ app: host, path: "/", quiet: "1" })}`);
+    return cameToRest(p.page, host);
+};
+
+// A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE SHOWS ITS QUESTION. That page looks at the key it keeps for the
+// account as it starts, and then waits on a person for as long as they let it. "Sign out", pressed in another tab
+// meanwhile, reaches the vault's own place as the account's raised epoch and as nothing else: the key is still there.
+// So the page looks again once it is answered (Vault enter/page.ts `stillStands`), and what makes a grant reads the
+// key out only while it stands (keystore.ts `signingKeyForGrant`).
+/** Whether the passkeys of the visitor's device answer by themselves when one is asked for (as in every other step), or WAIT TO BE TOUCHED: a passkey that is asked for is then seen being asked for, and nothing follows from it. */
+const passkeysAnswer = (p, on) => p.cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: p.authenticatorId, enabled: on });
+/** "Sign out", pressed on the sign-in page in a second tab, as a person does it while the first tab shows something else. */
+const signOutInSecondTab = async (p) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
+        await tab.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
+        await tab.click("#btn-forget");
+        await welcome(tab);
+    } finally {
+        await tab.close();
+    }
+};
+/** Waits until the vault's own page on the way into an app shows a question in the visitor's tab, with its control active. What it asks. */
+const questionShown = async (p) => {
+    await p.page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: T });
+    await p.page.waitForSelector("#act:not([hidden]):not([disabled])", { timeout: T });
+    return ((await p.page.textContent("#title")) ?? "").trim();
+};
+const AT_THE_PASSKEY = "the account's passkey is asked for";
+const BACK_WITHOUT = "the visitor is back at the sign-in page, and no passkey was asked for";
+/** After the question was answered yes: waits until the passkey is asked for (it waits to be touched: `passkeysAnswer`), or the visitor is back from the vault's page without that. Which. */
+const afterTheYes = async (p) => {
+    for (const end = Date.now() + T; ; ) {
+        if (prompts(p).get > 0) return AT_THE_PASSKEY;
+        if (cameBackAt(p) >= 0) return BACK_WITHOUT;
+        if (Date.now() > end) throw new Error(`after the yes neither the passkey was asked for nor was the visitor back; at ${p.page.url().split(/[?#]/)[0]}`);
+        await p.page.waitForTimeout(100);
+    }
+};
+/** What the vault keeps and what passed, for a line of the run: nothing of it is a sealed text or a key. */
+const handedOver = (p, keeps, account, host) =>
+    `sealed texts in addresses: ${sealedSeen(p).length} for an app's pages, ${carriedSeen(p).length} for the sign-in pages; left with the node: ${leftSealed(p).join(", ") || "nothing"}; under ${host}'s pages: ${grantsIn(keeps, `${S}://${host}.${root}`).length} grant(s); under the sign-in pages: ${kinds(keyThingsUnderSignIn(keeps))}; the vault keeps of ${account}: ${keysOf(keeps, account).join("; ") || "no key"}`;
+
 // ------------------------------------------------------------- the run
 
 const a = await visitor("A");
 
-await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; the vault's passkey page makes the wallet's pages their keys in the visit that makes the passkey, and the vault's own page on the way into an app is not visited at all (the visitor made the account on the way to this app, just now); the wallet's pages have the account's keys when the visitor arrives; the passkey was used once`, async (page) => {
+await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet. The sign-up ends in Home, in the vault's window: the vault's passkey page is visited once, and the vault's own page says there that Home can now use the account. Going on to the wallet, the visitor passes the vault's own page once more, which asks there (nobody pressed anything for the wallet); the wallet's pages have the account's keys when the visitor arrives; the passkey was used once in all`, async () => {
     const stop = atGrantPage(a);
+    let did = [];
     try {
-        await page.goto(`${WALLET}/`);
-        await welcome(page);
-        await page.click(PROVIDER);
-        await carryOn(a, A, { host: `${wallet}.${root}` });
+        await a.page.goto(`${WALLET}/`);
+        await welcome(a.page);
+        await a.page.click(PROVIDER);
+        // (A sign-up goes on in the vault's window, which is the visitor's page from there: `a.page`, not the page this began on.)
+        did = await carryOn(a, A, { host: `${wallet}.${root}` });
     } finally {
         stop();
     }
+    a.sealedAtFirst = sealedSeen(a);
+    a.carriedAtFirst = carriedSeen(a);
     check((await sessionSub(a, wallet)) === A, `the wallet's session is ${await sessionSub(a, wallet)}`);
-    check(a.grants.length === 0, `the vault's page: ${JSON.stringify(a.grants)}`);
+    check((await sessionSub(a, "home")) === A, `Home's session is ${await sessionSub(a, "home")}`);
+    check(did.join() === "how,name,to-app", `the visitor had to: ${did.join(", ")}`);
     const by = route(a).split(" > ");
-    check(by.filter((v) => v === "vault/passkey.html").length === 1 && !by.includes("vault/grant.html"), `the visitor went by ${route(a)}`);
-    check(prompts(a).create === 1 && prompts(a).get === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    // The vault's own page on the way into an app, once for each: for Home it shows (the account was made in that
+    // window a moment before); for the wallet, where nobody pressed anything, it asks.
+    check(
+        a.grants.length === 2 && a.grants[0].kind === "shown" && a.grants[0].title === `home.${rootName} can now use ${A}` && a.grants[1].title.includes(`${wallet}.${rootName}`) && a.grants[1].title.includes(A),
+        `the vault's page: ${JSON.stringify(a.grants)}`,
+    );
+    check(by.filter((v) => v === "vault/grant.html").length === 2, `the visitor went by ${route(a)}`);
+    // THE PASSKEY IS USED ONCE, where it is made: the vault's passkey page is loaded that once (in the window the
+    // sign-up goes on in), and the wallet is entered without it.
+    const passkeyPages = a.requests.filter((r) => r.method === "GET" && r.url.split(/[?#]/)[0] === `${VAULT}/passkey.html`).length;
+    check(
+        prompts(a).create === 1 && prompts(a).get === 0 && passkeyPages === 1 && a.grants[1].kind === "asked",
+        `the passkey: ${JSON.stringify(prompts(a))}; the vault's passkey page was loaded ${passkeyPages} time(s); for the wallet the vault's page ${a.grants[1].kind}`,
+    );
     const keeps = await vaultKeeps(a);
     const own = (keeps["psibase-vault"] ?? []).map((r) => r.id);
     check(own.includes("own-page") && own.some((id) => id.endsWith(`:${A}`)) && own.some((id) => id.startsWith("key:")), `the vault's own storage holds ${own}`);
-    const placed = grantsIn(keeps, WALLET);
-    check(placed.length === 1 && placed[0].app === wallet && placed[0].epoch === 1, `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
-    // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
-    check(!partitionOf(keeps, WALLET).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under the wallet's pages: ${JSON.stringify(partitionOf(keeps, WALLET))}`);
-    a.sealedAtFirst = sealedSeen(a);
+    for (const [origin, name] of [[HOME, "home"], [WALLET, wallet]]) {
+        const placed = grantsIn(keeps, origin);
+        check(placed.length === 1 && placed[0].app === name && placed[0].epoch === 1, `under ${name}'s pages: ${JSON.stringify(partitionOf(keeps, origin))}`);
+        // The partition holds a grant and nothing of the vault's own: no vault, no key of the key store, no mark.
+        check(!partitionOf(keeps, origin).some((r) => r.id.startsWith("key:") || r.id.endsWith(`:${A}`) && !r.id.startsWith("grant:") || r.id === "own-page" || r.id === "enter-key"), `under ${name}'s pages: ${JSON.stringify(partitionOf(keeps, origin))}`);
+    }
+    // UNDER THE SIGN-IN PAGES the vault's frame keeps the account's signing key, the one the vault's own pages keep,
+    // with its epoch: that is what signed the wallet's login with no passkey. And nothing else of the vault's: no
+    // vault, no mark, no grant, and no request left waiting.
+    const under = partitionOf(keeps, SIGN_IN_PAGES);
+    check(under.length === 1 && under[0].id.startsWith("key:") && own.includes(under[0].id) && under[0].account === A && under[0].epoch === 1, `under the sign-in pages: ${JSON.stringify(under)}`);
     return `by way of ${route(a)}`;
 });
 
-await step(a, "WHAT THE NODE WAS SENT at the sign-up: the keys for the wallet's pages, sealed, with their sealed one-time key, left once for this app and taken once by the frame; never in an address; and the two sign-ins, each once", async () => {
-    // (A sign-up ends on the vault's own page, which leaves what it made with the node for the app: gofractally/psibase#2390.)
+await step(a, "WHAT THE NODE WAS SENT on that way: for each of the two apps the sealed one-time key of its pages' keys, left once and taken once by the frame; the sealed keys themselves went in an address's fragment and in no request; the sign-up's two sign-ins, each left once and taken once; and the account's signing key for the vault's frame under the sign-in pages: sealed, once, in the fragment of the sign-in page's address and of no other, in no request, with its sealed one-time key left once and taken once under a name of its own", async () => {
+    // (The keys for an app's pages come from the vault's own page sealed, in the fragment of the sign-in page's
+    // address, and their one-time key, sealed too, is left with the node for the frame: gofractally/psibase#2380.)
     const sealed = a.sealedAtFirst;
-    check(sealed.length === 0, `sealed grants seen in addresses: ${sealed.map((s) => s.length)}`);
-    const once = (slot) => {
-        const puts = transit(a, slot).filter((r) => r.method === "PUT");
-        const takes = transit(a, `${slot}/take`).filter((r) => r.method === "POST");
-        check(puts.length === 1 && takes.length === 1, `${slot} was put ${puts.length} time(s) and taken ${takes.length}`);
-        check(a.requests.indexOf(puts[0]) < a.requests.indexOf(takes[0]), `${slot} was taken before it was put`);
-        return puts[0].body;
-    };
-    const [grant, key, more] = once(`keys/${wallet}`).split(".");
+    check(sealed.length === 2 && sealed.every((s) => /^[A-Za-z0-9_-]{200,}$/.test(s)), `sealed keys seen in addresses: ${sealed.map((s) => s.length)}`);
+    const carrying = sealed.flatMap((s) => requestsWith(a, s));
+    check(carrying.length === 0, `the sealed keys were in a request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
     // HPKE: 65 bytes of the sender's point, the 32-byte key, a 16-byte tag: 113 bytes, 151 characters.
-    check(more === undefined && /^[A-Za-z0-9_-]{200,}$/.test(grant ?? "") && /^[A-Za-z0-9_-]{151}$/.test(key ?? ""), `what was left for the wallet's pages is ${(grant ?? "").length} and ${(key ?? "").length} characters`);
-    const carrying = a.requests.filter((r) => r.url.split("#")[0].includes(grant) || (r.body.includes(grant) && !new URL(r.url).pathname.startsWith("/common/transit/keys/")));
-    check(carrying.length === 0, `the sealed keys were in another request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
-    // The account's sign-in to the wallet, and its sign-in to the supervisor itself: each left once and taken once, each named for its own.
-    check(once(`login/${wallet}`).startsWith(`${A}.`) && once("login/supervisor").startsWith(`${A}.`), "a sign-in was left under another name than the account's");
+    const keys = leftAndTaken(a, "key", 2);
+    check(keys.every((k) => /^[A-Za-z0-9_-]{151}$/.test(k)), `the sealed one-time keys are ${keys.map((k) => k.length)} characters`);
+    // The account's sign-in to Home, where the sign-up ends, and its sign-in to the supervisor itself: each left once and taken once, each named for its own.
+    const signIns = [leftAndTaken(a, "login/home", 1)[0], leftAndTaken(a, "login/supervisor", 1)[0]];
+    check(signIns.every((s) => s.startsWith(`${A}.`)), "a sign-in was left under another name than the account's");
+    // THE SIGN-IN PAGES' OWN COPY (gofractally/psibase#3252). It came back from the vault's own page ONCE, on the pass
+    // for Home's keys (on the pass for the wallet's the frame kept the key and asked for none), and it is the size of
+    // one sealed key. It was in the fragment of the sign-in page's address AND OF NO OTHER PAGE'S, and in no request.
+    const carried = a.carriedAtFirst;
+    check(
+        carried.length === 1 && /^[A-Za-z0-9_-]+$/.test(carried[0].text) && carried[0].text.length === sealedKeyLength(A) && carried[0].at.join() === "supervisor/sign-in.html",
+        `the sealed signing key seen in addresses: ${JSON.stringify(carried.map((c) => ({ characters: c.text.length, at: c.at })))}; one of ${sealedKeyLength(A)} characters at supervisor/sign-in.html was expected`,
+    );
+    const forwarding = requestsWith(a, carried[0].text);
+    check(forwarding.length === 0, `the sealed signing key was in a request: ${forwarding.map((r) => r.method + " " + r.url.slice(0, 80))}`);
+    // Its sealed one-time key waited with the node under a name of its own, was left once and taken once.
+    const signerKeys = leftAndTaken(a, "signer", 1);
+    check(signerKeys.every((k) => /^[A-Za-z0-9_-]{151}$/.test(k)), `the sealed one-time key of the signing key is ${signerKeys.map((k) => k.length)} characters`);
+    // And the request it was sealed for (the public half the frame under the sign-in pages made) went to the vault's own page, in its address, and nowhere else.
+    const withSigner = a.requests.filter((r) => /[?&]signer=/.test(r.url)).map((r) => pageOf(r.url));
+    check(withSigner.length >= 1 && withSigner.every((w) => w === "vault/grant.html"), `the sign-in frame's request was sent to ${[...new Set(withSigner)].join(", ") || "nobody"}`);
     // The sign-up service was told the ticket, the name and two public keys, and nothing of the rest.
     const told = a.requests.filter((r) => new URL(r.url).host === `x-signup.${root}` && r.method === "POST");
-    check(told.every((r) => !r.body.includes(grant) && !r.body.includes(key)), "the sign-up service was sent what was sealed for the wallet's pages");
+    check(told.every((r) => ![...sealed, ...keys, carried[0].text, ...signerKeys].some((s) => r.body.includes(s))), "the sign-up service was sent what was sealed for an app's pages or for the sign-in pages");
     // The frame's request (its public half) went to the sign-in page and the vault's own pages in addresses, and nowhere else.
     const withRequest = a.requests.filter((r) => /[?&]enter=/.test(r.url)).map((r) => new URL(r.url).host.split(".")[0] + new URL(r.url).pathname);
     check(withRequest.every((w) => w === "supervisor/sign-in.html" || w === "vault/passkey.html" || w === "vault/grant.html"), `the request was sent to ${[...new Set(withRequest)]}`);
-    return `sealed keys ${grant.length} characters with their sealed key of 151, left once and taken once, in no address; two sign-ins, each once`;
+    return `sealed keys of ${sealed.map((s) => s.length).join(" and ")} characters, in no request; their sealed one-time keys of 151, each left once and taken once; two sign-ins, each once; the signing key for the sign-in pages' frame: sealed, ${carried[0].text.length} characters, at ${carried[0].at.join()} alone and in no request, its one-time key left once and taken once`;
 });
 
 let before = [];
@@ -403,8 +655,141 @@ await step(a, `AUTOMATIC, AND THE KEYS HAVE TO BE FETCHED: with ${app}'s session
     return `asked "${a.grants[0].title}"`;
 });
 
-await step(a, "THE NOTE'S RULES, with the vault's page opened by an address alone: no note, a note for another app, for another account, an old one: it asks each time, and a visitor who says no is given nothing", async () => {
+await step(a, `A ROUND NOBODY PRESSED FOR, WITH NOTHING LEFT UNDER THE PAGES (what the vault's frames kept under ${app}'s pages and under the sign-in pages is deleted, as when the browser ends and drops what framed pages had stored; ${app}'s session stays, and the sign-in pages still hold the one they made for it): the sign-in page has no key to sign a login with and signs none, it goes on with the session it holds; the vault's own page, whose own records say ${app} was given this account's keys, asks nothing and gives ${app}'s pages theirs again, and with them the sign-in pages' frame its signing key again, sealed, in the fragment of the sign-in page's address and in no request; no passkey`, async () => {
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
+    check((await dropKeysUnderSignIn(a)) === 1, "no key was under the sign-in pages to begin with");
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    const stop = atGrantPage(a, null);
+    let rest;
+    try {
+        rest = await quietRound(a, app);
+        await a.page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    check(rest === app && (await sessionSub(a, app)) === A, `the round came to rest at ${rest}; ${app}'s session is ${await sessionSub(a, app)}`);
+    check(a.grants.length === 0, `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    const asked = askedForKey(a);
+    check(asked.length === 1 && new URL(asked[0].url).searchParams.get("quiet") === "1", `the vault's own page was opened with the sign-in frame's request ${asked.length} time(s)`);
+    const keeps = await vaultKeeps(a);
+    const under = keysIn(keeps, SIGN_IN_PAGES);
+    check(under.length === 1 && under[0].account === A && under[0].epoch === (await epochOf(a, A)), `under the sign-in pages: ${named(under)}`);
+    check(grantsIn(keeps, APP).length === 1, `under the app's pages: ${JSON.stringify(grantsIn(keeps, APP))}`);
+    const carried = carriedSeen(a);
+    check(
+        carried.length === 1 && carried[0].text.length === sealedKeyLength(A) && carried[0].at.join() === "supervisor/sign-in.html",
+        `the sealed signing key seen in addresses: ${JSON.stringify(carried.map((c) => ({ characters: c.text.length, at: c.at })))}; one of ${sealedKeyLength(A)} characters at supervisor/sign-in.html was expected`,
+    );
+    check(requestsWith(a, carried[0].text).length === 0, "the sealed signing key was in a request");
+    leftAndTaken(a, "signer", 1);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    // (Nothing was signed before the key was there again.)
+    check(loginsSigned(a).every((i) => i > cameBackAt(a)), `a login was signed before the visitor was back from the vault's page: at ${loginsSigned(a).join(", ")}, back at ${cameBackAt(a)}`);
+    return `by way of ${route(a)}; asked nothing; the keys under ${app}'s pages and the signing key under the sign-in pages are there again`;
+});
+
+await step(a, `THE SAME ROUND WHERE THE VAULT'S OWN PAGE WOULD HAVE TO ASK (the sign-in page's note for that visit does not reach it: its mark is taken out of the address on the way): nobody pressed, so the page asks nothing and gives nothing. Nothing is sealed, for ${app}'s pages or for the sign-in pages; nothing is left with the node for either; the place under the sign-in pages stays empty; ${app}'s session is what it was; no passkey`, async () => {
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
+    check((await dropKeysUnderSignIn(a)) === 1, "no key was under the sign-in pages to begin with");
+    let unmarked = 0;
+    const marked = (url) => url.host === `vault.${root}` && url.pathname === "/grant.html" && url.searchParams.has("en");
+    await a.context.route(marked, (r) => {
+        const url = new URL(r.request().url());
+        url.searchParams.delete("en");
+        ++unmarked;
+        return r.fulfill({ status: 302, headers: { location: url.href } });
+    });
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    let rest;
+    let keeps;
+    try {
+        // (A round that does not come to rest is said below, after what it left is read.)
+        rest = await quietRound(a, app).catch(() => STILL_GOING);
+        // (The app's own page may make such a round by itself once it finds no key under it: that one is this step's too.)
+        await a.page.waitForTimeout(3000);
+        keeps = await vaultKeeps(a);
+    } finally {
+        await a.context.unroute(marked);
+    }
+    // WHAT IS LEFT, first: no key under the sign-in pages, nothing under the app's pages.
+    check(keyThingsUnderSignIn(keeps).length === 0, `after a round nobody pressed for, which would have had to ask, under the sign-in pages: ${kinds(keyThingsUnderSignIn(keeps))}`);
+    check(grantsIn(keeps, APP).length === 0, `after a round nobody pressed for, which would have had to ask, under the app's pages: ${JSON.stringify(grantsIn(keeps, APP))}`);
+    // The round did reach the vault's own page with the frame's request (there was something to seal for), and came back saying why it gave nothing.
+    const asked = askedForKey(a);
+    check(unmarked >= 1 && asked.length >= 1 && asked.every((r) => new URL(r.url).searchParams.get("quiet") === "1"), `the vault's own page was opened with the sign-in frame's request ${asked.length} time(s); the mark was taken out ${unmarked} time(s)`);
+    const back = a.visited.filter((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.get("vg") === "1").map((u) => new URL(u).searchParams.get("vg_error"));
+    check(back.length >= 1 && back.every((why) => why === "quiet"), `the vault's own page sent the visitor back with: ${back.join(", ") || "nothing"}`);
+    check(carriedSeen(a).length === 0 && sealedSeen(a).length === 0, `a sealed text came back in an address: ${carriedSeen(a).length} for the sign-in pages, ${sealedSeen(a).length} for the app's pages`);
+    check(leftSealed(a).length === 0, `a sealed one-time key was left with the node: ${leftSealed(a)}`);
+    check(rest === app && (await sessionSub(a, app)) === A, `the round came to rest at ${rest}; ${app}'s session is ${await sessionSub(a, app)}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    return `by way of ${route(a)}; nothing sealed, nothing left with the node, nothing kept`;
+});
+
+/**
+ * The visitor opens the app, the vault's own page asks, and the visitor says "Not now". Returns where the round came
+ * to rest, after the checks of what such a round leaves, which are the same whatever the sign-in page did on the way
+ * out: no key under the sign-in pages and no request waiting there for one, nothing under the app's pages, nothing sealed in any address, nothing left
+ * with the node, nobody signed in to the app, the accounts shown, and no passkey.
+ */
+const openedAndDeclined = async (p, page) => {
+    const before = await vaultKeeps(p);
+    check(keysIn(before, SIGN_IN_PAGES).length === 0 && grantsIn(before, APP).length === 0, `to begin with, under the sign-in pages: ${named(keysIn(before, SIGN_IN_PAGES))}; under the app's pages: ${JSON.stringify(grantsIn(before, APP))}`);
+    p.grants.length = 0;
+    p.requests.length = 0;
+    p.visited.length = 0;
+    p.log.length = 0;
+    const stop = atGrantPage(p, false);
+    let rest;
+    try {
+        await page.goto(`${APP}/`);
+        // (A round that does not come to rest is said below, after what it left is read.)
+        rest = await cameToRest(page, app).catch(() => STILL_GOING);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    // WHAT IS LEFT, first: no key under the sign-in pages, and nobody signed in to the app.
+    const keeps = await vaultKeeps(p);
+    check(keyThingsUnderSignIn(keeps).length === 0, `after "Not now", under the sign-in pages: ${kinds(keyThingsUnderSignIn(keeps))}`);
+    check(!(await sessionSub(p, app)), `after "Not now" ${app}'s session is ${await sessionSub(p, app)}`);
+    check(grantsIn(keeps, APP).length === 0, `after "Not now", under the app's pages: ${JSON.stringify(grantsIn(keeps, APP))}`);
+    check(rest === "the accounts", `after "Not now" the visitor is at ${rest}`);
+    // The vault's own page asked, once, with the frame's request in its address: there was something to seal for.
+    check(p.grants.length === 1 && p.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(p.grants.map((g) => g.kind))}`);
+    check(askedForKey(p).length === 1, `the vault's own page was opened with the sign-in frame's request ${askedForKey(p).length} time(s)`);
+    check(carriedSeen(p).length === 0 && sealedSeen(p).length === 0, `after "Not now" a sealed text came back in an address: ${carriedSeen(p).length} for the sign-in pages, ${sealedSeen(p).length} for the app's pages`);
+    check(leftSealed(p).length === 0, `after "Not now" a sealed one-time key was left with the node: ${leftSealed(p)}`);
+    check(prompts(p).get === 0 && prompts(p).create === 0, `the passkey: ${JSON.stringify(prompts(p))}`);
+    return `by way of ${route(p)}; asked "${p.grants[0].title}"; nothing sealed, nothing left with the node, nothing kept, nobody signed in`;
+};
+
+await step(a, `NO KEY UNDER THE SIGN-IN PAGES, AND "Not now" (${app}'s own session is gone, as when it ran out; the sign-in pages still hold the one they made for it; the visitor opens ${app}): the sign-in page goes on as the account it remembers. It has no key to sign a login with and signs none: it gives ${app} the session it holds, and the frame's request goes with the visitor; the vault's own page asks, since nobody pressed. The visitor says "Not now": the session is taken back; nothing is sealed, for ${app}'s pages or for the sign-in pages; nothing is left with the node; the place under the sign-in pages stays empty; nobody is signed in to ${app}; and the accounts are shown`, async (page) => {
+    await sessionGone(a, app);
+    const how = await openedAndDeclined(a, page);
+    const back = cameBackAt(a);
+    const set = sessionsSet(a, app);
+    check(loginsSigned(a).length === 0, `a login was signed with no key under the sign-in pages: ${loginsSigned(a).length}`);
+    check(set.some((i) => i < back) && set.some((i) => i > back), `${app}'s host was given a session, or had one taken back, at ${set.join(", ") || "no time"}; the visitor was back from the vault's page at ${back}`);
+    return `${how}; ${app}'s host was given the session held before the vault's page and had it taken back after`;
+});
+
+await step(a, `THE LOGIN IS OWED, AND "Not now" (the sign-in pages hold no session for ${app} any more, and no key to sign a login with; the visitor opens ${app} again): the sign-in page goes on as the account it remembers and asks for no passkey. It signs no login and gives ${app}'s host no session; the frame's request goes with the visitor, and the vault's own page asks. The visitor says "Not now": no login was signed and no session given at any time in the round; nothing is sealed; nothing is left with the node; the place under the sign-in pages stays empty; nobody is signed in to ${app}; and the accounts are shown`, async (page) => {
+    const how = await openedAndDeclined(a, page);
+    check(loginsSigned(a).length === 0, `a login was signed in a round the visitor said "Not now" in: ${loginsSigned(a).length}`);
+    check(sessionsSet(a, app).length === 0, `${app}'s host was given a session, or had one taken back, ${sessionsSet(a, app).length} time(s) in a round whose login was owed`);
+    return `${how}; no login signed, no session given`;
+});
+
+await step(a, "THE NOTE'S RULES, with the vault's page opened by an address alone (and, as any page can write one, with a request for the sign-in pages' own copy in that address): no note, a note for another app, for another account, an old one: it asks each time, and a visitor who says no is given nothing; nothing is sealed for the sign-in pages either, and nothing left with the node", async () => {
     const said = [];
+    a.requests.length = 0;
     for (const [what, note] of [
         ["no note", undefined],
         ["another app's", { app, account: A }],
@@ -413,32 +798,39 @@ await step(a, "THE NOTE'S RULES, with the vault's page opened by an address alon
     ]) {
         if (note) check((await leaveChosen(a, note)) === 204, `the note (${what}) was not kept`);
         const { request } = await forgedRequest();
-        const did = await openGrantPage(a, wallet, request, false);
+        const did = await openGrantPage(a, wallet, request, false, (await forgedRequest()).request);
         check(did.showed.join() === "asked", `${what}: the vault's page ${did.showed.join() || "showed nothing"}`);
-        check(did.sealed === null && did.error === "declined", `${what}: it returned ${JSON.stringify(did)}`);
+        check(did.sealed === null && did.carried === null && did.error === "declined", `${what}: it returned ${inShort(did)}`);
         said.push(what);
     }
+    check(leftSealed(a).length === 0, `a visitor who said no each time, and a sealed one-time key was left with the node: ${leftSealed(a)}`);
     return said.join("; ");
 });
 
 let forged;
 await step(a, "THE NOTE, USED ONCE: with a note for this app and this account the page shows and goes on; opened again at once, it asks", async () => {
     forged = await forgedRequest();
+    // (And a request for the sign-in pages' own copy, of this script's making too: the next step is about what its maker gets.)
+    forged.signer = await forgedRequest();
     check((await leaveChosen(a, { app: wallet, account: A })) === 204, "the note was not kept");
-    const first = await openGrantPage(a, wallet, forged.request, false);
-    check(first.showed.join() === "shown" && first.sealed && !first.error, `with the note: ${JSON.stringify({ ...first, sealed: first.sealed?.length })}`);
+    a.requests.length = 0;
+    const first = await openGrantPage(a, wallet, forged.request, false, forged.signer.request);
+    check(first.showed.join() === "shown" && first.sealed && !first.error, `with the note: ${inShort(first)}`);
     forged.sealed = first.sealed;
-    const second = await openGrantPage(a, wallet, (await forgedRequest()).request, false);
-    check(second.showed.join() === "asked" && second.error === "declined", `opened again: ${JSON.stringify(second)}`);
+    forged.carried = first.carried;
+    const second = await openGrantPage(a, wallet, (await forgedRequest()).request, false, (await forgedRequest()).request);
+    check(second.showed.join() === "asked" && second.carried === null && second.error === "declined", `opened again: ${inShort(second)}`);
+    // (Left with the node in the two visits: the first's two sealed one-time keys, and nothing by the second.)
+    check(leftSealed(a).sort().join() === "key,signer", `sealed one-time keys left with the node in the two visits: ${leftSealed(a)}`);
     return `shown, then asked`;
 });
 
-await step(a, "A FORGED REQUEST (a public half made by a page's own script): its maker gets a sealed grant back and cannot open it: the sealed key is not a page's to take", async (page) => {
-    // The forger holds the private half and the sealed grant. What it lacks is the sealed one-time key.
+await step(a, "A FORGED REQUEST (a public half made by a page's own script), for an app's pages and for the sign-in pages' own copy: for each its maker gets a sealed text back and cannot open it: the sealed one-time key is not a page's to take, and no more than the sealed text comes back in the address; the vault's frame under the sign-in pages, which asked for nothing, keeps nothing of it", async (page) => {
+    // The forger holds the private half and the sealed text, of each. What it lacks is the sealed one-time key.
     await page.goto(`${WALLET}/`);
     const tried = await page.evaluate(async (vault) => {
         const out = { cookies: document.cookie };
-        for (const [slot, how] of [["key/take", "POST"], ["key", "PUT"]]) {
+        for (const [slot, how] of [["key/take", "POST"], ["key", "PUT"], ["signer/take", "POST"], ["signer", "PUT"]]) {
             try {
                 const r = await fetch(`${vault}/common/transit/${slot}`, { method: how, credentials: "include", ...(how === "PUT" ? { body: "x" } : {}) });
                 out[slot] = `${r.status}:${(await r.text()).slice(0, 40)}`;
@@ -451,12 +843,56 @@ await step(a, "A FORGED REQUEST (a public half made by a page's own script): its
     check(!/TRANSIT/.test(tried.cookies), `an app's script reads ${tried.cookies}`);
     // (Refused by the browser, by the node (403: only the host's own pages), or never sent there at all:
     // this app's page sends what it asks of another host through its own, which has no such service.)
-    check(/^refused|^403|^404/.test(tried["key/take"]) && /^refused|^403|^404/.test(tried.key), `an app's page asked the vault's host: ${JSON.stringify(tried)}`);
-    // And it is still there for the vault's own code afterwards: the app's attempt took nothing.
-    const still = await asVault(a, async () => (await fetch("/common/transit/key/take", { method: "POST" })).status);
-    check(still === 200, `after the app's attempt the vault's own take answered ${still}`);
+    check(["key/take", "key", "signer/take", "signer"].every((slot) => /^refused|^403|^404/.test(tried[slot])), `an app's page asked the vault's host: ${JSON.stringify(tried)}`);
+    // And each is still there for the vault's own code afterwards: the app's attempt took nothing.
+    const still = await asVault(a, async () => [(await fetch("/common/transit/key/take", { method: "POST" })).status, (await fetch("/common/transit/signer/take", { method: "POST" })).status]);
+    check(still.join() === "200,200", `after the app's attempt the vault's own takes answered ${still} (an app's pages' one-time key, the sign-in pages')`);
     check(forged.sealed.length >= 200, "no sealed grant was returned to open");
-    return `an app's page: take ${tried["key/take"]}; the sealed grant it holds: ${forged.sealed.length} characters`;
+    // THE SIGN-IN PAGES' OWN COPY, sealed for the forged request: what came back in the address is the sealed key
+    // and nothing with it (its length is that of one sealed key: the one-time key did not travel with it).
+    check(
+        typeof forged.carried === "string" && /^[A-Za-z0-9_-]+$/.test(forged.carried) && forged.carried.length === sealedKeyLength(A),
+        `for the forged request of the sign-in pages' copy, ${typeof forged.carried === "string" ? `${forged.carried.length} characters${/^[A-Za-z0-9_-]+$/.test(forged.carried) ? "" : " in more than one part"}` : "nothing"} came back in the address; the sealed key alone is ${sealedKeyLength(A)}`,
+    );
+    // And the vault's frame under the sign-in pages, which had asked for nothing, keeps nothing of it.
+    const under = keysIn(await vaultKeeps(a), SIGN_IN_PAGES);
+    check(under.length === 0, `under the sign-in pages after the forged round: ${named(under)}`);
+    return `an app's page: take ${tried["key/take"]}, and ${tried["signer/take"]} for the sign-in pages' copy; the sealed texts it holds: ${forged.sealed.length} and ${forged.carried.length} characters`;
+});
+
+await step(a, `THE CHAIN NAMES ANOTHER KEY than the one this browser keeps for ${A} (as after the account's signing key was replaced on another device; here the node's answer to the vault's own page is changed on the way, until the passkey is asked for): the page hands what it keeps to nobody. It asks, and wants the passkey, once, before anything is sealed or left with the node, for an app's pages or for the sign-in pages`, async () => {
+    let changed = 0;
+    const record = (url) => url.host === `vault.${root}` && url.pathname === "/proxy/auth-sig/graphql";
+    const passkeyAt = () => a.requests.findIndex((r) => r.method === "GET" && r.url.split(/[?#]/)[0] === `${VAULT}/passkey.html`);
+    await a.context.route(record, async (r) => {
+        if (passkeyAt() >= 0 || !(r.request().postData() ?? "").includes(`account(name: "${A}")`)) return r.fallback();
+        const res = await r.fetch();
+        const said = await res.json().catch(() => undefined);
+        const account = said?.data?.account;
+        // (The account's other key, which is a key and is not its signing key.)
+        if (res.status() !== 200 || !account?.active?.key || !account?.owner?.key || account.active.key === account.owner.key) return r.fulfill({ response: res });
+        ++changed;
+        account.active = { ...account.active, key: account.owner.key };
+        return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(said) });
+    });
+    a.requests.length = 0;
+    a.log.length = 0;
+    let did;
+    try {
+        did = await openGrantPage(a, wallet, (await forgedRequest()).request, true, (await forgedRequest()).request);
+    } finally {
+        await a.context.unroute(record);
+    }
+    check(changed >= 1, `the node's answer was changed ${changed} time(s): the vault's page did not ask it for the account's keys, or was given none`);
+    check(
+        passkeyAt() >= 0 && prompts(a).get === 1 && prompts(a).create === 0,
+        `the chain named another key, and the vault's page handed on what it kept without the passkey: the passkey ${JSON.stringify(prompts(a))}; by way of ${route(a)}; ${inShort(did)}`,
+    );
+    // WHAT WAS SEALED WAS SEALED AFTER THE PASSKEY: nothing was left with the node before the passkey page was asked for.
+    const leftAt = ["key", "signer"].flatMap((slot) => transit(a, slot).filter((r) => r.method === "PUT").map((r) => a.requests.indexOf(r)));
+    check(leftAt.length === 2 && leftAt.every((i) => i > passkeyAt()), `sealed one-time keys were left with the node at ${leftAt.join(", ") || "no time"}; the passkey page was asked for at ${passkeyAt()}`);
+    check(did.showed[0] === "asked" && !!did.sealed && did.carried?.length === sealedKeyLength(A) && !did.error, `after the passkey: ${inShort(did)}`);
+    return `the answer changed ${changed} time(s); asked first, then the passkey, once, then the keys; by way of ${route(a)}`;
 });
 
 await step(a, "IN TRANSIT: a value is taken once (a second take finds nothing), and a value put for one slot is not under another", async () => {
@@ -477,6 +913,107 @@ await step(a, "IN TRANSIT: a value is taken once (a second take finds nothing), 
     check(got.put === 204 && got.other === 404 && got.first === "abc.DEF_123-x" && got.second === 404, JSON.stringify(got));
     check(!/TRANSIT/.test(got.script), `the vault's own script reads ${got.script}`);
     return JSON.stringify({ ...got, script: undefined });
+});
+
+await step(a, `NO KEY UNDER THE SIGN-IN PAGES, AND THE VISITOR PRESSES "Continue as ${A}" for ${app}: no passkey is asked for. The app's login is owed; the vault's own page shows which app can now use which account, gives ${app}'s pages their keys and hands its frame under the sign-in pages the account's signing key: sealed, once, in the fragment of the sign-in page's address and of no other, in no request, its sealed one-time key left with the node once and taken once. The login is made then, and the visitor arrives signed in`, async () => {
+    const before = await vaultKeeps(a);
+    check(keysIn(before, SIGN_IN_PAGES).length === 0 && !(await sessionSub(a, app)), `to begin with, under the sign-in pages: ${named(keysIn(before, SIGN_IN_PAGES))}; ${app}'s session is ${await sessionSub(a, app)}`);
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    const stop = atGrantPage(a);
+    try {
+        await continueAs(a, A, app);
+        await a.page.waitForTimeout(500);
+    } finally {
+        stop();
+    }
+    check((await sessionSub(a, app)) === A, `${app}'s session is ${await sessionSub(a, app)}`);
+    check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
+    check(a.grants.length === 1 && a.grants[0].kind === "shown" && a.grants[0].title === `${app}.${rootName} can now use ${A}`, `the vault's page: ${JSON.stringify(a.grants)}`);
+    const keeps = await vaultKeeps(a);
+    const under = keysIn(keeps, SIGN_IN_PAGES);
+    check(under.length === 1 && under[0].account === A && under[0].epoch === (await epochOf(a, A)), `under the sign-in pages: ${named(under)}`);
+    // (And the frame's request is not left waiting there once it was answered.)
+    check(!partitionOf(keeps, SIGN_IN_PAGES).some((r) => r.id === "signer-key"), `under the sign-in pages: ${kinds(partitionOf(keeps, SIGN_IN_PAGES))}`);
+    check(grantsIn(keeps, APP).length === 1, `under the app's pages: ${JSON.stringify(grantsIn(keeps, APP))}`);
+    const carried = carriedSeen(a);
+    check(
+        carried.length === 1 && carried[0].text.length === sealedKeyLength(A) && carried[0].at.join() === "supervisor/sign-in.html",
+        `the sealed signing key seen in addresses: ${JSON.stringify(carried.map((c) => ({ characters: c.text.length, at: c.at })))}; one of ${sealedKeyLength(A)} characters at supervisor/sign-in.html was expected`,
+    );
+    const forwarding = requestsWith(a, carried[0].text);
+    check(forwarding.length === 0, `the sealed signing key was in a request: ${forwarding.map((r) => r.method + " " + r.url.slice(0, 80))}`);
+    leftAndTaken(a, "signer", 1);
+    check(askedForKey(a).length === 1, `the vault's own page was opened with the sign-in frame's request ${askedForKey(a).length} time(s)`);
+    // THE LOGIN WAS MADE ONCE THE VISITOR WAS BACK from the vault's own page, and not before: until then nothing was
+    // signed, the app's host was given no session, and nothing was posted to its entering page.
+    const back = cameBackAt(a);
+    const signedAt = loginsSigned(a);
+    const setAt = sessionsSet(a, app);
+    const postedAt = posted(a, app).map((r) => a.requests.indexOf(r));
+    check(
+        back >= 0 && signedAt.length >= 1 && setAt.length >= 1 && postedAt.length >= 1 && [...signedAt, ...setAt, ...postedAt].every((i) => i > back) && postedAt.every((i) => i > signedAt[0]),
+        `the visitor was back from the vault's page at request ${back}; a login was signed at ${signedAt.join(", ") || "no time"}; ${app}'s host was given a session at ${setAt.join(", ") || "no time"}; its entering page was posted to at ${postedAt.join(", ") || "no time"}`,
+    );
+    return `by way of ${route(a)}; "${a.grants[0].title}"; the login was signed after the visitor was back; the signing key is under the sign-in pages again`;
+});
+
+await step(a, `NO KEY UNDER THE SIGN-IN PAGES, AND WHAT THE VAULT'S PAGE SEALED FOR THEM CANNOT BE OPENED (its sealed one-time key is taken from the node first by something else, as when the browser did not send it; the visitor has said "Not now" once more, so no session is held for ${app}, and then presses "Continue as ${A}"): the visitor is back from the vault's page with the app's login still owed and no key to make it with. Nothing is signed and nothing is posted to ${app}; the account's passkey is asked for, once, as it was before the sign-in pages were handed a key this way; the visitor arrives signed in, and the signing key is under the sign-in pages`, async (page) => {
+    await sessionGone(a, app);
+    check((await dropGrantsUnder(a, APP)) === 1, "no copy was under the app's pages to begin with");
+    check((await dropKeysUnderSignIn(a)) === 1, "no key was under the sign-in pages to begin with");
+    await openedAndDeclined(a, page);
+    const chooser = `#view-account:not([hidden]) #acct-list button:has-text("Continue as ${A}")`;
+    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await page.waitForSelector(chooser, { timeout: T });
+    let stolen = 0;
+    const back = (url) => url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" && url.searchParams.get("vg") === "1";
+    await a.context.route(back, async (r) => {
+        if (stolen === 0) {
+            ++stolen;
+            await asVault(a, () => fetch("/common/transit/signer/take", { method: "POST" }).then((x) => x.status));
+        }
+        return r.fallback();
+    });
+    a.grants.length = 0;
+    a.requests.length = 0;
+    a.visited.length = 0;
+    a.log.length = 0;
+    const stop = atGrantPage(a);
+    let rest;
+    try {
+        await page.locator(chooser).first().click({ timeout: T });
+        // (Away from the accounts first: where the round comes to rest is asked once it is under way.)
+        await page.waitForURL((u) => u.host !== `supervisor.${root}`, { timeout: T });
+        rest = await cameToRest(page, app);
+        await page.waitForTimeout(500);
+    } finally {
+        stop();
+        await a.context.unroute(back);
+    }
+    const way = `by way of ${route(a)}; the vault's page: ${a.grants.map((g) => g.kind).join(", then ") || "not seen"}`;
+    check(stolen === 1 && transit(a, "signer").filter((r) => r.method === "PUT").length === 1, `the sealed one-time key was left ${transit(a, "signer").filter((r) => r.method === "PUT").length} time(s) and taken first ${stolen} time(s)`);
+    check(rest === app && (await sessionSub(a, app)) === A, `the visitor came to rest at ${rest}; ${app}'s session is ${await sessionSub(a, app)}; ${way}`);
+    check(prompts(a).get === 1 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}; ${way}`);
+    // NOTHING WAS SIGNED, GIVEN OR POSTED TO THE APP BEFORE THE PASSKEY: the login was owed, and a session is not handed over without it.
+    const toPasskey = a.requests.findIndex((r) => new URL(r.url).host === `vault.${root}` && new URL(r.url).pathname === "/passkey.html");
+    const signedAt = loginsSigned(a);
+    const setAt = sessionsSet(a, app);
+    const postedAt = posted(a, app).map((r) => a.requests.indexOf(r));
+    check(
+        toPasskey >= 0 && signedAt.length >= 1 && postedAt.length >= 1 && [...signedAt, ...setAt, ...postedAt].every((i) => i > toPasskey),
+        `the passkey page was request ${toPasskey}; a login was signed at ${signedAt.join(", ") || "no time"}; ${app}'s host was given a session at ${setAt.join(", ") || "no time"}; its entering page was posted to at ${postedAt.join(", ") || "no time"}; ${way}`,
+    );
+    const keeps = await vaultKeeps(a);
+    const under = keysIn(keeps, SIGN_IN_PAGES);
+    check(under.length === 1 && under[0].account === A && under[0].epoch === (await epochOf(a, A)), `under the sign-in pages: ${named(under)}`);
+    check(grantsIn(keeps, APP).length === 1, `under the app's pages: ${JSON.stringify(grantsIn(keeps, APP))}`);
+    // (What was sealed and could not be opened passed through the sign-in page's address alone, and was in no request.)
+    const carried = carriedSeen(a);
+    check(carried.length === 1 && carried[0].at.join() === "supervisor/sign-in.html" && requestsWith(a, carried[0].text).length === 0, `the sealed signing key seen in addresses: ${JSON.stringify(carried.map((c) => ({ characters: c.text.length, at: c.at })))}; in ${carried[0] ? requestsWith(a, carried[0].text).length : 0} request(s)`);
+    return `${way}; the passkey once`;
 });
 
 await step(a, `A HOSTILE ENTERING PAGE (its script replaced by one that keeps all it is told and tries what it can): it is given a request and a sealed grant and "kept", and nothing more (the copy under the app's pages is deleted first, so that a grant is what the round carries)`, async (page) => {
@@ -643,22 +1180,38 @@ await step(a, `SIGNED IN, AND THE COPY UNDER THE WALLET'S PAGES IS GONE (deleted
     a.grants.length = 0;
     a.requests.length = 0;
     const stop = atGrantPage(a);
+    let taken;
     try {
         await createToken(page);
-        await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
-        await arrived(page, wallet);
-        await page.waitForTimeout(800);
+        taken = await ledOn(page);
+        if (taken.led) {
+            await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
+            await arrived(page, wallet);
+            await page.waitForTimeout(800);
+        }
     } finally {
         stop();
     }
-    // Straight from the app's page to the sign-in page, with the frame's request: the entering page was not needed to make one.
-    const toSignIn = a.visited.find((u) => new URL(u).host === `supervisor.${root}`) ?? "";
-    check(/^[A-Za-z0-9_-]{111}$/.test(new URL(toSignIn || SIGN_IN).searchParams.get("enter") ?? ""), `the visitor was sent to ${toSignIn.slice(0, 160)}`);
-    check(!a.requests.some((r) => r.method === "GET" && new URL(r.url).pathname === "/common/enter"), `the entering page was asked for a request: ${route(a)}`);
-    check(posted(a, wallet).length === 1, `the session came back to the entering page ${posted(a, wallet).length} time(s)`);
-    check(new URL(page.url()).pathname === "/issuer", `the visitor is back at ${page.url()}`);
+    // LED TO THE PASSKEY'S WAY AND BROUGHT BACK to this page with the keys placed (gofractally/psibase#2905 decides who leads).
+    held("no-key-led-to-the-passkey-and-back", taken.led, `pressed "Create token" with no key for ${A} under the wallet's pages: led nowhere, the page is still ${taken.at}`);
+    if (taken.led) {
+        // Straight from the app's page to the sign-in page, with the frame's request: the entering page was not needed to make one.
+        const toSignIn = a.visited.find((u) => new URL(u).host === `supervisor.${root}`) ?? "";
+        check(/^[A-Za-z0-9_-]{111}$/.test(new URL(toSignIn || SIGN_IN).searchParams.get("enter") ?? ""), `the visitor was sent to ${toSignIn.slice(0, 160)}`);
+        check(!a.requests.some((r) => r.method === "GET" && new URL(r.url).pathname === "/common/enter"), `the entering page was asked for a request: ${route(a)}`);
+        check(posted(a, wallet).length === 1, `the session came back to the entering page ${posted(a, wallet).length} time(s)`);
+        check(new URL(page.url()).pathname === "/issuer", `the visitor is back at ${page.url()}`);
+        check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    } else {
+        // (Where that is open, as a person can today: the account chosen for the wallet again, from the accounts, which places the keys.)
+        const again = atGrantPage(a);
+        try {
+            await chosenAgain(a, A);
+        } finally {
+            again();
+        }
+    }
     check(prompts(a).get === 0 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
-    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
     check(grantsIn(await vaultKeeps(a), WALLET).length === 1, "nothing was placed under the wallet's pages");
     await toIssue(page);
     check((await tokens(page)).length === before.length, "a token was created with no key there");
@@ -721,16 +1274,32 @@ await step(a, `LOCKED BY ITS HOLDER on the vault's own page: the copy under the 
     a.visited.length = 0;
     a.grants.length = 0;
     const stop = atGrantPage(a);
+    let taken;
     try {
         await createToken(page);
-        await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
-        await arrived(page, wallet);
-        await page.waitForTimeout(800);
+        taken = await ledOn(page);
+        if (taken.led) {
+            await page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/grant.html", { timeout: 60000 });
+            await arrived(page, wallet);
+            await page.waitForTimeout(800);
+        }
     } finally {
         stop();
     }
+    // LED TO THE PASSKEY AND BROUGHT BACK to this page with the keys placed (gofractally/psibase#2905 decides who leads).
+    held("vault-locked-led-to-the-passkey-and-back", taken.led, `pressed "Create token" with ${A}'s vault locked: led nowhere, the page is still ${taken.at}`);
+    if (taken.led) check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    else {
+        // (Where that is open, as a person can today: the account chosen for the wallet again, from the accounts; the passkey unlocks the vault on the way.)
+        const again = atGrantPage(a);
+        try {
+            await chosenAgain(a, A);
+        } finally {
+            again();
+        }
+        check(a.grants.length === 1, `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
+    }
     check(prompts(a).get === 1 && prompts(a).create === 0, `the passkey: ${JSON.stringify(prompts(a))}`);
-    check(a.grants.length === 1 && a.grants[0].kind === "asked", `the vault's page: ${JSON.stringify(a.grants.map((g) => g.kind))}`);
     await toIssue(page);
     check((await tokens(page)).length === before.length, "a token was created while the copy did not stand");
     const placed = grantsIn(await vaultKeeps(a), WALLET);
@@ -768,12 +1337,20 @@ await step(a, `A COPY THAT NO LONGER STANDS IS NOT OFFERED: the account's epoch 
     return `epoch ${stale[0].epoch} behind ${epochNow}; by way of ${route(a)}`;
 });
 
-await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first; nothing that was in transit for the vault's host survives`, async (page) => {
+await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, asks before anything else (nobody is sent to their passkey by that page's address alone): declined, nothing is handed over and no passkey is used; told yes, it wants the passkey, once, before it hands anything over; nothing that was in transit for the vault's host survives`, async (page) => {
     const epochBefore = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
     // Something is in transit for the vault's host when the visitor signs out.
     check((await leaveChosen(a, { app: wallet, account: A })) === 204, "nothing could be left in transit");
+    // (The vault's frame under the sign-in pages keeps the account's signing key when the visitor signs out: that is what the sign-out has to take from it.)
+    const keptBefore = keysOf(await vaultKeeps(a), A, { own: false });
+    check(keptBefore.some((k) => k.endsWith(`@${SIGN_IN_PAGES}`)), `before the sign-out the vault's frames keep of ${A}: ${keptBefore.join("; ") || "no key"}`);
     a.requests.length = 0;
     await signOutEverywhere(a);
+    // EVERY PLACE OF THE VAULT'S FRAMES, read after "Sign out": none keeps a signing key of the account's. (The place of
+    // the vault's own pages is read further down: what is there stops standing with the epoch, and is deleted by the
+    // first page of the vault's that starts.)
+    const keptAfter = keysOf(await vaultKeeps(a), A, { own: false });
+    check(keptAfter.length === 0, `after "Sign out" the vault's frames still keep of ${A}: ${keptAfter.join("; ")}`);
     check(a.requests.some((r) => r.method === "POST" && r.url === `${VAULT}/common/end-session`), "the vault's host was not asked to end its session");
     check(!(await a.context.cookies(VAULT)).some((c) => c.name.startsWith("__Host-TRANSIT-")), "a value in transit survived the sign-out as a cookie");
     const left = await asVault(a, async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
@@ -784,19 +1361,32 @@ await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so eve
     check(stale.every((g) => g.epoch < epochNow), `under the wallet's pages: ${JSON.stringify(stale)}`);
     a.log.length = 0;
     a.visited.length = 0;
-    const did = await openGrantPage(a, wallet, (await forgedRequest()).request, false);
-    check(a.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get"), `the vault's page did not ask for the passkey: ${route(a)}`);
-    check(prompts(a).get === 1, `the passkey: ${JSON.stringify(prompts(a))}`);
-    check(did.showed.join() === "asked" && did.error === "declined", JSON.stringify(did));
-    return `epoch ${epochBefore} -> ${epochNow}; the passkey was asked for before anything was offered`;
+    // THE QUESTION COMES BEFORE THE PASSKEY (Vault enter/page.ts `beforePasskey`): the page's address is anybody's to
+    // write, so where the account's key does not stand the page asks before it sends anyone to their passkey.
+    const toPasskey = (p) => p.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get");
+    // (Each time with a request for the sign-in pages' own copy in the address too, as any page can write one: the
+    // account's signing key is sealed for nobody before the passkey either.)
+    const did = await openGrantPage(a, wallet, (await forgedRequest()).request, false, (await forgedRequest()).request);
+    check(did.showed.join() === "asked" && did.sealed === null && did.carried === null && did.error === "declined", `declined: ${inShort(did)}`);
+    check(!toPasskey(a) && prompts(a).get === 0, `declined, and the passkey was used all the same: ${JSON.stringify(prompts(a))}; ${route(a)}`);
+    // (A page of the vault's has started since the sign-out: no place of the vault's keeps a signing key of the account's now, its own pages' place neither.)
+    const keptAnywhere = keysOf(await vaultKeeps(a), A);
+    check(keptAnywhere.length === 0, `signed out, and after a page of the vault's started the vault still keeps of ${A}: ${keptAnywhere.join("; ")}`);
+    // Told yes: what the vault's own pages kept does not stand, so the passkey is what brings it back, before anything
+    // is handed over. (With a key that stood, the page would hand the keys over on the yes alone.)
+    a.log.length = 0;
+    const again = await openGrantPage(a, wallet, (await forgedRequest()).request, true, (await forgedRequest()).request);
+    check(toPasskey(a), `told yes, the vault's page did not ask for the passkey: ${route(a)}`);
+    check(prompts(a).get === 1 && prompts(a).create === 0, `told yes: the passkey: ${JSON.stringify(prompts(a))}`);
+    check(again.showed[0] === "asked" && !!again.sealed && again.carried?.length === sealedKeyLength(A) && !again.error, `told yes: ${inShort(again)}`);
+    return `epoch ${epochBefore} -> ${epochNow}; asked first; declined: nothing handed over, no passkey; told yes: the passkey once, then the keys`;
 });
 
-const B = `pb${rand()}1`;
 const b = await visitor("B");
 
-await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} signs up on the way to the wallet, the passkey page makes the grant, and its sealed key is taken by something else before the wallet's entering page gets it; the frame says so, the visitor goes round once more, by the vault's own page this time, and arrives with the keys placed; the passkey was used once`, async (page) => {
+await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} signs up; the sign-up ends on the way into Home, with the keys for Home's pages made by the vault's own page, and their sealed one-time key is taken by something else before Home's entering page gets it; the frame says so, the visitor goes round once more, by the vault's own page again, and arrives in Home with the keys placed; the passkey was used once`, async () => {
     let stolen = 0;
-    const back = (url) => url.host === `${wallet}.${root}` && url.pathname === "/common/enter";
+    const back = (url) => url.host === `home.${root}` && url.pathname === "/common/enter";
     await b.context.route(back, async (r) => {
         if (r.request().method() === "POST" && stolen === 0) {
             ++stolen;
@@ -806,27 +1396,284 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
     });
     const stop = atGrantPage(b);
     try {
-        await page.goto(`${WALLET}/`);
-        await welcome(page);
-        await page.click(PROVIDER);
-        await carryOn(b, B, { host: `${wallet}.${root}` });
-        await arrived(page, wallet);
+        await b.page.goto(`${WALLET}/`);
+        await welcome(b.page);
+        await b.page.click(PROVIDER);
+        // (As far as Home, where a sign-up ends, in the vault's window: `b.page` from there. The wallet's first entry is the first step's.)
+        await carryOn(b, B, { host: `home.${root}` });
+        await arrived(b.page, "home");
     } finally {
         stop();
         await b.context.unroute(back);
     }
-    const rounds = posted(b, wallet);
-    check(stolen === 1 && rounds.length === 2 && !/again=1/.test(rounds[0].body) && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}`);
-    // The first round carried the passkey page's grant: the vault's own page was come by in the second round only.
-    check(b.grants.length === 1, `the vault's page: ${JSON.stringify(b.grants.map((g) => g.kind))}`);
+    const rounds = posted(b, "home");
+    check(stolen === 1 && rounds.length === 2 && !/again=1/.test(rounds[0].body) && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}; ${rounds.map((r) => (/again=1/.test(r.body) ? "again" : "first")).join(", ")}; taken by something else ${stolen} time(s)`);
+    // Each round went by the vault's own page: it showed in the first (the account was made in this window a moment
+    // before); the second, which nobody pressed for, takes no passkey, and the page does there what it does for any
+    // such round (what it did is said at the step's end).
+    check(b.grants.length === 2 && b.grants.every((g) => g.title.includes(`home.${rootName}`) && g.title.includes(B)), `the vault's page: ${JSON.stringify(b.grants.map((g) => `${g.kind}: ${g.title}`))}`);
     const by = route(b).split(" > ");
-    check(by.filter((v) => v === "vault/passkey.html").length === 1 && by.filter((v) => v === "vault/grant.html").length === 1, `the visitor went by ${route(b)}`);
-    check(by.indexOf("vault/grant.html") > by.indexOf(`${wallet}/common/enter`), `the vault's page came before the first round was over: ${route(b)}`);
-    check((await sessionSub(b, wallet)) === B, `the wallet's session is ${await sessionSub(b, wallet)}`);
-    check(prompts(b).create === 1 && prompts(b).get === 0, `the passkey: ${JSON.stringify(prompts(b))}`);
-    const placed = grantsIn(await vaultKeeps(b), WALLET);
-    check(placed.length === 1 && placed[0].app === wallet && placed[0].epoch === 1, `under the wallet's pages: ${JSON.stringify(placed)}`);
-    return `the vault's page ${b.grants[0].kind}; by way of ${route(b)}`;
+    // The first round was over (the session had come back to Home's entering page) before the vault's page was come by again.
+    const first = by.indexOf("vault/grant.html");
+    const returned = by.indexOf("home/common/enter", first);
+    check(by.filter((v) => v === "vault/grant.html").length === 2 && returned > first && by.lastIndexOf("vault/grant.html") > returned, `the visitor went by ${route(b)}`);
+    check((await sessionSub(b, "home")) === B, `Home's session is ${await sessionSub(b, "home")}`);
+    check(prompts(b).create === 1 && prompts(b).get === 0, `the second round: the passkey: ${JSON.stringify(prompts(b))}`);
+    const placed = grantsIn(await vaultKeeps(b), HOME);
+    check(placed.length === 1 && placed[0].app === "home" && placed[0].epoch === 1, `under Home's pages: ${JSON.stringify(placed)}`);
+    return `the vault's page ${b.grants.map((g) => g.kind).join(", then ")}; by way of ${route(b)}`;
+});
+
+// AN APP NAMED BY ANOTHER NAME THAN THE ONE IT IS SIGNED IN UNDER. The sign-in page reads the app's name out of its
+// address; the name the account is signed in under is found after that, and is not always the same: a name whose
+// host the node answers from another app's is signed in under the app that serves it (and the network's own name is
+// the front page's, `www`, for the plugins). The tab's record of the round has the second name, the address the
+// first: a return is the round's by its address (sign-in/enter.ts `returnsTo`), and what follows it is done for the
+// app of the record (main.ts `resumeHandOver`).
+/** A document of the sign-in pages' host that is no page of theirs: for what only that host can read or ask. */
+const underSignIn = async (p, fn, arg) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${SIGN_IN_PAGES}/assets/nothing-here`);
+        return await tab.evaluate(fn, arg);
+    } finally {
+        await tab.close();
+    }
+};
+/** The network's name, as the node says it to somebody signed in (the sign-in page asks the same way). */
+const networkName = (p) =>
+    underSignIn(
+        p,
+        async (branding) => {
+            const session = JSON.parse(localStorage.getItem("psibase.guest-session.v1") ?? "null");
+            const res = await fetch(`${branding}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${session?.token}` }, body: "{ networkName }" });
+            return res.ok ? (await res.json()).data?.networkName : undefined;
+        },
+        `${S}://branding.${root}`,
+    );
+/** The app whose host the node answers `name`'s host from (as the sign-in page finds it: destination.ts `resolveAppOrigin`). */
+const answeredFrom = (p, name) => underSignIn(p, async (address) => new URL((await fetch(address)).url).host.split(".")[0], `${S}://${name}.${root}/common/rootdomain`);
+/** Which account the sign-in pages' record has each app entered as (for a line of the run). */
+const enteredAs = async (p) => (await underSignIn(p, () => JSON.parse(localStorage.getItem("psibase.accounts.v1") ?? "null")))?.apps ?? {};
+await step(b, `THE SIGN-IN PAGE'S ADDRESS NAMES THE APP BY A NAME WHOSE HOST THE NODE ANSWERS FROM ANOTHER'S: the network's own name, answered from the front page's (www). The front page's entering page sends the visitor to the sign-in page, and the name in that address is changed on the way; no key is kept under the sign-in pages (deleted, as when the browser drops what a framed page stored). The sign-in page takes the app for www, owes its login, and its frame's request goes with the visitor, so the page itself finishes the return from the vault's own page. That return is taken for the round's, by its address: the vault's own page is come by once, the login is made, and the visitor arrives at the front page signed in as ${B}`, async () => {
+    const network = await networkName(b);
+    check(typeof network === "string" && /^[a-z][a-z0-9-]*$/.test(network) && network !== "www", `the network's name, as the node says it: ${JSON.stringify(network)}`);
+    const from = await answeredFrom(b, network);
+    check(from === "www", `this step is written for a node that answers the host named after the network from the front page's; this one answers it from ${from}'s`);
+    await dropKeysUnderSignIn(b);
+    b.grants.length = 0;
+    b.requests.length = 0;
+    b.visited.length = 0;
+    b.log.length = 0;
+    // THE NAME IN THE ADDRESS, CHANGED ON THE WAY from the entering page to the sign-in page (the address is the
+    // entering page's in everything else: its request, and its word that it was the one that sent the visitor).
+    let renamed = 0;
+    const fromFront = (url) => url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" && url.searchParams.get("app") === "www" && url.searchParams.get("via") === "enter" && !url.searchParams.has("vg");
+    await b.context.route(fromFront, (r) => {
+        const url = new URL(r.request().url());
+        url.searchParams.set("app", network);
+        ++renamed;
+        return r.fulfill({ status: 302, headers: { location: url.href } });
+    });
+    const stop = atGrantPage(b);
+    let rest;
+    try {
+        await b.page.goto(`${S}://www.${root}/common/enter?path=%2F`);
+        // (A round that does not come to rest is said below.)
+        rest = await cameToRest(b.page, "www", 30000).catch(() => STILL_GOING);
+        await b.page.waitForTimeout(500);
+    } finally {
+        stop();
+        await b.context.unroute(fromFront);
+    }
+    const underName = b.visited.filter((u) => pageOf(u) === "supervisor/sign-in.html" && new URL(u).searchParams.get("app") === network).length;
+    const byVault = b.visited.filter((u) => pageOf(u) === "vault/grant.html").length;
+    const after = await enteredAs(b);
+    const saw = `the network's name is "${network}", answered from ${from}'s; the name was changed ${renamed} time(s), and the sign-in page was at an address that says "${network}" ${underName} time(s); the round came to rest at ${rest}, by the vault's own page ${byVault} time(s): ${route(b).slice(0, 400)}; the sign-in pages' record has www entered as ${JSON.stringify(after.www)} and "${network}" as ${JSON.stringify(after[network])}; the passkey: ${JSON.stringify(prompts(b))}`;
+    check(renamed >= 1 && underName >= 2, `the sign-in page was not opened, and come back to, at an address that names the app "${network}": ${saw}`);
+    check(askedForKey(b).length >= 1, `the vault's own page was opened with the sign-in frame's request ${askedForKey(b).length} time(s): the round was not one the page finishes itself`);
+    check(rest === "www" && byVault === 1, `named "${network}" in the address, the round did not come to rest at the front page by the vault's own page once: ${saw}`);
+    check((await sessionSub(b, "www")) === B, `the front page's session is ${await sessionSub(b, "www")}`);
+    check(prompts(b).create === 0 && prompts(b).get === 0, `the passkey: ${JSON.stringify(prompts(b))}`);
+    return saw;
+});
+
+// A RETURN OF A PAGE'S OWN MAKING. While the visitor is on the vault's own page, a page that holds the window can send
+// it to the sign-in page's address with the marks of a return in it and a text of its own in the fragment. The
+// sign-in page takes a return for its round's only at the very address the vault's page was asked to come back to,
+// and takes from the fragment only what has a grant's form (sign-in/enter.ts `returnsTo`, `readReturn`).
+await step(b, `A RETURN OF A PAGE'S OWN MAKING, while the vault's own page asks (${B} has been in ${app}; its own session is gone, the sign-in pages hold the one they made for it and keep no key, so their frame's request goes with the visitor and the page itself finishes the return). (a) The window is sent to the sign-in page at an address that is not the one the round asked to come back to (one word more in it), with the marks of a return and a made-up text: it is not taken for the round's return; nothing is posted to ${app}, and the visit goes on as any other, to the vault's question. (b) It is sent to the round's own address with a text that is no grant's (it would put a field of its own in the entering page's address): nothing of that text is in any address or request`, async () => {
+    const entering = atGrantPage(b);
+    try {
+        await continueAs(b, B, app);
+    } finally {
+        entering();
+    }
+    check((await sessionSub(b, app)) === B, `to begin with ${app}'s session is ${await sessionSub(b, app)}`);
+    await sessionGone(b, app);
+    await dropGrantsUnder(b, APP);
+    await dropKeysUnderSignIn(b);
+    b.grants.length = 0;
+    b.requests.length = 0;
+    b.visited.length = 0;
+    b.log.length = 0;
+    const waits = async () => keyThingsUnderSignIn(await vaultKeeps(b)).some((r) => r.id === "signer-key");
+    /** The address the vault's page, now showing its question, was asked to come back to. (And a request of the sign-in frame's is on its way with the visitor, and waits.) */
+    const atQuestion = async () => {
+        const asked = await questionShown(b);
+        check(asked === `Let ${app}.${rootName} use ${B}?`, `the vault's page did not ask: it says "${asked}"`);
+        const at = new URL(b.page.url());
+        check(at.searchParams.has("signer") && (await waits()), `the round ${at.searchParams.has("signer") ? "carries" : "does not carry"} a request of the sign-in frame's; one ${(await waits()) ? "waits" : "does not wait"} under the sign-in pages`);
+        return at.searchParams.get("return");
+    };
+    const grantPages = () => b.visited.filter((u) => pageOf(u) === "vault/grant.html").length;
+    /** Sends the window where a page that held it could, and waits for what follows: the made-up text in an address of the app's, or the vault's question once more. */
+    const sent = async (address, text) => {
+        const before = grantPages();
+        await b.page.goto(address);
+        for (const end = Date.now() + T; ; ) {
+            if (b.visited.some((u) => new URL(u).host === `${app}.${root}` && decodeURIComponent(u).includes(text))) return "the made-up text reached an address of the app's";
+            if (grantPages() > before && (await b.page.locator("#act:not([hidden]):not([disabled])").count().catch(() => 0)) > 0) return "the vault's question again";
+            if (Date.now() > end) throw new Error(`after the made-up return nothing followed; at ${b.page.url().split(/[?#]/)[0]}`);
+            await b.page.waitForTimeout(150);
+        }
+    };
+    const nothingOf = (text, what) => {
+        const inAddress = b.visited.filter((u) => new URL(u).host !== `supervisor.${root}` && decodeURIComponent(u).includes(text)).map(pageOf);
+        check(inAddress.length === 0 && requestsWith(b, text).length === 0, `${what}: the made-up text was in the address of ${inAddress.join(", ") || "no page"} and in ${requestsWith(b, text).length} request(s)`);
+    };
+    await b.page.goto(`${APP}/`);
+    // (a) NOT THE ROUND'S ADDRESS: one word more in it.
+    const first = new URL(await atQuestion());
+    first.searchParams.set("more", "1");
+    first.searchParams.set("vg", "1");
+    const madeUp = `made-up.${rand()}`;
+    first.hash = `vg=${madeUp}`;
+    const postedBefore = posted(b, app).length;
+    const thenA = await sent(first.href, madeUp);
+    check(thenA === "the vault's question again" && posted(b, app).length === postedBefore, `(a) a return at another address than the round's: ${thenA}; posted to ${app}'s entering page ${posted(b, app).length - postedBefore} time(s)`);
+    nothingOf(madeUp, "(a)");
+    // (b) THE ROUND'S OWN ADDRESS, AND A TEXT THAT IS NO GRANT'S.
+    const second = new URL(await atQuestion());
+    second.searchParams.set("vg", "1");
+    const field = `more${rand()}`;
+    second.hash = `vg=x%26${field}%3D1`;
+    const thenB = await sent(second.href, `${field}=1`);
+    check(thenB === "the vault's question again", `(b) a text that is no grant's at the round's own address: ${thenB}`);
+    nothingOf(field, "(b)");
+    await b.page.goto("about:blank");
+    return `(a) ${thenA}, nothing posted; (b) ${thenB}, nothing of the text in any address or request; by way of ${route(b)}`;
+});
+
+await step(b, `SIGNED OUT WHILE THE VAULT'S OWN PAGE ASKS, AND THEN "YES" (an app's keys): the vault's page, opened for ${app} as ${B} by an address alone, asks; in a second tab ${B} is signed out of this browser; the question in the first tab is then answered yes. Nothing is handed over on that yes: no sealed text comes back, for ${app}'s pages or for the sign-in pages; nothing is left with the node; nothing is placed under ${app}'s pages; the key the vault's own pages kept is gone; and the account's passkey is asked for`, async () => {
+    const epochBefore = await epochOf(b, B);
+    const ownBefore = keysOf(await vaultKeeps(b), B).filter((k) => k.endsWith(" in psibase-vault"));
+    check(ownBefore.length === 1, `to begin with the vault's own pages keep of ${B}: ${ownBefore.join("; ") || "no key"}`);
+    b.grants.length = 0;
+    b.requests.length = 0;
+    b.visited.length = 0;
+    b.log.length = 0;
+    const back = `${SIGN_IN}?${new URLSearchParams({ step: "manage", app, path: "/" })}`;
+    // (With a request for the sign-in pages' own copy in the address too, as any page can write one.)
+    const address = new URLSearchParams({ account: B, app, enter: (await forgedRequest()).request, owner: "0", active: "0", return: back, signer: (await forgedRequest()).request });
+    await b.page.goto(`${VAULT}/grant.html?${address}`);
+    const asked = await questionShown(b);
+    check(asked === `Let ${app}.${rootName} use ${B}?`, `the vault's page did not ask: it says "${asked}"`);
+    await signOutInSecondTab(b);
+    const epochNow = await epochOf(b, B);
+    check(epochNow === epochBefore + 1, `the sign-out in the second tab took ${B}'s epoch from ${epochBefore} to ${epochNow}`);
+    // (What the sign-out leaves in the vault's own place, which it cannot reach: the key, from before it.)
+    const ownAtYes = keysOf(await vaultKeeps(b), B).filter((k) => k.endsWith(" in psibase-vault"));
+    await passkeysAnswer(b, false);
+    try {
+        const still = ((await b.page.textContent("#title")) ?? "").trim();
+        check(still === asked, `after the sign-out the first tab says "${still}"`);
+        await b.page.click("#act");
+        const then = await afterTheYes(b);
+        // (Where the visitor is back, what the round left is read once the page has been there a moment.)
+        if (then === BACK_WITHOUT) await b.page.waitForTimeout(1000);
+        const keeps = await vaultKeeps(b);
+        const saw = `at the yes the vault's own pages kept of ${B}: ${ownAtYes.join("; ") || "no key"} (the epoch: ${epochBefore} -> ${epochNow}); after it: ${then}, by way of ${route(b)}; the passkey: ${JSON.stringify(prompts(b))}; ${handedOver(b, keeps, B, app)}`;
+        check(then === AT_THE_PASSKEY && pageOf(b.page.url()) === "vault/passkey.html" && prompts(b).get === 1 && prompts(b).create === 0, `signed out while the page asked, then told yes, and the passkey was not what came next: ${saw}`);
+        check(sealedSeen(b).length === 0 && carriedSeen(b).length === 0 && leftSealed(b).length === 0, `signed out while the page asked, then told yes, and something was sealed with no passkey: ${saw}`);
+        check(grantsIn(keeps, APP).length === 0 && keysIn(keeps, SIGN_IN_PAGES).length === 0, `signed out while the page asked, then told yes, and something was placed with no passkey: ${saw}`);
+        check(keysOf(keeps, B).length === 0, `signed out while the page asked, then told yes, and the vault still keeps a signing key of ${B}'s from before the sign-out: ${saw}`);
+        return saw;
+    } finally {
+        await b.page.goto("about:blank").catch(() => undefined);
+        await passkeysAnswer(b, true);
+    }
+});
+
+const d = await visitor("D");
+await step(d, `SIGNED OUT WHILE THE VAULT'S OWN PAGE ASKS, AND THEN "YES" (the sign-in pages' own copy): ${D} signs up and enters ${app}. Then ${app}'s own session is gone, nothing is kept under its pages or under the sign-in pages (deleted, as when the browser drops what a framed page stored), and ${D} has said "Not now" to the vault's page once, which took the sign-in pages' login for ${app} back. ${app} is opened again: its login is owed, the sign-in page goes on as ${D} with its frame's request, and the vault's own page asks. In a second tab ${D} is signed out of this browser, and the request the frame kept waiting goes with that. The question in the first tab is then answered yes. Nothing is handed over on that yes: nothing is sealed, for ${app}'s pages or for the sign-in pages; nothing is left with the node; no login is signed and ${app}'s host is given no session at any time in the round; nothing is kept under the sign-in pages; the key the vault's own pages kept is gone; and the account's passkey is asked for`, async () => {
+    const signingUp = atGrantPage(d);
+    try {
+        await d.page.goto(`${WALLET}/`);
+        await welcome(d.page);
+        await d.page.click(PROVIDER);
+        // (As far as Home, where a sign-up ends, in the vault's window: `d.page` from there.)
+        await carryOn(d, D, { host: `home.${root}` });
+        await arrived(d.page, "home");
+    } finally {
+        signingUp();
+    }
+    // (Into the app once, pressed: the sign-in page remembers the account for it. Then a round with nothing left
+    // under the pages in which the visitor says "Not now": the sign-in pages' login for the app is taken back, so
+    // the round after it owes one.)
+    const entering = atGrantPage(d);
+    try {
+        await continueAs(d, D, app);
+    } finally {
+        entering();
+    }
+    await sessionGone(d, app);
+    await dropGrantsUnder(d, APP);
+    await dropKeysUnderSignIn(d);
+    await openedAndDeclined(d, d.page);
+    const before = await vaultKeeps(d);
+    const ownBefore = keysOf(before, D).filter((k) => k.endsWith(" in psibase-vault"));
+    check(keysIn(before, SIGN_IN_PAGES).length === 0 && ownBefore.length === 1 && !(await sessionSub(d, app)), `to begin with, under the sign-in pages: ${named(keysIn(before, SIGN_IN_PAGES))}; the vault's own pages keep of ${D}: ${ownBefore.join("; ") || "no key"}; ${app}'s session is ${await sessionSub(d, app)}`);
+    const epochBefore = await epochOf(d, D);
+    d.grants.length = 0;
+    d.requests.length = 0;
+    d.visited.length = 0;
+    d.log.length = 0;
+    await d.page.goto(`${APP}/`);
+    const asked = await questionShown(d);
+    check(asked === `Let ${app}.${rootName} use ${D}?`, `the vault's page did not ask: it says "${asked}"`);
+    // The round is the one whose login is owed, with the frame's request on its way: nothing signed, no session given, and the request waits under the sign-in pages.
+    const waits = async () => partitionOf(await vaultKeeps(d), SIGN_IN_PAGES).some((r) => r.id === "signer-key");
+    check(askedForKey(d).length === 1 && (await waits()), `the vault's own page was opened with the sign-in frame's request ${askedForKey(d).length} time(s); that request ${(await waits()) ? "waits" : "does not wait"} under the sign-in pages`);
+    check(loginsSigned(d).length === 0 && sessionsSet(d, app).length === 0, `on the way to the vault's page a login was signed ${loginsSigned(d).length} time(s) and ${app}'s host given a session ${sessionsSet(d, app).length} time(s)`);
+    await signOutInSecondTab(d);
+    const epochNow = await epochOf(d, D);
+    check(epochNow === epochBefore + 1, `the sign-out in the second tab took ${D}'s epoch from ${epochBefore} to ${epochNow}`);
+    // (Whether the request the frame kept waiting went with the sign-out: read now, said with the rest, held last.)
+    const waitsStill = await waits();
+    const ownAtYes = keysOf(await vaultKeeps(d), D).filter((k) => k.endsWith(" in psibase-vault"));
+    await passkeysAnswer(d, false);
+    try {
+        const still = ((await d.page.textContent("#title")) ?? "").trim();
+        check(still === asked, `after the sign-out the first tab says "${still}"`);
+        await d.page.click("#act");
+        const then = await afterTheYes(d);
+        // (Where the visitor is back with no passkey asked for, the round is let come to rest before what it left is read.)
+        const rest = then === BACK_WITHOUT ? await cameToRest(d.page, app, 30000).catch(() => STILL_GOING) : "";
+        const keeps = await vaultKeeps(d);
+        const session = await sessionSub(d, app);
+        const saw = `at the yes the vault's own pages kept of ${D}: ${ownAtYes.join("; ") || "no key"} (the epoch: ${epochBefore} -> ${epochNow}), and the request the frame kept waiting ${waitsStill ? "still waited" : "was gone"}; after it: ${then}${rest ? `, and came to rest at ${rest}` : ""}, by way of ${route(d)}; the passkey: ${JSON.stringify(prompts(d))}; logins signed: ${loginsSigned(d).length}; ${app}'s host given a session ${sessionsSet(d, app).length} time(s), its session is ${session ?? "nobody's"}; ${handedOver(d, keeps, D, app)}`;
+        check(then === AT_THE_PASSKEY && pageOf(d.page.url()) === "vault/passkey.html" && prompts(d).get === 1 && prompts(d).create === 0, `signed out while the page asked, then told yes, and the passkey was not what came next: ${saw}`);
+        check(sealedSeen(d).length === 0 && carriedSeen(d).length === 0 && leftSealed(d).length === 0, `signed out while the page asked, then told yes, and something was sealed with no passkey: ${saw}`);
+        check(loginsSigned(d).length === 0 && sessionsSet(d, app).length === 0 && !session, `signed out while the page asked, then told yes, and ${app} was signed in to with no passkey: ${saw}`);
+        check(grantsIn(keeps, APP).length === 0 && keyThingsUnderSignIn(keeps).length === 0, `signed out while the page asked, then told yes, and something was placed with no passkey: ${saw}`);
+        check(keysOf(keeps, D).length === 0, `signed out while the page asked, then told yes, and the vault still keeps a signing key of ${D}'s from before the sign-out: ${saw}`);
+        check(!waitsStill, `after "Sign out" the request the sign-in pages' frame made for ${D}'s signing key still waited under the sign-in pages: ${saw}`);
+        return saw;
+    } finally {
+        await d.page.goto("about:blank").catch(() => undefined);
+        await passkeysAnswer(d, true);
+    }
 });
 
 // Seen in Safari on 3 December: signed in to the wallet as one account, the
@@ -837,38 +1684,44 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
 // the first. (With FRAMES_PARTITIONED=1 that frame is kept apart as Safari
 // keeps it; without, the step holds trivially and is a check of the flow.)
 const c = await visitor("C");
-const C1 = `pc${rand()}1`;
-const C2 = `pd${rand()}1`;
-await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet as ${C1}, the visitor goes to the accounts, makes ${C2} through the provider, and arrives at the wallet AS ${C2}: its session and what its page shows`, async (page) => {
+await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet as ${C1}, the visitor goes to the accounts and makes ${C2} through the provider. That sign-up ends in Home, as ${C2}, and the wallet is still ${C1}'s; the visitor then chooses ${C2} for the wallet, from the accounts, and arrives at the wallet AS ${C2}: its session and what its page shows`, async () => {
     const stop = atGrantPage(c);
     try {
-        await page.goto(`${WALLET}/`);
-        await welcome(page);
-        await page.click(PROVIDER);
+        await c.page.goto(`${WALLET}/`);
+        await welcome(c.page);
+        await c.page.click(PROVIDER);
+        // (A sign-up goes on in the vault's window, which is the visitor's page from there: `c.page`.)
         await carryOn(c, C1, { host: `${wallet}.${root}` });
-        await arrived(page, wallet);
+        await arrived(c.page, wallet);
         check((await sessionSub(c, wallet)) === C1, `the wallet's session is ${await sessionSub(c, wallet)}`);
         await pageNames(c, C1, "after the first sign-up");
         // As the wallet's menu does: the accounts, for this app.
-        await page.goto(`${SIGN_IN}?step=account&app=${wallet}&path=/`);
-        await page.waitForSelector('#acct-list button[data-signup="provider"]', { timeout: T });
-        const offered = (await page.locator("#acct-list button").allInnerTexts()).map((t) => t.trim());
+        await c.page.goto(`${SIGN_IN}?step=account&app=${wallet}&path=/`);
+        await c.page.waitForSelector('#acct-list button[data-signup="provider"]', { timeout: T });
+        const offered = (await c.page.locator("#acct-list button").allInnerTexts()).map((t) => t.trim());
         check(offered.some((t) => t === `Continue as ${C1}`), `the accounts offered: ${offered.join(" | ")}`);
         c.visited.length = 0;
-        // A fresh walk: the provider's page and the username are met again.
-        const second = { ...c, handle: C2 };
-        await page.click('#acct-list button[data-signup="provider"]');
-        await carryOn(second, C2, { host: `${wallet}.${root}` });
-        await arrived(page, wallet);
+        // A fresh walk: the provider's page and the username are met again. It ends in Home, and the visitor goes on to the wallet.
+        c.handle = C2;
+        await c.page.click('#acct-list button[data-signup="provider"]');
+        await carryOn(c, C2, { host: `${wallet}.${root}` });
+        await arrived(c.page, wallet);
+        // A sign-up switches no app but Home: the wallet is the first account's until the visitor says otherwise.
+        check((await sessionSub(c, "home")) === C2 && (await sessionSub(c, wallet)) === C1, `after ${C2} was made, Home's session is ${await sessionSub(c, "home")} and the wallet's is ${await sessionSub(c, wallet)}`);
+        await pageNames(c, C1, `after ${C2} was made`);
+        // The visitor says so: the accounts, for the wallet, and the new account.
+        c.log.length = 0;
+        await chosenAgain(c, C2);
     } finally {
         stop();
     }
+    check(prompts(c).get === 0 && prompts(c).create === 0, `choosing ${C2} for the wallet: the passkey: ${JSON.stringify(prompts(c))}`);
     check((await sessionSub(c, wallet)) === C2, `the wallet's session is ${await sessionSub(c, wallet)}`);
     const shown = await pageNames(c, C2, "after switching");
     check(!shown.includes(C1), `the wallet's page still names ${C1}: "${shown.slice(0, 200)}"`);
     // And it stays so: opened again, the page is the new account's.
-    await page.goto(`${WALLET}/`);
-    await arrived(page, wallet);
+    await c.page.goto(`${WALLET}/`);
+    await arrived(c.page, wallet);
     const again = await pageNames(c, C2, "opened again");
     check(!again.includes(C1), `opened again, the wallet's page names ${C1}`);
     return `by way of ${route(c)}`;
@@ -1114,7 +1967,13 @@ await step(c, `A PAGE'S OWN SCRIPT CANNOT SWITCH (gofractally/psibase#2390): the
 // frame under the app's page, directly, that the app was entered as another account, with the
 // statement for the vault's frame there. That is the one message such a frame takes from a
 // window that is not its page (Supervisor ui/src/entered-message.ts).
-const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+// Its sender (a) 2 is a window of another site: a page that is not on this network, at OUTSIDE_PAGE. Whether one is
+// named and answers is asked here (outside-page.mjs), and where not, that sender is NOT WALKED and it is said: here,
+// in what the step says it did, and at the run's end.
+const asker = await browser.newContext();
+/** Why the window of another site is not walked, in words; "" where it is walked. */
+const noOutside = await outsideLacking(OUTSIDE_PAGE, asker.request).finally(() => asker.close());
+if (noOutside) console.log(`NOT WALKED: in the step that follows, the message posted by a window of another site: ${noOutside}`);
 /** Whether the vault's frames under the wallet's pages have a request pending (one that a statement handed over would use up). */
 const pendingUnder = async (p, origin) => partitionOf(await vaultKeeps(p), origin).some((r) => r.id === "enter-key");
 /** Has the vault's frame under `page` make a request, as the account library does for a round (so that one is pending there). */
@@ -1138,7 +1997,7 @@ const makePending = (page) =>
             }),
         VAULT,
     );
-await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The message, with something put as a statement, posted to the frames under the wallet's page by the wallet's own page, by a window of another site that the wallet's page opened, and by a page of the supervisor's that is not the switching page: none is taken (the vault's frame is handed nothing: its pending request stands), and nothing is switched. (b) The visitor switches to ${C1} from the wallet's menu: the switching page asks in a window of its own, and the wallet's page, never loaded again, becomes ${C1}'s: session, page and the keys placed last. (c) The statement of that switch handed over again, and one altered, by a switching page's window: the vault's frame believes neither, and the wallet stays ${C1}'s`, async (page) => {
+await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The message, with something put as a statement, posted to the frames under the wallet's page by the wallet's own page, ${noOutside ? "" : "by a window of another site that the wallet's page opened, "}and by a page of the supervisor's that is not the switching page: none is taken (the vault's frame is handed nothing: its pending request stands), and nothing is switched. (b) The visitor switches to ${C1} from the wallet's menu: the switching page asks in a window of its own, and the wallet's page, never loaded again, becomes ${C1}'s: session, page and the keys placed last. (c) The statement of that switch handed over again, and one altered, by a switching page's window: the vault's frame believes neither, and the wallet stays ${C1}'s`, async (page) => {
     await page.goto(`${WALLET}/`);
     await arrived(page, wallet);
     check((await sessionSub(c, wallet)) === C2, `to begin with, the wallet's session is ${await sessionSub(c, wallet)}`);
@@ -1168,18 +2027,21 @@ await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the walle
     check(frames >= 1, "(a) the wallet's page has no frame to post to");
     await unmoved("posted by the wallet's own page");
     // (a) 2. A window of another site, opened by the wallet's page, to the frames under the page that opened it.
-    const opening = c.context.waitForEvent("page", { timeout: T });
-    await page.evaluate((to) => void window.open(to), OUTSIDE);
-    const outside = await opening;
-    await outside.waitForLoadState("domcontentloaded").catch(() => undefined);
-    const reached = await outside.evaluate((message) => {
-        for (let i = 0; i < window.opener.frames.length; ++i) window.opener.frames[i].postMessage(message, "*");
-        return window.opener.frames.length;
-    }, forged);
-    check(reached >= 1, "(a) the other site's window reached no frame under the wallet's page");
-    await unmoved(`posted by a window of another site (${new URL(outside.url()).origin})`);
-    await outside.close();
-    await page.bringToFront();
+    // (NOT WALKED where no page that is not on this network is named, or none answers: said above, and below.)
+    if (!noOutside) {
+        const opening = c.context.waitForEvent("page", { timeout: T });
+        await page.evaluate((to) => void window.open(to), OUTSIDE_PAGE.address);
+        const outside = await opening;
+        await outside.waitForLoadState("domcontentloaded").catch(() => undefined);
+        const reached = await outside.evaluate((message) => {
+            for (let i = 0; i < window.opener.frames.length; ++i) window.opener.frames[i].postMessage(message, "*");
+            return window.opener.frames.length;
+        }, forged);
+        check(reached >= 1, "(a) the other site's window reached no frame under the wallet's page");
+        await unmoved(`posted by a window of another site (${new URL(outside.url()).origin})`);
+        await outside.close();
+        await page.bringToFront();
+    }
     // (a) 3. A page of the supervisor's own origin that is not the switching page, opened by the wallet's page, to the supervisor's frames there.
     const opening2 = c.context.waitForEvent("page", { timeout: T });
     await page.evaluate((to) => void window.open(to), `${SIGN_IN}?step=manage&app=${wallet}&path=/`);
@@ -1281,7 +2143,7 @@ await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the walle
     check(altered.heard.length >= 1 && altered.heard.every((h) => h.believed === false), `(c) an altered statement was believed: ${JSON.stringify(altered.heard)}`);
     check((await placedLast(c, WALLET)) === C1 && (await sessionSub(c, wallet)) === C1, `(c) the wallet is now ${await sessionSub(c, wallet)}'s, and placed last is ${await placedLast(c, WALLET)}`);
     await stillAs(c, C1, C2, "after the statements handed over again");
-    return `(a) three senders, none taken; (b) switched to ${C1} in a window, the page never loaded again; (c) handed over again: ${JSON.stringify(replayed.heard)}, altered: ${JSON.stringify(altered.heard)}`;
+    return `(a) ${noOutside ? "two senders, none taken (the window of another site NOT WALKED)" : "three senders, none taken"}; (b) switched to ${C1} in a window, the page never loaded again; (c) handed over again: ${JSON.stringify(replayed.heard)}, altered: ${JSON.stringify(altered.heard)}`;
 });
 
-await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);
+await done(`accounts: ${A}, ${B}, ${C1}, ${C2}, ${D}${noOutside ? `\nNOT WALKED: the message posted by a window of another site: ${noOutside}` : ""}`);

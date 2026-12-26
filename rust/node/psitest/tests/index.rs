@@ -322,23 +322,11 @@ fn transaction(n: u32) -> SignedTransaction {
 /// The transaction that boots a chain with `transact` and these services
 /// (name, flags, code).
 fn genesis(transact: Vec<u8>, services: Vec<(&str, u64, Vec<u8>)>) -> SignedTransaction {
-    let mut all = vec![GenesisService {
-        service: psibase::TRANSACTION_SERVICE,
-        flags: CodeRow::IS_PRIVILEGED,
-        vmType: 0,
-        vmVersion: 1,
-        code: transact,
-    }];
+    let mut all = vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &transact)];
     all.extend(
         services
             .into_iter()
-            .map(|(name, flags, code)| GenesisService {
-                service: account(name),
-                flags,
-                vmType: 0,
-                vmVersion: 1,
-                code,
-            }),
+            .map(|(name, flags, code)| GenesisService::of_module(account(name), flags, 1, &code)),
     );
     let data = GenesisActionData {
         memo: String::new(),

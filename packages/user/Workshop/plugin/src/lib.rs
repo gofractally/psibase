@@ -73,7 +73,17 @@ impl App for WorkshopPlugin {
     fn set_service_code(app: String, code: Vec<u8>) -> Result<(), Error> {
         assert_authorized(FunctionName::set_service_code)?;
         set_propose_latch(Some(&app)).unwrap();
-        setcode::plugin::api::set_service_code(&app, &code);
+        // `code` is the module as it was compiled. The chain stores code as
+        // one Brotli stream whose uploader states what it inflates to: the
+        // module is put in such a stream as it is, not compressed. (No
+        // bytes remove the app's code, and state no size.)
+        let size = code.len() as u32;
+        let stored = if code.is_empty() {
+            Vec::new()
+        } else {
+            psibase::code_not_compressed(&code)
+        };
+        setcode::plugin::api::set_service_code(&app, size, &stored);
         Ok(())
     }
 

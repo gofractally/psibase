@@ -72,8 +72,11 @@ namespace psibase
       uint64_t          flags     = 0;
       uint8_t           vmType    = 0;
       uint8_t           vmVersion = 0;
-      std::vector<char> code      = {};
-      PSIO_REFLECT(GenesisService, service, flags, vmType, vmVersion, code)
+      // What `code` inflates to. `code` is the module as it is stored: one
+      // Brotli stream (doc/consensus/claims.md, section 5)
+      uint32_t          inflatedSize = 0;
+      std::vector<char> code         = {};
+      PSIO_REFLECT(GenesisService, service, flags, vmType, vmVersion, inflatedSize, code)
    };
 
    // The genesis action is the first action of the first transaction of

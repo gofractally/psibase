@@ -200,10 +200,16 @@ namespace psibase
          const auto& [prefix, index, codeHash, vmType, vmVersion] = a;
          auto iter                                                = code.find(a);
          check(iter != code.end(), "Missing required code");
-         CodeByHashRow code{.codeHash  = codeHash,
-                            .vmType    = vmType,
-                            .vmVersion = vmVersion,
-                            .code      = iter->second->code};
+         // A header carries the code as it is stored, compressed, and not
+         // the size it inflates to: that is read from the stream here, so
+         // the row is the one the chain's own state holds (which was held
+         // to its stated size when it was written). No header byte states
+         // a size that could be wrong.
+         CodeByHashRow code{.codeHash     = codeHash,
+                            .vmType       = vmType,
+                            .vmVersion    = vmVersion,
+                            .inflatedSize = inflatedSizeOfHeaderCode(iter->second->code),
+                            .code         = iter->second->code};
          db.kvPut(CodeByHashRow::db, a, code);
       }
    }

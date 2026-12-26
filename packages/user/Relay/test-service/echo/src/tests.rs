@@ -2264,7 +2264,13 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(
     b.chain.set_auto_block_start(false);
     b.chain.start_block();
     b.as_producers_in_block(vec![services::setcode::Wrapper::pack_from(verify_k1)
-        .setCode(verify_k1, 0, 0, other_code.into())])
+        .setCode(
+            verify_k1,
+            0,
+            0,
+            other_code.len() as u32,
+            psibase::code_not_compressed(&other_code).into(),
+        )])
         .ok()
         .unwrap();
     // The same block: the proof was checked by the code as it was when

@@ -6,15 +6,71 @@
 // and signup-steps.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 import { chromium } from "playwright-core";
+import { openLines } from "./open-lines.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// (The kinds of an account's name: the tree's own file, which asks the tree's account coder. Run from a flat copy,
+// names.mjs is beside this AS A LINK to the tree's packages/user/Tokens/ui/e2e/names.mjs, not a copy.)
+const { hashedName: drawHashed, kindOf, numberText, readableName: drawReadable } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+
 // (The way through a sign-up and a sign-in is signup-steps.mjs's, for a script with a browser of its own too.)
 export { HOW, NAME_FORM, S, T, equip, openVault, promptedAt, visible };
+/** Six letters at random: for what is not an account's name (a provider's handle, a name too short, an address's mark). */
 export const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+
+// --------------------------------------------------------- the accounts' names
+//
+// WHAT THE NODE SAYS OF AN ACCOUNT IS HELD BY THE ACCOUNT'S NUMBER (gofractally/psibase#3248). The node knows an
+// account by its number and writes the text of that: the name itself where the number keeps it readable, `#` and
+// thirteen characters where the name is stored hashed (Tokens ui/e2e/names.mjs; of names drawn at random about one
+// in four is such a name). A walk holds the node's word against the name it drew or was given, so the two are
+// brought together BY THE NUMBER, here, where the node's word is read: a walk tells this library its accounts
+// (`accounts`; a name drawn by `readableName` or `hashedName` below is told by that, and so is any name on its way
+// into a sign-up or a sign-in, `carryOn`), and what the node says of an account (a session's subject: `sessionSub`;
+// a record's partner: `record`) comes back as the name the walk has for the account of that number (`spelled`), or
+// as the node wrote it where the walk has none. So `sessionSub(p) === A` holds for a name of either kind, and never
+// for another account. AND EVERY WALK SAYS THE KIND OF ITS NAMES: in one line where it tells them (`accounts`), or a
+// line for each where a name first comes into a sign-up or a sign-in untold (`met`).
+const told = new Map();
+/** The text of `name`'s number; nothing for what is not an account's name. */
+const numbered = (name) => {
+    try {
+        return numberText(name);
+    } catch {
+        return undefined;
+    }
+};
+/** `name` is one of the walk's accounts. Gives the name. */
+export const named = (name) => {
+    const text = numbered(name);
+    if (text) told.set(text, name);
+    return name;
+};
+/** A name on its way into a sign-up or a sign-in: where the walk has not told it, it is told here and its kind said. Gives the name. */
+const met = (name) => {
+    const text = numbered(name);
+    if (text && !told.has(text)) console.log(`name: ${kindOf(named(name))}`);
+    return name;
+};
+/** `prefix` and six letters, of the kind whose number reads back as the name; told to this library. */
+export const readableName = (prefix) => named(drawReadable(prefix));
+/** `prefix` and six letters, of the kind that is stored HASHED, on purpose; told to this library. */
+export const hashedName = (prefix) => named(drawHashed(prefix));
+/** An account as the NODE writes it (the text of its number), as the walk names the account of that number; as it is where the walk names none. */
+export const spelled = (said) => (typeof said === "string" ? (told.get(said) ?? said) : said);
+/**
+ * A walk's accounts, by what the walk calls each (`{ A, B }`): told to this library, and THE KIND OF EACH NAME SAID
+ * in one line of the walk's output, whether the walk drew the name or was given it.
+ */
+export const accounts = (names) => {
+    for (const name of Object.values(names)) named(name);
+    console.log(`names: ${Object.entries(names).map(([as, name]) => `${as} = ${kindOf(name)}`).join("; ")}`);
+};
+export { kindOf, numberText };
 // The chain under test is named by whoever runs this: there is no default
 // port, so that a script run without one never reaches a chain it was not
 // meant for.
@@ -102,13 +158,31 @@ export const step = async (p, label, fn) => {
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
         for (const l of p.log.slice(-25)) console.log("     " + l);
-        console.log(`\n${results.length} passed, 1 failed`);
+        console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);
     }
 };
 export const check = (ok, what) => {
     if (!ok) throw new Error(what);
+};
+// A CHECK THAT IS OPEN (open-lines.mjs): red for a filed fault of a page. A walk names its open checks once,
+// before its first step (`openOn`: the id of each, its issue, the words it fails with), and holds each with `held`
+// where it would `check`. Failing as listed, the check is printed as OPEN and THE STEP GOES ON; holding, or failing
+// otherwise, it fails the step as any check does. The walk's end counts them, and a listed check that was never
+// reached fails the walk there (`done`).
+let open = openLines();
+let listedOpen = [];
+/** The walk's open checks: `listed` as open-lines.mjs `openLines` takes them. */
+export const openOn = (listed) => {
+    open = openLines(listed);
+    listedOpen = Object.keys(listed);
+};
+/** `check`, for a check that may be on the walk's list of open ones (`id`). */
+export const held = (id, ok, what) => {
+    const judged = open.judge(id, ok ? [] : [what]);
+    if (judged.open) return void console.log(`${open.mark(id)} ${id}: ${what}`);
+    if (judged.fails.length) throw new Error(judged.fails.join(" "));
 };
 
 // ------------------------------------------------------------ the chain
@@ -121,7 +195,9 @@ export const record = async (p, name) => {
         data: `{ account(name: "${name}") { state partner owner { seq } active { seq } } }`,
     });
     if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
-    return (await r.json()).data?.account;
+    // (Its partner is an account as the node writes it: given as the walk names that account, `spelled`.)
+    const account = (await r.json()).data?.account;
+    return account ? { ...account, partner: spelled(account.partner) } : account;
 };
 
 // ----------------------------------------------------------- the device
@@ -144,10 +220,11 @@ export const remembered = (p) =>
         session: !!localStorage.getItem("psibase.guest-session.v1"),
         passkey: localStorage.getItem("psibase.has-passkey.v1"),
     }));
+/** Whose session the browser holds for `host`: the account as the walk names it (`spelled`; the node writes the text of the account's number). */
 export const sessionSub = async (p, host = app) => {
     const c = (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
     if (!c || !c.value) return undefined;
-    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
+    return spelled(JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub);
 };
 
 // ------------------------------------------------------------- the page
@@ -170,8 +247,8 @@ export const toFirstScreen = async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
     await welcome(page);
 };
-/** signup-steps.mjs `carryOn`, on the way to the app unless the script says where. */
-export const carryOn = (p, name, options = {}) => carry(p, name, { host: `${app}.${root}`, ...options });
+/** signup-steps.mjs `carryOn`, on the way to the app unless the script says where. (The name is told to this library, and its kind said, where the walk has not: `met`.) */
+export const carryOn = (p, name, options = {}) => carry(p, met(name), { host: `${app}.${root}`, ...options });
 /** "New here?": the first screen's button for the sign-in provider. */
 export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
 /** Signs up from the first screen: the provider, the username, its passkey, in. */
@@ -205,11 +282,22 @@ export const signOutEverywhere = async (p) => {
     await p.page.click("#btn-forget");
     await welcome(p.page);
 };
+/**
+ * For a walk's end, after its last step: an open check the walk never reached is said, and is a failure (its list is
+ * not what the walk showed). Gives how many those are, and what the last line says of the checks that are open.
+ */
+export const openEnd = () => {
+    const unjudged = open.unjudged(listedOpen);
+    for (const id of unjudged) console.log(`FAIL the list of open checks names ${id} (issue ${open.issue(id)}), which the walk did not reach`);
+    return { failed: unjudged.length, summary: open.summary() ? `, ${open.summary()}` : "" };
+};
 /** Ends a suite: the count, and the browser closed. */
 export const done = async (note = "") => {
-    console.log(`\n${results.length} passed, 0 failed`);
+    const end = openEnd();
+    console.log(`\n${results.length} passed, ${end.failed} failed${end.summary}`);
     if (note) console.log(note);
     await browser.close();
+    if (end.failed) process.exit(1);
 };
 
 /** Signs a new visitor up as `name` on the way to the app, and returns them. */
@@ -220,25 +308,47 @@ export const newAccount = async (label, name, hasPrf = true) => {
     return p;
 };
 
-/** The vault origin's records of the key store: the names of the public keys it keeps keys for. */
-export const vaultKeys = async (p) => {
+// THE PLACES OF THE VAULT'S KEY STORE. The vault keeps its records in a database of its origin, "psibase-vault". A
+// browser that keeps a framed origin's storage apart under each site (Safari) gives the vault's frame under a page
+// of another origin a store of its own, which the vault's own pages do not see. The walks' Safari storage mode
+// (Vault e2e/partitioned.mjs, in Chromium) plays that by the database's NAME: "psibase-vault@<the top page's
+// origin>" for the vault's frames under a page of that origin, "psibase-vault" for the vault's own pages. A tab at
+// the vault's own address sees them all there, so a walk can say IN WHICH PLACE a key is kept.
+/** The place of the vault's own pages (and, as any browser, of its frames too). */
+export const VAULT_OWN = "psibase-vault";
+/** The place of the vault's frames under a page of `host` (the sign-in pages' host: "supervisor"), in the Safari storage mode. */
+export const vaultPlaceUnder = (host) => `${VAULT_OWN}@${S}://${host}.${root}`;
+/**
+ * The vault origin's records of the key store: the names of the public keys it keeps keys for, each with its
+ * `place`. Those of the vault's own pages; `everyPlace`: those of every place of the vault's.
+ */
+export const vaultKeys = async (p, { everyPlace = false } = {}) => {
     const tab = await p.context.newPage();
     await tab.goto(`${S}://vault.${root}/frame.html`);
-    const ids = await tab.evaluate(async () => {
-        // (Opening a database that is not there would make an empty one in the vault's place.)
-        if (!(await indexedDB.databases()).some((d) => d.name === "psibase-vault")) return [];
-        const db = await new Promise((ok, no) => {
-            const r = indexedDB.open("psibase-vault");
-            r.onsuccess = () => ok(r.result);
-            r.onerror = () => no(r.error);
-        });
-        if (!db.objectStoreNames.contains("vaults")) return [];
-        return new Promise((ok, no) => {
-            const q = db.transaction("vaults").objectStore("vaults").getAll();
-            q.onsuccess = () => ok(q.result.filter((x) => String(x.id).startsWith("key:")).map((x) => ({ id: x.id.slice(4), account: x.account })));
-            q.onerror = () => no(q.error);
-        });
-    });
+    const ids = await tab.evaluate(async (own) => {
+        const kept = [];
+        // (Only databases that are there: opening one that is not would make an empty one in the vault's place.)
+        for (const { name } of await indexedDB.databases()) {
+            if (name !== own && !String(name).startsWith(`${own}@`)) continue;
+            const db = await new Promise((ok, no) => {
+                const r = indexedDB.open(name);
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(r.error);
+            });
+            try {
+                if (!db.objectStoreNames.contains("vaults")) continue;
+                const rows = await new Promise((ok, no) => {
+                    const q = db.transaction("vaults").objectStore("vaults").getAll();
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+                for (const x of rows) if (String(x.id).startsWith("key:")) kept.push({ place: name, id: x.id.slice(4), account: x.account });
+            } finally {
+                db.close();
+            }
+        }
+        return kept;
+    }, VAULT_OWN);
     await tab.close();
-    return ids;
+    return everyPlace ? ids : ids.filter((k) => k.place === VAULT_OWN);
 };

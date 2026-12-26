@@ -217,6 +217,27 @@ export interface Account {
      */
     enterQuietly(): void;
     /**
+     * For a page of its own THAT THE NODE NAMES AN ACCOUNT FOR, where the
+     * page has found that this device holds nothing to act as that account
+     * here (its supervisor's frame says nobody is entered: a browser that
+     * dropped what its framed pages had stored). If this browser is signed
+     * in to the network, the tab goes through the sign-in page as
+     * `enterQuietly` goes, in this page's place, and comes back: with what
+     * the page lacked, or as it left where that would have taken a
+     * question. ONCE IN A TAB FOR AN ACCOUNT: the round is noted with the
+     * account before the page is left, and is not made again while the note
+     * names that account (`returnedQuietlyAs`, `returnSettled`). True where
+     * the tab is leaving; false where no round is made: the node names
+     * nobody or did not say, the page is in a frame, the round was made
+     * before, or the supervisor's page does not say that this browser is
+     * signed in.
+     */
+    returnQuietly(round?: AccountRound): Promise<boolean>;
+    /** The account the quiet return was last made for in this tab, while that is not settled; null: none. */
+    returnedQuietlyAs(): string | null;
+    /** The page acts as its account again: the note of the quiet return is let go, and a later one may be made. */
+    returnSettled(): void;
+    /**
      * One request of this app's client plugin (`clientPlugin().callAs`), made
      * AS `current` as it is when this is called and as nobody else: its
      * result, or a `ClientPluginError` thrown; or, when this app is not
@@ -762,20 +783,22 @@ const askedToSwitch = async (name: string, n: string): Promise<boolean> => {
 const SIGN_OUT_WAIT_MS = 20_000;
 let signingOut: Promise<void> | undefined;
 
-const enterIfSignedIn = () => {
-    try {
-        if (window.sessionStorage.getItem(ENTERED_KEY)) return;
-    } catch {
-        return; // Nowhere to note that it was tried: not tried.
-    }
+/**
+ * The supervisor's small page, framed unseen, is asked whether this browser
+ * is signed in. `said`: its answer, as that is heard. When its time is over
+ * it is taken to have said no (after an answer too: a no then changes
+ * nothing for whoever heard the answer).
+ */
+const askSignedIn = (said: (yes: boolean) => void) => {
     const supervisor = originOf("supervisor");
     const frame = document.createElement("iframe");
     frame.hidden = true;
     frame.title = "";
     frame.setAttribute("aria-hidden", "true");
-    const done = () => {
+    const done = (yes: boolean) => {
         window.removeEventListener("message", heard);
         frame.remove();
+        said(yes);
     };
     const heard = (event: MessageEvent) => {
         if (
@@ -784,25 +807,84 @@ const enterIfSignedIn = () => {
             event.data?.type !== "PSIBASE_SIGNED_IN"
         )
             return;
-        done();
-        if (event.data.signedIn !== true) return;
+        done(event.data.signedIn === true);
+    };
+    window.addEventListener("message", heard);
+    setTimeout(() => done(false), SIGNED_IN_WAIT_MS);
+    frame.src = `${supervisor}/signed-in.html`;
+    document.body.append(frame);
+};
+
+/**
+ * The sign-in page's address for a round nobody pressed for (`quiet=1`):
+ * this browser is signed in, and if the round would take a question the
+ * visitor is sent back to this page instead.
+ */
+const quietPage = (path = window.location.pathname + window.location.search) =>
+    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ app: thisApp(), path, quiet: "1" })}`;
+
+const enterIfSignedIn = () => {
+    try {
+        if (window.sessionStorage.getItem(ENTERED_KEY)) return;
+    } catch {
+        return; // Nowhere to note that it was tried: not tried.
+    }
+    askSignedIn((yes) => {
+        if (!yes) return;
         window.sessionStorage.setItem(ENTERED_KEY, "1");
         // (With the request, as a press has it: this browser is signed in.
         // Nobody asked to be signed in: if it takes a question, the visitor
         // is sent back to this page instead (`quiet`).)
-        void leave(
-            `${supervisor}/sign-in.html?${new URLSearchParams({
-                app: thisApp(),
-                path: window.location.pathname + window.location.search,
-                quiet: "1",
-            })}`,
-            { request: true, quiet: true },
-        );
-    };
-    window.addEventListener("message", heard);
-    setTimeout(done, SIGNED_IN_WAIT_MS);
-    frame.src = `${supervisor}/signed-in.html`;
-    document.body.append(frame);
+        void leave(quietPage(), { request: true, quiet: true });
+    });
+};
+
+// ---------------------------------------------------------------------
+// The quiet return. The node names an account for this page, and the page
+// has found that this device holds nothing to act as it here: a browser
+// that keeps a framed page's storage apart dropped what the frames under
+// this page had stored (Safari does when it ends), while the session's
+// cookie and the supervisor's and the vault's own pages' storage stayed.
+// What is missing is given by the same round a sign-in ends with, so the
+// tab makes that round by itself: the quiet one, which asks nothing and
+// comes straight back where a question would be needed.
+//
+// ITS OWN NOTE, NAMING THE ACCOUNT. The quiet entry's note (`ENTERED_KEY`)
+// is let go whenever the node names an account (`take`), and this round is
+// made exactly while it does: under that note every return to the page
+// would start the round again. This one is kept until the page says it is
+// settled (`returnSettled`: it acts as the account again), and holds back
+// only a round for the account it names.
+
+const RETURNED_KEY = "psibase.account.returned-quietly.v1";
+
+const returnedAs = (): string | null => {
+    try {
+        return window.sessionStorage.getItem(RETURNED_KEY) || null;
+    } catch {
+        return null;
+    }
+};
+
+const returnIfSignedIn = async (to?: AccountRound): Promise<boolean> => {
+    // (A page of its own only: a round is made at the top of a tab, and in the dock it is the dock's.)
+    if (typeof window === "undefined" || window.top !== window) return false;
+    const now = known ? current : await start();
+    if (!now) return false;
+    try {
+        if (window.sessionStorage.getItem(RETURNED_KEY) === now) return false;
+    } catch {
+        return false; // Nowhere to note that it was tried: not tried.
+    }
+    if (!(await new Promise<boolean>(askSignedIn))) return false;
+    try {
+        // (Noted before the page is left: the page that comes back reads it.)
+        window.sessionStorage.setItem(RETURNED_KEY, now);
+    } catch {
+        return false;
+    }
+    await leave(quietPage(to?.path), { request: true, quiet: true });
+    return true;
 };
 
 /**
@@ -875,6 +957,9 @@ export const account: Account = {
             // Only for a page the node says nobody is signed in to, and never in the dock (the account there is the dock's).
             if (answer === null && !(await inDock())) enterIfSignedIn();
         }),
+    returnQuietly: (to) => returnIfSignedIn(to),
+    returnedQuietlyAs: () => returnedAs(),
+    returnSettled: () => forget(RETURNED_KEY),
     call: async (service, method, args) => {
         // WHOM THE PAGE WAS SHOWN, fixed now, before anything is waited
         // for: what this module last reported. (Nothing reported yet: the

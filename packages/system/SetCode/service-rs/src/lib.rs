@@ -22,6 +22,9 @@ pub mod tables {
         pub codeHash: Checksum256,
         pub vmType: u8,
         pub vmVersion: u8,
+        // What the code inflates to, as it was stated (and checked by the
+        // node) when its row was stored
+        pub inflatedSize: u32,
         // The number of code rows and staged-code rows that name this code
         pub numRefs: u32,
     }
@@ -134,6 +137,9 @@ pub mod service {
     use psibase::*;
 
     const NO_CODE: Checksum256 = [0u8; 32];
+    // The stated size of code (doc/consensus/claims.md, section 5)
+    const REMOVAL_STATES_NO_SIZE: &str = "removing code states no size";
+    const STORED_WITH_ANOTHER_SIZE: &str = "the code is stored with another size than was stated";
     const CODE_CHANGED_EVENT_BIT: u64 = 1;
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
@@ -165,11 +171,15 @@ pub mod service {
         }
     }
 
+    // The row of code that is new: the node holds it to the size stated,
+    // when it is written (one Brotli stream that inflates to exactly
+    // `inflated_size`), and fails the transaction otherwise.
     fn put_code(
         native: &KvHandle,
         code_hash: Checksum256,
         vm_type: u8,
         vm_version: u8,
+        inflated_size: u32,
         code: Vec<u8>,
     ) {
         kv_put(
@@ -179,17 +189,38 @@ pub mod service {
                 codeHash: code_hash,
                 vmType: vm_type,
                 vmVersion: vm_version,
+                inflatedSize: inflated_size,
                 code,
             },
         );
     }
 
-    // Whether the code was already there
+    // Code that is already stored was stored with a size the node checked.
+    // No row is written for it again, so the size stated now is held to
+    // that one here.
+    fn check_stated_size(
+        refs: &CodeRefCountTable,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+        inflated_size: u32,
+    ) {
+        if let Some(count) = refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
+            check(
+                count.inflatedSize == inflated_size,
+                STORED_WITH_ANOTHER_SIZE,
+            );
+        }
+    }
+
+    // Whether the code was already there. `inflated_size`: what the code
+    // is stored with, or what is stated for code that is new.
     fn increment_ref_count(
         refs: &CodeRefCountTable,
         code_hash: Checksum256,
         vm_type: u8,
         vm_version: u8,
+        inflated_size: u32,
     ) -> bool {
         let mut count = refs
             .get_index_pk()
@@ -198,8 +229,13 @@ pub mod service {
                 codeHash: code_hash,
                 vmType: vm_type,
                 vmVersion: vm_version,
+                inflatedSize: inflated_size,
                 numRefs: 0,
             });
+        check(
+            count.inflatedSize == inflated_size,
+            STORED_WITH_ANOTHER_SIZE,
+        );
         count.numRefs = count.numRefs.wrapping_add(1);
         check(count.numRefs != 0, "Integer overflow");
         refs.put(&count).unwrap();
@@ -255,7 +291,7 @@ pub mod service {
                 .map_or(DEFAULT_VM_VERSION, |row| row.vmVersion);
         }
         check(
-            requested <= VM_VERSION_PERFORMANCE,
+            requested <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         requested
@@ -273,7 +309,7 @@ pub mod service {
             "only setcode may set the default version",
         );
         check(
-            vmVersion <= VM_VERSION_PERFORMANCE,
+            vmVersion <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         DefaultVmVersionTable::read_write()
@@ -302,7 +338,7 @@ pub mod service {
             for key in &found.keys.0 {
                 let row: CodeRow =
                     psio::from_pssz(&kv_get_bytes(&native, &key.0).unwrap()).unwrap();
-                increment_ref_count(&refs, row.codeHash, row.vmType, row.vmVersion);
+                count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
             }
             match found.keys.0.last() {
                 Some(last) if found.more => {
@@ -314,8 +350,30 @@ pub mod service {
         }
         // scan staged code
         for row in staged.get_index_pk().iter() {
-            increment_ref_count(&refs, row.codeHash, row.vmType, row.vmVersion);
+            count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
         }
+    }
+
+    // One more reference to code that is stored, for `init`: the size is
+    // the one in the code's own row (0 where the hash names no stored
+    // code: an account that has flags and no code).
+    fn count_stored(
+        refs: &CodeRefCountTable,
+        native: &KvHandle,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) {
+        let size = match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
+            Some(count) => count.inflatedSize,
+            None => kv_get::<CodeByHashRow, _>(
+                native,
+                &code_by_hash_key(&code_hash, vm_type, vm_version),
+            )
+            .unwrap()
+            .map_or(0, |stored| stored.inflatedSize),
+        };
+        increment_ref_count(refs, code_hash, vm_type, vm_version, size);
     }
 
     fn code_changed(row: &CodeRow) {
@@ -377,7 +435,8 @@ pub mod service {
     // has used yet. In memory only: a service's instance lives for one
     // transaction, and a transaction in which any call fails is undone
     // whole. A consent is for exactly the code that will run: the account,
-    // the hash of the module, and the VM type and version as recorded.
+    // the hash of the code (the compressed bytes, as `setCode` is given
+    // them), and the VM type and version as recorded.
     static mut AUTHORIZED_CODE: Vec<(AccountNumber, Checksum256, u8, u8)> = Vec::new();
 
     #[allow(static_mut_refs)]
@@ -422,7 +481,13 @@ pub mod service {
     }
 
     #[action]
-    fn setCode(service: AccountNumber, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+    fn setCode(
+        service: AccountNumber,
+        vmType: u8,
+        vmVersion: u8,
+        inflatedSize: u32,
+        code: Vec<u8>,
+    ) {
         let refs = CodeRefCountTable::read_write();
         let native = native(KvMode::ReadWrite);
         let code_hash = if code.is_empty() {
@@ -431,6 +496,13 @@ pub mod service {
             sha256(&code)
         };
         let vm_version = resolve_version(vmType, vmVersion);
+        // `code` is the module compressed, and `inflatedSize` what it
+        // inflates to. No bytes remove the account's code, and state no
+        // size. (The limit for a module is the node's to hold, when the
+        // code's row is written: code that is stored is under it.)
+        if code.is_empty() {
+            check(inflatedSize == 0, REMOVAL_STATES_NO_SIZE);
+        }
         // The account itself, or anyone the account gave its consent to for
         // exactly this code under exactly this VM type and version
         // (authCode): the consent is used up here.
@@ -439,6 +511,10 @@ pub mod service {
                 take_code_auth(service, code_hash, vmType, vm_version),
                 "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
             );
+        }
+
+        if !code.is_empty() {
+            check_stated_size(&refs, code_hash, vmType, vm_version, inflatedSize);
         }
 
         let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
@@ -473,14 +549,23 @@ pub mod service {
         }
         code_changed(&account);
 
-        if !code.is_empty() && !increment_ref_count(&refs, code_hash, vmType, vm_version) {
-            put_code(&native, code_hash, vmType, vm_version, code);
+        if !code.is_empty()
+            && !increment_ref_count(&refs, code_hash, vmType, vm_version, inflatedSize)
+        {
+            put_code(&native, code_hash, vmType, vm_version, inflatedSize, code);
         }
         prove_code(&account);
     }
 
     #[action]
-    fn stageCode(service: AccountNumber, id: u64, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+    fn stageCode(
+        service: AccountNumber,
+        id: u64,
+        vmType: u8,
+        vmVersion: u8,
+        inflatedSize: u32,
+        code: Vec<u8>,
+    ) {
         let sender = get_sender();
         let refs = CodeRefCountTable::read_write();
         let staged = StagedCodeTable::read_write();
@@ -502,12 +587,13 @@ pub mod service {
             "staged code id must be unique",
         );
 
-        if !increment_ref_count(&refs, code_hash, vmType, vm_version) {
+        if !increment_ref_count(&refs, code_hash, vmType, vm_version, inflatedSize) {
             put_code(
                 &native(KvMode::ReadWrite),
                 code_hash,
                 vmType,
                 vm_version,
+                inflatedSize,
                 code,
             );
         }
@@ -570,6 +656,10 @@ pub mod service {
             && vm_version == account.vmVersion
             && codeHash == account.codeHash
         {
+            // The account runs this code already: the staged row's hold on
+            // it goes with the staged row. The account's own hold remains,
+            // so nothing is erased here (gofractally/psibase#3296).
+            decrement_ref_count(&refs, &native, codeHash, vmType, vm_version);
             return;
         }
 

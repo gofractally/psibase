@@ -503,27 +503,42 @@ impl Model {
     }
 }
 
-fn facts(chosen: &Chosen) -> Vec<String> {
-    let mut lines = vec![
-        format!("    File          {}", chosen.name),
-        format!(
-            "    Size          {} ({} bytes)",
-            size_words(chosen.size),
-            chosen.size
+/// The rows of a Details block, a name and its value: every value starts in
+/// one column, three spaces after the longest name of the block.
+fn rows(facts: &[(&str, String)]) -> Vec<String> {
+    let width = facts
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0);
+    facts
+        .iter()
+        .map(|(name, value)| format!("    {name:<width$}   {value}"))
+        .collect()
+}
+
+/// What is known of a file the person chose. Its hash is the file's own, as
+/// it was read on this device.
+fn facts(chosen: &Chosen) -> Vec<(&'static str, String)> {
+    let mut facts = vec![
+        ("File", chosen.name.clone()),
+        (
+            "Size",
+            format!("{} ({} bytes)", size_words(chosen.size), chosen.size),
         ),
     ];
     if !chosen.code_hash.is_empty() {
-        lines.push(format!(
-            "    Fingerprint   {} (SHA-256)",
-            fingerprint_words(&chosen.code_hash)
+        facts.push((
+            "File fingerprint (SHA-256)",
+            fingerprint_words(&chosen.code_hash),
         ));
     }
-    lines
+    facts
 }
 
-fn details(model: &Model, facts: Vec<String>) -> Vec<String> {
+fn details(model: &Model, facts: &[(&str, String)]) -> Vec<String> {
     match model.details {
-        true => [vec!["  ▾ Details (i)".to_string()], facts].concat(),
+        true => [vec!["  ▾ Details (i)".to_string()], rows(facts)].concat(),
         false => vec!["  ▸ Details (i)".to_string()],
     }
 }
@@ -564,18 +579,22 @@ pub fn lines(model: &Model) -> Vec<String> {
         lines.push("  a   Allow".to_string());
         lines.push("  d   Don't allow".to_string());
         lines.push(String::new());
+        // The hash of a request is the chain's: of the code as it is stored, not of a file.
         lines.extend(details(
             model,
-            vec![
-                format!("    Asked         {}", when(request.asked_at)),
-                format!(
-                    "    Size of the new program   {} ({} bytes)",
-                    size_words(request.size as u64),
-                    request.size
+            &[
+                ("Asked", when(request.asked_at)),
+                (
+                    "Size of the new program",
+                    format!(
+                        "{} ({} bytes)",
+                        size_words(request.size as u64),
+                        request.size
+                    ),
                 ),
-                format!(
-                    "    Fingerprint   {} (SHA-256)",
-                    fingerprint_words(&request.code_hash)
+                (
+                    "Code hash (SHA-256 of the stored code)",
+                    fingerprint_words(&request.code_hash),
                 ),
             ],
         ));
@@ -638,9 +657,9 @@ pub fn lines(model: &Model) -> Vec<String> {
                     lines.push("  Esc     Cancel".to_string());
                     let mut facts = facts(chosen);
                     if let Some(inside) = inside {
-                        facts.push(format!("    What the check said   {inside}"));
+                        facts.push(("What the check said", inside.to_string()));
                     }
-                    lines.extend(details(model, facts));
+                    lines.extend(details(model, &facts));
                 }
                 Step::Confirm(chosen) | Step::Sending(chosen) | Step::Failed(chosen, _) => {
                     lines.push(match first {
@@ -669,10 +688,10 @@ pub fn lines(model: &Model) -> Vec<String> {
                     let mut facts = facts(chosen);
                     if let Step::Failed(_, why) = &model.step {
                         if let Some(inside) = failure_words(why).1 {
-                            facts.push(format!("    What the network said   {inside}"));
+                            facts.push(("What the network said", inside.to_string()));
                         }
                     }
-                    lines.extend(details(model, facts));
+                    lines.extend(details(model, &facts));
                 }
             }
             lines.push(String::new());

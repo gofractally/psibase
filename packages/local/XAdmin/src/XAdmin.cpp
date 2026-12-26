@@ -25,12 +25,14 @@ namespace LocalService
 {
    namespace
    {
+      // `inflatedSize`: what the code inflates to, kept beside its count
       bool incrementRefCount(CodeRefCountTable& refsTable,
                              const Checksum256& codeHash,
                              std::uint8_t       vmType,
-                             std::uint8_t       vmVersion)
+                             std::uint8_t       vmVersion,
+                             std::uint32_t      inflatedSize)
       {
-         auto count = CodeRefCountRow{codeHash, vmType, vmVersion, 0};
+         auto count = CodeRefCountRow{codeHash, vmType, vmVersion, inflatedSize, 0};
          if (auto row = refsTable.get(count.key()))
          {
             count = *row;
@@ -106,15 +108,22 @@ namespace LocalService
 
       void initRefCounts()
       {
-         auto refs      = XAdmin{}.open<CodeRefCountTable>();
-         auto codeTable = Native::subjective(KvMode::read).open<CodeTable>();
+         auto refs            = XAdmin{}.open<CodeRefCountTable>();
+         auto native          = Native::subjective(KvMode::read);
+         auto codeTable       = native.open<CodeTable>();
          PSIBASE_SUBJECTIVE_TX
          {
             if (refs.getIndex<0>().empty())
             {
                for (auto row : codeTable.getIndex<0>())
                {
-                  incrementRefCount(refs, row.codeHash, row.vmType, row.vmVersion);
+                  // (the size is the one in the code's own row; the size
+                  // is read, not the code)
+                  std::uint32_t size = 0;
+                  if (auto stored =
+                          storedCodeSize(native, row.codeHash, row.vmType, row.vmVersion))
+                     size = *stored;
+                  incrementRefCount(refs, row.codeHash, row.vmType, row.vmVersion, size);
                }
             }
          }
@@ -1099,7 +1108,21 @@ namespace LocalService
                    .body        = toVec("Content-Type must be application/wasm\n"),
                };
             }
-            auto codeHash        = sha256(req.body.data(), req.body.size());
+            // The body is the module as it was built. It is stored as code:
+            // in a stream, not compressed (no compressor runs here), under
+            // the hash of that stream, with the module's length stated. The
+            // node holds the row to the rule for stored code when it is
+            // written (doc/consensus/claims.md, section 5).
+            if (req.body.size() > maxInflatedCode)
+            {
+               return HttpReply{
+                   .status      = HttpStatus::badRequest,
+                   .contentType = "text/html",
+                   .body        = toVec("the code states a size above the limit for a module\n"),
+               };
+            }
+            const auto stated    = notCompressed(req.body);
+            auto codeHash        = sha256(stated.code.data(), stated.code.size());
             auto refsTable       = open<CodeRefCountTable>();
             auto native          = Native::subjective(KvMode::readWrite);
             auto codeByHashTable = native.open<CodeByHashTable>();
@@ -1143,12 +1166,14 @@ namespace LocalService
                account->vmVersion = vmVersion;
                codeTable.put(*account);
 
-               if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion))
+               if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion,
+                                      stated.inflatedSize))
                {
-                  CodeByHashRow code_obj{.codeHash  = account->codeHash,
-                                         .vmType    = account->vmType,
-                                         .vmVersion = account->vmVersion,
-                                         .code{req.body.begin(), req.body.end()}};
+                  CodeByHashRow code_obj{.codeHash     = account->codeHash,
+                                         .vmType       = account->vmType,
+                                         .vmVersion    = account->vmVersion,
+                                         .inflatedSize = stated.inflatedSize,
+                                         .code{stated.code.begin(), stated.code.end()}};
                   codeByHashTable.put(code_obj);
                }
             }
@@ -1166,8 +1191,11 @@ namespace LocalService
                   auto code = codeByHashTable.get(
                       std::tuple(account->codeHash, account->vmType, account->vmVersion));
                   check(code.has_value(), "CodeByHashRow is missing");
+                  // The code as it is stored: one Brotli stream, which is
+                  // what the reply says it is. This service inflates nothing.
                   return HttpReply{.contentType = "application/wasm",
-                                   .body{code->code.begin(), code->code.end()}};
+                                   .body{code->code.begin(), code->code.end()},
+                                   .headers = {{"Content-Encoding", "br"}}};
                }
                else
                {

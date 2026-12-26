@@ -573,6 +573,7 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
 fn code_is_one_brotli_stream_as_the_vectors_say() {
     let file = vectors("stored-code.json");
     let (mut taken, mut refused) = (0, 0);
+    let mut wrongly_taken = Vec::new();
     for case in cases(&file, "streams") {
         let name = case["name"].as_str().unwrap();
         let code = hex(&case["code"]);
@@ -593,15 +594,20 @@ fn code_is_one_brotli_stream_as_the_vectors_say() {
                 taken += 1;
             }
             "refused" => {
-                let why = inflate_code(&code, limit).expect_err(name);
-                assert_ne!(why, NotCode::TooLarge, "{name}");
-                assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                match inflate_code(&code, limit) {
+                    Err(why) => {
+                        assert_ne!(why, NotCode::TooLarge, "{name}");
+                        assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                    }
+                    Ok(module) => wrongly_taken.push(format!("{name} ({} bytes)", module.len())),
+                }
                 refused += 1;
             }
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 8, "{taken} accepted, {refused} refused");
+    assert!(wrongly_taken.is_empty(), "taken, and the file says refused: {wrongly_taken:#?}");
+    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
     // Which of the two refusals: bytes after the end are told from damage
     let stored = hex(&cases(&file, "streams")[0]["code"]);
     let mut longer = stored.clone();
@@ -627,13 +633,16 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
                 taken += 1;
             }
             "refused" => {
-                assert!(got.is_err(), "{name}");
+                // The text is the file's: the same in both nodes.
+                let why = got.expect_err(name);
+                assert_eq!(Some(why.text()), case["why"].as_str(), "{name}");
+                assert_eq!(why.to_string(), why.text(), "{name}");
                 refused += 1;
             }
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 3 && refused >= 10, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
 
     // Which refusal: another size is told from bytes that are no code
     let why = |name: &str| {
@@ -642,7 +651,7 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
     };
     assert_eq!(why("one byte less than the module has"), NotCode::OtherSize);
     assert_eq!(why("one byte more than the module has"), NotCode::OtherSize);
-    assert_eq!(why("the largest number, stated for a module"), NotCode::OtherSize);
+    assert_eq!(why("the largest number, stated for a module"), NotCode::AboveTheLimit);
     assert_eq!(why("nothing, stated for a module"), NotCode::OtherSize);
     assert_eq!(
         why("the right size for a stream with a byte after its end"),
@@ -658,6 +667,168 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
     assert_eq!(sha256(&hex(&set["code"])), hash(&set["codeHash"]));
     assert_eq!(account!("setcode").value.to_le_bytes()[..], hex(&set["service"]));
     assert_eq!(method!("setCode").value.to_le_bytes()[..], hex(&set["method"]));
+}
+
+/// A `setCode` as a tool sends it: the library's wrapper packs the vector
+/// file's example to exactly its data (the account, the kind and version
+/// of the code, what it inflates to, the compressed code), for the
+/// service and method the file names, and the data reads back.
+#[test]
+fn the_library_packs_a_set_code_as_the_vectors_say() {
+    use psibase::services::setcode;
+    use psibase::ServiceWrapper;
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let number = |v: &Value| u64::from_le_bytes(hex(v).try_into().unwrap());
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let account = psibase::AccountNumber::new(number(&set["account"]));
+    let action = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]),
+        hex(&set["code"]).into(),
+    );
+    assert_eq!(action.sender, account);
+    assert_eq!(action.service.value, number(&set["service"]));
+    assert_eq!(action.method.value, number(&set["method"]));
+    let data: &[u8] = action.rawData.as_ref();
+    assert_eq!(data, hex(&set["data"]));
+    let read: setcode::action_structs::setCode = psio::from_pssz(data).unwrap();
+    assert_eq!(read.service, account);
+    assert_eq!(
+        (read.vmType, read.vmVersion, read.inflatedSize),
+        (
+            byte(&set["vmType"]),
+            byte(&set["vmVersion"]),
+            n32(&set["inflatedSize"])
+        )
+    );
+    let code: &[u8] = read.code.as_ref();
+    assert_eq!(code, hex(&set["code"]));
+    // The stated size is in the data, between the version and the code:
+    // another size is another data.
+    let other = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]) + 1,
+        hex(&set["code"]).into(),
+    );
+    let other: &[u8] = other.rawData.as_ref();
+    assert_ne!(other, data);
+    assert_eq!(other.len(), data.len());
+    // Where each member is (the example has 0 for both the kind and the
+    // version, which would not tell them apart): the account at 4, the
+    // kind at 12, the version at 13, the size at 14, the code at 22.
+    let placed = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        1,
+        2,
+        0x0403_0201,
+        vec![0xc0, 0xde].into(),
+    );
+    let mut expected = vec![0x12, 0, 0, 0];
+    expected.extend_from_slice(&account.value.to_le_bytes());
+    expected.extend_from_slice(&[1, 2, 0x01, 0x02, 0x03, 0x04, 0x12, 0, 0, 0, 0xc0, 0xde]);
+    assert_eq!(placed.rawData, expected);
+}
+
+/// The row a code is stored in, and what that row is counted as where
+/// storage is billed: its key and the larger of its value's length and 4
+/// times the size the code inflates to (doc/consensus/claims.md, section
+/// 5; storage-billing.md). The file's row is the first stream as code the
+/// chain runs, under version 1.
+#[test]
+fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let row = psibase::CodeByHashRow::of_code(
+        hex(&set["code"]),
+        n32(&set["inflatedSize"]),
+        byte(&file["row"]["vmType"]),
+        byte(&file["row"]["vmVersion"]),
+    );
+    let key = psio::to_key(&row.key());
+    assert_eq!(key, hex(&file["row"]["key"]));
+    assert_eq!(psio::to_pssz(&row), hex(&file["row"]["value"]));
+    let read: psibase::CodeByHashRow = psio::from_pssz(&hex(&file["row"]["value"])).unwrap();
+    assert_eq!(read, row);
+    assert_eq!(row.module().unwrap().len(), n32(&set["inflatedSize"]) as usize);
+
+    assert_eq!(n32(&file["limit"]), MAX_INFLATED_CODE);
+    let counted = cases(&file, "counted");
+    assert!(counted.len() >= 13);
+    let (mut by_value, mut by_size) = (0, 0);
+    for case in counted {
+        let size = case["inflatedSize"].as_u64().unwrap();
+        // the key's length does not depend on the code
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{case}");
+        let value_len = match case.get("code") {
+            // the stream is the file's: it is code, of the size stated, and
+            // the row's value is 46 bytes and the stream
+            Some(code) => {
+                let row = psibase::CodeByHashRow::of_code(hex(code), size as u32, 1, 1);
+                assert_eq!(row.module().map(|module| module.len() as u64), Ok(size), "{case}");
+                let len = psio::to_pssz(&row).len() as u64;
+                assert_eq!(case["valueLen"].as_u64(), Some(len), "{case}");
+                len
+            }
+            // a larger module, in any stream not longer than 4 times it
+            None => 0,
+        };
+        if value_len >= 4 * size {
+            by_value += 1;
+        } else {
+            by_size += 1;
+        }
+        assert_eq!(
+            case["counted"].as_u64(),
+            Some(psibase::storage_cost(key.len() as u64, value_len.max(4 * size))),
+            "{case}"
+        );
+    }
+    // Both sides of the rule are among the cases, a stream with bytes that
+    // give no output among them, and both arms of the cost, and the limit.
+    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // Nothing is counted when a row of code is removed.
+    assert!(counted.iter().all(|case| case["removed"].as_u64() == Some(0)));
+    let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
+    assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
+}
+
+/// A module put in a stream without compressing it has the bytes the
+/// vector file says: a service that does so in a transaction, and C++
+/// code that does so in a wasm, give the same code and the same hash.
+#[test]
+fn a_module_that_is_not_compressed_is_the_bytes_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let plain = cases(&file["notCompressed"], "cases");
+    assert!(plain.len() >= 8);
+    let (mut one_piece, mut more) = (0, 0);
+    for case in plain {
+        let length = n32(&case["length"]) as usize;
+        let module = vec![7u8; length];
+        let code = psibase::code_not_compressed(&module);
+        assert_eq!(code.len(), n32(&case["codeLength"]) as usize, "{length}");
+        assert_eq!(psibase::sha256(&code), hash(&case["codeHash"]), "{length}");
+        if let Some(whole) = case.get("code") {
+            assert_eq!(code, hex(whole), "{length}");
+        }
+        // It is code: it inflates to the module, of the size stated.
+        assert_eq!(
+            psibase::stored_module(&code, length as u32).as_deref(),
+            Ok(&module[..]),
+            "{length}"
+        );
+        if length <= 65536 {
+            one_piece += 1;
+        } else {
+            more += 1;
+        }
+    }
+    assert!(one_piece >= 5 && more >= 3, "{one_piece} of one piece, {more} of more");
 }
 
 /// What the library compresses, a node takes: the stream inflates back to

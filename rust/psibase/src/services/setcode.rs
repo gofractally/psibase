@@ -7,8 +7,19 @@ mod service {
     #[action]
     fn init() {}
 
+    /// Sets the code of `service`. `code` is the module compressed (one
+    /// Brotli stream) and `inflatedSize` the number of bytes it inflates
+    /// to; the node checks that when it stores the code
+    /// (doc/consensus/claims.md, section 5). No bytes and size 0 remove
+    /// the account's code.
     #[action]
-    fn setCode(service: AccountNumber, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+    fn setCode(
+        service: AccountNumber,
+        vmType: u8,
+        vmVersion: u8,
+        inflatedSize: u32,
+        code: Vec<u8>,
+    ) {
         unimplemented!()
     }
 
@@ -23,8 +34,17 @@ mod service {
         unimplemented!()
     }
 
+    /// Stores `code` (the module compressed, which inflates to
+    /// `inflatedSize` bytes) for a later `setCodeStaged` by `service`.
     #[action]
-    fn stageCode(service: AccountNumber, id: u64, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+    fn stageCode(
+        service: AccountNumber,
+        id: u64,
+        vmType: u8,
+        vmVersion: u8,
+        inflatedSize: u32,
+        code: Vec<u8>,
+    ) {
         unimplemented!();
     }
 

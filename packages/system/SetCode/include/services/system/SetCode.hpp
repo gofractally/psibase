@@ -10,6 +10,9 @@ namespace SystemService
       psibase::Checksum256 codeHash  = {};
       std::uint8_t         vmType    = 0;
       std::uint8_t         vmVersion = 0;
+      // What the code inflates to, as it was stated (and checked by the
+      // node) when its row was stored
+      std::uint32_t        inflatedSize = 0;
       // The number of code rows and staged-code rows that name this code.
       // It is part of the stored row: the code is erased from the native
       // code-by-hash table when it drops to zero.
@@ -19,7 +22,7 @@ namespace SystemService
                                         &CodeRefCountRow::vmType,
                                         &CodeRefCountRow::vmVersion>;
       auto key() const { return Key{}(*this); }
-      PSIO_REFLECT(CodeRefCountRow, codeHash, vmType, vmVersion, numRefs)
+      PSIO_REFLECT(CodeRefCountRow, codeHash, vmType, vmVersion, inflatedSize, numRefs)
    };
    using CodeRefCountTable = psibase::Table<CodeRefCountRow, CodeRefCountRow::Key{}>;
    PSIO_REFLECT_TYPENAME(CodeRefCountTable)
@@ -152,10 +155,15 @@ namespace SystemService
       /// * `vmVersion` - The execution policy version the code runs under until it is next
       ///                 deployed. 0 asks for the chain's default (see `defaultVmVersion`),
       ///                 which is what gets recorded. Otherwise a version this chain supports.
-      /// * `code`      - A byte array containing the compiled code to upload
+      /// * `inflatedSize` - The number of bytes `code` inflates to. The node holds the
+      ///                 code's row to it when the row is written. 0 where `code` is empty.
+      /// * `code`      - The compiled module, compressed: one complete Brotli stream
+      ///                 (doc/consensus/claims.md, section 5). No bytes remove the
+      ///                 account's code.
       void setCode(psibase::AccountNumber service,
                    uint8_t                vmType,
                    uint8_t                vmVersion,
+                   std::uint32_t          inflatedSize,
                    std::vector<char>      code);
 
       /// An account's consent, for the rest of this transaction, to ONE `setCode`
@@ -175,7 +183,8 @@ namespace SystemService
       /// consent that no `setCode` used is gone with the transaction.
       ///
       /// * `service`   - The account whose code may be set
-      /// * `codeHash`  - SHA256 of the compiled code, as `setCode` records it
+      /// * `codeHash`  - SHA256 of the code as `setCode` is given it (the compressed
+      ///                 bytes), as `setCode` records it
       /// * `vmType`    - The type of the WebAssembly VM, as for `setCode`
       /// * `vmVersion` - The execution policy version, as for `setCode`
       void authCode(psibase::AccountNumber service,
@@ -192,11 +201,13 @@ namespace SystemService
       /// * `vmType`    - Specifies the type of the WebAssembly VM. Currently must be equal to 0.
       /// * `vmVersion` - The execution policy version, as for `setCode`: 0 asks for the chain's
       ///                 default, which is settled now and recorded with the staged code.
-      /// * `code`      - A byte array containing the compiled code to upload
+      /// * `inflatedSize` - The number of bytes `code` inflates to, as for `setCode`
+      /// * `code`      - The compiled module, compressed, as for `setCode`
       void stageCode(psibase::AccountNumber service,
                      std::uint64_t          id,
                      std::uint8_t           vmType,
                      std::uint8_t           vmVersion,
+                     std::uint32_t          inflatedSize,
                      std::vector<char>      code);
 
       /// Removes previously staged code.
@@ -232,9 +243,9 @@ namespace SystemService
    };
    PSIO_REFLECT(SetCode,
                 method(init),
-                method(setCode, service, vmType, vmVersion, code),
+                method(setCode, service, vmType, vmVersion, inflatedSize, code),
                 method(authCode, service, codeHash, vmType, vmVersion),
-                method(stageCode, service, id, vmType, vmVersion, code),
+                method(stageCode, service, id, vmType, vmVersion, inflatedSize, code),
                 method(unstageCode, service, id),
                 method(setCodeStaged, from, id, vmType, vmVersion, codeHash),
                 method(setFlags, service, flags),

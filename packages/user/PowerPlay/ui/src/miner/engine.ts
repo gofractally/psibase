@@ -2,13 +2,16 @@
 // thread uses it.
 //
 // The module makes a round's program from the round's seed, with the code the mining service makes it
-// with on chain. This file compares what was made with what the round says its program is, compiles it,
+// with on chain. This file compares what was made with what the round says its program is (the hash of
+// the program AS THE CHAIN STORES IT: in one stream, not compressed; ./code.ts), compiles it,
 // and starts the module once more with the program's two functions as its imports. From then on a run
 // of tries is one call into WebAssembly: the two hashes of a try and the round's program, with no
 // JavaScript between them.
 //
 // Nothing here decides what a win is worth or whether it is taken: the mining service checks every win
 // by calling the round's installed program.
+
+import { codeNotCompressed } from "./code";
 
 export const SEED_BYTES = 32;
 /** The round's seed (32), its difficulty (1), and the account's number, least significant byte first (8). */
@@ -59,13 +62,15 @@ export async function programOf(miner: WebAssembly.Module, seed: Uint8Array): Pr
 }
 
 /**
- * The miner for one round. `expected` is the SHA-256 of the round's program as the chain says it: a
- * program that is not that one is not run. (A local spin has no round and gives none.)
+ * The miner for one round. `expected` is the round's `program` as the chain says it: the SHA-256 of the
+ * round's program as the chain stores it, which is the program in one stream, not compressed, and NOT
+ * the hash of the module itself. A program that is not that one is not run. (A local spin has no round
+ * and gives none.)
  */
 export async function engineFor(miner: WebAssembly.Module, seed: Uint8Array, expected?: Uint8Array): Promise<Engine> {
     const program = await programOf(miner, seed);
     if (expected) {
-        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", program));
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", codeNotCompressed(program)));
         if (hash.length !== expected.length || hash.some((byte, at) => byte !== expected[at])) throw new Error(NOT_THE_ROUNDS);
     }
     const compiled = await WebAssembly.compile(program);

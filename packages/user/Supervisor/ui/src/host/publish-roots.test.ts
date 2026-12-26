@@ -25,7 +25,10 @@ const HEAD = readSigningHead(
     ),
 );
 
-const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead } = {}) => {
+/** `checker`: what the account's record answers beside the key it signs with (not given: `verify-sig`). */
+const made = (
+    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown } = {},
+) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
@@ -44,7 +47,7 @@ const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; ot
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
-        activeKey: async () => ({ verifier: "verify-sig", der: DER }),
+        activeKey: async () => ({ checker: "checker" in o ? o.checker : "verify-sig", der: DER }),
         head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
             if (o.push) throw o.push;
@@ -147,6 +150,23 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
             (e: Error) => e.message,
         );
         expect([said, h.asked, h.pushed, [...h.held]]).toEqual(["host: the chain's limit for proofs does not cover one signature: nothing was signed", ["rows bob", "hold bob chat", "head", "release bob chat"], [], []]);
+    });
+
+    it("THE CLAIM'S CHECKER IS THE ONE THE ACCOUNT'S RECORD HOLDS BESIDE ITS KEY (gofractally/psibase#3275): another of the chain's key checkers is carried as it is", async () => {
+        const h = made({ rows: ROWS, checker: "verify-k1" });
+        await keyRowsAsked("bob", "chat", true, h.doors);
+        expect(h.pushed.map((signed) => claimsOf(signedOf(signed).transaction).map((c) => [c.service, hex(c.data)]))).toEqual([[[accountNumber("verify-k1"), DER]]]);
+    });
+
+    it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: the key could not be read; the vault is not asked to sign, nothing is sent, nothing stays held", async () => {
+        for (const checker of [undefined, null, "", 7, "Not A Name"]) {
+            const h = made({ rows: ROWS, checker });
+            const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
+                () => "done",
+                (e: Error) => e.message,
+            );
+            expect([said, h.asked, h.pushed, [...h.held]], String(checker)).toEqual(["host: the account's key could not be read", ["rows bob", "hold bob chat", "head", "release bob chat"], [], []]);
+        }
     });
 
     it("THE PRESS ON A REMOVED APP ('Publish again') lifts the hold and SENDS NOTHING; without a press nothing changes; a held app that has a row again is listed as the row", async () => {

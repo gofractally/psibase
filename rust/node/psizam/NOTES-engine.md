@@ -187,15 +187,15 @@ assembles every file. The repository's `.gitignore` ignores `*.wat`;
 | `cranelift_nan_canonicalization` | true | shim:294 |
 | `relaxed_simd_deterministic` | true | shim:295 |
 | `wasm_simd`, `wasm_relaxed_simd`, `wasm_bulk_memory`, `REFERENCE_TYPES`, `wasm_multi_value`, `wasm_threads`, `SIGN_EXTENSION`, `SATURATING_FLOAT_TO_INT` | on | shim:299-310; WH:37-42 |
-| `wasm_tail_call` | off (not in `wasmFeatures`) | shim:305 |
+| `wasm_tail_call` | off (not in `wasmFeatures`); on for the engines of code version 2, which the native node program written in C++ does not have yet (`doc/consensus/tail-calls.md`) | shim:305 |
 | `MUTABLE_GLOBAL`, `FLOATS`, `wasm_wide_arithmetic` | on | shim:311, :312, :318 |
 | `shared_memory`, `wasm_multi_memory`, `wasm_memory64`, `wasm_extended_const`, `wasm_custom_page_sizes`, `FUNCTION_REFERENCES`, `wasm_gc`, `EXCEPTIONS`, `LEGACY_EXCEPTIONS`, `wasm_stack_switching`, `wasm_shared_everything_threads`, `wasm_branch_hinting`, `wasm_compact_imports` | off | shim:313-327 |
 | `collector` | `Null` | shim:321 |
 | `psizam_stack_meter` | true, always | shim:331 |
 | `psizam_unfused_madd` | true for the strict profile (code version 0) | shim:332; ECW:78-80 |
 | `epoch_interruption` | true | shim:333; ECW:82 |
-| `max_wasm_stack`, `async_stack_size` | 128 MiB: `native_stack / 2` | shim:334-339; wrapper:600-601 |
-| native stack of the outermost call | 256 MiB, mapped, one per thread, guard page below | shim:622-693; WH:49; ECW:46, :81 |
+| `max_wasm_stack`, `async_stack_size` | 160 MiB, for the engines of every code version: 10 of the 18 parts of `native_stack` (288 MiB), 8 for ordinary frames and 2 for what the tail calls of code version 2 add, which a span that began in an instance of another version can hold (`doc/consensus/tail-calls.md`, section 5). The C++ has `native_stack / 2`, 128 MiB of 256 | shim:334-339; wrapper:600-601 |
+| native stack of the outermost call | mapped, one per thread, guard page below. The C++ maps 256 MiB; here every engine is given 288 MiB, because calls nested on it may be into code version 2 (`SERVICE_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
 
 Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with
 `memory_size = max_pages × 65536`, `table_elements = max_table_elements`
@@ -208,9 +208,13 @@ the costs appended as `psizam.stack-costs`, then an empty `psizam.defer-start`;
 `CodeBuilder` with an optional `CompileCancel`; the four entry points looked
 up and their signatures checked (shim:391-411).
 
-The four engines of one debugging mode (`Runtimes`; ECW:118-138, :795-838):
-pooled and unpooled, strict and performance. A pooled engine that cannot be
-made falls back to an unpooled one (ECW:102-114).
+The six engines of one debugging mode (`Runtimes`; ECW:118-138, :795-838):
+pooled and unpooled for each code version: 0 (strict), 1 (performance) and 2
+(performance with tail calls). The C++ `Runtimes` has the four of versions 0
+and 1. wasmtime takes its proposals for an engine, not for a module, so
+version 2 cannot share the engines of version 1, and the engines of versions
+0 and 1 are configured as they were. A pooled engine that cannot be made
+falls back to an unpooled one (ECW:102-114).
 
 ## 5. Calling convention, limits, outcomes
 
@@ -245,7 +249,8 @@ function sees what remained when wasm called it. `call` requires 4,096 bytes
 re-entered while its call is suspended (`HostContext::run`, `enter`), or
 another instance in another store, in which case it runs on the same native
 stack. `max_stack_bytes × 16 ≤ 256 MiB` is the node's check when a context is
-created (ECW:575); it is chain policy and is not enforced here.
+created (ECW:575), `× 18 ≤ 288 MiB` for code of version 2; it is chain policy
+and is not enforced here.
 
 **Memory and tables**: growth beyond the limit fails (`memory.grow`,
 `table.grow` return -1); it is not a trap. An initial size above the limit
@@ -383,7 +388,8 @@ live across its recursive call, `undercount_big` 1,000; both cost 16):
 
 The frames are about 704 and 7,900 native bytes for 16 budget bytes, 44 and
 494 native bytes per budget byte against the 16 that ECW:41-47 assumes. What
-stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB,
+stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB
+(160 MiB here since code version 2: `doc/consensus/tail-calls.md`, section 5),
 and the call still ends in a clean stack-overflow trap (no crash, on either
 implementation). But **how deep it gets is no longer a property of the wasm**:
 
@@ -411,7 +417,8 @@ operands after the block ends) and is a consensus change. **Raise with the
 owner.**
 
 A related arithmetic point: a 256 MiB native stack with `max_wasm_stack` of
-128 MiB means the 16-to-1 assumption really has 8-to-1 of room per store
+128 MiB (288 and 160 MiB here since code version 2) means the 16-to-1
+assumption really has 8-to-1 of room per store
 entry, and a nested service call starts a new 128 MiB allowance from wherever
 its caller was. I did not construct a case where nested calls together exceed
 the 256 MiB mapping; with undercounted frames it looks constructible, and the

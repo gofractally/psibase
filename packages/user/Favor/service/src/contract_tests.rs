@@ -239,7 +239,13 @@ impl Fixture {
             .get()
             .unwrap();
         services::setcode::Wrapper::push_from(&chain, Q)
-            .setCode(Q, 0, 0, queries.to_vec().into())
+            .setCode(
+                Q,
+                0,
+                0,
+                queries.len() as u32,
+                psibase::code_not_compressed(queries).into(),
+            )
             .get()
             .unwrap();
         services::http_server::Wrapper::push_from(&chain, Wrapper::SERVICE)

@@ -178,6 +178,7 @@ import tls from "node:tls";
 import { menuDrawnForGood, press, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { blockOf, changedMember, lookFor, packedLength, planted, soughtOf } from "./proof-reader.mjs";
 import { carryOn } from "./signup-steps.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const port = process.argv[2];
 const host = process.env.PSIBASE_HOST;
@@ -202,8 +203,8 @@ process.on("unhandledRejection", (e) => {
     console.log(`FAIL a rejection that nobody awaited — ${firstLine(e)}`);
 });
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
-const rand = () => Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("");
-const A = process.argv[3] ?? `log${rand()}${Math.floor(Math.random() * 10)}`;
+const A = process.argv[3] ?? readableName("log1");
+console.log(`names: A = ${kindOf(A)}`);
 const root = `${host}:${port}`;
 const WALLET = "tokens";
 const origin = (app) => `https://${app}.${root}`;

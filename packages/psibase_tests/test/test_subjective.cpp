@@ -73,9 +73,10 @@ void addLocalService(TestChain&       t,
                      std::string_view filename,
                      std::uint64_t    flags)
 {
-   auto          code = readWholeFile(filename);
-   auto          hash = sha256(code.data(), code.size());
-   CodeByHashRow codeByHashRow{hash, 0, 0, {code.begin(), code.end()}};
+   auto          stated = notCompressed(readWholeFile(filename));
+   auto          hash   = sha256(stated.code.data(), stated.code.size());
+   CodeByHashRow codeByHashRow{
+       hash, 0, 0, stated.inflatedSize, {stated.code.begin(), stated.code.end()}};
    CodeRow       codeRow{account, flags, hash, 0, 0};
    PSIBASE_SUBJECTIVE_TX
    {
@@ -173,8 +174,8 @@ namespace
    // The file a test service is installed from, and its code row as a local service
    CodeRow localCodeRow(AccountNumber account, std::string_view filename, std::uint64_t flags)
    {
-      auto code = readWholeFile(filename);
-      return CodeRow{account, flags, sha256(code.data(), code.size()), 0, 0};
+      auto stated = notCompressed(readWholeFile(filename));
+      return CodeRow{account, flags, sha256(stated.code.data(), stated.code.size()), 0, 0};
    }
 }  // namespace
 

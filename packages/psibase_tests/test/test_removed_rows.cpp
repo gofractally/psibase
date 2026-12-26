@@ -213,9 +213,10 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
               .to<Accounts>()
               .newAccount(neighbour, AuthAny::service, NewAccountMode::requireNew)
               .trace());
+   const auto stated = notCompressed(readWholeFile("RemovedRows.wasm"));
    expect(t.pushTransaction(t.makeTransaction(
-       {transactor<SetCode>{neighbour, SetCode::service}.setCode(neighbour, 0, 0,
-                                                                 readWholeFile("RemovedRows.wasm")),
+       {transactor<SetCode>{neighbour, SetCode::service}.setCode(
+            neighbour, 0, 0, stated.inflatedSize, stated.code),
         transactor<SetCode>{SetCode::service, SetCode::service}.setFlags(
             neighbour, RemovedRows::serviceFlags)})));
 

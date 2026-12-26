@@ -205,20 +205,24 @@ namespace
             auto raw = unhex(hex);
             bytes.assign(raw.begin(), raw.end());
          }
+         // The record holds the bytes compressed, as any code row does
+         // (also bytes that are no module: what is refused is running
+         // them). The Rust twin: `state` of index_vectors.rs.
+         std::optional<CodeByHashRow> stored;
+         if (hasRecord)
+            stored = codeRowOfModule(bytes, vmType, 1);
          const Checksum256 hash =
-             hasHash ? sha256(reinterpret_cast<const char*>(bytes.data()), bytes.size())
-                     : Checksum256{};
+             !hasHash  ? Checksum256{}
+             : stored  ? stored->codeHash
+                       : sha256(reinterpret_cast<const char*>(bytes.data()), bytes.size());
          if (hasRow)
          {
             CodeRow row{.codeNum = service, .flags = 0, .codeHash = hash, .vmType = vmType,
                         .vmVersion = 1};
             db.kvPut(CodeRow::db, row.key(), row);
          }
-         if (hasRecord)
-         {
-            CodeByHashRow row{.codeHash = hash, .vmType = vmType, .vmVersion = 1, .code = bytes};
-            db.kvPut(CodeByHashRow::db, row.key(), row);
-         }
+         if (stored)
+            db.kvPut(CodeByHashRow::db, stored->key(), *stored);
          return db.getModifiedRevision();
       }
 

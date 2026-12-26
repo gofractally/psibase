@@ -476,9 +476,10 @@ namespace
                   .to<Accounts>()
                   .newAccount(account, AuthAny::service, NewAccountMode::requireNew)
                   .succeeded());
+      const auto stated = notCompressed(readWholeFile("IndexRead.wasm"));
       REQUIRE(t.from(account)
                   .to<SetCode>()
-                  .setCode(account, 0, 0, readWholeFile("IndexRead.wasm"))
+                  .setCode(account, 0, 0, stated.inflatedSize, stated.code)
                   .succeeded());
    }
 

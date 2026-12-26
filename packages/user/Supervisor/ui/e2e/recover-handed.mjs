@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { HOME, T, carryOn, check, done, frameOf, needsNewAccounts, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const X = process.env.HANDED ?? "prod";
 const cli = process.env.PSIBASE;
@@ -77,7 +78,8 @@ const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${ro
 await needsNewAccounts("recover-handed.mjs");
 const p = await person({ width: 1100, height: 900 });
 await p.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: SUPERVISOR });
-const A = `rh${rand()}`;
+const A = readableName("rh1");
+console.log(`names: A = ${kindOf(A)}`);
 let block;
 
 await step(p, `${A} makes an account (a person with a passkey in this browser). THE CHAIN: ${X} is an account, and the key service has no record of it`, async () => {

@@ -862,9 +862,8 @@ export const runAccountStep = async (ctx: PageContext) => {
                 net,
                 name,
                 {
-                    verifier:
-                        record.owner.verifier ??
-                        (key.curve === "secp256k1" ? "verify-k1" : "verify-r1"),
+                    // (The checker the record holds beside the owner key; where it gave none, nothing is signed.)
+                    checker: record.owner.checker,
                     claimHex: derHex(record.owner.key),
                     sign: (digest) => signWith(key, digest),
                 },

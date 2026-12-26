@@ -1,139 +1,98 @@
-// Someone signed in on this browser opens the network's own pages
-// (gofractally/psibase#2326). In Chromium with a virtual passkey, against a
-// running node with the wallet and the home page installed, whose sign-up
-// service uses the development provider or a stand-in provider with a page
-// (#login, #approve), such as demo/local-node/oauth-stub.py.
+// Someone signed in on this browser, and an app that sends them straight back
+// to the sign-in page (gofractally/psibase#2326, gofractally/psibase#3237).
+// In Chromium with a virtual passkey, where a frame sees its own origin's
+// storage (Chrome's rule), against a running node with the wallet installed.
+// The account is made as every account is: by the sign-up service's page and
+// an invite (signin-lib.mjs, signup-steps.mjs).
 //
-//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node home-signed-in.mjs <port> [name]
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<the chain's CA> node home-signed-in.mjs <port> [name]
+//
+// THE ACCOUNT'S NAME IS DRAWN OF THE READABLE KIND, ON PURPOSE (Tokens ui/e2e/
+// names.mjs `readableName`, which asks the tree's own account coder). The walk
+// holds a session's subject, and what a page says, against the name's text;
+// of an account whose name is stored hashed the node's answer is `#` and
+// thirteen characters, never the name. That the sign-in walks hold for a
+// hashed name too is gofractally/psibase#3248, not this walk: a name given as
+// [name] has to be a readable one, and the first step says which kind it is.
+//
+// (What this walk no longer holds: that the network's front page, `www`, is
+// entered as the account that is signed in, and stays public where it cannot
+// be. `www` is one static page now, the same for everyone, and keeps no
+// session to enter (Www ui/src/main.ts); what it shows someone signed in is
+// walked by its own landing.mjs.)
 //
 // The rules it holds the pages to:
-//   - signed in at the wallet, the network's home page (the network link,
-//     which is the root host, and the `www` home page) opens with no
-//     passkey prompt and no question, as the account that is signed in;
-//   - an app that sends the visitor straight back does not cost them their
-//     sign-in: the page says so and asks for no passkey, and trying again
-//     works.
+//   - AN APP THAT SENDS THE VISITOR STRAIGHT BACK does not cost them their
+//     sign-in. Where the page has tried once more and the visitor is here
+//     again, it says so and asks for no passkey; and "TRY AGAIN" IS THE
+//     PERSON'S OWN WORD: it ends the app's session and makes its login anew.
+//     With a key of the account kept, no passkey is asked for;
+//   - THE VAULT KEEPS NO KEY, and the tab is at the sign-in page again a
+//     moment after it left for the wallet: NOTHING IS ENDED AND NOTHING IS
+//     ASKED. An address is not the person's word, and a login cannot be made
+//     anew here without the passkey: the wallet is entered with the session
+//     it had;
+//   - THE TRUE BOUNCE WITH NO KEY: the node no longer takes the wallet's
+//     login (the walk gives that token up at the node, as a log-out elsewhere
+//     does; no page is changed for it), and the wallet sends the visitor
+//     back. The page stops at its screen, which does NOT say that the passkey
+//     is not needed; ONE press of "Try again", the passkey once, and the
+//     wallet is entered with a login made now.
+//
+// WHAT IS LEFT (gofractally/psibase#3237): "a key is kept" is not "a new login
+// is in hand". Where a key is kept and the login made anew fails all the same,
+// the app's session is ended and none is made, as before. Not walked here.
+//
+// FAULTS IT IS HELD AGAINST, each planted in the Supervisor's sign-in page,
+// built and installed in place of the tree's (the step that fails, and what
+// it says):
+//   once-more.ts `onceMore`, the code as it was (a login made anew whether or
+//     not a key is kept): THE VAULT KEEPS NO KEY fails, the passkey asked for
+//     once and the wallet's session another than it held.
+//   main.ts `start`, the page's mark of its one try not set where the visit
+//     goes on with the session the app has: THE VAULT KEEPS NO KEY fails, no
+//     mark kept.
+//   main.ts `start`, the app's session ended where the page stops at its
+//     screen: the "Try again" step fails at the screen, the wallet's session
+//     gone before anybody pressed.
+//   main.ts `showRefused`, "Try again" as it was (the marks forgotten, the
+//     page loaded again): the "Try again" step fails, the wallet's host
+//     holding the session it held before the press.
+//   once-more.ts `refusedWords`, the passkey sentence whatever is kept: THE
+//     TRUE BOUNCE fails, the screen saying that the passkey is not needed.
+//   main.ts `loginAnew`, the passkey not asked for where the login cannot be
+//     signed for want of the key: THE TRUE BOUNCE fails, the page at its
+//     screen again after the press, the passkey asked for no time, the
+//     wallet's host taking the browser for nobody.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { chromium } from "playwright-core";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { S, SIGN_IN, T, check, done, person, prompts, root, sessionSub, signUp, step, visible, wallet, welcome } from "./signin-lib.mjs";
 
-const S = "https";
-const rand = () =>
-    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-// The chain under test is named by whoever runs this: there is no default
-// port, so that a script run without one never reaches a chain it was not
-// meant for.
-const port = process.argv[2];
-if (!/^\d+$/.test(port ?? "")) {
-    console.error("usage: the first argument is the port of the chain under test (there is no default)");
-    process.exit(2);
-}
-const A = process.argv[3] ?? `ha${rand()}1`;
-const wallet = process.env.WALLET ?? "tokens";
-// The network's host name: each test network has its own (PSIBASE_HOST).
-const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
-const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
-const shots = process.env.SHOTS ?? "/tmp/home-signed-in-shots";
-fs.mkdirSync(shots, { recursive: true });
-const exe =
-    process.env.CHROME ??
-    path.join(
-        os.homedir(),
-        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
-        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    );
-const browser = await chromium.launch({ executablePath: exe, headless: true });
+const A = process.argv[3] ?? readableName("ha7");
+const p = await person("a", true);
 
-const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-await context.addInitScript(() => {
-    if (!navigator.credentials) return;
-    for (const m of ["get", "create"]) {
-        const orig = navigator.credentials[m].bind(navigator.credentials);
-        navigator.credentials[m] = (o) => {
-            if (o && o.publicKey && o.uiMode !== "immediate") console.log(`PASSKEY_PROMPT ${m}`);
-            return orig(o);
-        };
-    }
-});
-const page = await context.newPage();
-const log = [];
-const visited = [];
-page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-page.on("response", (r) => {
-    if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-});
-page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
-const cdp = await context.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-        protocol: "ctap2",
-        ctap2Version: "ctap2_1",
-        transport: "internal",
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        hasPrf: true,
-        hasLargeBlob: true,
-        automaticPresenceSimulation: true,
-    },
-});
-
-let passed = 0;
-const step = async (label, fn) => {
-    log.length = 0;
-    visited.length = 0;
+/** How often the passkey was asked for since the step began (or since `p.log` was last emptied). */
+const asked = () => prompts(p).get + prompts(p).create;
+/** What the screen says, as a person reads it. */
+const words = (text) => text.replace(/\s+/g, " ").trim();
+/** The session `host`'s cookie holds: HELD BY THE WALK TO BE COMPARED, NEVER SAID; "": none. */
+const sessionOf = async (host) => (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION")?.value ?? "";
+/** Who `host` takes this browser for, asked of the node in a file of that host that runs no script: "" where nobody. */
+const takenFor = async (host) => {
+    const tab = await p.context.newPage();
     try {
-        const out = await fn();
-        passed++;
-        console.log(`ok   ${label}${out ? " — " + out : ""}`);
-    } catch (e) {
-        const shot = `${shots}/fail.png`;
-        await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
-        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        console.log(`     at ${page.url()}  (${shot})`);
-        const text = await page.locator("body").innerText().catch(() => "");
-        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        console.log("     visited: " + visited.join(" -> ").slice(0, 900));
-        for (const l of log.slice(-25)) console.log("     " + l);
-        console.log(`\n${passed} passed, 1 failed`);
-        await browser.close();
-        process.exit(1);
+        await tab.goto(`${S}://${host}.${root}/common/whoami`);
+        return (await tab.evaluate(async () => (await (await fetch("/common/whoami", { cache: "no-store" })).json()).account)) ?? "";
+    } finally {
+        await tab.close();
     }
 };
-const check = (ok, what) => {
-    if (!ok) throw new Error(what);
-};
-
-const T = 30000;
-const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
-const prompts = () => log.filter((l) => l.includes("PASSKEY_PROMPT")).length;
-const sessionSub = async (host) => {
-    const c = (await context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
-    if (!c || !c.value) return undefined;
-    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
-};
-/**
- * Waits until `host` has a session. A public app (the front page) shows a
- * visitor its landing page first and is entered a moment later, once it
- * has heard that this browser is signed in.
- */
-const entered = async (host, what) => {
-    const end = Date.now() + T;
-    while (!(await sessionSub(host))) {
-        if (Date.now() > end) throw new Error(`${what}: ${host} was never entered`);
-        await page.waitForTimeout(200);
-    }
-    await lands(host, what);
-};
-const hasSession = () => page.evaluate(() => !!localStorage.getItem("psibase.guest-session.v1"));
+const hasSession = () => p.page.evaluate(() => !!localStorage.getItem("psibase.guest-session.v1"));
 
 /** Waits until the browser rests on a page of `host` that is not the sign-in page. */
 const lands = async (host, what) => {
+    const page = p.page;
     const end = Date.now() + T;
     for (;;) {
         const at = new URL(page.url());
@@ -144,96 +103,54 @@ const lands = async (host, what) => {
         // A screen of the sign-in page that waits for the visitor is not
         // what was asked for.
         for (const view of ["welcome", "account", "refused"]) {
-            if (await visible(`#view-${view}:not([hidden])`))
+            if (await visible(page, `#view-${view}:not([hidden])`))
                 throw new Error(`${what}: the sign-in page stopped at its "${view}" screen`);
         }
         if (Date.now() > end) throw new Error(`${what}: did not reach ${host}.${root}`);
         await page.waitForTimeout(200);
     }
 };
-
-/** From the first screen's provider button to the wallet, doing each thing a visitor would once. */
-const carryOn = async () => {
-    const did = [];
-    const once = async (what, run) => {
-        if (did.includes(what)) return;
-        did.push(what);
-        await run();
-    };
-    const end = Date.now() + 90000;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach the wallet; did: ${did.join(", ") || "nothing"}`);
-        const at = new URL(page.url());
-        if (at.host === `${wallet}.${root}` && !(await visible("#signin"))) {
-            await page.waitForTimeout(400);
-            if (new URL(page.url()).host === `${wallet}.${root}`) return did;
-        }
-        if (await visible("#login")) {
-            await once("provider-page", async () => {
-                await page.fill("#login", A);
-                await page.click("#approve");
-            });
-        } else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) {
-            // The username the provider's handle proposes; its passkey is made next.
-            await once("create", () => page.click("#acct-create"));
-        }
-        await page.waitForTimeout(300);
+/** The sign-in page's mark `name` for the wallet, in this tab (a time; 0: none): read in a file of its host that runs no script. */
+const markOf = async (name) => {
+    await p.page.goto(`${S}://supervisor.${root}/common/whoami`);
+    return p.page.evaluate((key) => Number(sessionStorage.getItem(key) ?? 0), `psibase.sign-in.${name}.${wallet}`);
+};
+/** The vault's own storage is left with no key of any account: how many were there. */
+const keysOutOfTheVault = async () => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${S}://vault.${root}/frame.html`);
+        return await tab.evaluate(
+            () =>
+                new Promise((resolve, reject) => {
+                    const open = indexedDB.open("psibase-vault");
+                    open.onerror = () => reject(open.error);
+                    open.onsuccess = () => {
+                        const store = open.result.transaction("vaults", "readwrite").objectStore("vaults");
+                        const keys = store.getAllKeys();
+                        keys.onsuccess = () => {
+                            let gone = 0;
+                            for (const id of keys.result) if (String(id).startsWith("key:")) (store.delete(id), ++gone);
+                            store.transaction.oncomplete = () => resolve(gone);
+                        };
+                    };
+                }),
+        );
+    } finally {
+        await tab.close();
     }
 };
 
-await step(`${A} signs up on the way to the wallet`, async () => {
+await step(p, `${A} signs up on the way to the wallet`, async (page) => {
     await page.goto(`${S}://${wallet}.${root}/`);
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    // A first account: the provider's button, then the username, then its passkey.
-    await page.click("#start-providers button >> nth=0");
-    await carryOn();
-    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
+    await welcome(page);
+    // A first account: the sign-up service's page, the invite's page where the name is chosen, its passkey.
+    await signUp(p, A, { host: `${wallet}.${root}` });
+    check((await sessionSub(p, wallet)) === A, `the wallet's session is ${await sessionSub(p, wallet)} (${kindOf(A)})`);
+    return kindOf(A);
 });
 
-// Where the home page is served: the host the root host redirects to
-// (`www`, unless the network chose another front page).
-let home = "www";
-
-await step("the network link (the root host) opens the home page: no passkey, no question", async () => {
-    await page.goto(`${S}://${root}/`);
-    // It rests on the host the home page is served at, or on a screen of
-    // the sign-in page (which `lands` reports).
-    await page.waitForFunction(
-        (suffix) =>
-            (location.host.endsWith(suffix) &&
-                location.host.split(".")[0] !== "supervisor") ||
-            ["welcome", "account", "refused"].some((v) => {
-                const el = document.getElementById(`view-${v}`);
-                return el && !el.hidden;
-            }),
-        `.${root}`,
-        { timeout: T },
-    );
-    const at = new URL(page.url()).host.split(".")[0];
-    if (at !== "supervisor") home = at;
-    await entered(home, "opening the network's home page");
-    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
-    check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
-    check((await sessionSub(home)) === A, `the home page's session is ${await sessionSub(home)}`);
-    return `served at ${home}.${root}, as ${A}`;
-});
-
-await step("the same again, now that the home page has a session: straight in", async () => {
-    await page.goto(`${S}://${root}/`);
-    await lands(home, "opening the home page a second time");
-    check(!visited.some((u) => u.includes("sign-in.html")), "it went through the sign-in page");
-    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
-});
-
-await step("the `www` home page opens the same way", async () => {
-    await page.goto(`${S}://www.${root}/`);
-    await entered("www", "opening www");
-    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
-    check(!visited.some((u) => u.includes("step=account")), "the visitor was asked which account to use");
-    check((await sessionSub("www")) === A, `www's session is ${await sessionSub("www")}`);
-});
-
-await step("an app that sends the visitor straight back does not cost them the sign-in", async () => {
+await step(p, 'an app that sends the visitor straight back does not cost them the sign-in, and "Try again" makes the app\'s login anew: with a key kept, no passkey', async (page) => {
     // As the sign-in page finds things when an app refused the session it
     // was just given, twice: the marks it leaves on the way out are set by
     // hand, since no app here refuses.
@@ -243,96 +160,101 @@ await step("an app that sends the visitor straight back does not cost them the s
         sessionStorage.setItem(`psibase.sign-in.returned.${app}`, String(Date.now()));
         sessionStorage.setItem(`psibase.sign-in.retried.${app}`, String(Date.now()));
     }, wallet);
-    log.length = 0;
+    const held = await sessionOf(wallet);
+    check(held, "the wallet's host holds no session before the visitor is sent back");
+    p.log.length = 0;
     await page.goto(`${SIGN_IN}?app=${wallet}&path=/`);
     await page.waitForSelector("#view-refused:not([hidden])", { timeout: T });
-    const said = await page.locator("#view-refused").innerText();
-    check(said.includes(`signed in as ${A}`), `it said: ${said.replace(/\s+/g, " ")}`);
+    const said = words(await page.locator("#view-refused").innerText());
+    check(said.includes(`signed in as ${A}`), `it said: ${said}`);
     check(await hasSession(), "the browser's sign-in was thrown away");
-    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
+    check(asked() === 0, `the passkey was asked for ${asked()} times`);
+    check((await sessionOf(wallet)) === held, "THE PAGE ENDED THE WALLET'S SESSION BY ITSELF, at its screen: the wallet's host no longer holds the session it held");
     await page.click("#btn-refused-retry");
     await lands(wallet, "trying again");
-    check(prompts() === 0, `trying again asked for the passkey ${prompts()} times`);
-    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
-    return said.replace(/\s+/g, " ").slice(0, 120);
+    check(asked() === 0, `trying again asked for the passkey ${asked()} times`);
+    check((await sessionSub(p, wallet)) === A, `the wallet's session is ${await sessionSub(p, wallet)}`);
+    // (The person's own press: the session the wallet's host held is ended and a login made now. The one kept may be one the node no longer takes.)
+    check((await sessionOf(wallet)) !== held, `"TRY AGAIN" MADE NO LOGIN ANEW: the wallet's host holds the session it held before the press`);
+    return `${said.slice(0, 140)}; "Try again": the wallet entered as ${A} with a login made now, no passkey`;
 });
 
-await step("signed in on a browser whose vault has no key for the account: the passkey is asked for and the app is entered, not refused", async () => {
+await step(p, "THE VAULT KEEPS NO KEY FOR THE ACCOUNT, and the tab is at the sign-in page again a moment after it left for the wallet (an address, nobody's press): nothing is ended and nothing is asked; the wallet is entered with the session it had", async (page) => {
     // As on a browser that was signed in before the vault kept the
     // account's key, or whose vault lost it.
-    const p = await context.newPage();
-    await p.goto(`${S}://vault.${root}/frame.html`);
-    const removed = await p.evaluate(
-        () =>
-            new Promise((resolve, reject) => {
-                const open = indexedDB.open("psibase-vault");
-                open.onerror = () => reject(open.error);
-                open.onsuccess = () => {
-                    const store = open.result.transaction("vaults", "readwrite").objectStore("vaults");
-                    const keys = store.getAllKeys();
-                    keys.onsuccess = () => {
-                        let gone = 0;
-                        for (const id of keys.result) if (String(id).startsWith("key:")) (store.delete(id), ++gone);
-                        store.transaction.oncomplete = () => resolve(gone);
-                    };
-                };
-            }),
-    );
-    await p.close();
+    const removed = await keysOutOfTheVault();
     check(removed >= 1, "the vault kept no key to remove");
-    log.length = 0;
+    const held = await sessionOf(wallet);
+    check(held, "the wallet's host holds no session");
+    p.log.length = 0;
+    const began = Date.now();
     await page.goto(`${SIGN_IN}?app=${wallet}&path=/`);
-    await lands(wallet, "signing in with no key in the vault");
-    check(prompts() === 1, `the passkey was asked for ${prompts()} times`);
-    check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
-    return `${removed} key(s) removed; one passkey prompt; in as ${A}`;
+    await lands(wallet, "at the sign-in page again, with no key in the vault");
+    // WHAT THE STEP HOLDS, each thing said where it does not hold: one does not hide another.
+    const wrong = [];
+    if (asked() !== 0) wrong.push(`THE PASSKEY WAS ASKED FOR ${asked()} TIME(S), at an address nobody pressed at`);
+    if ((await sessionSub(p, wallet)) !== A) wrong.push(`the wallet's session is ${await sessionSub(p, wallet)}`);
+    if ((await sessionOf(wallet)) !== held) wrong.push("THE WALLET'S HOST HOLDS ANOTHER SESSION THAN IT HELD: the one it held was ended, by an address nobody pressed at");
+    // (That the page took the visit for one the wallet sent straight back: its own mark of the try it makes then,
+    // which is also what stops a visitor who is truly sent back, the next time. Without it this step showed nothing.)
+    const taken = await markOf("retried");
+    if (taken < began)
+        wrong.push(`THE SIGN-IN PAGE KEEPS NO MARK OF THE TRY IT MAKES for a visitor the wallet sent straight back (${taken ? "the one it keeps is older than this visit" : "none"}): either the visit came too late, and this step showed nothing of what the page ends then, or the page no longer notes the try, and a visitor who is truly sent back would never be stopped`);
+    check(wrong.length === 0, wrong.join(". "));
+    return `${removed} key(s) removed; the page took the visitor for one the wallet sent straight back, ended nothing and asked nothing; in as ${A}, with the session the wallet had`;
 });
 
-await step("the front page stays public for a signed-in browser that cannot be entered without a question: no passkey prompt, no sign-in page", async () => {
-    // The vault has no key for the account again, and www has no session.
-    const p = await context.newPage();
-    await p.goto(`${S}://vault.${root}/frame.html`);
-    await p.evaluate(
-        () =>
-            new Promise((resolve, reject) => {
-                const open = indexedDB.open("psibase-vault");
-                open.onerror = () => reject(open.error);
-                open.onsuccess = () => {
-                    const store = open.result.transaction("vaults", "readwrite").objectStore("vaults");
-                    const keys = store.getAllKeys();
-                    keys.onsuccess = () => {
-                        for (const id of keys.result) if (String(id).startsWith("key:")) store.delete(id);
-                        store.transaction.oncomplete = () => resolve();
-                    };
-                };
-            }),
-    );
-    await p.close();
-    // Signed out of www (its Log out), so entering it again takes a new
-    // login, which takes a signature nothing here can give.
-    await page.goto(`${SIGN_IN}?intent=guest&app=www&path=/`);
-    // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
-    await page.click("#leave-go", { timeout: T });
-    await page.waitForFunction((h) => location.host === h, `www.${root}`, { timeout: T });
-    await page.waitForTimeout(5000);
-    check(new URL(page.url()).host === `www.${root}`, `after signing out of www the tab rests at ${page.url()}`);
-    log.length = 0;
-    // A new tab: the front page tries to be entered once per tab.
-    const tab = await context.newPage();
-    const went = [];
-    tab.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-    tab.on("framenavigated", (f) => f === tab.mainFrame() && went.push(f.url()));
-    await tab.goto(`${S}://www.${root}/`);
-    await tab.waitForTimeout(6000);
-    const at = new URL(tab.url());
-    check(at.host === `www.${root}`, `the tab rests at ${tab.url()}; it went ${went.join(" > ")}`);
-    check(prompts() === 0, `the passkey was asked for ${prompts()} times`);
-    check((await sessionSub("www")) === undefined, `www was entered as ${await sessionSub("www")}`);
-    const text = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
-    await tab.close();
-    check(/sign in|sign up|log in/i.test(text), `the page shown is not the public one: ${text.slice(0, 120)}`);
-    return `went ${went.length} step(s) and rests on the public page`;
+await step(p, 'THE TRUE BOUNCE WITH NO KEY: the node no longer takes the wallet\'s login and the vault keeps no key. The wallet sends the visitor back, and the page stops at its screen, which does not say that the passkey is not needed; ONE press of "Try again", the passkey once, the wallet entered with a login made now', async (page) => {
+    const dead = await sessionOf(wallet);
+    check(dead, "the wallet's host holds no session to give up");
+    // THE WALLET'S LOGIN IS GIVEN UP AT THE NODE, as host:auth does it when an account logs out (the token is its own
+    // authority for that): the browser still holds it in the wallet's cookie, and the sign-in pages' plugins still
+    // keep it as the wallet's login. In a file of the sign-in pages' host that runs no script. Never said.
+    const tab = await p.context.newPage();
+    let status;
+    try {
+        await tab.goto(`${S}://supervisor.${root}/common/whoami`);
+        status = await tab.evaluate(async ([to, token]) => (await fetch(to, { method: "POST", headers: { Authorization: `Bearer ${token}` } })).status, [`${S}://transact.${root}/logout`, dead]);
+    } finally {
+        await tab.close();
+    }
+    check(status >= 200 && status < 300, `the node answered ${status} when the wallet's login was given up`);
+    const still = await takenFor(wallet);
+    check(!still, `THE STATE WAS NOT MADE: the wallet's host still takes the browser for ${still} after its login was given up at the node`);
+    p.log.length = 0;
+    p.visited.length = 0;
+    await page.goto(`${S}://${wallet}.${root}/`);
+    await page.waitForSelector("#view-refused:not([hidden])", { timeout: 3 * T });
+    const visits = p.visited.filter((u) => u.startsWith(`${SIGN_IN}?`)).length;
+    const said = words(await page.locator("#view-refused").innerText());
+    check(!/passkey is not needed/i.test(said), `THE SCREEN SAYS THAT THE PASSKEY IS NOT NEEDED, where no key is kept and "Try again" asks for it: ${said}`);
+    // ONE PRESS. Then, until the tab rests: at the wallet, with another session than the one given up; or at the
+    // page's screen again (the page shows its first screen while the passkey is asked for; the screen it stopped
+    // at, shown again after the load the press makes, is a stop).
+    const from = p.visited.length;
+    await page.click("#btn-refused-retry");
+    const end = Date.now() + 2 * T;
+    let again = "";
+    for (;;) {
+        const at = new URL(page.url());
+        if (at.host === `${wallet}.${root}` && (await sessionOf(wallet)) !== dead) break;
+        if (p.visited.length > from && (await visible(page, "#view-refused:not([hidden])"))) {
+            again = words(await page.locator("#view-refused").innerText());
+            break;
+        }
+        if (Date.now() > end) throw new Error(`after "Try again" the tab came neither to the wallet nor to the page's screen: it is at ${at.host}${at.pathname}; the passkey was asked for ${asked()} time(s)`);
+        await page.waitForTimeout(200);
+    }
+    if (!again) await lands(wallet, 'after "Try again"');
+    // WHAT THE PRESS DOES, each thing said where it does not hold: one does not hide another. (The passkey: counted
+    // from before the wallet was opened, so one asked for before anybody pressed is counted too.)
+    const whose = await takenFor(wallet);
+    const wrong = [];
+    if (again) wrong.push(`"TRY AGAIN" DID NOT ENTER THE WALLET: the page stopped at its screen again ("${again.slice(0, 140)}")`);
+    if (asked() !== 1) wrong.push(`THE PASSKEY WAS ASKED FOR ${asked()} TIME(S), not once`);
+    if (whose !== A) wrong.push(`the wallet's host takes the browser for ${whose || "nobody"} after "Try again"`);
+    check(wrong.length === 0, wrong.join(". "));
+    return `the node answered ${status} to the login given up; the wallet sent the visitor back and the tab came to the sign-in page ${visits} time(s) before it stopped: "${said.slice(0, 120)}"; one press of "Try again", the passkey once, in as ${A} with a login made now`;
 });
 
-console.log(`\n${passed} passed, 0 failed`);
-await browser.close();
+await done();

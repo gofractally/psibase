@@ -504,7 +504,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             facts([
                 ["Asked", dateWords(request.askedAt)],
                 ["Size of the new program", `${sizeWords(request.size)} (${request.size} bytes)`],
-                ["Fingerprint (SHA-256)", fingerprintWords(request.codeHash)],
+                ["Code hash (SHA-256 of the stored code)", fingerprintWords(request.codeHash)],
             ]),
         );
         return sheet;

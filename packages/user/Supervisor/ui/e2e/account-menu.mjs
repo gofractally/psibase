@@ -6,9 +6,10 @@
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node account-menu.mjs <port>
 //
 // (with signin-lib.mjs beside it).
-import { S, done, newAccount, rand, root, snap, step } from "./signin-lib.mjs";
+import { S, accounts, done, newAccount, readableName, root, snap, step } from "./signin-lib.mjs";
 
-const A = `am${rand()}1`;
+const A = readableName("am1");
+accounts({ A });
 const a = await newAccount("A", A);
 console.log(`ok   ${A} signs up`);
 

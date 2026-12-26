@@ -646,7 +646,7 @@ TEST_CASE("Test push_transaction")
       {
          REQUIRE(t.from(verifysig)
                      .to<SetCode>()
-                     .setCode(verifysig, 0, 0, std::vector<char>())
+                     .setCode(verifysig, 0, 0, 0, std::vector<char>())
                      .succeeded());
          t.startBlock();
          expectMsg = "service account has no code";
@@ -723,7 +723,7 @@ TEST_CASE("Test push_transaction")
       // Remove the verify service
       REQUIRE(t.from(removedService)
                   .to<SetCode>()
-                  .setCode(removedService, 0, 0, std::vector<char>())
+                  .setCode(removedService, 0, 0, 0, std::vector<char>())
                   .succeeded());
       t.startBlock();
 

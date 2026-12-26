@@ -163,16 +163,11 @@ namespace
       explicit Chain(const std::vector<char>& conformance)
       {
          GenesisActionData genesis;
-         genesis.services.push_back({.service   = transactionServiceNum,
-                                     .flags     = CodeRow::isPrivileged,
-                                     .vmVersion = 1,
-                                     .code      = transactWasm});
-         // It calls itself in both run modes (gofractally/psibase#2416)
          genesis.services.push_back(
-             {.service   = conf,
-              .flags     = CodeRow::allowSubjectiveMode | CodeRow::allowCallbackMode,
-              .vmVersion = 1,
-              .code      = conformance});
+             genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 1, transactWasm));
+         // It calls itself in both run modes (gofractally/psibase#2416)
+         genesis.services.push_back(genesisServiceOfModule(
+             conf, CodeRow::allowSubjectiveMode | CodeRow::allowCallbackMode, 1, conformance));
          Transaction transaction;
          transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
          SignedTransaction signedTransaction;

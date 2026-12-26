@@ -1,7 +1,8 @@
-//! `set_code` of accounts' client plugin, the front of setcode: the check of
-//! the program on the device, the action it builds, and the person's word
-//! before another app's plugin has it added. No node and no broker: a host
-//! is played here (tests/common).
+//! `set_code` of accounts' client plugin, the front of setcode: the code
+//! and its stated size passed on as given, the action it builds, the
+//! person's word before another app's plugin has it added, and the check on
+//! the device of a file the person chose. No node and no broker: a host is
+//! played here (tests/common).
 
 mod common;
 
@@ -68,22 +69,116 @@ fn a_program_is_a_core_module_within_the_size_and_the_refusals_are_plain_words()
 }
 
 #[test]
-fn a_refused_program_is_refused_before_anything_is_asked_recorded_or_sent() {
+fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
+    // Bytes that are no stream and no module, with a size that is not
+    // theirs: the plugin reads neither, and the chain is the one to refuse.
+    const GIVEN: &[u8] = b"not a program";
     let mut host = Host::start();
-    for (origin, from, tx) in [("accounts", VIEW, None), ("appstore", "appstore", Some(7))] {
+    host.view("set_code", set_code_as_given("alice", 7, GIVEN, None))
+        .unwrap();
+    assert_eq!(
+        host.submitted,
+        vec![the_action_as_given("alice", 7, GIVEN)]
+    );
+    let read: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
+    assert_eq!((read.inflatedSize, read.code.to_vec()), (7, GIVEN.to_vec()));
+
+    // Another app's plugin: what the person is shown is the hash of exactly
+    // those bytes and the size as it was stated.
+    let call = |host: &mut Host, size| {
+        host.call_on(
+            "appstore",
+            "appstore",
+            "set_code",
+            set_code_as_given("alice", size, GIVEN, Some(7)),
+        )
+    };
+    let id = needed(&call(&mut host, 7).unwrap_err());
+    let rows = host.requests();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["size"], 7);
+    assert_eq!(rows[0]["codeHash"], hash_hex(GIVEN).as_str());
+
+    // The same bytes with another size stated are another request: an
+    // approval of the first is not one of the second.
+    host.answer(&id, true, false).unwrap();
+    let other = needed(&call(&mut host, 8).unwrap_err());
+    assert_ne!(other, id);
+    assert!(host.allowed.is_empty(), "nothing was added on the other's approval");
+    let rows = host.requests();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((&rows[0]["id"], &rows[0]["size"]), (&other.as_str().into(), &8.into()));
+    // Approved as stated: added exactly as given.
+    host.answer(&other, true, false).unwrap();
+    call(&mut host, 8).unwrap();
+    assert_eq!(
+        host.allowed,
+        vec![(7, the_action_as_given("alice", 8, GIVEN), 1)]
+    );
+}
+
+#[test]
+fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sent() {
+    // `setCode` with no code REMOVES an account's program. This function
+    // replaces one, and the person is asked about a replacement: nobody has
+    // a program removed through it, whatever size is stated with it.
+    const NO_CODE: &str = "refused: There is no program to send: the code is empty.";
+    let mut host = Host::start();
+    for size in [0u32, 7] {
+        let refused = host
+            .view("set_code", set_code_as_given("alice", size, b"", None))
+            .unwrap_err();
+        assert_eq!(refused, NO_CODE, "accounts' own view, size {size}");
         let refused = host
             .call_on(
-                origin,
-                from,
+                "appstore",
+                "appstore",
                 "set_code",
-                set_code("alice", b"not a program", tx),
+                set_code_as_given("alice", size, b"", Some(7)),
             )
             .unwrap_err();
-        assert_eq!(refused.split_once(' ').unwrap().0, "refused:", "{refused}");
-        assert!(refused.contains("not a WebAssembly program"), "{refused}");
+        assert_eq!(refused, NO_CODE, "another app's plugin, size {size}");
     }
+    // Code that is stated to inflate to nothing is no program either (the
+    // byte 06 is a whole stream of no bytes).
+    let refused = host
+        .view("set_code", set_code_as_given("alice", 0, b"\x06", None))
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "refused: There is no program to send: the code is stated to inflate to no bytes."
+    );
+    // Above the size of a program: the size that is stated, and the code
+    // itself (what is sent is never longer than a program may be).
+    let over = api::MAX_CODE as u32 + 1;
+    for (size, code) in [(over, b"\x06".to_vec()), (7, vec![0u8; api::MAX_CODE + 1])] {
+        for tx in [None, Some(7)] {
+            let (origin, from) = if tx.is_some() {
+                ("appstore", "appstore")
+            } else {
+                ("accounts", VIEW)
+            };
+            let refused = host
+                .call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx))
+                .unwrap_err();
+            assert!(
+                refused.starts_with("refused: The program is too large: ")
+                    && refused.contains("8388609")
+                    && refused.contains("at most 8388608 bytes"),
+                "{refused}"
+            );
+        }
+    }
+    // Nothing was sent, nothing was added to a transaction, nobody was asked.
+    assert!(host.requests().is_empty());
     assert!(host.quiet());
-    assert_eq!(host.store.len("Asked"), 0);
+    // The size of a program itself is taken.
+    host.view(
+        "set_code",
+        set_code_as_given("alice", api::MAX_CODE as u32, b"not a program", None),
+    )
+    .unwrap();
+    assert_eq!(host.submitted.len(), 1);
 }
 
 #[test]
@@ -98,11 +193,13 @@ fn accounts_own_view_sends_one_transaction_with_setcodes_action_packed_as_the_se
         "the transaction's id"
     );
     assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
-    // The same bytes read back as the service's action: the account, the default VM, the program whole.
+    // The same bytes read back as the service's action: the account, the default VM, the stated size, the
+    // code whole.
     let read: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
     assert_eq!(read.service.to_string(), "alice");
     assert_eq!((read.vmType, read.vmVersion), (0, 0));
-    assert_eq!(read.code.to_vec(), MODULE);
+    let (size, code) = upload(MODULE);
+    assert_eq!((read.inflatedSize, read.code.to_vec()), (size, code));
     // Nobody is asked by the plugin, and no word is said: it is accounts' own transaction.
     assert!(host.allowed.is_empty() && host.presented.is_empty());
     assert_eq!(host.store.len("Asked"), 0);
@@ -157,15 +254,10 @@ fn an_app_that_is_not_trusted_is_asked_about_and_nothing_is_added() {
         "Allow appstore to replace the program of alice?"
     );
     assert_eq!(rows[0]["always"], "Always trust appstore for this");
-    assert_eq!(rows[0]["size"], MODULE.len());
-    assert_eq!(
-        rows[0]["codeHash"],
-        psibase::sha256(MODULE)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
+    // The size as it was stated, and the hash of the code as it was handed over (the chain's id of it).
+    let (size, code) = upload(MODULE);
+    assert_eq!(rows[0]["size"], size);
+    assert_eq!(rows[0]["codeHash"], hash_hex(&code).as_str());
     // Asking again is the same request, and still nothing is added.
     assert_eq!(
         needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err()),
@@ -503,12 +595,19 @@ fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
     host.has_file(5, "service.wasm", MODULE);
     let chosen = host.choose().unwrap();
 
-    // Confirmed: one transaction of accounts' own, with setcode's action of exactly the file's bytes.
+    // Confirmed: one transaction of accounts' own, with setcode's action of exactly the file's bytes: in a
+    // stream that holds them not compressed, with the file's length as the stated size.
     assert_eq!(
         host.replace("alice", chosen.handle, &chosen.code_hash),
         Ok("abcd".to_string())
     );
     assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
+    let sent: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
+    assert_eq!(
+        psibase::stored_module(&sent.code, sent.inflatedSize).as_deref(),
+        Ok(MODULE),
+        "what is sent inflates to the file, of the size stated"
+    );
     assert!(host.allowed.is_empty() && host.presented.is_empty());
     host.submitted.clear();
 

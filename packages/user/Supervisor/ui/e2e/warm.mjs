@@ -17,10 +17,11 @@
 //   - signed out again, nothing is fetched.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { S, SIGN_IN, carryOn, check, done, person, rand, root, signOutEverywhere, step, toNameScreen, wallet, welcome } from "./signin-lib.mjs";
+import { S, SIGN_IN, accounts, carryOn, check, done, person, readableName, root, signOutEverywhere, step, toNameScreen, wallet, welcome } from "./signin-lib.mjs";
 
 const HOME = `${S}://www.${root}/`;
-const A = `wa${rand()}1`;
+const A = readableName("wa1");
+accounts({ A });
 
 /** Every request the visitor's browser makes, in any tab or frame. */
 const watch = (p) => {

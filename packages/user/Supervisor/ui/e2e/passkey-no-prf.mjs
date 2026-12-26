@@ -16,6 +16,10 @@ const c = await person("C", false);
 /** Where a password field was seen, by host, in the step. */
 const passwordFieldsAt = async (page) =>
     page.evaluate(() => (document.querySelector('input[type="password"]') ? location.host : ""));
+// (In the Safari storage mode too: the first entry into the app after the sign-up does not ask for the password that
+// was shown once a moment before, since the vault's own page hands its frame under the sign-in pages the account's
+// signing key, gofractally/psibase#3252; and after the sign-in page's "Sign out" the vault's own pages' place keeps no
+// key of the account either, gofractally/psibase#3190, mended by #3198. No check of this walk is open.)
 
 await step(c, `${C} signs up with a passkey that gives no secret: after the username, the vault's page shows the password once, in a form a password manager saves; the account is made without asking for it again`, async (page) => {
     await toFirstScreen(page);

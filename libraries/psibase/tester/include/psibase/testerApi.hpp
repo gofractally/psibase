@@ -41,6 +41,12 @@ namespace psibase::tester::raw
    /// The events (gofractally/psibase#2311) of the blocks finished since the
    /// last call: a packed std::vector<EmittedEvent>, read with getResult.
    TESTER_NATIVE(takeEvents) std::uint32_t takeEvents(std::uint32_t chain_index);
+   /// The size `code` inflates to, where it is one complete Brotli stream
+   /// that inflates to at most the limit for a module; otherwise -1, and
+   /// the text for why is read with getResult. The tester's decoder
+   /// answers (the one both nodes run): a tester program links none.
+   TESTER_NATIVE(testerCodeInflatedSize)
+   std::int64_t testerCodeInflatedSize(const char* code, std::uint32_t codeLen);
    TESTER_NATIVE(runAction)
    std::uint32_t runAction(std::uint32_t chain_index,
                            RunMode       mode,

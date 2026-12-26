@@ -8,6 +8,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { fromHex, leadingZeroBits, toHex } from "./bytes";
+import { codeNotCompressed } from "./code";
 import { engineFor, MAX_WINS, NOT_THE_ROUNDS, programOf } from "./engine";
 import { rewardUnits } from "./payline";
 import { ticketOf } from "./spin";
@@ -52,11 +53,15 @@ describe.skipIf(!built)("the miner module", () => {
 
     it("runs only the program the round says is its own", async () => {
         const program = await programOf(miner, seed);
-        const hash = sha256(program);
+        // What a round says: the hash of its program as the chain stores it (the service's `program` is
+        // sha256(code_not_compressed(module)); packages/user/PowerPlay/service/src/lib.rs).
+        const hash = sha256(codeNotCompressed(program));
         await expect(engineFor(miner, seed, hash)).resolves.toBeDefined();
         const other = hash.slice();
         other[0] ^= 1;
         await expect(engineFor(miner, seed, other)).rejects.toThrow(NOT_THE_ROUNDS);
+        // The hash of the module itself is not what a round says: no chain gives it.
+        await expect(engineFor(miner, seed, sha256(program))).rejects.toThrow(NOT_THE_ROUNDS);
     });
 
     it("finds the wins, and the smallest digest, that the same tries give worked a second way", async () => {

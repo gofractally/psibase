@@ -136,11 +136,14 @@ namespace psibase::vm
 
 namespace psibase
 {
-   // Only useful for genesis
+   // Only useful for genesis. `code` is the code as it is stored (one
+   // Brotli stream) and `inflatedSize` what it inflates to; the caller has
+   // held the two to the rule for stored code.
    void setCode(Database&          database,
                 AccountNumber      service,
                 uint8_t            vmType,
                 uint8_t            vmVersion,
+                std::uint32_t      inflatedSize,
                 std::span<const char> code)
    {
       check(code.size(), "native setCode can't clear code");
@@ -161,7 +164,8 @@ namespace psibase
          codeObj.emplace();
          codeObj->codeHash  = codeHash;
          codeObj->vmType    = vmType;
-         codeObj->vmVersion = vmVersion;
+         codeObj->vmVersion    = vmVersion;
+         codeObj->inflatedSize = inflatedSize;
          codeObj->code.assign(code.begin(), code.end());
       }
       database.kvPut(CodeByHashRow::db, codeObj->key(), *codeObj);

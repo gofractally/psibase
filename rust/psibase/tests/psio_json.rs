@@ -73,52 +73,53 @@ fn action_arguments_with_64_bit_and_byte_members() {
         id,
         vmType: 0,
         vmVersion: 0,
+        inflatedSize: 5,
         code: vec![0x00, 0x61, 0x73, 0x6d, 0xff],
     };
     // An object keyed by parameter name; a 64-bit integer is bare up to
     // 2^53 - 1 and a decimal string beyond; bytes are upper-case hex.
     pinned(
         &args(9007199254740991),
-        r#"{"service":"alice","id":9007199254740991,"vmType":0,"vmVersion":0,"code":"0061736DFF"}"#,
+        r#"{"service":"alice","id":9007199254740991,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0061736DFF"}"#,
     );
     pinned(
         &args(9007199254740992),
-        r#"{"service":"alice","id":"9007199254740992","vmType":0,"vmVersion":0,"code":"0061736DFF"}"#,
+        r#"{"service":"alice","id":"9007199254740992","vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0061736DFF"}"#,
     );
     pinned(
         &args(u64::MAX),
-        r#"{"service":"alice","id":"18446744073709551615","vmType":0,"vmVersion":0,"code":"0061736DFF"}"#,
+        r#"{"service":"alice","id":"18446744073709551615","vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0061736DFF"}"#,
     );
     // A reader takes either form of a 64-bit integer in range, either case
     // of hex, the members in any order, and skips an unknown member.
     assert_eq!(
         reread::<Args>(
-            r#"{"code":"0061736dff","id":"7","x":[1,{}],"vmVersion":0,"vmType":0,"service":"alice"}"#
+            r#"{"code":"0061736dff","id":"7","x":[1,{}],"inflatedSize":5,"vmVersion":0,"vmType":0,"service":"alice"}"#
         ),
-        r#"{"service":"alice","id":7,"vmType":0,"vmVersion":0,"code":"0061736DFF"}"#
+        r#"{"service":"alice","id":7,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0061736DFF"}"#
     );
     // The positional array is accepted as well.
     assert_eq!(
-        reread::<Args>(r#"["alice",7,0,0,"0061736DFF"]"#),
-        r#"{"service":"alice","id":7,"vmType":0,"vmVersion":0,"code":"0061736DFF"}"#
+        reread::<Args>(r#"["alice",7,0,0,5,"0061736DFF"]"#),
+        r#"{"service":"alice","id":7,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0061736DFF"}"#
     );
     // A bare number beyond 2^53 - 1 is not rounded; a narrower integer is
     // not read from a string; bytes are not an array; a missing member is
     // an error.
     for text in [
-        r#"{"service":"alice","id":9007199254740992,"vmType":0,"vmVersion":0,"code":""}"#,
-        r#"{"service":"alice","id":"18446744073709551616","vmType":0,"vmVersion":0,"code":""}"#,
-        r#"{"service":"alice","id":1,"vmType":"0","vmVersion":0,"code":""}"#,
-        r#"{"service":"alice","id":1,"vmType":256,"vmVersion":0,"code":""}"#,
-        r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0,"code":[0,97]}"#,
-        r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0,"code":"0"}"#,
-        r#"{"service":"Alice","id":1,"vmType":0,"vmVersion":0,"code":""}"#,
-        r#"["alice",7,0,0]"#,
+        r#"{"service":"alice","id":9007199254740992,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":""}"#,
+        r#"{"service":"alice","id":"18446744073709551616","vmType":0,"vmVersion":0,"inflatedSize":5,"code":""}"#,
+        r#"{"service":"alice","id":1,"vmType":"0","vmVersion":0,"inflatedSize":5,"code":""}"#,
+        r#"{"service":"alice","id":1,"vmType":256,"vmVersion":0,"inflatedSize":5,"code":""}"#,
+        r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":[0,97]}"#,
+        r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":"0"}"#,
+        r#"{"service":"Alice","id":1,"vmType":0,"vmVersion":0,"inflatedSize":5,"code":""}"#,
+        r#"["alice",7,0,0,5]"#,
     ] {
         assert!(reread::<Args>(text).starts_with("error: "), "{text}");
     }
     assert_eq!(
-        reread::<Args>(r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0}"#),
+        reread::<Args>(r#"{"service":"alice","id":1,"vmType":0,"vmVersion":0,"inflatedSize":5}"#),
         r#"error: json: missing required member "code" of stageCode"#
     );
     // The bytes that are sent are the PSSZ of the tuple of the parameters.
@@ -129,6 +130,7 @@ fn action_arguments_with_64_bit_and_byte_members() {
             7u64,
             0u8,
             0u8,
+            5u32,
             vec![0x00u8, 0x61, 0x73, 0x6d, 0xff]
         ))
     );

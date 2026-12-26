@@ -339,7 +339,7 @@ fn a_file_that_is_no_program_is_refused_in_plain_words_and_cannot_be_sent() {
     );
     let opened = open.press("i").text();
     assert!(
-        opened.contains("    What the check said   This file is not a WebAssembly program (magic header not detected)."),
+        opened.contains("    What the check said          This file is not a WebAssembly program (magic header not detected)."),
         "{opened}"
     );
     open.press("i");
@@ -389,13 +389,13 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     );
     // The technical facts are in Details, closed, and nowhere else.
     assert!(
-        !text.contains("93a4") && !text.contains("bytes") && !text.contains("Fingerprint"),
+        !text.contains("93a4") && !text.contains("bytes") && !text.contains("fingerprint"),
         "{text}"
     );
+    // Which hash it is: the file's own. Every value starts in one column.
     let opened = open.press("i").text();
     assert!(
-        opened.contains("  ▾ Details (i)\n    File          service.wasm\n    Size          8 bytes (8 bytes)\n    Fingerprint   93a4 4bbb 96c7 5121")
-            && opened.contains("(SHA-256)"),
+        opened.contains("  ▾ Details (i)\n    File                         service.wasm\n    Size                         8 bytes (8 bytes)\n    File fingerprint (SHA-256)   93a4 4bbb 96c7 5121 8e4c 00d4 79e4 c143 5812 2a38 9acc a162 05b1 e4d0 dc5f 9476\n"),
         "{opened}"
     );
 
@@ -492,8 +492,8 @@ fn what_the_network_says_of_a_file_it_does_not_take_is_a_plain_sentence_with_its
         let opened = open.press("i").text();
         assert!(
             opened.contains(&format!(
-                "  ▾ Details (i)\n    File          service.wasm\n"
-            )) && opened.contains(&format!("\n    What the network said   {said}")),
+                "  ▾ Details (i)\n    File                         service.wasm\n"
+            )) && opened.contains(&format!("\n    What the network said        {said}")),
             "{opened}"
         );
         assert!(opened.contains(words), "{opened}");
@@ -539,6 +539,16 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
         "{text}"
     );
     assert!(open.press("i").text().contains("2.0 KB (2048 bytes)"));
+    // Which hash a request shows: the chain's, of the code as it is stored; no file's. Every value
+    // starts in one column, and nothing follows the hash.
+    let opened = open.text();
+    assert!(
+        opened.ends_with(&format!(
+            "  ▾ Details (i)\n    Asked                                    {}\n    Size of the new program                  2.0 KB (2048 bytes)\n    Code hash (SHA-256 of the stored code)   abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab",
+            when(1_780_000_000)
+        )),
+        "{opened}"
+    );
     // No other key answers, and the tabs are not reached past it.
     open.press("Enter").press("Right").press("x").press("Esc");
     assert!(open.dummy.did.is_empty());

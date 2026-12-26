@@ -11,8 +11,9 @@
 //! What a node does with it, in order:
 //!
 //! 1. [`host_imports`] for its implementation of [`Host`] (the 42 host
-//!    functions), and [`Runtimes::new`]: four engines, strict and performance
-//!    floats, each with and without an instance pool.
+//!    functions), and [`Runtimes::new`]: six engines, for each code version
+//!    (0: strict floats; 1: performance floats; 2: version 1 with tail
+//!    calls) one with and one without an instance pool.
 //! 2. For a service's code: [`ModuleCache::get`], or [`ModuleCache::obtain`],
 //!    which admits it (`psizam::admission`), compiles it with the stack cost
 //!    admission computed for each function, and keeps the artifact.
@@ -40,7 +41,9 @@ pub use cache::{
 };
 pub use config::{
     build_identity, engine_config, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
-    NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, WASMTIME_REVISION,
+    ENTRY_NATIVE_BYTES_PER_BUDGET, ENTRY_NATIVE_STACK_BYTES, FRAME_NATIVE_BYTES_PER_BUDGET,
+    MAX_STACK_BYTES_CEILING, NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
+    STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET, WASMTIME_REVISION,
 };
 pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};
@@ -50,4 +53,4 @@ pub use runtime::{
     InstanceLimits, Interrupter, Module, Ptr, Runtime, Span, StoreData, Value,
 };
 
-pub use crate::admission::{FloatProfile, Scope, VmOptions};
+pub use crate::admission::{admits_tail_calls, FloatProfile, Scope, VmOptions};

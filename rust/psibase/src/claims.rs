@@ -131,135 +131,14 @@ pub fn bind_code_id(
     }
 }
 
-/// Why bytes are not code as a chain stores it: one complete Brotli stream
-/// (RFC 7932) and nothing else (`doc/consensus/claims.md`, section 5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotCode {
-    /// Not one complete stream: it is damaged, it ends early, or it asks
-    /// for the "large window" extension.
-    NotAStream,
-    /// Bytes follow the end of the stream.
-    BytesAfterTheEnd,
-    /// It inflates to more than the limit it was read with.
-    TooLarge,
-    /// It inflates to another size than was stated for it.
-    OtherSize,
-}
-
-impl core::fmt::Display for NotCode {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            NotCode::NotAStream => "the code is not one complete Brotli stream",
-            NotCode::BytesAfterTheEnd => "bytes follow the end of the code's Brotli stream",
-            NotCode::TooLarge => "the code inflates to more than the limit",
-            NotCode::OtherSize => "the code does not inflate to the size stated for it",
-        })
-    }
-}
-
-impl std::error::Error for NotCode {}
-
-/// Inflates `code`, handing what comes out to `take` piece by piece, and
-/// gives the number of bytes that came out. No more than `limit` bytes are
-/// ever made: a stream that holds more is refused as soon as it is known
-/// to. The one inflater of code in Rust: a node and a tool both read code
-/// with it, so that they agree on what is code.
-fn inflate_code_with(
-    code: &[u8],
-    limit: u64,
-    mut take: impl FnMut(&[u8]),
-) -> Result<u64, NotCode> {
-    use brotli::{BrotliDecompressStream, BrotliResult, BrotliState};
-    let alloc = brotli::enc::StandardAlloc::default;
-    let mut state = BrotliState::new(alloc(), alloc(), alloc());
-    // This decoder takes the "large window" extension unless told not to;
-    // the extension is not RFC 7932 and such a stream is not code.
-    state.large_window = false;
-    let mut piece = vec![0u8; 32 * 1024];
-    let (mut left_in, mut at_in, mut total, mut made) = (code.len(), 0usize, 0usize, 0u64);
-    loop {
-        let (mut left_out, mut at_out) = (piece.len(), 0usize);
-        let result = BrotliDecompressStream(
-            &mut left_in,
-            &mut at_in,
-            code,
-            &mut left_out,
-            &mut at_out,
-            &mut piece,
-            &mut total,
-            &mut state,
-        );
-        made += at_out as u64;
-        if made > limit {
-            return Err(NotCode::TooLarge);
-        }
-        take(&piece[..at_out]);
-        match result {
-            BrotliResult::NeedsMoreOutput => {}
-            BrotliResult::ResultSuccess if left_in == 0 => return Ok(made),
-            BrotliResult::ResultSuccess => return Err(NotCode::BytesAfterTheEnd),
-            // All of the input was given: a stream that wants more ends early
-            BrotliResult::NeedsMoreInput | BrotliResult::ResultFailure => {
-                return Err(NotCode::NotAStream)
-            }
-        }
-    }
-}
-
-/// The module `code` holds: its Brotli stream inflated, at most `limit`
-/// bytes.
-pub fn inflate_code(code: &[u8], limit: u64) -> Result<Vec<u8>, NotCode> {
-    let mut module = Vec::new();
-    inflate_code_with(code, limit, |piece| module.extend_from_slice(piece))?;
-    Ok(module)
-}
-
-/// The size of the module `code` holds, without keeping it: at most
-/// `limit`.
-pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
-    inflate_code_with(code, limit, |_| {})
-}
-
-/// A module as code: one Brotli stream that [`stored_module`] takes back,
-/// made at the encoder's highest quality with a window of at most 16 MiB
-/// and never the large-window extension. What is stated with it is the
-/// module's own length.
-///
-/// Every Rust tool and plugin compresses with this, so the same module
-/// gives the same code from each of them. Another encoder, or another
-/// version of this one, may give other bytes for the same module, and so
-/// another hash and another id: to compare deployed code with a build,
-/// inflate and compare the modules, never the ids.
-pub fn compress_code(module: &[u8]) -> Vec<u8> {
-    let params = brotli::enc::BrotliEncoderParams {
-        quality: 11,
-        lgwin: 24,
-        large_window: false,
-        size_hint: module.len(),
-        ..Default::default()
-    };
-    let mut code = Vec::new();
-    brotli::BrotliCompress(&mut &module[..], &mut code, &params)
-        .expect("compressing from memory into memory does not fail");
-    code
-}
-
-/// PROVISIONAL: the most a module may inflate to unless the chain has set
-/// another limit.
-pub const MAX_INFLATED_CODE: u32 = 16 * 1024 * 1024;
-
-/// THE RULE A NODE HOLDS STORED CODE TO (section 5): the module that
-/// `code` holds, where `code` is one Brotli stream that inflates to
-/// exactly `inflated_size` bytes, the size its uploader stated and was
-/// charged for. Never more than that is inflated, whatever the stream
-/// holds. Whether the module is then admitted is the engine's rule.
-pub fn stored_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>, NotCode> {
-    match inflate_code(code, inflated_size as u64) {
-        Ok(module) if module.len() == inflated_size as usize => Ok(module),
-        Ok(_) | Err(NotCode::TooLarge) => Err(NotCode::OtherSize),
-        Err(why) => Err(why),
-    }
-}
+// What stored code is (one Brotli stream, read by one decoder, held to the
+// size stated for it) is the crate `psibase_code`: the C++ node links the
+// same code through `psibase_code_c`, so that both nodes give one answer
+// for every stream (`doc/consensus/claims.md`, section 5).
+pub use psibase_code::{
+    code_not_compressed, compress_code, compress_code_quick, inflate_code, inflated_size,
+    stored_module, NotCode, MAX_INFLATED_CODE,
+};
 
 /// The budget for a transaction's proofs: the 16 bits of the header's
 /// `claimBudget` and the chain's limit.

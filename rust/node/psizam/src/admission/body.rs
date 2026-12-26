@@ -237,6 +237,11 @@ struct Validator<'a, 'm, 'w> {
     writer: &'w mut Writer,
     local_types: LocalTypes<'m>,
     memory16: bool,
+    /// `get_enable_tail_calls(_options)`: by the code version.
+    tail_calls: bool,
+    /// The function's own result types (`ft.return_types`): those of a
+    /// function it tail-calls must be the same.
+    results: &'m [u8],
 }
 
 /// Validates `body` (of a function of type `ft`) and returns its
@@ -245,6 +250,7 @@ struct Validator<'a, 'm, 'w> {
 pub(crate) fn validate<'a, 'm>(
     module: &'m Module<'a>,
     options: &'m VmOptions,
+    tail_calls: bool,
     wasm: &'a [u8],
     body: &'m Body,
     ft: &'m FuncType,
@@ -276,6 +282,8 @@ pub(crate) fn validate<'a, 'm>(
         writer,
         local_types,
         memory16: is_memory16_profile(module.execution_profile),
+        tail_calls,
+        results: &ft.results,
     };
     validator.run(body.size as usize)?;
 
@@ -290,6 +298,16 @@ pub(crate) fn validate<'a, 'm>(
 }
 
 impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
+    /// `return` (parser.hpp:1986), and the second half of a tail call: the
+    /// function's results must be on the stack, and what follows in the
+    /// block is unreachable.
+    fn leave_function(&mut self) -> R<()> {
+        let label = (self.pc_stack.len() - 1) as u32;
+        self.compute_depth_change(label)?;
+        self.op_stack.start_unreachable();
+        Ok(())
+    }
+
     /// `compute_depth_change` (parser.hpp:1404): the operands a branch to
     /// `label` carries must be on the stack, and stay there.
     fn compute_depth_change(&mut self, label: u32) -> R<()> {
@@ -605,11 +623,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 // br_table
                 0x0e => self.br_table()?,
                 // return
-                0x0f => {
-                    let label = (self.pc_stack.len() - 1) as u32;
-                    self.compute_depth_change(label)?;
-                    self.op_stack.start_unreachable();
-                }
+                0x0f => self.leave_function()?,
                 // call
                 0x10 => {
                     let funcnum = self.code.varuint32()?;
@@ -654,12 +668,67 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                         "call_indirect requires funcref table",
                     )?;
                 }
-                // return_call, return_call_indirect
-                0x12 | 0x13 => {
-                    check(policy::TAIL_CALLS, "tail calls not enabled")?;
-                    return Err(Fail::Other(
-                        "psinode-admission: tail calls are not ported".into(),
-                    ));
+                // return_call (parser.hpp:2025): a call, then a return. The
+                // callee's results are pushed and then left where a return
+                // leaves them, so they stay counted (NOTES.md 5.1);
+                // doc/consensus/tail-calls.md, section 3.
+                0x12 => {
+                    check(self.tail_calls, "tail calls not enabled")?;
+                    let funcnum = self.code.varuint32()?;
+                    check(
+                        u64::from(funcnum)
+                            < u64::from(self.module.imported_functions)
+                                + self.module.functions.len() as u64,
+                        "return_call function index out of range",
+                    )?;
+                    let ft = self.module.function_type(funcnum)?;
+                    check(
+                        ft.results.as_slice() == self.results,
+                        "return_call type mismatch",
+                    )?;
+                    for &ty in ft.params.iter().rev() {
+                        self.op_stack.pop(ty)?;
+                    }
+                    for &ty in &ft.results {
+                        self.op_stack.push(ty)?;
+                    }
+                    self.leave_function()?;
+                }
+                // return_call_indirect (parser.hpp:2060)
+                0x13 => {
+                    check(self.tail_calls, "tail calls not enabled")?;
+                    let functypeidx = self.code.varuint32()?;
+                    // (psizam reads the type with `types.at()`, whose failure
+                    // is not one of the parser's: the rule gives it the
+                    // parser's form, tail-calls.md, section 2.)
+                    check(
+                        (functypeidx as usize) < self.module.types.len(),
+                        "return_call_indirect type index out of range",
+                    )?;
+                    let ft = &self.module.types[functypeidx as usize];
+                    check(
+                        ft.results.as_slice() == self.results,
+                        "return_call_indirect type mismatch",
+                    )?;
+                    check(
+                        !self.module.tables.is_empty(),
+                        "return_call_indirect requires a table",
+                    )?;
+                    self.op_stack.pop(I32)?;
+                    for &ty in ft.params.iter().rev() {
+                        self.op_stack.pop(ty)?;
+                    }
+                    for &ty in &ft.results {
+                        self.op_stack.push(ty)?;
+                    }
+                    let table_idx = self.code.varuint32()?;
+                    let element_type = self
+                        .table_type(table_idx, "return_call_indirect table index out of range")?;
+                    check(
+                        element_type == FUNCREF,
+                        "return_call_indirect requires funcref table",
+                    )?;
+                    self.leave_function()?;
                 }
                 // drop
                 0x1a => {

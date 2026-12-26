@@ -781,6 +781,9 @@ fn rust_callers_pack_what_cpp_packs() {
         flags: 3,
         vmType: 1,
         vmVersion: 1,
+        // (A sample of the form: the bytes are no stream, and nothing here
+        // inflates them.)
+        inflatedSize: 9,
         code: bytes.clone(),
     };
     let genesis = Transaction {

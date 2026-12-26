@@ -11,16 +11,37 @@ namespace SystemService
 
    namespace
    {
+      constexpr const char* removalStatesNoSize   = "removing code states no size";
+      constexpr const char* storedWithAnotherSize =
+          "the code is stored with another size than was stated";
+
+      // Code that is already stored was stored with a size the node
+      // checked. No row is written for it again, so the size stated now is
+      // held to that one here.
+      void checkStatedSize(CodeRefCountTable& refsTable,
+                           const Checksum256& codeHash,
+                           std::uint8_t       vmType,
+                           std::uint8_t       vmVersion,
+                           std::uint32_t      inflatedSize)
+      {
+         if (auto count = refsTable.get(std::tuple(codeHash, vmType, vmVersion)))
+            check(count->inflatedSize == inflatedSize, storedWithAnotherSize);
+      }
+
+      // Whether the code was already there. `inflatedSize`: what the code
+      // is stored with, or what is stated for code that is new.
       bool incrementRefCount(CodeRefCountTable& refsTable,
                              const Checksum256& codeHash,
                              std::uint8_t       vmType,
-                             std::uint8_t       vmVersion)
+                             std::uint8_t       vmVersion,
+                             std::uint32_t      inflatedSize)
       {
-         auto count = CodeRefCountRow{codeHash, vmType, vmVersion, 0};
+         auto count = CodeRefCountRow{codeHash, vmType, vmVersion, inflatedSize, 0};
          if (auto row = refsTable.get(count.key()))
          {
             count = *row;
          }
+         check(count.inflatedSize == inflatedSize, storedWithAnotherSize);
          ++count.numRefs;
          check(count.numRefs != 0, "Integer overflow");
          refsTable.put(count);
@@ -96,15 +117,30 @@ namespace SystemService
       {
          refsTable.remove(row);
       }
+      // One more holder of code that is stored: the size is the one in the
+      // code's own row (0 where the hash names no stored code: an account
+      // that has flags and no code).
+      // (the size is read, not the code: storedCodeSize)
+      auto native      = Native::tables(KvMode::read);
+      auto countStored = [&](const Checksum256& codeHash, std::uint8_t vmType,
+                             std::uint8_t vmVersion)
+      {
+         std::uint32_t size = 0;
+         if (auto count = refsTable.get(std::tuple(codeHash, vmType, vmVersion)))
+            size = count->inflatedSize;
+         else if (auto stored = storedCodeSize(native, codeHash, vmType, vmVersion))
+            size = *stored;
+         incrementRefCount(refsTable, codeHash, vmType, vmVersion, size);
+      };
       // scan code table and increment ref counts
       for (auto row : codeTable.getIndex<0>())
       {
-         incrementRefCount(refsTable, row.codeHash, row.vmType, row.vmVersion);
+         countStored(row.codeHash, row.vmType, row.vmVersion);
       }
       // scan staged code
       for (auto row : stagedTable.getIndex<0>())
       {
-         incrementRefCount(refsTable, row.codeHash, row.vmType, row.vmVersion);
+         countStored(row.codeHash, row.vmType, row.vmVersion);
       }
    }
 
@@ -229,7 +265,8 @@ namespace SystemService
       // Accounts::preapproveAcc keeps its list the same way.
       //
       // A consent is for exactly the code that will run: the account, the
-      // hash of the module, and the VM type and execution policy version
+      // hash of the code as it is stored (the compressed bytes), and the
+      // VM type and execution policy version
       // it is set under, the version as it is recorded (0 resolved to the
       // chain's default).
       struct CodeAuth
@@ -279,6 +316,7 @@ namespace SystemService
    void SetCode::setCode(AccountNumber     service,
                          uint8_t           vmType,
                          uint8_t           vmVersion,
+                         std::uint32_t     inflatedSize,
                          std::vector<char> code)
    {
       auto refsTable       = Tables{}.open<CodeRefCountTable>();
@@ -289,6 +327,13 @@ namespace SystemService
       if (!code.empty())
          codeHash = sha256(code.data(), code.size());
       vmVersion = resolveVersion(vmType, vmVersion);
+      // `code` is the module compressed, and `inflatedSize` what it
+      // inflates to. No bytes remove the account's code, and state no
+      // size. (The limit for a module, and that the bytes are one stream
+      // of that size, are the node's to hold when the code's row is
+      // written: this service inflates nothing.)
+      if (code.empty())
+         check(inflatedSize == 0, removalStatesNoSize);
       // The account itself, or anyone the account gave its consent to for
       // exactly this code under exactly this VM type and version
       // (authCode): the consent is used up here.
@@ -296,6 +341,9 @@ namespace SystemService
          check(takeCodeAuth(service, codeHash, vmType, vmVersion),
                "sender must match service account, or the account must have authorised "
                "this code, with this vmType and vmVersion, (authCode) in this transaction");
+
+      if (!code.empty())
+         checkStatedSize(refsTable, codeHash, vmType, vmVersion, inflatedSize);
 
       auto account = codeTable.get(service);
       if (!account)
@@ -328,11 +376,12 @@ namespace SystemService
 
       if (!code.empty())
       {
-         if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion))
+         if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion, inflatedSize))
          {
-            CodeByHashRow code_obj{.codeHash  = account->codeHash,
-                                   .vmType    = account->vmType,
-                                   .vmVersion = account->vmVersion,
+            CodeByHashRow code_obj{.codeHash     = account->codeHash,
+                                   .vmType       = account->vmType,
+                                   .vmVersion    = account->vmVersion,
+                                   .inflatedSize = inflatedSize,
                                    .code{code.begin(), code.end()}};
             codeByHashTable.put(code_obj);
          }
@@ -344,6 +393,7 @@ namespace SystemService
                            std::uint64_t          id,
                            uint8_t                vmType,
                            uint8_t                vmVersion,
+                           std::uint32_t          inflatedSize,
                            std::vector<char>      code)
    {
       auto sender     = getSender();
@@ -366,13 +416,14 @@ namespace SystemService
       };
       check(!stagedCode.get(row.key()), "staged code id must be unique");
 
-      if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion))
+      if (!incrementRefCount(refsTable, codeHash, vmType, vmVersion, inflatedSize))
       {
          auto          native          = Native::tables();
          auto          codeByHashTable = native.open<CodeByHashTable>();
-         CodeByHashRow code_obj{.codeHash  = codeHash,
-                                .vmType    = vmType,
-                                .vmVersion = vmVersion,
+         CodeByHashRow code_obj{.codeHash     = codeHash,
+                                .vmType       = vmType,
+                                .vmVersion    = vmVersion,
+                                .inflatedSize = inflatedSize,
                                 .code{code.begin(), code.end()}};
          codeByHashTable.put(code_obj);
       }
@@ -431,7 +482,14 @@ namespace SystemService
 
       if (vmType == account->vmType && vmVersion == account->vmVersion &&
           codeHash == account->codeHash)
+      {
+         // The account runs this code already: the staged row's hold on it
+         // goes with the staged row. The account's own hold remains, so
+         // nothing is erased here (gofractally/psibase#3296).
+         auto codeByHashTable = native.open<CodeByHashTable>();
+         decrementRefCount(refsTable, codeByHashTable, codeHash, vmType, vmVersion);
          return;
+      }
 
       // decrement old reference count
       if (account->codeHash != Checksum256{})

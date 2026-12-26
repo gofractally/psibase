@@ -519,9 +519,9 @@ namespace
                                           psibase::CodeRow::allowCallbackMode |
                                           psibase::CodeRow::allowSubjectiveMode};
             block.db.kvPut(row.db, row.key(), row);
-            psibase::setCode(
-                block.db, account, 0, 0,
-                std::span<const char>(reinterpret_cast<const char*>(code.data()), code.size()));
+            const auto stated = psibase::compressCode(
+                {reinterpret_cast<const char*>(code.data()), code.size()}, true);
+            psibase::setCode(block.db, account, 0, 0, stated.inflatedSize, stated.code);
          }
       }
       psibase::Action action(std::uint64_t sender = 0) const
@@ -996,9 +996,9 @@ TEST_CASE("A span of no bytes is checked where it starts in a 16-bit memory only
    {
       psibase::CodeRow row{.codeNum = account};
       fixture.block.db.kvPut(row.db, row.key(), row);
-      psibase::setCode(
-          fixture.block.db, account, 0, 0,
-          std::span<const char>(reinterpret_cast<const char*>(code->data()), code->size()));
+      const auto stated = psibase::compressCode(
+          {reinterpret_cast<const char*>(code->data()), code->size()}, true);
+      psibase::setCode(fixture.block.db, account, 0, 0, stated.inflatedSize, stated.code);
    }
    // What the service is told when it hands setRetval `length` bytes at
    // `start`: how many were taken, or the cause and the text of the failure.
@@ -1355,7 +1355,8 @@ namespace
 
       static psibase::CodeByHashRow row(const std::vector<std::uint8_t>& code)
       {
-         return {.codeHash = psibase::sha256(code.data(), code.size()), .code = code};
+         // (the code as it is stored: the module in a stream)
+         return psibase::codeRowOfModule(code, 0, 0);
       }
       void put(psibase::DbId db, const psibase::CodeByHashRow& value)
       {
@@ -2623,12 +2624,8 @@ TEST_CASE("The chain's debug status is the genesis record's")
          const auto&                     stored = last ? code : none;
          psibase::GenesisActionData      genesis;
          genesis.debug = records[i];
-         genesis.services.push_back(
-             {.service   = psibase::transactionServiceNum,
-              .flags     = psibase::CodeRow::isPrivileged,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(stored.data()),
-                            reinterpret_cast<const char*>(stored.data()) + stored.size()}});
+         genesis.services.push_back(psibase::genesisServiceOfModule(
+             psibase::transactionServiceNum, psibase::CodeRow::isPrivileged, 0, stored));
          psibase::Transaction transaction;
          transaction.actions.push_back(psibase::Action{.rawData = psio::to_pssz(genesis)});
          psibase::SignedTransaction signedTransaction;
@@ -4601,6 +4598,65 @@ TEST_CASE("storage billing vectors: the node counts a row of every size as the f
    // 0 to 300, and the eleven above them that fit a row of the default
    // limits (up to 8 MiB)
    CHECK(counted == 312);
+}
+
+// A row of code the chain runs (vmType 0), put by a service inside a
+// transaction on a chain that has its status row (any block after the
+// first). Admission reads that row between the reading of the row that
+// is replaced and the count, so the count has to hold what it read.
+//
+// The count is the rule's (doc/consensus/claims.md, section 5), worked
+// out here by hand: the key is 37 bytes, the module 438, so the row
+// counts as 37 + 4 * 438 = 1789 bytes, and past the curve a row of n
+// bytes costs n + 136 (vectors/stored-code.json, "a module of 1000
+// bytes": 37 + 4000 + 136 = 4173). 1789 + 136 = 1925.
+TEST_CASE("stored code: a row put through a transaction is counted once, and not when removed",
+          "[stored-code]")
+{
+   using psibase::DbId;
+   // (a module the chain admits that is not the fixture's own code)
+   auto module = psizam::read_wasm(PSIBASE_PSIZAM_SERVICE_WASM);
+   module.insert(module.end(), {0, 5, 4, 'c', 'o', 'd', 'e'});  // a custom section
+   REQUIRE(module.size() == 438);
+   const std::uint64_t counted = 1925;
+   const auto          row     = CodeWriter::row(module);
+   REQUIRE(row.vmType == 0);
+   REQUIRE(row.inflatedSize == 438);
+   const auto key   = psio::encode(psio::key{}, row.key());
+   const auto value = psio::to_pssz(row);
+   REQUIRE(key.size() == 37);
+   // (counted by the size it states: its own length would count less)
+   REQUIRE(4 * std::uint64_t{row.inflatedSize} > value.size());
+
+   NativeService fixture;
+   {
+      psibase::StatusRow status;
+      fixture.block.db.kvPut(status.db, status.key(), status);
+   }
+   CodeWriter writer{fixture};
+   auto&      host   = writer.host;
+   auto       handle = host.kvOpen(static_cast<uint32_t>(DbId::native), {},
+                                   static_cast<uint32_t>(psibase::KvMode::readWrite));
+   const auto before = storageUsage(host);
+   host.kvPut(handle, key, value);
+   const auto first = storageUsage(host);
+   CHECK(first.objectiveAdded - before.objectiveAdded == counted);
+   CHECK(first.objectiveRemoved == before.objectiveRemoved);
+   // the same row again: nothing more
+   host.kvPut(handle, key, value);
+   const auto again = storageUsage(host);
+   CHECK(again.objectiveAdded == first.objectiveAdded);
+   CHECK(again.objectiveRemoved == first.objectiveRemoved);
+   // removed: nothing is counted
+   host.kvRemove(handle, key);
+   const auto removed = storageUsage(host);
+   CHECK(removed.objectiveAdded == again.objectiveAdded);
+   CHECK(removed.objectiveRemoved == again.objectiveRemoved);
+   // and it is gone: written after that, it is counted again
+   host.kvPut(handle, key, value);
+   const auto after = storageUsage(host);
+   CHECK(after.objectiveAdded - removed.objectiveAdded == counted);
+   CHECK(after.objectiveRemoved == removed.objectiveRemoved);
 }
 
 namespace

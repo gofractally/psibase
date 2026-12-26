@@ -690,6 +690,7 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
                 codeHash: code_hash,
                 vmType: 0,
                 vmVersion: 0,
+                inflatedSize: 0,
                 code: code.clone(),
             }),
         ),
@@ -1634,6 +1635,7 @@ fn own_code_by_hash_row() -> (Vec<u8>, Vec<u8>) {
         codeHash: hash,
         vmType: 0,
         vmVersion: 0,
+        inflatedSize: 0,
         code: b"code".to_vec(),
     };
     (

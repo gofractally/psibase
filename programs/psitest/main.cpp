@@ -1961,6 +1961,25 @@ struct callbacks
       return state.result_value.size();
    }
 
+   // The size `code` inflates to, where it is one complete Brotli stream
+   // that inflates to at most the limit for a module: for a tester
+   // program that forms a code row from the code of a block header, which
+   // states no size (doc/consensus/claims.md, section 5). The one decoder
+   // answers, as the node's own header rule is answered. Anything else:
+   // -1, and getResult gives the decoder's text for why. Nothing is
+   // written to any chain.
+   std::int64_t testerCodeInflatedSize(span<const char> code)
+   {
+      state.result_key.clear();
+      state.result_value.clear();
+      std::string_view why;
+      const auto       size = psibase::codeInflatedSize(
+          {reinterpret_cast<const std::uint8_t*>(code.data()), code.size()}, why);
+      if (size < 0)
+         state.result_value.assign(why.begin(), why.end());
+      return size;
+   }
+
    uint32_t testerRunAction(uint32_t         chain_index,
                             std::uint32_t    mode,
                             bool             head,
@@ -2512,6 +2531,7 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
    rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
+   rt.add<&callbacks::testerCodeInflatedSize>("psibase", "testerCodeInflatedSize");
    rt.add<&callbacks::clearEvents>("psibase", "clearEvents");
    rt.add<&callbacks::putEventsRow>("psibase", "putEventsRow");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");

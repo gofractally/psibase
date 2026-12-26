@@ -58,8 +58,8 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   own page. The notifications bell is not built (its data is undecided) and
   none is drawn.
 - **What the bar opens drops DOWN from under it**, on a phone too: the
-  network's panel, the account's panel, the dock's notes ("This browser
-  cannot act as <you> here yet", "<App> cannot open inside this page"),
+  network's panel, the account's panel, the dock's notes ("Welcome back"
+  with "Sign in as <you>", "<App> cannot open inside this page"),
   another app's
   approval page, the question before a window of another network. Nothing
   comes up from the bottom.
@@ -252,8 +252,8 @@ Each with the alternative that was not taken.
     - when they differ every app's frame is discarded and the node is asked
       again (the usual case is a switch or a sign-out in another tab: the
       dock then starts again as whoever the node says). If the node still
-      names the dock's account, the dock says "This browser cannot act as
-      <you> here yet" over the stage, with "Sign in here as <you>" (the
+      names the dock's account, the dock says "Welcome back" over the
+      stage, with "Sign in as <you>" (the
       account module's own round as that account, back to the same address)
       and "Sign out", and loads no app until the frame says the dock's
       account.

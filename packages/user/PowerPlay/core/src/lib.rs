@@ -32,8 +32,11 @@ pub mod ui {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum PowerPlayUi {
         /// A ROUND WAS OPENED: everything a miner needs to work on it.
-        /// Public. `program` is the SHA-256 of the round's program, which
-        /// a miner makes from `seed` and compares.
+        /// Public. `program` is the SHA-256 of the round's program AS THE
+        /// CHAIN STORES IT: the module in one Brotli stream, not compressed
+        /// (`psibase::code_not_compressed`), which is the hash the chain
+        /// knows the code by. A miner makes the module from `seed`, puts it
+        /// in the same form and compares.
         #[bit(0)]
         Round {
             window: u32,

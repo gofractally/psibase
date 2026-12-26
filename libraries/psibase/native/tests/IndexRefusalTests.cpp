@@ -261,11 +261,7 @@ namespace
          auto              code = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_SERVICE_WASM);
          GenesisActionData genesis;
          genesis.services.push_back(
-             {.service   = transactionServiceNum,
-              .flags     = flags,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(code.data()),
-                            reinterpret_cast<const char*>(code.data()) + code.size()}});
+             genesisServiceOfModule(transactionServiceNum, flags, 0, code));
          startBlock();
          Transaction transaction;
          transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
@@ -1145,15 +1141,14 @@ namespace
    // block as the node writes
    void putService(Chain& chain, AccountNumber service, std::uint64_t flags, const char* path)
    {
-      auto       code = psizam::read_wasm(path);
-      const auto hash = sha256(reinterpret_cast<const char*>(code.data()), code.size());
+      auto       code   = psizam::read_wasm(path);
+      const auto byHash = codeRowOfModule(code, 0, 1);
       CodeRow    row{.codeNum   = service,
                      .flags     = flags,
-                     .codeHash  = hash,
+                     .codeHash  = byHash.codeHash,
                      .vmType    = 0,
                      .vmVersion = 1};
       chain.block->db.kvPut(CodeRow::db, row.key(), row);
-      CodeByHashRow byHash{.codeHash = hash, .vmType = 0, .vmVersion = 1, .code = code};
       chain.block->db.kvPut(CodeByHashRow::db, byHash.key(), byHash);
    }
    // The fixture that counts its calls (psizam-index-root-service.wat)

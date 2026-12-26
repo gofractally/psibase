@@ -323,11 +323,7 @@ namespace
          // (a debug chain: the fixture service imports writeConsole)
          genesis.debug = true;
          genesis.services.push_back(
-             {.service   = transactionServiceNum,
-              .flags     = CodeRow::isPrivileged,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(code.data()),
-                            reinterpret_cast<const char*>(code.data()) + code.size()}});
+             genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 0, code));
          startBlock();
          Transaction transaction;
          transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
@@ -412,8 +408,18 @@ TEST_CASE("A service entered through a cache that counts gas has the gas it is g
    // What this call of the fixture uses, the making of its instance with it
    // (its `start` export is counted). The number is of
    // psizam-debug-service.wasm as it is checked in; every node counts the
-   // same.
-   CHECK(used == 1354);
+   // same. (The fixture looks for its marker byte by byte, 18 operators a
+   // byte, in the transaction it is entered with: the number is also of
+   // the bytes before the marker. Tapos lost two of them, refBlockSuffix
+   // for claimBudget, and the number 36 with them: it was 1354.)
+   CHECK(used == 1318);
+   {
+      // The two bytes back, before the marker: the number it was
+      const auto longer = chain.run(writesARow, 'a', ample, 2);
+      REQUIRE(!longer.error);
+      REQUIRE(longer.left.has_value());
+      CHECK(ample - *longer.left == 1354);
+   }
    {
       const auto again = chain.run(writesARow, 'a', ample);
       CHECK(!again.error);
@@ -427,7 +433,7 @@ TEST_CASE("A service entered through a cache that counts gas has the gas it is g
    while (least > 0 && !chain.run(writesARow, 'b', least - 1).error)
       --least;
    INFO("and ends with " << least << " or more");
-   CHECK(least == 1330);
+   CHECK(least == 1294);
    // From there to what it uses it ends, and none is left
    for (std::uint64_t gas = least; gas <= used; ++gas)
    {

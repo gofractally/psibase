@@ -171,9 +171,7 @@ impl AppFolder {
                     "{APP_MANIFEST} names the code file {name}, and the folder has none"
                 ));
             };
-            // (Raw .wasm: the hash setCode records is the hash of the
-            // file's bytes. Compressed code, #2480, changes this line.)
-            code.push((sub, name, files_format::sha256(bytes)));
+            code.push((sub, name, deployed_code_hash(bytes)));
         }
         Ok(AppFolder {
             path: path.to_string(),
@@ -185,6 +183,17 @@ impl AppFolder {
             profile: file_of(files, APP_PROFILE).map(|bytes| profile_of(bytes)),
         })
     }
+}
+
+/// The hash `ipfs.deploy` sets a folder's code file under, and so the one
+/// the account consents to with `authCode` and the one its account then
+/// runs: of the module `module` as the file store hands it to `setCode`,
+/// one Brotli stream that holds it NOT compressed
+/// ([`crate::code_not_compressed`]; doc/consensus/claims.md, section 5).
+/// (A folder that holds its code compressed is the app half of
+/// gofractally/psibase#2480: the hash is then of the file as it is.)
+pub fn deployed_code_hash(module: &[u8]) -> Digest {
+    files_format::sha256(&crate::code_not_compressed(module))
 }
 
 fn file_of<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a Vec<u8>> {
@@ -418,7 +427,13 @@ mod tests {
         let id = app.plan.id.to_string();
         let folder = AppFolder::of_files("/notes-2", &id, app.manifest.unwrap(), &files).unwrap();
         assert_eq!(folder.code.len(), 1);
-        assert_eq!(folder.code[0].2, files_format::sha256(b"\0asm-one"));
+        // The hash is of the module as the file store hands it to
+        // setCode: a Brotli stream that holds its 8 bytes not compressed
+        // (written out here: 3 bytes that say so, the module, the end).
+        assert_eq!(
+            folder.code[0].2,
+            files_format::sha256(&[&[0x70, 0x00, 0x10][..], b"\0asm-one", &[0x03]].concat())
+        );
         let code: Vec<CodeState> = folder
             .code
             .iter()

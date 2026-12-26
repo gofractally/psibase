@@ -1,0 +1,16 @@
+[package]
+name = "psibase_code"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "What stored code is on a psibase chain: one Brotli stream, read by one decoder"
+license.workspace = true
+
+# No workspace-hack here (rust/.config/hakari.toml): the C++ node links this
+# crate, through psibase_code_c, and must get the decoder and nothing else.
+[dependencies]
+brotli = "7.0.0"
+# The decoder is part of the chain's rules (src/lib.rs): exactly this version.
+brotli-decompressor = "=4.0.3"

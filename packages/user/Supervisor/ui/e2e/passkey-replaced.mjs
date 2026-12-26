@@ -13,7 +13,7 @@
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-replaced.mjs <port>
 //
 // (with signin-lib.mjs beside it).
-import { S, SIGN_IN, T, app, check, done, newAccount, notice, passkeys, prompts, rand, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, accounts, app, check, done, newAccount, notice, passkeys, prompts, readableName, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
 
 const VAULT = `${S}://vault.${root}`;
 const APP = `${S}://${app}.${root}/`;
@@ -74,7 +74,8 @@ const recover = async (p, name) => {
 
 // ------------------------------------------- while the vault is unlocked
 
-const A = `pr${rand()}1`;
+const A = readableName("pr1");
+accounts({ A });
 const a = await newAccount("A", A);
 
 await step(a, `${A} is frozen, its passkey is lost, and it is recovered with a new passkey while its vault is unlocked: new keys, the account signs, and the vault was wrapped for the new passkey too`, async (page) => {
@@ -104,7 +105,8 @@ await step(a, `the new passkey opens ${A}'s vault: locked, then unlocked on the 
 
 // --------------------------------------------- while the vault is locked
 
-const B = `pq${rand()}1`;
+const B = readableName("pq1");
+accounts({ B });
 const b = await newAccount("B", B);
 
 await step(b, `${B} is recovered with a new passkey while its vault is locked: the account signs with its new key all the same`, async () => {

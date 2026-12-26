@@ -114,23 +114,15 @@ std::vector<psibase::AccountNumber> makeAccounts(
 auto makeBoot(const ConsensusData& producers, bool ec) -> std::vector<SignedTransaction>
 {
    std::vector<SignedTransaction> result;
-   std::vector<GenesisService>    services = {{
-       .service = Transact::service,
-       .flags   = Transact::serviceFlags,
-       .code    = readWholeFile("MockTransact.wasm"),
-   }};
+   // (each module is compressed here: code is stored as a stream)
+   std::vector<GenesisService> services = {genesisServiceOfModule(
+       Transact::service, Transact::serviceFlags, 0, readWholeFile("MockTransact.wasm"))};
    if (ec)
    {
-      services.push_back({
-          .service = VerifyK1::service,
-          .flags   = VerifyK1::serviceFlags,
-          .code    = readWholeFile("VerifyK1.wasm"),
-      });
-      services.push_back({
-          .service = VerifyR1::service,
-          .flags   = VerifyR1::serviceFlags,
-          .code    = readWholeFile("VerifyR1.wasm"),
-      });
+      services.push_back(genesisServiceOfModule(VerifyK1::service, VerifyK1::serviceFlags, 0,
+                                                readWholeFile("VerifyK1.wasm")));
+      services.push_back(genesisServiceOfModule(VerifyR1::service, VerifyR1::serviceFlags, 0,
+                                                readWholeFile("VerifyR1.wasm")));
    }
    result.push_back({psio::shared_pssz<Transaction>{Transaction{
        //

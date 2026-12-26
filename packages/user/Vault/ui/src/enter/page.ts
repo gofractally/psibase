@@ -3,10 +3,11 @@
 //
 //   /grant.html?account=<name>&app=<app>&return=<the sign-in page>
 //              [&enter=<the entering frame's request>] [&pk=<handle>] [&owner=<seq>&active=<seq>]
+//              [&signer=<the request of the vault's frame under the sign-in pages>]
 //
 // Supervisor's sign-in page sends the visitor here as its last step, in a
 // browser where the vault's frame under the sign-in page does not see the
-// vault's own storage. Two things happen here, in this order:
+// vault's own storage. Three things happen here, in this order:
 //
 // 1. THE VAULT'S OWN COPY. The account's vault and its signing key are in
 //    the vault's own storage (this page's) or they are put there now, from
@@ -27,6 +28,26 @@
 //    sealed one-time key is left with the node for the frame (transit.ts).
 //    This is the vault giving to itself: it takes no passkey.
 //
+// 3. THE SIGN-IN PAGES' OWN COPY, when `signer` carries a request of the
+//    vault's frame under the sign-in pages (gofractally/psibase#3252). That
+//    frame signs the account's sign-in to an app, and keeps no key for an
+//    account that was made on the vault's own page: a sign-up never passes
+//    it. IN THE VISIT IN WHICH THE APP'S GRANT IS MADE, AND ONLY THEN, the
+//    account's active key is sealed to that request too (passkey/ops.ts
+//    `sealKeyForSignIn`) and goes back in the fragment beside the grant
+//    (`vk`); its one-time key is left with the node in a slot of its own.
+//    So the sign-in is made after this page's question was answered, and a
+//    visit that ends with no grant (declined, a round nobody pressed for
+//    that would have had to ask, stopped) seals nothing for anyone.
+//    A LIMIT: that frame keeps ONE waiting request, and the node keeps ONE
+//    sealed one-time key for it, whichever tab the round is in. Two tabs
+//    of one browser on their way into apps at the same moment replace each
+//    other's: what comes back to the earlier one then opens nothing, and
+//    that tab asks for the account's passkey, as every such visit did
+//    before this step. Nobody is given anything by it. A request and a
+//    one-time key per round need the node to keep more than one value in
+//    transit under a name, which it does not.
+//
 // WHETHER IT ASKS. A grant is made without a question only when
 // - the app is of a group this browser's vault trusts (enter/groups.ts:
 //   today no app is in a group), or
@@ -40,26 +61,46 @@
 // active for the first second after the page is shown or comes back into
 // view, against a press that was meant for something else.
 //
+// AFTER THE ANSWER, THE LOOK AGAIN. What step 1 found is as old as the
+// question let it get: the account may have been signed out of this browser
+// in another tab while the page waited, and of that only the account's
+// raised epoch reaches this storage. So once nothing is left to wait for,
+// and before anything is made or sealed, the epochs are read again. Where
+// the key no longer stands it goes, and the visitor goes on by the passkey,
+// as where step 1 finds no key. What makes the grant reads the key out only
+// while it stands and makes the grant at the epoch the key was kept at
+// (make-grant.ts, keystore.ts `signingKeyForGrant`): a sign-out that lands
+// later than this look still leaves a grant that is behind as it is made.
+//
 // The app is named from `app`, which is Supervisor's word (the trust the
 // vault places in it for every signature), never from text an app
 // supplied. And a grant is bound to its app twice: the name is inside it,
 // and the seal is over it; the frame that opens it refuses one that is not
 // for the page it is under.
+//
+// THE SAME GRANT AGAIN is the one case with no question and nothing shown
+// to wait on (gofractally/psibase#3208, again.ts): this page's own copy
+// was whole, its record says this app was given this account at the epoch
+// that still stands, and the sign-in page said for this visit that its own
+// record has the app entered as the account. It is what the frame under the
+// app's pages would still hold, had the browser kept a frame's storage.
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord } from "../cli-login/chain-record";
-import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
+import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
+import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
 import { toB64Url } from "../passkey/labels";
 import { whoseIs } from "../passkey/whose";
-import { adopt } from "../passkey/ops";
+import { adopt, sealKeyForSignIn } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
+import { givenAgain, markOf } from "./again";
 import { noteAnswered, takeAnswered } from "./answered";
-import { takeChosen } from "./chosen";
+import { chosenFor } from "./chosen";
 import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
 import { grantFor } from "./make-grant";
@@ -92,12 +133,16 @@ const screen = (title: string, lede: string, busy = false) => {
     $("cancel").hidden = true;
 };
 
-/** Back to the sign-in page: `vg=1` says this page was here; the sealed grant, if one was made, is in the fragment. */
-const leave = (extra: Record<string, string> = {}, sealed?: string) => {
+/**
+ * Back to the sign-in page: `vg=1` says this page was here; the sealed grant, if one was made, is in the fragment,
+ * and beside it (`vk`) the account's key sealed for the vault's frame under the sign-in pages, where one was asked
+ * for and made. Never the second without the first.
+ */
+const leave = (extra: Record<string, string> = {}, sealed?: string, carried?: string) => {
     if (!back) return;
     back.searchParams.set("vg", "1");
     for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
-    back.hash = sealed ? `vg=${sealed}` : "";
+    back.hash = sealed ? `vg=${sealed}${carried ? `&vk=${carried}` : ""}` : "";
     location.replace(back.href);
 };
 
@@ -181,6 +226,12 @@ const stop = async (title: string, detail: string, retry?: { label: string; run:
     return new Promise<never>(() => undefined);
 };
 
+/**
+ * Whether the account's signing key kept here stands AT THIS MOMENT, by the account's epoch as it reads now. One that
+ * does not is forgotten and its vault locked, as every page of the vault does as it starts (keystore.ts `forgetStaleKeys`).
+ */
+const stillStands = async (): Promise<boolean> => !(await forgetStaleKeys(epochs())).includes(account) && (await keepsAccountKey(account));
+
 const safeKeyId = (key: string): string | undefined => {
     try {
         return keyId(key);
@@ -196,19 +247,22 @@ const seqOf = (name: string): bigint | undefined => {
 
 /**
  * Step 1: the account's vault, unlocked, and its signing key, in this
- * page's storage. Returns V (the caller wipes it).
+ * page's storage. Returns V (the caller wipes it), and whether it was all
+ * HERE ALREADY: the vault, its kept unlock and a signing key that still
+ * stands, so that nothing of a passkey was needed in this visit.
  */
-const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array | undefined> => {
+const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Array | undefined; whole: boolean }> => {
     const id = await idOf(account);
     let record = await store.load(id);
     let v = record ? await store.recall(id) : undefined;
     // A signing key kept before the account was signed out of this browser
-    // (its epoch has moved since, or cannot be read) is not handed on: it
-    // goes, the vault is locked, and the passkey is what brings both back.
-    const keptAt = await accountKeyEpoch(account);
-    if (keptAt !== undefined && !((epochs()[account] ?? Infinity) <= keptAt)) {
-        await forgetAccountKey(account);
-        await store.lock(id, false);
+    // (its epoch has moved since, or cannot be read, or the key was kept
+    // with none) is not handed on: it goes, the vault is locked, and the
+    // passkey is what brings both back. The rule is the one every page of
+    // the vault applies as it starts (keystore.ts `forgetStaleKeys`), made
+    // again here, at the moment the keys would be handed on: the account
+    // may have been signed out in another tab since this page was opened.
+    if ((await forgetStaleKeys(epochs())).includes(account)) {
         record = await store.load(id);
         v?.fill(0);
         v = undefined;
@@ -229,7 +283,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
         // this page was not come by then. The chain names the key kept
         // beside it, so the account exists and the vault is its own.
         if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key)) await store.confirm(id);
-        return v;
+        return { v, whole: true };
     }
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.
@@ -251,7 +305,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
         // all that was wanted. Where it does not, the key is under the
         // sign-in page only and an app's pages have none: such an account
         // cannot sign under an app there. That is not built.)
-        if (!record && query.get("keyfile") === "1") return undefined;
+        if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
         if (query.get("tried") === "1")
             return stop("Your passkey is needed", `This browser's vault has no key for ${account} yet. Its passkey puts it there.`, {
                 label: "Use your passkey",
@@ -300,13 +354,14 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
     }
     const opened = await store.recall(id);
     if (!opened) return stop("The vault was not opened", `${account}'s vault could not be opened in this browser.`, { label: "Use your passkey", run: toPasskey });
-    return opened;
+    return { v: opened, whole: false };
 };
 
 const start = async () => {
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
-    await store.markOwnPage();
+    // (The mark, and no key of an account that left since it was kept: own-page.ts.)
+    await ownPageStarts();
     if (!back || !NAME.test(account) || !appNamePattern.test(app) || app === "vault" || app === "supervisor")
         // (Never words alone: back where the address says the visitor came from, if this page accepts that, and
         // otherwise on to the network's own address. passkey/way-on.ts.)
@@ -318,8 +373,14 @@ const start = async () => {
     // FIRST: whatever happens next, it is used.
     const request = decodeRequest(query.get("enter"));
     const wanted = request !== undefined && !request.shared;
-    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.)
-    const noted = await takeChosen(app, account);
+    // (And the request of the vault's frame under the sign-in pages, if that frame keeps no key of the account's:
+    // step 3 above. Read here, used only once the app's grant is made.)
+    const signer = decodeRequest(query.get("signer"));
+    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.
+    // Not asked for in a round nobody pressed for, which has no press behind it: chosen.ts `chosenFor`.)
+    const noted = await chosenFor(app, account, query.get("quiet") === "1");
+    // (The sign-in page's OTHER note, that its own record has this app entered as this account, is not asked for
+    // here: only where it decides, and last. `givenAgain`, below.)
     // And this page's own note that the visitor answered its question, or had chosen, before it sent them to their
     // passkey: they are back from there (answered.ts).
     const answered = takeAnswered(window.sessionStorage, app, account);
@@ -340,7 +401,8 @@ const start = async () => {
      * and nothing else. What they answer is noted for this tab, and not asked again when they are back.
      */
     const beforePasskey = async (): Promise<void> => {
-        const trusted = chosen || (wanted && (await enteredByGroup(bytesToHex(await chainId()), app).catch(() => false)));
+        // (`approved`: they said yes to this page's question in this visit already. It is not put to them twice.)
+        const trusted = chosen || approved || (wanted && (await enteredByGroup(bytesToHex(await chainId()), app).catch(() => false)));
         if (!trusted) {
             // (Nobody asked to be signed in to this app: nothing is asked, and nothing is used or handed over.)
             if (query.get("quiet") === "1") {
@@ -365,7 +427,7 @@ const start = async () => {
         }
         noteAnswered(window.sessionStorage, app, account);
     };
-    const v = await ownCopy(beforePasskey);
+    const { v, whole } = await ownCopy(beforePasskey);
     try {
         // No request, or the frame said it sees this page's storage: there
         // is nothing to hand over. (If that was not true, the frame finds
@@ -373,8 +435,13 @@ const start = async () => {
         // request that does not say it.) Nor for an account with no vault.
         if (!v || !request || !wanted) return leave();
         const chainHex = bytesToHex(await chainId());
-        first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
-        if (chosen || approved || (await enteredByGroup(chainHex, app))) {
+        const given = await store.getRecord<{ epoch?: unknown }>(`partition:${chainHex}:${account}:${app}`);
+        first = !given;
+        if (await givenAgain({ withoutPasskey: whole, given, epoch: epochs()[account], mark: markOf(query.get("en")) }, app, account)) {
+            // THE SAME GRANT AGAIN (again.ts): nothing is asked, and there is nothing new to say. (The sign-in
+            // page's note was taken for it, last: the node is asked for it only where all the rest held and this
+            // visit's address carries the note's mark.)
+        } else if (chosen || approved || (await enteredByGroup(chainHex, app))) {
             screen(`${appHost} can now use ${account}`, `Pages of ${appHost} can sign as ${account} on this device, until you sign out.`);
             await new Promise((r) => setTimeout(r, SHOWN_MS));
         } else {
@@ -383,6 +450,20 @@ const start = async () => {
             // here by itself: `quiet`): nothing is asked, and nothing is handed over.
             if (query.get("quiet") === "1") return leave({ vg_error: "quiet" });
             if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
+            approved = true;
+        }
+        // THE LOOK OF STEP 1, AGAIN, NOW THAT NOTHING IS LEFT TO WAIT FOR. This page's question stands for as long as
+        // the visitor lets it: the account may have been signed out of this browser in another tab since the page
+        // looked (its epoch is raised there, which is all of a sign-out that reaches this storage). The key found
+        // at the start is then one from before the sign-out, and whoever presses yes now may be somebody else. So
+        // the epochs are read again HERE, after the answer and before anything is made or sealed: a key that no
+        // longer stands goes and its vault is locked (keystore.ts `forgetStaleKeys`), and the page goes on as it
+        // does where it finds no key, by the account's passkey, which comes after the question and never in its
+        // place (`beforePasskey`: asked where nobody has answered in this visit, not twice where somebody has).
+        if (!(await stillStands())) {
+            v.fill(0);
+            await beforePasskey();
+            await toPasskey();
         }
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
         let sealed: string | undefined;
@@ -395,7 +476,17 @@ const start = async () => {
             // pages are without keys until this is done again.
             console.warn("The keys could not be handed to the app's pages:", e);
         }
-        leave({}, sealed);
+        // THE SIGN-IN PAGES' OWN COPY (step 3 above), ONLY WHERE THE APP'S GRANT WAS MADE: everything that decides
+        // whether this account's keys are handed on in this visit has been decided by now, and for the app. Where the
+        // key cannot be sealed or its one-time key left, the grant goes back alone and the sign-in page asks for the
+        // passkey, as it did before.
+        let carried: string | undefined;
+        if (sealed !== undefined && signer)
+            carried = await sealKeyForSignIn(signer, account).catch((e) => {
+                console.warn("The account's key could not be handed to the vault's frame under the sign-in pages:", e instanceof Error ? e.message : "it could not be sealed");
+                return undefined;
+            });
+        leave({}, sealed, carried);
     } finally {
         v?.fill(0);
     }

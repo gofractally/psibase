@@ -40,10 +40,16 @@ void MockTransact::setConsensus(ConsensusData consensus)
 
 void MockTransact::setVerify(AccountNumber service, std::vector<char> code)
 {
+   // `code` is the module: it is stored in a stream, not compressed
    auto native   = Native::tablesDirect();
-   auto codeHash = sha256(code.data(), code.size());
-   native.open<CodeByHashTable>().put(CodeByHashRow{
-       .codeHash = codeHash, .vmType = 0, .vmVersion = 0, .code = {code.begin(), code.end()}});
+   auto stated   = notCompressed(code);
+   auto codeHash = sha256(stated.code.data(), stated.code.size());
+   native.open<CodeByHashTable>().put(
+       CodeByHashRow{.codeHash     = codeHash,
+                     .vmType       = 0,
+                     .vmVersion    = 0,
+                     .inflatedSize = stated.inflatedSize,
+                     .code         = {stated.code.begin(), stated.code.end()}});
    native.open<CodeTable>().put(CodeRow{.codeNum   = service,
                                         .flags     = CodeRow::isVerify,
                                         .codeHash  = codeHash,

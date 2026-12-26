@@ -1,4 +1,4 @@
-import { grantText } from "./enter";
+import { finishedByThePage, grantText } from "./enter";
 // The last step of a sign-in round, made so that it leaves no entry in the
 // tab's history.
 //
@@ -54,6 +54,11 @@ const submit = (kept: Kept) => {
 // left to main.ts (`resumeHandOver`), as before. The sealed grant, when the
 // vault's page returned one, is in this address's fragment and goes on in
 // the fragment of the app's entering page, and nowhere else.
+//
+// NOT AT ONCE where the vault's frame in this page is to be handed the
+// account's signing key first, or the app's login is still to be made
+// (enter.ts `finishedByThePage`; gofractally/psibase#3252): both need the
+// page, and the session is posted after them (main.ts `resumeHandOver`).
 const RETURN_KEY = "psibase.sign-in.hand-over.v1";
 
 /** What main.ts keeps, for this tab, while the visitor is on the vault's own page on the way into the app. */
@@ -70,6 +75,14 @@ export interface HandOver {
     again?: boolean;
     /** The address the vault's page was asked to come back to. */
     back?: string;
+    /** The app's login is not this round's (quiet-entry.ts `takesLoginBack`): it stays where the vault's page gave the app's pages nothing. */
+    loginStays?: boolean;
+    /** The account the app is being entered as: whose key is carried back, and whose login is owed. */
+    account?: string;
+    /** The vault's frame in this page gave a request for the account's signing key to be carried to it (enter.ts): what comes back is handed to it before the session is posted. */
+    keyAsked?: boolean;
+    /** The app's login could not be made for want of that key and is OWED (enter.ts `owesLogin`): it is made when the visitor is back, before the session is posted. */
+    loginOwed?: boolean;
 }
 
 export const keepForVaultReturn = (kept: HandOver) => window.sessionStorage.setItem(RETURN_KEY, JSON.stringify(kept));
@@ -81,6 +94,8 @@ const fromVaultPage = (): boolean => {
     const kept = raw ? (JSON.parse(raw) as HandOver) : undefined;
     if (!kept || typeof kept.action !== "string" || typeof kept.back !== "string" || typeof kept.token !== "string") return false;
     if (!(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // (The page has something to do first: left to main.ts, with the record where it is.)
+    if (finishedByThePage(kept)) return false;
     const sealed = grantText(new URLSearchParams(here.hash.slice(1)).get("vg"));
     here.searchParams.delete("vg");
     here.hash = "";
