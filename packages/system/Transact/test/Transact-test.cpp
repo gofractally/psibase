@@ -5,12 +5,15 @@
 #include <set>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/blockStore.hpp>
+#include <psibase/jwt.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/BlockProofRow.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/HttpServer.hpp>
@@ -1068,6 +1071,552 @@ TEST_CASE("A guest sign-in is refused where the key's checker account holds code
       CHECK(replyText(reply).find("That service holds no code this chain runs to check a key") !=
             std::string::npos);
    }
+}
+
+// ---------------------------------------------------------------------
+// A SIGN-IN ENDS WHEN THE ACCOUNT'S KEYS CHANGE (gofractally/psibase#2817)
+// ---------------------------------------------------------------------
+//
+// A sign-in gives a token that is good for 30 days. The fault: the token
+// went on being the account after the key it was given under had been
+// replaced, while a NEW sign-in under that key was refused. The rule the
+// cases below hold the lookup to (r-transact, `getSession`): a token that
+// names an account is a session only while the number it carries EQUALS
+// the `authSequence` of the account's row in the accounts service. An
+// account with no row and a token with no number are equal to each other
+// and to nothing else. A token that is no session is passed over: the
+// request is answered as one that came with no token.
+//
+// WRITTEN, NOT BUILT OR RUN. The cases that sign in by KEY pass only on
+// the Rust tester, as the cases above (gofractally/psibase#3275). The
+// others sign in as accounts that need no key and move the number with
+// `setAuthServ` (the accounts service counts every call of it), and are
+// for both testers.
+namespace
+{
+   HttpHeader bearer(const std::string& token)
+   {
+      return HttpHeader{"Authorization", "Bearer " + token};
+   }
+   HttpHeader sessionCookie(const std::string& token)
+   {
+      return HttpHeader{"Cookie", "__Host-SESSION=" + token};
+   }
+   HttpHeader visitorCookie(const std::string& token)
+   {
+      return HttpHeader{"Cookie", "__Secure-VISITOR=" + token};
+   }
+
+   // What the service that says whom a request is for answers to a GET
+   // with these headers: the status and the body. `200 "alice"` for
+   // alice's session and `200 null` for nobody: the read is anybody's.
+   std::string whoAnswer(TestChain& t, AccountNumber getUser, std::vector<HttpHeader> headers = {})
+   {
+      auto reply = t.http(HttpRequest{.host    = getUser.str() + ".psibase.io",
+                                      .method  = "GET",
+                                      .target  = "/",
+                                      .headers = std::move(headers)});
+      return std::to_string(static_cast<int>(reply.status)) + " " + replyText(reply);
+   }
+
+   // A read that only an account that is signed in is answered: the proof
+   // of a transaction, here of one that nobody sent. `200` for a session
+   // (the answer says the id is unknown), `401 Not authorized` for none.
+   std::string privateRead(TestChain& t, std::vector<HttpHeader> headers = {})
+   {
+      headers.push_back(HttpHeader{"Accept", "application/octet-stream"});
+      auto reply = t.http(HttpRequest{.host        = "transact.psibase.io",
+                                      .method      = "POST",
+                                      .target      = "/tx_proof",
+                                      .contentType = "application/octet-stream",
+                                      .headers     = std::move(headers),
+                                      .body        = psio::to_pssz(TxProofQuery{})});
+      if (reply.status == HttpStatus::ok)
+         return "200";
+      return std::to_string(static_cast<int>(reply.status)) + " " + replyText(reply);
+   }
+
+   // The number in an account's row in the accounts service (table 1, the
+   // row as it is stored); nothing for an account that has no row
+   std::optional<std::uint64_t> storedAuthSequence(TestChain& t, AccountNumber account)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, 1);
+      key.push_back(0);
+      psio::to_key(std::tuple{account}, key);
+      auto row = t.kvGetRaw(DbId::service, key);
+      if (!row)
+         return std::nullopt;
+      return psio::from_pssz<SystemService::Account>(*row).authSequence;
+   }
+
+   // What the lookup answers for a request with these headers: the action
+   // every server of the node asks (`getSession`), run as a query is, on
+   // the state of the head block.
+   SessionInfo lookup(TestChain& t, std::vector<HttpHeader> headers)
+   {
+      // (what was pushed before this is in a finished block now)
+      t.startBlock();
+      transactor<RTransact> asked{HttpServer::service, RTransact::service};
+      Action act   = asked.getSession(HttpRequest{.host    = "psibase.io",
+                                                  .method  = "GET",
+                                                  .target  = "/",
+                                                  .headers = std::move(headers)});
+      auto   trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      REQUIRE(!trace.actionTraces.empty());
+      return psio::from_pssz<SessionInfo>(trace.actionTraces.front().rawRetval);
+   }
+   // The account a lookup's answer names, or `nobody`
+   std::string whom(const SessionInfo& session)
+   {
+      return session.user ? session.user->str() : std::string{"nobody"};
+   }
+
+   // A token made by the action `login` for `caller`: what a service
+   // gets that signs its own users in (x-admin does, for the node's admin)
+   std::string tokenMadeFor(TestChain& t, AccountNumber caller)
+   {
+      t.startBlock();
+      transactor<RTransact> asked{caller, RTransact::service};
+      Action                act   = asked.login("psibase.io");
+      auto trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      REQUIRE(!trace.actionTraces.empty());
+      return psio::from_pssz<std::string>(trace.actionTraces.front().rawRetval);
+   }
+
+   // The node's key for sign-in tokens. An admin may read it, and the
+   // tester's own connection is an admin's.
+   std::vector<char> tokenKey(TestChain& t)
+   {
+      auto reply = t.get(Transact::service, "/jwt_key");
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(!reply.body.empty());
+      return reply.body;
+   }
+
+   // What a token says, member for member as r-transact writes it, WITHOUT
+   // the account's number: what a token held before tokens carried one,
+   // and what anybody could write who had the node's key.
+   struct TokenWithoutNumber
+   {
+      AccountNumber sub;
+      std::string   aud;
+      std::int64_t  exp;
+      std::string   gst;
+      std::string   jti;
+      std::string   anon;
+   };
+   PSIO_REFLECT(TokenWithoutNumber,
+                sub,
+                aud,
+                exp,
+                attr(gst, utf8),
+                attr(jti, utf8),
+                attr(anon, utf8))
+   // The same with the number, under the name it has in a token: `authSeq`
+   struct TokenWithNumber
+   {
+      AccountNumber                sub;
+      std::string                  aud;
+      std::int64_t                 exp;
+      std::string                  gst;
+      std::string                  jti;
+      std::string                  anon;
+      std::optional<std::uint64_t> authSeq;
+   };
+   PSIO_REFLECT(TokenWithNumber,
+                sub,
+                aud,
+                exp,
+                attr(gst, utf8),
+                attr(jti, utf8),
+                attr(anon, utf8),
+                authSeq)
+
+   // Ten minutes from now, in seconds since 1970: when a token written by
+   // a test expires
+   std::int64_t tenMinutesOn()
+   {
+      return std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count() +
+             600;
+   }
+
+   // A chain with two accounts that sign in without a key, and a service
+   // that says whom a request is for
+   struct SignIns
+   {
+      DefaultTestChain t;
+      AccountNumber    alice   = t.addAccount("alice"_a);
+      AccountNumber    bob     = t.addAccount("bob"_a);
+      AccountNumber    getUser = t.addService("get-user", "GetUser.wasm");
+
+      SignIns() { t.from(getUser).to<HttpServer>().registerServer(getUser); }
+
+      std::string who(std::vector<HttpHeader> headers = {})
+      {
+         return whoAnswer(t, getUser, std::move(headers));
+      }
+      // The account's authority is set again, which the accounts service
+      // counts: the number in its row moves.
+      void moveNumber(AccountNumber account)
+      {
+         const auto before = storedAuthSequence(t, account);
+         REQUIRE(before.has_value());
+         REQUIRE(t.from(account).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+         REQUIRE(storedAuthSequence(t, account) == std::optional{*before + 1});
+      }
+   };
+
+   // A chain with one account whose keys are with auth-sig: an owner key
+   // made for the case, and `aliceKeys` as the active key
+   struct KeyHolder
+   {
+      DefaultTestChain t;
+      AccountNumber    alice   = t.addAccount("alice"_a);
+      AccountNumber    getUser = t.addService("get-user", "GetUser.wasm");
+      KeyPair          ownerKeys;
+      std::uint32_t    number = 0;
+
+      KeyHolder()
+      {
+         const auto priv = AuthSig::PrivateKeyInfo::create("secp256r1");
+         ownerKeys       = KeyPair{AuthSig::getSubjectPublicKeyInfo(priv), priv};
+         t.from(getUser).to<HttpServer>().registerServer(getUser);
+         REQUIRE(t.from(alice)
+                     .to<AuthSig::AuthSig>()
+                     .setKeys(AuthSig::KeySpec::of(ownerKeys.first),
+                              AuthSig::KeySpec::of(aliceKeys.first))
+                     .succeeded());
+         REQUIRE(t.from(alice).to<Accounts>().setAuthServ(AuthSig::AuthSig::service).succeeded());
+      }
+
+      // A sign-in as alice under `keys`: the claim every signer of this
+      // tree forms for a key (the id of the code its checker's account
+      // holds, and the key) with the key's signature. Another sign-in
+      // each time: one is exchanged once.
+      HttpReply signIn(const KeyPair& keys)
+      {
+         const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                             std::chrono::system_clock::now()) +
+                                         std::chrono::seconds(10),
+                           .flags = Tapos::do_not_broadcast_flag};
+         transactor<LoginInterface> login{alice, getUser};
+         const std::vector<char>    key(keys.first.data.begin(), keys.first.data.end());
+         auto strx = signInWith(tapos, login.loginSys("psibase.io", ++number),
+                                {claimBy(idOfCode(t, requireVerifierFor(keys.first.data)), key)});
+         const auto proof = sign(keys.second, signedFor(strx));
+         strx.proofs.push_back(std::vector<char>(proof.begin(), proof.end()));
+         return t.post(Transact::service, "/login",
+                       RawBody{"application/octet-stream", psio::to_pssz(strx)});
+      }
+      // The token of a sign-in that was taken
+      std::string tokenOf(const HttpReply& reply)
+      {
+         INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+         REQUIRE(static_cast<int>(reply.status) == 200);
+         return psio::from_json<LoginReply>(replyText(reply)).access_token;
+      }
+      // A transaction of one action, signed with `keys`, in a block of
+      // its own: whether it was applied
+      bool push(Action action, const KeyPair& keys)
+      {
+         t.startBlock();
+         return TraceResult(
+                    t.pushTransaction(t.makeTransaction({std::move(action)}), KeyList{keys}))
+             .succeeded();
+      }
+      std::string who(std::vector<HttpHeader> headers = {})
+      {
+         return whoAnswer(t, getUser, std::move(headers));
+      }
+   };
+}  // namespace
+
+// (i) and (ii) THE FAULT ITSELF. alice signs in under her active key and
+// keeps the token. Her owner key replaces the active key (auth-sig,
+// `setActive`). From then on the kept token is nobody at a read anybody
+// may make and is refused at a read that needs a sign-in, exactly as a
+// request with no token is; a new sign-in under the replaced key is
+// refused (it was before this change too); and a new sign-in under the
+// new key is taken and its token is alice.
+//
+// Before the rule: the kept token went on being alice at both reads.
+TEST_CASE("A sign-in ends when the account's active key is replaced; one under the new key is "
+          "a session")
+{
+   KeyHolder f;
+   auto&     t = f.t;
+
+   const auto kept = f.tokenOf(f.signIn(aliceKeys));
+   REQUIRE(f.who({bearer(kept)}) == "200 \"alice\"");
+   REQUIRE(privateRead(t, {bearer(kept)}) == "200");
+   const auto none        = f.who();
+   const auto noneRefused = privateRead(t);
+   REQUIRE(none == "200 null");
+   REQUIRE(noneRefused == "401 Not authorized");
+
+   // The owner key replaces the active key
+   transactor<AuthSig::AuthSig> sig{f.alice, AuthSig::AuthSig::service};
+   REQUIRE(f.push(sig.setActive(AuthSig::KeySpec::of(bobKeys.first)), f.ownerKeys));
+
+   // The kept token is no session
+   CHECK(f.who({bearer(kept)}) == none);
+   CHECK(privateRead(t, {bearer(kept)}) == noneRefused);
+
+   // Under the key that was replaced nobody signs in
+   {
+      auto reply = f.signIn(aliceKeys);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(replyText(reply).find("Login failed") != std::string::npos);
+   }
+   // Under the new key alice does, and that token is a session
+   {
+      const auto fresh = f.tokenOf(f.signIn(bobKeys));
+      CHECK(f.who({bearer(fresh)}) == "200 \"alice\"");
+      CHECK(privateRead(t, {bearer(fresh)}) == "200");
+      // (the kept one is still none)
+      CHECK(f.who({bearer(kept)}) == none);
+   }
+}
+
+// (vi) A SIGN-IN MADE AFTER A CHANGE IS NOT ENDED BY IT. The number is
+// read when the token is made: a token made after the account's number
+// moved carries the number as it is now, and is a session until the next
+// change.
+TEST_CASE("A sign-in made after a change of the account's authority is a session until the next "
+          "change")
+{
+   SignIns f;
+   auto&   t = f.t;
+   f.moveNumber(f.alice);
+   f.moveNumber(f.alice);
+   const auto after = t.login(f.alice, f.getUser);
+   CHECK(f.who({bearer(after)}) == "200 \"alice\"");
+   CHECK(privateRead(t, {bearer(after)}) == "200");
+   f.moveNumber(f.alice);
+   CHECK(f.who({bearer(after)}) == "200 null");
+   CHECK(privateRead(t, {bearer(after)}) == "401 Not authorized");
+}
+
+// (iii) AN OWNED ACCOUNT. carol's authority is her owner's (auth-delg):
+// she signs in with what signs her owner in. When she is given another
+// owner (`setOwner`, which auth-delg counts in her row), the sign-in from
+// before is over, and one made now is a session.
+//
+// What this does NOT say: a change of the OWNER's own keys moves the
+// owner's number and not carol's, and carol's sign-in goes on. That is
+// stated in the service's text, and is not held by any case here.
+TEST_CASE("A sign-in of an owned account ends when the account is given another owner")
+{
+   SignIns f;
+   auto&   t     = f.t;
+   auto    carol = t.addAccount("carol"_a);
+   REQUIRE(t.from(carol).to<AuthDelegate>().setOwner(f.alice).succeeded());
+   REQUIRE(t.from(carol).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+
+   const auto kept = t.login(carol, f.getUser);
+   REQUIRE(f.who({bearer(kept)}) == "200 \"carol\"");
+   REQUIRE(privateRead(t, {bearer(kept)}) == "200");
+
+   const auto before = storedAuthSequence(t, carol);
+   REQUIRE(t.from(carol).to<AuthDelegate>().setOwner(f.bob).succeeded());
+   REQUIRE(storedAuthSequence(t, carol) != before);
+
+   CHECK(f.who({bearer(kept)}) == "200 null");
+   CHECK(privateRead(t, {bearer(kept)}) == "401 Not authorized");
+   const auto fresh = t.login(carol, f.getUser);
+   CHECK(f.who({bearer(fresh)}) == "200 \"carol\"");
+}
+
+// (iv) ONE ACCOUNT'S CHANGE ENDS NO OTHER ACCOUNT'S SIGN-IN. alice and
+// bob are signed in; bob's number moves. bob's token is over (the change
+// was one), alice's is a session as before.
+TEST_CASE("A change of one account's authority ends no other account's sign-in")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const auto alices = t.login(f.alice, f.getUser);
+   const auto bobs   = t.login(f.bob, f.getUser);
+   REQUIRE(f.who({bearer(alices)}) == "200 \"alice\"");
+   REQUIRE(f.who({bearer(bobs)}) == "200 \"bob\"");
+
+   f.moveNumber(f.bob);
+
+   CHECK(f.who({bearer(bobs)}) == "200 null");
+   CHECK(f.who({bearer(alices)}) == "200 \"alice\"");
+   CHECK(privateRead(t, {bearer(alices)}) == "200");
+}
+
+// (v) and (x) THE NUMBER IS PART OF THE TOKEN, AND "NONE" IS NOT 0. The
+// test writes tokens itself, with the node's key, in the form r-transact
+// writes them.
+//
+//  - For an account whose number is 0: the token with the number 0 is a
+//    session (the form is right), and the same token WITHOUT a number is
+//    not. A token with no number is not a token with the number 0.
+//  - For a name that has no account: a token WITH a number (0) is no
+//    session. An account that is not there has no number, and that is
+//    not the number 0 either.
+//
+// Before the rule: every one of these was a session, the last of them as
+// an account that does not exist.
+TEST_CASE("A token is a session only with the number of its account's row: no number and no "
+          "row are not the number 0")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const auto key = tokenKey(t);
+   const auto exp = tenMinutesOn();
+
+   REQUIRE(storedAuthSequence(t, f.alice) == std::optional<std::uint64_t>{0});
+   const auto numbered = encodeJWT(key, TokenWithNumber{.sub     = f.alice,
+                                                        .aud     = "psibase.io",
+                                                        .exp     = exp,
+                                                        .jti     = "1",
+                                                        .authSeq = std::uint64_t{0}});
+   CHECK(f.who({bearer(numbered)}) == "200 \"alice\"");
+   const auto bare = encodeJWT(
+       key, TokenWithoutNumber{.sub = f.alice, .aud = "psibase.io", .exp = exp, .jti = "2"});
+   CHECK(f.who({bearer(bare)}) == "200 null");
+   CHECK(privateRead(t, {bearer(bare)}) == "401 Not authorized");
+   // (the same token in the cookie)
+   CHECK(f.who({sessionCookie(bare)}) == "200 null");
+
+   // Another number than the row's: no session either way round
+   const auto ahead = encodeJWT(key, TokenWithNumber{.sub     = f.alice,
+                                                     .aud     = "psibase.io",
+                                                     .exp     = exp,
+                                                     .jti     = "3",
+                                                     .authSeq = std::uint64_t{1}});
+   CHECK(f.who({bearer(ahead)}) == "200 null");
+   f.moveNumber(f.alice);
+   f.moveNumber(f.alice);
+   // (the row says 2: the token that says 1 is behind it now, and the
+   // one that says 0 too)
+   CHECK(f.who({bearer(ahead)}) == "200 null");
+   CHECK(f.who({bearer(numbered)}) == "200 null");
+
+   // A name with no account
+   const AccountNumber absent{"nobodyhere"};
+   REQUIRE(!storedAuthSequence(t, absent).has_value());
+   const auto ghost = encodeJWT(key, TokenWithNumber{.sub     = absent,
+                                                     .aud     = "psibase.io",
+                                                     .exp     = exp,
+                                                     .jti     = "4",
+                                                     .authSeq = std::uint64_t{0}});
+   CHECK(whom(lookup(t, {bearer(ghost)})) == "nobody");
+   CHECK(f.who({bearer(ghost)}) == "200 null");
+}
+
+// (vii) A READ ANYBODY MAY MAKE IS ANSWERED THE SAME WITH AN ENDED TOKEN
+// AS WITH NONE. A token that has ended is passed over: never a refusal
+// for having brought it. In the cookie a browser sends and in the header
+// a caller attaches; and a good token beside it still answers.
+//
+// Before the rule: the ended token was alice.
+TEST_CASE("A read anybody may make is answered with an ended token as it is with no token")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const auto alices = t.login(f.alice, f.getUser);
+   const auto bobs   = t.login(f.bob, f.getUser);
+   const auto none   = f.who();
+   CHECK(none == "200 null");
+   // (the cookie is read, and the header: with a good token each is alice)
+   CHECK(f.who({sessionCookie(alices)}) == "200 \"alice\"");
+   CHECK(f.who({bearer(alices)}) == "200 \"alice\"");
+
+   f.moveNumber(f.alice);
+
+   CHECK(f.who({sessionCookie(alices)}) == none);
+   CHECK(f.who({bearer(alices)}) == none);
+   // The ended token in the header, and bob's good one in the cookie:
+   // the first is passed over and the request is bob's
+   CHECK(f.who({bearer(alices), sessionCookie(bobs)}) == "200 \"bob\"");
+}
+
+// (viii) A SERVICE OF THE NODE ITSELF HAS NO ACCOUNT, AND ITS TOKEN IS A
+// SESSION. x-admin signs the node's admin in with a token it has
+// r-transact make for it (`login`). x-admin has no row in the accounts
+// service (a name that begins `x-` is given none), so its token carries
+// no number, and no row with no number is a session.
+//
+// This case passes before the rule and after it. It fails where the rule
+// is written as "a token must carry a number".
+TEST_CASE("A service of the node, which has no account, is a session by the token made for it")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const AccountNumber admin{"x-admin"};
+   REQUIRE(!storedAuthSequence(t, admin).has_value());
+   const auto token = tokenMadeFor(t, admin);
+   CHECK(whom(lookup(t, {bearer(token)})) == "x-admin");
+
+   // What the token is for: the chain's admin routes take it from a
+   // caller that is no admin by its connection
+   const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+   auto             stats = [&](std::vector<HttpHeader> headers)
+   {
+      return static_cast<int>(t.http(HttpRequest{.host    = "transact.psibase.io",
+                                                 .method  = "GET",
+                                                 .target  = "/stats",
+                                                 .headers = std::move(headers)})
+                                  .status);
+   };
+   CHECK(stats({remote}) == 401);
+   CHECK(stats({remote, bearer(token)}) == 200);
+
+   // Other accounts' numbers move: nothing of this token's
+   f.moveNumber(f.alice);
+   CHECK(whom(lookup(t, {bearer(token)})) == "x-admin");
+}
+
+// (ix) A SERVICE THAT HAS AN ACCOUNT. The token `login` makes for it
+// carries the number of the service's own row, read when the token is
+// made: it is a session at once, ends when that number moves, and one
+// made after is a session again.
+//
+// Before the rule: the token went on being the service after the move.
+TEST_CASE("A token a service with an account had made for itself ends when its account's "
+          "number moves")
+{
+   SignIns f;
+   auto&   t     = f.t;
+   const auto maker = f.getUser;
+   REQUIRE(storedAuthSequence(t, maker).has_value());
+
+   const auto token = tokenMadeFor(t, maker);
+   CHECK(whom(lookup(t, {bearer(token)})) == "get-user");
+
+   f.moveNumber(maker);
+   CHECK(whom(lookup(t, {bearer(token)})) == "nobody");
+   CHECK(whom(lookup(t, {bearer(tokenMadeFor(t, maker))})) == "get-user");
+}
+
+// (xi) THE VISITOR COOKIE IS HELD TO THE SAME RULE. `__Secure-VISITOR`
+// says who is signed in on a browser, for the record of what was used.
+// With a token that has ended it says nobody.
+//
+// Before the rule: it went on saying alice.
+TEST_CASE("The visitor cookie with a token that has ended names nobody")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const auto alices = t.login(f.alice, f.getUser);
+   const auto bobs   = t.login(f.bob, f.getUser);
+   CHECK(lookup(t, {visitorCookie(alices)}).visitor == "alice");
+
+   f.moveNumber(f.alice);
+
+   CHECK(lookup(t, {visitorCookie(alices)}).visitor == "");
+   // (bob's number did not move)
+   CHECK(lookup(t, {visitorCookie(bobs)}).visitor == "bob");
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
