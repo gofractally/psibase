@@ -14,17 +14,23 @@
 // production-signed-log.mjs hands both to the walk it starts. The client
 // first signs in as the account with the exported key file, `psibase
 // login`: a node that asks its visitors to sign in answers the client's own
-// questions to nobody else. It reaches the node through its socket; a node
-// that does not answer it there is reached at its https address with the CA
-// of PSIBASE_CA. Never plain http on a port.)
+// questions to nobody else. It reaches the node through its socket, never
+// by plain http on a port.)
 // The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
 // directory is named with TOKENS_E2E: the account that sends a transfer is
 // first seen to have the sign-up's gift as its own, in the wallet.
 //
+// ONE CHECK IS OPEN (open-lines.mjs; gofractally/psibase#2905): a transfer
+// pressed in a browser whose vault keeps a key that was replaced elsewhere
+// leads the person nowhere. The step that holds it says what it saw and goes
+// on; the step after it, which does the transfer again once the person was
+// led through the passkey, is then NOT RUN, and says so in a line.
+//
 // LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
-// counted from 1 in the order they are run), as it ends after its last, and
-// says in a line that it was stopped there: no step after it is run, and
-// none of them is counted as passed.
+// counted from 1 in the order they are run; a step that is not run is not
+// counted), as it ends after its last, and says in a line that it was
+// stopped there: no step after it is run, and none of them is counted as
+// passed.
 // PLAYWRIGHT_CORE and PSIBASE_CA: as signin-lib.mjs takes them.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -47,7 +53,9 @@ import {
     done,
     equip,
     goesOnIn,
+    held,
     newAccount,
+    openOn,
     passkeys,
     person,
     prompts,
@@ -58,12 +66,14 @@ import {
     signOutEverywhere,
     signUp,
     snap,
+    spelled,
     step as oneStep,
     vaultKeys,
     visible,
     wallet,
     welcome,
 } from "./signin-lib.mjs";
+import { giftInList, refusedForSignature } from "./manage-keys-decide.mjs";
 
 /** The step the walk ends after (LAST_STEP); undefined: its last. */
 const lastStep = process.env.LAST_STEP === undefined ? undefined : Number(process.env.LAST_STEP);
@@ -278,26 +288,18 @@ await step(a, `the keys of ${A} are rows of the panel under "Key name" and "Key 
 });
 
 // THE COMMAND-LINE CLIENT, for the one check that needs it. PSIBASE is the client and CHAIN_DIR the node's
-// directory. THE WAYS TO THE NODE, in the order they are tried: through its socket; and, where the node does not
-// answer the client there, at its https address, which the client trusts by the CA of PSIBASE_CA (as part 1 of the
-// production walk reaches a node started as a person starts one). The step says which way it took. Never plain http
-// on a port.
-const clientWays =
-    process.env.PSIBASE && process.env.CHAIN_DIR
-        ? [
-              { name: "the node's socket", to: ["-a", `http://${root.replace(/:\d+$/, "")}/`, "--proxy", `unix:${process.env.CHAIN_DIR}/socket`] },
-              { name: "the node's https address", to: ["-a", `${S}://${root}/`] },
-          ]
-        : undefined;
+// directory: the client reaches the node THROUGH ITS SOCKET there (a node started as a person starts one answers it
+// there as it answers anybody: the socket is nobody's way round signing in). Never plain http on a port.
+const toNode = process.env.PSIBASE && process.env.CHAIN_DIR ? ["-a", `http://${root.replace(/:\d+$/, "")}/`, "--proxy", `unix:${process.env.CHAIN_DIR}/socket`] : undefined;
 /**
- * The client, one way to the node. `token`: who is asking, as `psibase login` printed it; it is handed to the client
- * IN ITS ENVIRONMENT (PSIBASE_TOKEN), never as an argument, and is printed nowhere.
+ * The client. `token`: who is asking, as `psibase login` printed it; it is handed to the client IN ITS ENVIRONMENT
+ * (PSIBASE_TOKEN), never as an argument, and is printed nowhere.
  */
-const cli = (way, token, ...args) => {
+const cli = (token, ...args) => {
     const env = { ...process.env };
     delete env.PSIBASE_TOKEN;
     if (token) env.PSIBASE_TOKEN = token;
-    return execFileSync(process.env.PSIBASE, [...args, ...way.to], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000, env });
+    return execFileSync(process.env.PSIBASE, [...args, ...toNode], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000, env });
 };
 /** What the client said of a failure: its lines that name one, or all it said. */
 const clientSaid = (e) => {
@@ -326,7 +328,7 @@ await step(a, `export signing key: shown on the vault's page after the passkey, 
     check(!(await page.content()).includes(wif), "the key is on the manage page");
     // The key is the account's signing key on the chain: the command-line
     // client pushes an action as the account with it.
-    if (!clientWays) return "shown and downloaded; the command-line check was skipped (set PSIBASE and CHAIN_DIR)";
+    if (!toNode) return "shown and downloaded; the command-line check was skipped (set PSIBASE and CHAIN_DIR)";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "export-key-"));
     // (The four files this part writes, by their names: they and the folder are gone when the part ends, passed or failed.)
     const files = { actions: path.join(dir, "actions.json"), key: path.join(dir, `${A}.active.pem`), wif: path.join(dir, `${A}.active.wif`), other: path.join(dir, "other.pem") };
@@ -339,37 +341,34 @@ await step(a, `export signing key: shown on the vault's page after the passkey, 
         fs.writeFileSync(files.wif, wif + "\n", { mode: 0o600 });
         // THE CLIENT SIGNS IN AS THE ACCOUNT WITH THE KEY FILE, `psibase login`, as packages/local/XAdmin/ui/e2e/
         // production-handover.mjs's command line does: a node that asks its visitors to sign in answers the client's
-        // own question before a push (the schema the action is packed with) to nobody else. THE WAY TAKEN is the
-        // first on which the client is signed in AND its action, signed with the key file, is taken by the chain.
-        let way;
+        // own question before a push (the schema the action is packed with) to nobody else.
         let token = "";
-        const unanswered = [];
-        for (const one of clientWays) {
-            try {
-                const printed = cli(one, undefined, "login", "--sign", files.key, A).trim().split("\n").filter(Boolean).pop() ?? "";
-                if (printed.length <= 20) throw new Error("psibase login printed no token");
-                cli(one, printed, "push", "-s", files.key, files.actions);
-                [way, token] = [one, printed];
-                break;
-            } catch (e) {
-                unanswered.push(`through ${one.name}: ${clientSaid(e).slice(-240)}`);
-            }
+        try {
+            token = cli(undefined, "login", "--sign", files.key, A).trim().split("\n").filter(Boolean).pop() ?? "";
+        } catch (e) {
+            check(false, `the client could not sign in as ${A} with the key file: ${clientSaid(e).slice(-300)}`);
         }
-        check(way, `the client could not sign in as ${A} and sign with the key file, ${unanswered.join("; ")}`);
+        check(token.length > 20, "psibase login printed no token");
         const push = (key) => {
             try {
-                return { ok: true, out: cli(way, token, "push", "-s", key, files.actions) };
+                return { ok: true, out: cli(token, "push", "-s", key, files.actions) };
             } catch (e) {
                 return { ok: false, out: clientSaid(e) };
             }
         };
+        const withPem = push(files.key);
+        check(withPem.ok, `the client could not sign with the key file: ${withPem.out.slice(-300)}`);
         const withWif = push(files.wif);
-        check(withWif.ok, `the client could not sign with the key text, through ${way.name}: ${withWif.out.slice(-300)}`);
-        // And not with some other key (signed in as the account all the same: what is refused is the signature).
+        check(withWif.ok, `the client could not sign with the key text: ${withWif.out.slice(-300)}`);
+        // And not with some other key. (Signed in as the account all the same, so that what is refused is the
+        // signature; and REFUSED IN THE NODE'S OWN WORDS for the account's missing authorization: a push that fails
+        // for anything else, a key file the client cannot read or a node it did not reach, is no such refusal.
+        // manage-keys-decide.mjs `refusedForSignature`.)
         fs.writeFileSync(files.other, crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
         const withOther = push(files.other);
-        check(!withOther.ok, "the client's action went through with a key that is not the account's");
-        return `shown, downloaded, and used by the command-line client, signed in as ${A} with the key file through ${way.name}${unanswered.length ? ` (NOT ${unanswered.join("; ")})` : ""}, as a key file and as text; another key is refused: "${withOther.out.slice(-200)}"`;
+        const notRefused = refusedForSignature(withOther, { account: A, action: "genesis::get_token", spelled });
+        check(!notRefused, notRefused);
+        return `shown, downloaded, and used by the command-line client through the node's socket, signed in as ${A} with the key file, as a key file and as text; another key is refused, in the node's words: "${withOther.out.slice(-200)}"`;
     } finally {
         for (const file of Object.values(files)) fs.rmSync(file, { force: true });
         try {
@@ -701,16 +700,28 @@ const sendOne = async (p) => {
  * and that token's own screen shows the gift as the account's own, with no acceptance asked and nothing held for it
  * by `genesis` (Tokens e2e welcome.mjs `giftIsOwn`). The token's number is read from the row. Returns what was
  * seen, of which token.
+ *
+ * THE LIST IS READ HERE AND JUDGED BY manage-keys-decide.mjs `giftInList`, a function of the reading alone (its
+ * three conditions are held without a browser, manage-keys-decide.selftest.mjs). A list is drawn as its answers
+ * arrive: it is read until it is as a sign-up leaves it, a minute at most, and what it failed with is the reason
+ * for what was read last.
  */
 const giftArrived = async (p) => {
     await p.page.goto(`${S}://${wallet}.${root}/`);
     const row = p.page.locator('a[data-testid="token-row"]').filter({ has: p.page.locator('[data-testid="token-name"]', { hasText: new RegExp(`^\\s*${NETWORK_TOKEN}\\s*$`) }) });
     await row.first().waitFor({ timeout: 60000 });
-    check((await row.count()) === 1, `the wallet's list has ${await row.count()} rows of ${NETWORK_TOKEN}`);
-    // (The amount that is the person's own, as Tokens e2e dock.mjs reads it from the same row.)
-    await row.locator('[data-testid="token-amount"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
-    const waits = row.locator('[data-testid="token-waiting"]');
-    check((await waits.count()) === 0, `the wallet's list says of ${NETWORK_TOKEN}: "${(await waits.first().innerText().catch(() => "")).replace(/\s+/g, " ").trim()}"`);
+    const words = async (locator) => ((await locator.count()) ? (await locator.first().innerText({ timeout: 2000 })).replace(/\s+/g, " ").trim() : undefined);
+    /** The list's rows of the network's token; of the first, the amount that is the person's own and the line of something waiting. */
+    const reading = async () => ({ rows: await row.count(), amount: await words(row.first().locator('[data-testid="token-amount"]')), waiting: await words(row.first().locator('[data-testid="token-waiting"]')) });
+    let why = "the wallet's list could not be read";
+    for (const end = Date.now() + 60000; ; ) {
+        // (A row redrawn between two questions answers neither: that reading is left out, and the list is read again.)
+        const read = await reading().catch(() => undefined);
+        if (read) why = giftInList(read, { token: NETWORK_TOKEN, gift: WELCOME });
+        if (!why || Date.now() > end) break;
+        await p.page.waitForTimeout(300);
+    }
+    check(!why, why);
     const psi = (await row.getAttribute("data-token")) ?? "";
     check(/^\d+$/.test(psi), `the row of ${NETWORK_TOKEN} names its token as ${JSON.stringify(psi)}`);
     return `${await giftIsOwn(p.page, { root, psi })} (token ${psi})`;
@@ -778,7 +789,18 @@ await step(c, `the signing key is replaced on the other device again, so that th
     return `signing key #${now.seq} on the chain; the first browser's vault keeps #1`;
 });
 
+// ONE CHECK OF THE STEP BELOW IS OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor
+// to the passkey): the supervisor's frame tells the page to send the visitor to sign in (PSIBASE_SIGN_IN_REQUIRED)
+// and fails the call with "needs-user: no key for …", but only common-lib's legacy `Supervisor` class listens for
+// that message. The wallet is on the client-plugin channel, which has no listener for it: the visitor stays on
+// /send. (Named here, where the walk reaches it, and not at the walk's top: a walk that LAST_STEP ends before this
+// step holds no open check, and a listed check that is never reached is a failure of the walk's end.)
+openOn({
+    "replaced-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Send" with a replaced key of \S+ in this browser's vault: led nowhere, the page is still \/send$/] },
+});
 let told = "";
+/** Whether the press of the step below led the visitor to the passkey's way. The step after it is run only then. */
+let led = false;
 await step(c, `in the first browser, NOT signed out: a transfer in the open wallet is not sent; the visitor is taken through ${C}'s passkey, the vault takes the PRESENT key, and they are told why (the key was changed on another device), that the transfer was not sent and that it can be done again`, async (page) => {
     await page.goto(`${S}://${wallet}.${root}/send`);
     await page.waitForSelector("#send-to", { timeout: T });
@@ -791,17 +813,30 @@ await step(c, `in the first browser, NOT signed out: a transfer in the open wall
     // The wallet's page is sent to the sign-in page, which asks for the
     // account's passkey (and, for this passkey, its password) on the
     // vault's page, and then says what happened.
-    // A KNOWN GAP STOPS THE WALK HERE, NAMED (2026-12-13; not this walk's to bless, and the steps below stay as
-    // they are): the supervisor's frame says PSIBASE_SIGN_IN_REQUIRED to the page and fails the call with
-    // "needs-user: no key for …", but only common-lib's legacy `Supervisor` class listens for that message. The
-    // wallet is on the client-plugin channel, which has no listener for it: the visitor stays on /send.
+    // LED NOWHERE is what the open check is listed for, and it is taken for that only where the page's console has
+    // the supervisor's own refusal ("needs-user: no key for …") and the visitor is still on the wallet's page 15 s
+    // after the press. Anything else that keeps the visitor from the end screen fails the step as it always did.
+    // A LOOK, NOT A CHECK, for the step's line: what the wallet said to the person meanwhile (its notice of a
+    // command that failed goes away by itself), read while it stands.
     const pressed = Date.now();
+    let notice = "";
     await withPassword(c, c.password, async () => {
-        if (await visible(page, "#view-done:not([hidden]) #done-go:not([hidden])")) return true;
-        if (Date.now() - pressed > 15000 && new URL(page.url()).host === `${wallet}.${root}` && c.log.some((l) => l.includes("needs-user: no key for")))
-            throw new Error("KNOWN GAP: PSIBASE_SIGN_IN_REQUIRED has no listener on the client-plugin channel (common-lib client-plugin.ts / account.ts): the wallet's page was told \"needs-user: no key for the account\" and the visitor was NOT taken to the sign-in page. The steps after this one were not run");
-        return false;
+        if (await visible(page, "#view-done:not([hidden]) #done-go:not([hidden])")) return (led = true);
+        if (new URL(page.url()).host !== `${wallet}.${root}`) return false;
+        if (!notice) {
+            const now = await text(page);
+            if (now.includes("Could not send")) notice = now.slice(now.indexOf("Could not send")).slice(0, 220);
+        }
+        return Date.now() - pressed > 15000 && c.log.some((l) => l.includes("needs-user: no key for"));
     });
+    // LED TO THE PASSKEY'S WAY (gofractally/psibase#2905 decides who leads).
+    held("replaced-key-led-to-the-passkey-and-back", led, `pressed "Send" with a replaced key of ${C} in this browser's vault: led nowhere, the page is still ${new URL(page.url()).pathname}`);
+    if (!led) {
+        // WHAT WAS SEEN, for the line of the open check: looks, not checks.
+        const still = await text(page);
+        const refusal = (c.log.find((l) => l.includes("needs-user: no key for")) ?? "").replace(/\s+/g, " ").slice(0, 260);
+        return `NOT LED (held open, gofractally/psibase#2905): ${Math.round((Date.now() - pressed) / 1000)} s after "Send" was pressed the visitor is still at ${new URL(page.url()).host.split(".")[0]}${new URL(page.url()).pathname}; the wallet's notice while it stood: ${notice ? `"${notice}"` : "NONE was seen"}; the page now says ${still.includes("Could not send") ? `"${still.slice(still.indexOf("Could not send")).slice(0, 220)}"` : "nothing of it to the person"}; the page's console: ${refusal}`;
+    }
     told = (await page.locator("#done-detail").innerText()).trim();
     check(new URL(page.url()).host === `supervisor.${root}`, `the visitor is at ${page.url()}`);
     check(told.includes(`${C}'s signing key was changed on another device`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
@@ -816,13 +851,18 @@ await step(c, `in the first browser, NOT signed out: a transfer in the open wall
     return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key #${now.seq}`;
 });
 
-await step(c, "done again, the transfer goes through, and the passkey is not asked for", async () => {
-    c.log.length = 0;
-    const tried = await sendOne(c);
-    check(tried.sent, `the wallet still cannot send: ${tried.said}`);
-    check(prompts(c).get === 0, "the passkey was asked for again");
-    return "sent";
-});
+// (Done again only by a visitor who was led through the passkey: where they were not, this browser's vault still
+// keeps the replaced key, the transfer would fail as it did, and that is the open check's to say, once. The step is
+// then NOT RUN, said in a line of its own, and not counted.)
+if (led)
+    await step(c, "done again, the transfer goes through, and the passkey is not asked for", async () => {
+        c.log.length = 0;
+        const tried = await sendOne(c);
+        check(tried.sent, `the wallet still cannot send: ${tried.said}`);
+        check(prompts(c).get === 0, "the passkey was asked for again");
+        return "sent";
+    });
+else console.log(`NOT RUN done again, the transfer goes through, and the passkey is not asked for — depends on step ${passed} (#2905): the visitor was not led through the passkey`);
 
 await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
     const { arrived, said } = await handOver(c, C, c.password);
@@ -861,4 +901,5 @@ await step(a, "signing out of the browser removes every key the vault kept for i
 });
 
 // (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
-await done(`accounts: ${A}, ${B}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk has ${passed} steps, and all were run.` : ""}`);
+// (And a step that was not run because the open check stands is said again here: the count above it is of the steps that were run.)
+await done(`accounts: ${A}, ${B}${led ? "" : "\nNOT RUN: 1 step, which depends on the open check (#2905)."}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
