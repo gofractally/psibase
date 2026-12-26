@@ -215,25 +215,25 @@ class TestUiEvents(unittest.TestCase):
         alice_token = transact.login('alice')
         bob_token = transact.login('bob')
         url = websocket_url(a, '/subscribe', service='x-events')
-        def connect(token=None):
-            if not token:
-                return websockets.unix_connect(a.socketpath, url)
-            return open_socket(a, url, {'Authorization': 'Bearer ' + token})
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
-        async with connect() as ws_anon, connect(alice_token) as ws_alice, \
-                   connect(bob_token) as ws_bob, connect() as ws_other:
+        async with connect() as ws_anon, connect() as ws_alice, \
+                   connect() as ws_bob, connect() as ws_other:
             anon, alice, bob, other = (Listener(w) for w in (ws_anon, ws_alice, ws_bob, ws_other))
+            # Who a socket is, it says in a message: a socket opens as nobody
+            await alice.sign_in(alice_token)
+            await bob.sign_in(bob_token)
             await anon.subscribe([{'service': EMITTER}])
             await alice.subscribe([{'service': EMITTER}])
             # Only the events of type bit 1
             await bob.subscribe([{'service': EMITTER, 'mask': 2}])
             # Another service's events
             await other.subscribe([{'service': SERVICE}])
-            # What the supervisor does: a socket opened with no credential
-            # (a browser cannot send one), the token as the first message,
-            # then a subscribe message as each app is queried
+            # What the supervisor does: the token as the first message, then
+            # a subscribe message as each app is queried
             ws_tok = await connect()
             tok = Listener(ws_tok)
             await tok.sign_in(alice_token)
@@ -961,17 +961,18 @@ class TestUiEvents(unittest.TestCase):
             with self.assertRaises(websockets.exceptions.ConnectionClosed):
                 await asyncio.wait_for(ws.recv(), 10)
 
-    # WHO A SOCKET IS WHEN IT OPENS (gofractally/psibase#3386). The opening
-    # request is read as every other request's session is, by `sessionUser`
-    # (packages/system/HttpServer/include/services/system/
-    # HttpServerRequest.hpp:406-423): a token in the Authorization header is
-    # the account, from wherever it is sent; a session cookie is the account
-    # unless the request names the origin of another host (`crossOrigin`,
-    # :389-404), and then it is nobody's. A browser sends a host's cookie
-    # with a socket that a page of any host of the same network opens:
-    # whether a cookie is sent goes by the registrable domain, so
-    # `SameSite=Strict` does not keep it back (by the specification; no
-    # browser is run here). Four cases share what follows.
+    # WHO A SOCKET IS (gofractally/psibase#3386, gofractally/psibase#2817).
+    # NOTHING OF THE OPENING REQUEST SAYS IT: x-events reads no session
+    # there, neither a cookie nor a token in the Authorization header, and
+    # every socket opens as nobody. The one road to being somebody is a
+    # `token` message on the socket. So a socket that reads as somebody
+    # holds that somebody's token, and the token is looked at again when
+    # the socket asks for more (the cases after these). And a cookie, which
+    # a browser sends with a socket that a page of any host of the same
+    # network opens (whether a cookie is sent goes by the registrable
+    # domain, so `SameSite=Strict` does not keep it back: by the
+    # specification; no browser is run here), is never the person
+    # speaking. Three cases share what follows.
     def socket_owners(self, cluster):
         '''A node with the emitter and x-events, and what the cases ask with: a session
         of alice's and one of bob's, the origin of a host's page, a socket subscribed to
@@ -983,9 +984,11 @@ class TestUiEvents(unittest.TestCase):
         a.wait(new_block())
         transact = Transact(a)
         def page_of(label):
-            return 'https://%s.%s' % (label, a.hostname)
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
         def cookie(token):
             return {'Cookie': '__Host-SESSION=' + token}
+        def bearer(token):
+            return {'Authorization': 'Bearer ' + token}
         async def listen(ws, token=None):
             # Says who it is first, if it is given a token to say it with
             listener = Listener(ws)
@@ -1008,104 +1011,94 @@ class TestUiEvents(unittest.TestCase):
         return types.SimpleNamespace(
             a=a, url=websocket_url(a, '/subscribe', service='x-events'),
             alice=transact.login('alice'), bob=transact.login('bob'),
-            page_of=page_of, cookie=cookie, listen=listen, emit=emit, sent=sent)
+            page_of=page_of, cookie=cookie, bearer=bearer, listen=listen, emit=emit, sent=sent)
 
     @testutil.psinode_test
-    async def test_cookie_from_another_hosts_page_is_nobody(self, cluster):
-        # THE FAULT. A page of another app opens the socket and the browser
-        # sends x-events' own session cookie with it. That socket is nobody:
-        # it is sent what is public, and nothing addressed to the account
-        # the cookie names.
+    async def test_cookie_at_the_handshake_is_nobody(self, cluster):
+        # A session cookie on the opening request is nobody, WHATEVER ORIGIN
+        # the request names: the page of another app (the fault of
+        # gofractally/psibase#3386: a browser sends x-events' own cookie
+        # with that page's socket), a page at x-events' own host, and no
+        # origin at all (a client that is no browser). Each of the three
+        # sockets is sent what is public and nothing addressed to alice,
+        # whom the cookie names.
         #
-        # Fails if the opening request's session is taken as it comes
-        # (`getSession(request).user`, not passed through `sessionUser`):
-        # the socket is then sent 'for alice' as well.
+        # Fails if x-events reads the opening request's session: taken as it
+        # comes, all three are sent 'for alice'; judged as other requests'
+        # sessions are (`sessionUser`), the last two are.
         t = self.socket_owners(cluster)
-        page = {'Origin': t.page_of(SERVICE), **t.cookie(t.alice)}
-        async with open_socket(t.a, t.url, {}) as ws_known, open_socket(t.a, t.url, page) as ws_page:
+        cookie = t.cookie(t.alice)
+        async with open_socket(t.a, t.url, {}) as ws_known, \
+                   open_socket(t.a, t.url, {**cookie, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, {**cookie, **t.page_of('x-events')}) as ws_own, \
+                   open_socket(t.a, t.url, cookie) as ws_none:
             known = await t.listen(ws_known, t.alice)
-            other = await t.listen(ws_page)
+            others = [await t.listen(ws) for ws in (ws_page, ws_own, ws_none)]
             await t.emit()
             # (the event for alice was sent: a socket that is alice has it)
             self.assertEqual(await t.sent(known), ['for alice', 'for all'])
-            self.assertEqual(await t.sent(other), ['for all'])
+            for other in others:
+                self.assertEqual(await t.sent(other), ['for all'])
 
     @testutil.psinode_test
-    async def test_token_from_another_hosts_page_is_the_account(self, cluster):
-        # A token is the account from wherever it is sent, since whoever
-        # attaches one means it: in the Authorization header of the opening
-        # request, and as the first message on the socket (what the
-        # supervisor's page does, whose host is not x-events').
+    async def test_bearer_header_at_the_handshake_is_nobody(self, cluster):
+        # A token in the Authorization header of the opening request is not
+        # read either, from a page of another host or from a client that
+        # names no origin: the socket is nobody. Whoever holds a token says
+        # it in a message, where the socket keeps it.
         #
-        # Fails if a socket that another host's page opens is nobody
-        # whatever it carries: `sessionUser` not told of the header
-        # (`bearer`), such an opening request refused, or the token message
-        # not taken on such a socket.
+        # Fails if x-events reads the opening request's session, as it comes
+        # or through `sessionUser`, which takes a token in a header for the
+        # account from wherever it is sent: both sockets are then sent
+        # 'for alice'.
         t = self.socket_owners(cluster)
-        page = {'Origin': t.page_of(SERVICE)}
-        header = {'Authorization': 'Bearer ' + t.alice, **page}
-        async with open_socket(t.a, t.url, header) as ws_header, open_socket(t.a, t.url, page) as ws_message:
-            by_header = await t.listen(ws_header)
-            by_message = await t.listen(ws_message, t.bob)
+        header = t.bearer(t.alice)
+        async with open_socket(t.a, t.url, {}) as ws_known, \
+                   open_socket(t.a, t.url, {**header, **t.page_of(SERVICE)}) as ws_page, \
+                   open_socket(t.a, t.url, header) as ws_none:
+            known = await t.listen(ws_known, t.alice)
+            others = [await t.listen(ws) for ws in (ws_page, ws_none)]
             await t.emit()
-            self.assertEqual(await t.sent(by_header), ['for alice', 'for all'])
-            self.assertEqual(await t.sent(by_message), ['for bob', 'for all'])
+            self.assertEqual(await t.sent(known), ['for alice', 'for all'])
+            for other in others:
+                self.assertEqual(await t.sent(other), ['for all'])
 
     @testutil.psinode_test
-    async def test_cookie_of_the_hosts_own_page_is_the_account(self, cluster):
-        # The rule is `crossOrigin`'s (HttpServerRequest.hpp:389-404): a
-        # request with no Origin names no other host (:393-395), and neither
-        # does one whose Origin is the host that is asked (:399-403). On
-        # both, `sessionUser` gives the cookie's account (:420-422). The
-        # first is a client that is not a browser, which holds the token
-        # itself; the second a page served at x-events' own host.
+    async def test_token_message_is_the_account_whatever_the_handshake_carried(self, cluster):
+        # THE TOKEN MESSAGE IS THE ACCOUNT, on a socket opened from
+        # anywhere and whatever its opening request carried: from another
+        # host's page with nothing (what the supervisor's page does, whose
+        # host is not x-events'), with a cookie of alice's, and with a
+        # token of alice's in the header. Each of the three then says bob's
+        # token and is bob: not nobody, and not alice.
         #
-        # Fails if the cookie is no longer read when the socket opens (the
-        # account taken from a header only), or if a request that names no
-        # origin is held to be another host's.
+        # Fails if the token message is refused or not taken on such a
+        # socket (sent 'for all' alone), or if something of the opening
+        # request is kept over it (sent 'for alice').
         t = self.socket_owners(cluster)
-        own = {'Origin': t.page_of('x-events'), **t.cookie(t.bob)}
-        async with open_socket(t.a, t.url, t.cookie(t.alice)) as ws_none, open_socket(t.a, t.url, own) as ws_own:
-            no_origin = await t.listen(ws_none)
-            own_page = await t.listen(ws_own)
+        page = t.page_of(SERVICE)
+        async with open_socket(t.a, t.url, page) as ws_page, \
+                   open_socket(t.a, t.url, {**t.cookie(t.alice), **page}) as ws_cookie, \
+                   open_socket(t.a, t.url, {**t.bearer(t.alice), **page}) as ws_header:
+            bobs = [await t.listen(ws, t.bob) for ws in (ws_page, ws_cookie, ws_header)]
             await t.emit()
-            self.assertEqual(await t.sent(no_origin), ['for alice', 'for all'])
-            self.assertEqual(await t.sent(own_page), ['for bob', 'for all'])
+            for bob in bobs:
+                self.assertEqual(await t.sent(bob), ['for bob', 'for all'])
 
     @testutil.psinode_test
-    async def test_token_after_a_cookie_from_another_hosts_page(self, cluster):
-        # The cookie of a socket that another host's page opened is
-        # nobody's. A token the socket then sends is the person speaking:
-        # from then on the socket is that account, which is not the cookie's
-        # (alice's here) and not nobody.
-        #
-        # Fails if a socket that opened as nobody for its origin stays so
-        # (the token message refused, or not taken), or if the cookie's
-        # account is kept over the token's.
-        t = self.socket_owners(cluster)
-        page = {'Origin': t.page_of(SERVICE), **t.cookie(t.alice)}
-        async with open_socket(t.a, t.url, page) as ws:
-            other = await t.listen(ws, t.bob)
-            await t.emit()
-            self.assertEqual(await t.sent(other), ['for bob', 'for all'])
-
-    @testutil.psinode_test
-    async def test_guest_cookie_from_another_hosts_page_is_nobody(self, cluster):
-        # A GUEST'S COOKIE says no more than an account's. On a node that
+    async def test_guests_cookie_or_header_at_the_handshake_is_nobody(self, cluster):
+        # A GUEST is who it is by a token message too. On a node that
         # answers only whom it can bill, a guest (a passkey with no account
         # yet) is told of the chain's blocks and nothing else, and nobody is
-        # told nothing. A cookie that a browser sent with a socket another
-        # host's page opened is not the visitor speaking: such a socket is
-        # nobody, and is refused what nobody is refused. A page of any app
-        # would otherwise have a guest's standing for the asking.
+        # told nothing. A guest's session on the opening request, as a
+        # cookie or as a token in the header, from any origin or none, is
+        # not read: such a socket is nobody, and is refused what nobody is
+        # refused. A page of any app would otherwise have a guest's standing
+        # for the asking. The same token in a message is the guest.
         #
-        # Where the session is the visitor speaking it is a guest's, as
-        # before: a token (in the header, or in a message), and the cookie on
-        # a request that names no other host (`crossOrigin`,
-        # HttpServerRequest.hpp:389-404).
-        #
-        # Fails if the guest is read from the opening request's session as
-        # it comes: the last socket below is then told of blocks.
+        # Fails if the guest is read from the opening request's session: as
+        # it comes, every socket below is told of blocks; judged as the
+        # account of a session is, all but the last.
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         a.install_local(['XEvents'])
@@ -1113,6 +1106,7 @@ class TestUiEvents(unittest.TestCase):
         guest = guest_session(a)
         url = websocket_url(a, '/subscribe', service='x-events')
         cookie = {'Cookie': '__Host-SESSION=' + guest}
+        header = {'Authorization': 'Bearer ' + guest}
         def page_of(label):
             return {'Origin': 'https://%s.%s' % (label, a.hostname)}
         with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
@@ -1134,13 +1128,15 @@ class TestUiEvents(unittest.TestCase):
         # Nobody is told nothing on this node, wherever the socket is opened from
         self.assertFalse(await told_of_blocks({}))
         self.assertFalse(await told_of_blocks(page_of(SERVICE)))
-        # The guest by a token, from wherever it is sent
+        # The guest by a token message, from wherever the socket is opened
+        self.assertTrue(await told_of_blocks({}, token=guest))
         self.assertTrue(await told_of_blocks(page_of(SERVICE), token=guest))
-        self.assertTrue(await told_of_blocks({'Authorization': 'Bearer ' + guest, **page_of(SERVICE)}))
-        # The guest by the cookie, on a request that names no other host
-        self.assertTrue(await told_of_blocks(cookie))
-        self.assertTrue(await told_of_blocks({**cookie, **page_of('x-events')}))
-        # The cookie with a socket that a page of another host opens: nobody
+        # The guest's token in the header of the opening request: nobody
+        self.assertFalse(await told_of_blocks(header))
+        self.assertFalse(await told_of_blocks({**header, **page_of(SERVICE)}))
+        # The guest's cookie on the opening request: nobody, whatever the origin
+        self.assertFalse(await told_of_blocks(cookie))
+        self.assertFalse(await told_of_blocks({**cookie, **page_of('x-events')}))
         self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
 
     @testutil.psinode_test

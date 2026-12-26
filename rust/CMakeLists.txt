@@ -1170,11 +1170,10 @@ add_test(
             TestUiEvents.test_block_in_parts
             TestUiEvents.test_query_over_socket
             TestUiEvents.test_identity_gate
-            TestUiEvents.test_cookie_from_another_hosts_page_is_nobody
-            TestUiEvents.test_token_from_another_hosts_page_is_the_account
-            TestUiEvents.test_cookie_of_the_hosts_own_page_is_the_account
-            TestUiEvents.test_token_after_a_cookie_from_another_hosts_page
-            TestUiEvents.test_guest_cookie_from_another_hosts_page_is_nobody
+            TestUiEvents.test_cookie_at_the_handshake_is_nobody
+            TestUiEvents.test_bearer_header_at_the_handshake_is_nobody
+            TestUiEvents.test_token_message_is_the_account_whatever_the_handshake_carried
+            TestUiEvents.test_guests_cookie_or_header_at_the_handshake_is_nobody
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )
