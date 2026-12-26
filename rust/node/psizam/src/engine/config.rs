@@ -1336,6 +1336,150 @@ mod tests {
         Json::read(&recorded)
     }
 
+    /// Where the cost table of a claim's run is written out, entry by
+    /// entry: the file both node programs read.
+    fn cost_vector_path() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../doc/consensus/vectors/claim-gas-costs.json")
+    }
+
+    /// Every entry of a cost table by its name, in the engine's order: the
+    /// operators, and the entries for work whose size is known only as it
+    /// runs. Read from the table's own listing of itself, so that an entry
+    /// the engine gains is an entry here.
+    fn cost_entries(table: &wasmtime::OperatorCost) -> [Vec<(String, u64)>; 2] {
+        let mut entries = [Vec::new(), Vec::new()];
+        let mut by_size = 0;
+        for line in format!("{table:#?}").lines() {
+            let line = line.trim().trim_end_matches(',');
+            if line.starts_with("variable:") {
+                by_size = 1;
+                continue;
+            }
+            // (the lines that open and close the listing have no entry)
+            let Some((name, cost)) = line.split_once(": ") else {
+                continue;
+            };
+            let cost = cost.parse().unwrap_or_else(|_| panic!("{line}"));
+            entries[by_size].push((name.to_string(), cost));
+        }
+        entries
+    }
+
+    /// The cost vector file as the node's table makes it.
+    fn cost_vector_text() -> String {
+        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
+        let [operators, by_size] = cost_entries(&every_operator_cost());
+        let mut out = String::from("{\n");
+        out += &format!("  \"about\": {},\n", quoted(about));
+        for (member, entries, last) in
+            [("operators", &operators, false), ("bySize", &by_size, true)]
+        {
+            out += &format!("  \"{member}\": {{\n");
+            for (i, (name, cost)) in entries.iter().enumerate() {
+                let comma = if i + 1 < entries.len() { "," } else { "" };
+                out += &format!("    {}: {cost}{comma}\n", quoted(name));
+            }
+            out += if last { "  }\n" } else { "  },\n" };
+        }
+        out += "}\n";
+        out
+    }
+
+    /// THE WHOLE COST TABLE OF A CLAIM'S RUN, ENTRY BY ENTRY. The node's
+    /// table is the engine's own with some entries set
+    /// ([`every_operator_cost`]), so an engine whose own table changes
+    /// would change a count with no line of this crate changing. Here
+    /// every entry is held: to the rule (1 for every operator, nothing for
+    /// `else` and `end`; 1 for each byte or element of a fill, a copy or
+    /// an init, nothing for a page or an element of a grow), and to the
+    /// vector file, which lists them all
+    /// (`PSIZAM_WRITE_CLAIM_GAS_COST_VECTORS=1` writes it again).
+    #[test]
+    fn the_cost_of_every_operator_is_written_out() {
+        let [operators, by_size] = cost_entries(&every_operator_cost());
+        for (name, cost) in &operators {
+            let rule = u64::from(!matches!(name.as_str(), "Else" | "End"));
+            assert_eq!(*cost, rule, "{name}");
+        }
+        // (the listing was read: these are operators every module has)
+        for name in [
+            "Unreachable",
+            "Nop",
+            "Block",
+            "Loop",
+            "If",
+            "Else",
+            "End",
+            "Br",
+            "BrIf",
+            "Return",
+            "Call",
+            "CallIndirect",
+            "Drop",
+            "Select",
+            "LocalGet",
+            "I32Const",
+            "I32Add",
+            "MemoryGrow",
+            "MemoryFill",
+            "MemoryCopy",
+            "MemoryInit",
+            "TableGrow",
+            "TableFill",
+        ] {
+            assert!(operators.iter().any(|(entry, _)| entry == name), "{name}");
+        }
+        assert!(operators.len() > 400, "{}", operators.len());
+        let by_size: Vec<(&str, u64)> = by_size
+            .iter()
+            .map(|(name, cost)| (name.as_str(), *cost))
+            .collect();
+        assert_eq!(
+            by_size,
+            [
+                ("memory_copy_per_byte", 1),
+                ("memory_fill_per_byte", 1),
+                ("memory_init_per_byte", 1),
+                ("memory_grow_per_page", 0),
+                ("table_copy_per_element", 1),
+                ("table_fill_per_element", 1),
+                ("table_init_per_element", 1),
+                ("table_grow_per_element", 0),
+                // (of a proposal the node does not admit: the engine's own)
+                ("array_copy_per_element", 1),
+                ("array_fill_per_element", 1),
+                ("array_new_data_per_element", 1),
+                ("array_init_data_per_element", 1),
+                ("array_new_elem_per_element", 1),
+                ("array_init_elem_per_element", 1),
+                ("array_new_default_per_element", 1),
+                ("array_new_per_element", 1),
+            ]
+        );
+
+        let text = cost_vector_text();
+        let path = cost_vector_path();
+        if std::env::var_os("PSIZAM_WRITE_CLAIM_GAS_COST_VECTORS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let recorded =
+            std::fs::read_to_string(&path).expect("doc/consensus/vectors/claim-gas-costs.json");
+        assert!(
+            recorded == text,
+            "claim-gas-costs.json is not the table the engine is given"
+        );
+        // (and the file reads as what it lists)
+        let file = Json::read(&recorded);
+        let Json::Object(listed) = file.member("operators") else {
+            panic!("operators")
+        };
+        assert_eq!(listed.len(), operators.len());
+        for ((name, cost), (listed, cost_listed)) in operators.iter().zip(listed) {
+            assert_eq!((name, *cost), (listed, cost_listed.number()));
+        }
+    }
+
     /// WHAT A CLAIM'S RUN COUNTS ([`Costs::EveryOperator`]): every case of
     /// `counts` in the vector file, run from the file's bytes, has used
     /// exactly the file's `gas` when it ends. The cases are small enough

@@ -838,10 +838,12 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 31 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
+| `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
 node's code: a third reading of the rules. Both nodes' tests and the browser library read the
 files. `claim-gas-unit.json` alone is written by the Rust node's engine crate, from counts
-made by hand: it is the engine's count, which no third program could give.
+made by hand: it is the engine's count, which no third program could give. So is
+`claim-gas-costs.json`, from the table that crate gives the engine.

@@ -1831,6 +1831,22 @@ node's engine crate runs the file's bytes and makes the file from its own tables
 (`what_each_cost_table_counts`); the native node program written in C++ is to run the
 same file.
 
+**The table, whole** is `vectors/claim-gas-costs.json`: the cost of EVERY operator the
+engine knows (628 of them), by the engine's name for it, and the 16 costs by size. The
+node does not write the table out to make it: it takes the engine's own and sets eight
+entries (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1, the two grows by
+size to 0), so what an operator costs is the engine's word wherever the node says nothing.
+An engine that moves (an operator it gains, a default it changes) would change a count
+with no vector of the 31 noticing, unless a case happened to use that operator. So the
+whole table is written out and compared: the Rust node's engine crate makes the file's
+text from the table it gives the engine and fails where the file differs, byte for byte
+(`the_cost_of_every_operator_is_written_out`, which also holds every entry to the rule
+above: 1, and nothing for `else` and `end`). A build whose engine has another table fails
+that test; it is a test and no check a running node makes. The file is to be made again
+only by someone who has read what changed. The names are the engine's (its parser's
+operator names, and its fields for the costs by size); eight of the costs by size are of a
+proposal the node admits no code of.
+
 **A grow costs 1. DECIDED** (BUILT: the two entries of the node's cost table for a grow,
 `memory_grow_per_page` and `table_grow_per_element`, are 0, and nine of the vectors hold a
 grow at the operator's 1: granted and refused, the amount read, a constant, and a constant
@@ -2547,6 +2563,10 @@ BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
    checker under the count, pinned (4.1, "Measured"); and what the library has a signer
    state for a check by each of the four covers the largest seen, with its call.
 
+3d. `the_cost_of_every_operator_is_written_out`: the table the engine is given, whole,
+    against `vectors/claim-gas-costs.json` byte for byte, and against the rule (every
+    operator 1, `else` and `end` 0; by size 1, the two grows 0). (Seen failing with one
+    entry of the file changed.)
 BUILT, what a signer states (4.1, "The numbers"). The library:
 
 4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the four
@@ -2635,7 +2655,9 @@ What the native node program written in C++ and the C++ services have to do for 
 step, from this text and the vector files:
 
 - the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
-  to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does;
+  to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does, and to
+  `vectors/claim-gas-costs.json`, the table whole: every entry of the table it gives the
+  engine is the file's, by name;
 - THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
   time the check enters it: (1) make the instance, with its segments and its globals,
   running nothing of the module and counting nothing; (2) give it the gas, `R + 1` or what
