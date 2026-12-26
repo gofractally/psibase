@@ -838,6 +838,26 @@ class TestSites(unittest.TestCase):
                 self.assertEqual(status, 403, (host, door.__name__))
                 self.assertEqual(text, "No session is set at a host of the node's own services", (host, door.__name__))
                 self.assertEqual(cookies, '', (host, door.__name__))
+        # THE HOST'S LETTERS. The doors know a host of the node's services
+        # by its name as it is written ("x-"). That is enough because x-http
+        # reads a host as it is written too: a Host in other letters
+        # (X-Events.<network>) names no service, is given to no service, the
+        # doors among them, and is answered by x-http itself, which sends
+        # the asker on to the network's own name. (Both node programs hand
+        # x-http the Host as it came; a browser writes it in small letters.)
+        #
+        # Fails if a request whose Host is in other letters reaches a door
+        # (any answer but that redirect), or sets a cookie.
+        form = {'token': t.token, 'path': '/', 'maxAge': '600'}
+        body = {'name': 'SESSION', 'value': t.token, 'maxAge': 600, 'httpOnly': True}
+        for written in ['X-Events.' + a.hostname, ('x-events.' + a.hostname).upper()]:
+            asked = dict(t.supervisor, Host=written)
+            for path, sent in [('/common/enter', {'data': form}), ('/common/accept-session', {'data': form}),
+                               ('/common/set-host-cookie', {'json': body})]:
+                with a.post(path, 'x-events', headers=asked, allow_redirects=False, **sent) as reply:
+                    self.assertEqual(reply.status_code, 302, (written, path, reply.text))
+                    self.assertEqual(reply.headers['Location'].split('://', 1)[1], a.hostname + path, (written, path))
+                    self.assertNotIn('Set-Cookie', reply.headers, (written, path))
 
     @testutil.psinode_test
     def test_visitor_cookie_at_a_node_service_host(self, cluster):
