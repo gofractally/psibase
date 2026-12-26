@@ -11981,8 +11981,81 @@ pub(crate) mod tests {
 
     // -----------------------------------------------------------------
     // Which code checks a key: the host service `key_checkers`
-    // (gofractally/psibase#3275). The method is named by its text and the
-    // call's body is made by hand: this host reads nothing of it.
+    // (gofractally/psibase#3275). THE PLUGIN'S SIDE IS THE RUNTIME'S OWN
+    // BINDING (`psibase_client_plugin::host::key_checkers`), run natively:
+    // the method's name and the call's body are what it sends, and what
+    // this host answers is read by it. Neither is written here.
+
+    /// Shop's plugin as the plugins' runtime makes one. Its one method,
+    /// `list`, asks the host through the runtime's binding and answers
+    /// what it was handed.
+    #[allow(dead_code)]
+    mod asks_the_host {
+        use psibase_client_plugin::{interface, Incoming, LocalFuture, Result};
+
+        interface! {
+            pub trait Api = "shop" {
+                /// The node's list as the host handed it over.
+                fn list() -> Vec<u8>;
+            }
+        }
+
+        struct Shop;
+
+        impl ApiHandler for Shop {
+            async fn list(&self) -> Result<Vec<u8>> {
+                psibase_client_plugin::host::key_checkers().await
+            }
+        }
+
+        pub fn dispatcher(message: Incoming) -> LocalFuture<Result<Vec<u8>>> {
+            Box::pin(async move { api_dispatch(&Shop, &message.method, &message.body).await })
+        }
+    }
+
+    /// WHAT THE RUNTIME'S BINDING SENDS for the key checkers: shop's
+    /// plugin, started in a runtime as new, is asked for its `list`, and
+    /// this is the one envelope it sent. The call then waits in that
+    /// runtime (this test's thread has it) for its answer
+    /// ([`the_binding_reads`]).
+    fn the_bindings_call() -> Envelope {
+        use psibase_client_plugin::rt::testing as played;
+        played::reset();
+        played::login(asks_the_host::dispatcher, "alice", "shop", "c0ffee");
+        played::sent();
+        played::request(
+            asks_the_host::dispatcher,
+            "shop/view",
+            1,
+            "list",
+            psio::to_pssz(&()),
+        );
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        sent.remove(0)
+    }
+
+    /// WHAT THE PLUGIN HAS of the host's reply (`how`, `said`) to `call`:
+    /// what the binding handed its `list`, which the plugin answered its
+    /// own asker with: the bytes; or the failure whole, its kind and its
+    /// words.
+    fn the_binding_reads(
+        call: &Envelope,
+        how: &str,
+        said: Vec<u8>,
+    ) -> std::result::Result<Vec<u8>, String> {
+        use psibase_client_plugin::rt::testing as played;
+        played::reply(asks_the_host::dispatcher, call.request, how, said);
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let answer = sent.remove(0);
+        if answer.method == OK {
+            psio::from_pssz::<Vec<u8>>(&answer.body)
+                .map_err(|_| "the plugin answered bytes that are not packed as bytes".to_string())
+        } else {
+            Err(psio::from_pssz::<String>(&answer.body).unwrap_or_default())
+        }
+    }
 
     /// Every request line a test's node got, and every request whole.
     type Lines = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
@@ -12014,32 +12087,38 @@ pub(crate) mod tests {
 
     /// Shop's plugin asks the host for the key checkers, as its request
     /// `number` (0: said with nobody to answer), AS THE RUNTIME'S BINDING
-    /// ASKS: the call's body is the packed empty record. What the plugin
-    /// was answered ([`key_checkers_asked_with`]).
+    /// ASKS: to whom, by which name and with which body is the binding's
+    /// ([`the_bindings_call`]). What the plugin has of the answer
+    /// ([`key_checkers_asked_with`]).
     async fn key_checkers_asked(
         driver: &mut Driver,
         plugin: &Fake,
         number: u64,
     ) -> std::result::Result<Vec<u8>, String> {
-        key_checkers_asked_with(driver, plugin, number, &psio::to_pssz(&())).await
+        key_checkers_asked_with(driver, plugin, number, None).await
     }
 
-    /// The same with `body` as the call's body, whatever it is. The driver
-    /// runs until the plugin is answered, where there is somebody to
-    /// answer. What the plugin was answered: the bytes; or the failure
-    /// whole, its kind and its words.
+    /// The same with `body` as the call's body, whatever it is (none: the
+    /// binding's own). The driver runs until the plugin is answered, where
+    /// there is somebody to answer, and the answer is the binding's to
+    /// read ([`the_binding_reads`]): the bytes; or the failure whole, its
+    /// kind and its words.
     async fn key_checkers_asked_with(
         driver: &mut Driver,
         plugin: &Fake,
         number: u64,
-        body: &[u8],
+        body: Option<&[u8]>,
     ) -> std::result::Result<Vec<u8>, String> {
+        let call = the_bindings_call();
+        // (The broker's plugin here is a stand-in that says what it is
+        // told to: it sends the binding's call under its own instance and
+        // number, serving nobody's request.)
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
-            to: HOST.to_string(),
-            method: "key_checkers".to_string(),
-            body: body.to_vec(),
+            to: call.to.clone(),
+            method: call.method.clone(),
+            body: body.map_or_else(|| call.body.clone(), <[u8]>::to_vec),
             on_behalf_of: None,
             ..Envelope::default()
         });
@@ -12050,9 +12129,7 @@ pub(crate) mod tests {
             driver.step(Duration::from_millis(50)).await;
         }
         match plugin.replies(number).pop() {
-            Some((how, said)) if how == OK => psio::from_pssz::<Vec<u8>>(&said)
-                .map_err(|_| "answered bytes that are not packed as bytes".to_string()),
-            Some((_, said)) => Err(psio::from_pssz::<String>(&said).unwrap_or_default()),
+            Some((how, said)) => the_binding_reads(&call, &how, said),
             None => Err("no answer".to_string()),
         }
     }
@@ -12125,8 +12202,9 @@ pub(crate) mod tests {
     }
 
     /// NO BYTES, ANSWERED AS THE LIST, ARE AN ANSWER: the empty list, which
-    /// is the node's to say (a network with no key checker). THE FAULT: no
-    /// bytes made a failure of the call.
+    /// is the node's to say (a network with no key checker). The node's
+    /// 200 said to be bytes, with no body, reaches the plugin's binding as
+    /// zero bytes. THE FAULT: no bytes made a failure of the call.
     #[tokio::test]
     async fn no_bytes_are_an_answer_the_empty_list() {
         let (mut driver, plugin, _home, _, _) =
@@ -12221,12 +12299,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// NOTHING OF THE CALL IS READ. Its body the packed empty record (what
-    /// the runtime's binding sends), zero bytes, bytes that are no record
-    /// at all, a packed host and path, a packed token: each call is
-    /// answered the same list, by the same request to the same host. THE
-    /// FAULT: the call's body read before it is answered (a body that is
-    /// not the binding's then fails a call that has no arguments).
+    /// NOTHING OF THE CALL IS READ. The binding's call with another body in
+    /// place of its own: the packed empty record (what the binding sends),
+    /// zero bytes, bytes that are no record at all, a packed host and path,
+    /// a packed token. Each call is answered the same list, by the same
+    /// request to the same host. THE FAULT: the call's body read before it
+    /// is answered (a body that is not the binding's then fails a call
+    /// that has no arguments).
     #[tokio::test]
     async fn nothing_of_the_calls_body_is_read() {
         use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
@@ -12245,7 +12324,9 @@ pub(crate) mod tests {
         let mut answered = Vec::new();
         for (at, body) in bodies.iter().enumerate() {
             let number = 1 + at as u64;
-            answered.push(key_checkers_asked_with(&mut driver, &plugin, number, body).await);
+            answered.push(
+                key_checkers_asked_with(&mut driver, &plugin, number, Some(body.as_slice())).await,
+            );
         }
         let at_transact = requests
             .lock()
