@@ -287,6 +287,31 @@ fn an_account_with_no_entry_is_refused_in_words_and_the_run_fails() {
     );
 }
 
+/// THE EMPTY LIST IS AN ANSWER, the node's own: a 200 said to be bytes,
+/// with no body, says that the network has no key checker. Nothing is
+/// printed and the run is a success; asked for one account, the list holds
+/// no entry for it. THE FAULT: no bytes taken for no answer (the run fails
+/// as where the node did not say).
+#[test]
+fn the_empty_list_is_an_answer_nothing_is_printed_and_the_run_succeeds() {
+    let home = NoHome::of("empty");
+    let node = node_answering(reply("200 OK", Some("application/octet-stream"), b""));
+    assert_eq!(
+        [
+            clpsi(&home.0, &["-a", &node.address, "checkers"]),
+            clpsi(&home.0, &["-a", &node.address, "checkers", "verify-k1"]),
+        ],
+        [
+            ran(0, "", ""),
+            ran(
+                1,
+                "",
+                "clpsi: the node's list of key checkers holds no entry for verify-k1\n"
+            ),
+        ]
+    );
+}
+
 /// AN ID OF 8 ZERO BYTES names no code: the account holds none, and that
 /// is said; no id is printed, in either form, and the run fails. THE
 /// FAULT: 16 zeros printed (or, as an account's text, an empty line).
