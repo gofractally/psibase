@@ -396,7 +396,9 @@ pub fn hosted(
                     Notice::Updated(_) => (),
                     Notice::Review(request) => {
                         if !paused {
-                            request.show(&authority)
+                            if let Ok(host) = &verified {
+                                request.show(&authority, &network, host.initial_realm.as_deref())
+                            }
                         }
                     }
                     Notice::Offline => {
@@ -438,7 +440,9 @@ pub fn hosted(
                 let _=view.load_html(&page(&format!("Could not verify {authority}. Check the observer and network connection. Press ⌘R to retry or ⌘, to change networks.")));
             }
             Event::UserEvent(Msg::Passkey(req)) if !outdated && !paused => {
-                hosted_passkeys::handle(&view, proxy.clone(), req)
+                if let Ok(host) = &verified {
+                    hosted_passkeys::handle(&view, proxy.clone(), req, host.vault_realm.clone())
+                }
             }
             Event::UserEvent(Msg::PasskeyReply(ans)) if !outdated && !paused => {
                 hosted_passkeys::reply(&view, ans)

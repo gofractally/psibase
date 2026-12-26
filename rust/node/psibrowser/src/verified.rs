@@ -102,6 +102,8 @@ pub struct Hosted {
     fetch: Arc<Fetch>,
     pub root: String,
     pub fingerprint: String,
+    pub initial_realm: Option<String>,
+    pub vault_realm: Option<String>,
     pub transport: Transport,
     _watch: Option<Watch>,
 }
@@ -117,15 +119,26 @@ pub fn open(
     dir: &Path,
     notify: impl Fn(Notice) + Send + 'static,
 ) -> Check<Hosted> {
-    open_with_review(authority, dir, notify, |app, before, after, initial| {
-        crate::upgrade_dialog::review(authority, app, before, after, false, initial)
-    })
+    open_with_review(
+        authority,
+        dir,
+        notify,
+        |app, before, after, initial| {
+            crate::upgrade_dialog::review(authority, app, before, after, false, initial)
+        },
+        |p, network, realm| crate::upgrade_dialog::authorize(p, false, network, realm),
+    )
 }
 fn open_with_review(
     authority: &str,
     dir: &Path,
     notify: impl Fn(Notice) + Send + 'static,
     review: impl FnMut(&str, Option<&str>, &str, bool) -> crate::upgrade_dialog::Decision,
+    mut sign: impl FnMut(
+        &crate::owner_approval::Pending,
+        &str,
+        Option<&str>,
+    ) -> Check<crate::owner_approval::Signed>,
 ) -> Check<Hosted> {
     #[derive(serde::Deserialize)]
     struct Version {
@@ -173,7 +186,17 @@ fn open_with_review(
         };
         releases.insert(app.to_string(), release);
     }
-    pins.startup(&releases, review)?;
+    let initial_realm = pins.initial_realm()?;
+    pins.startup_with(&releases, review, |p| {
+        sign(p, &root, initial_realm.as_deref())
+    })?;
+    // No WebKit data, cached sign-in roots or grant storage crosses an
+    // approved Vault transition. Rollbacks get another unique profile.
+    let vault_realm = pins.vault_realm()?;
+    let fingerprint = match vault_realm.as_deref() {
+        Some(realm) => format!("{fingerprint}/vault/{realm}"),
+        None => fingerprint,
+    };
     // A second signed update may have arrived while the sheet was open.
     catalog.current(&fetch)?;
     let provider = Arc::new(catalog);
@@ -227,6 +250,8 @@ fn open_with_review(
     Ok(Hosted {
         root,
         fingerprint,
+        initial_realm,
+        vault_realm,
         transport,
         _watch: watch,
         pins,
@@ -853,8 +878,37 @@ mod test {
                 match phase.as_str() {
                     "baseline" if first && old.is_none() => Decision::Approve,
                     "reject" if name == "vault" && !first && old.is_some() => Decision::Later,
+                    "active" | "approve" | "rollback"
+                        if name == "vault" && !first && old.is_some() =>
+                    {
+                        Decision::Approve
+                    }
                     _ => panic!("unexpected request to approve {name}"),
                 }
+            },
+            |p, _, _| {
+                // Only disposable test accounts. No native UI or Keychain.
+                use crate::owner_approval::Owner;
+                assert!(matches!(phase.as_str(), "active" | "approve" | "rollback"));
+                let lab =
+                    std::path::PathBuf::from(std::env::var_os("PSIDE_TEST_OWNER_DIR").unwrap());
+                let enrolled: Owner =
+                    serde_json::from_slice(&fs::read(lab.join("approved.json")).unwrap()).unwrap();
+                assert_eq!(enrolled.account, "pinowner");
+                if phase == "rollback" {
+                    assert_eq!(p.owner.as_ref(), Some(&enrolled));
+                }
+                let key = zeroize::Zeroizing::new(
+                    fs::read(lab.join(if phase == "active" {
+                        "active.pem"
+                    } else {
+                        "owner.pem"
+                    }))
+                    .unwrap(),
+                );
+                p.sign(enrolled.clone(), false, |m| {
+                    crate::owner_key::sign_file(&enrolled.verifier, &enrolled.key()?, m, &key)
+                })
             },
         );
         if phase == "reject" {
@@ -864,8 +918,48 @@ mod test {
             );
             return;
         }
+        if phase == "active" {
+            assert!(reviewed);
+            assert!(
+                matches!(client,Err(ref reason) if reason.contains("does not match the enrolled owner"))
+            );
+            return;
+        }
         let host = client.unwrap();
-        assert_eq!(reviewed, phase == "baseline");
+        assert_eq!(
+            reviewed,
+            matches!(phase.as_str(), "baseline" | "approve" | "rollback")
+        );
+        let initial = host.initial_realm.as_deref().unwrap();
+        let realm = host.vault_realm.as_deref().unwrap();
+        let profile = crate::store(
+            &dir,
+            &format!("verified/https://{}/{}", host.root, host.fingerprint),
+        );
+        let saved = dir.join("first-profile");
+        let upgraded = dir.join("approved-profile");
+        match phase.as_str() {
+            "baseline" => {
+                assert_eq!(initial, realm);
+                fs::write(saved, profile).unwrap();
+            }
+            "restore" => {
+                assert_eq!(initial, realm);
+                assert_eq!(fs::read(saved).unwrap(), profile);
+            }
+            "approve" | "restart" | "rollback" => {
+                assert_ne!(initial, realm);
+                assert_ne!(fs::read(saved).unwrap(), profile);
+                if phase == "approve" {
+                    fs::write(upgraded, profile).unwrap();
+                } else if phase == "restart" {
+                    assert_eq!(fs::read(upgraded).unwrap(), profile);
+                } else {
+                    assert_ne!(fs::read(upgraded).unwrap(), profile);
+                }
+            }
+            _ => panic!("unexpected fixture phase"),
+        }
         let req = request(&host.root, "vault", "/enter.html");
         assert_eq!(
             dispatch(&host.provider, &host.fetch, &req, &host.pins, |_| panic!(
@@ -875,14 +969,15 @@ mod test {
             .status,
             200
         );
-        let secret = crate::webcrypto::master_key(&dir).unwrap();
+        let isolated = dir.join(realm);
+        fs::create_dir_all(&isolated).unwrap();
+        let secret = crate::webcrypto::master_key(&isolated).unwrap();
         let digest = psibase::files_format::sha256(&secret);
         let expected = dir.join("disposable-key-digest");
         if phase == "baseline" {
             fs::write(expected, digest).unwrap()
         } else {
-            assert_eq!(phase, "restore");
-            assert_eq!(fs::read(expected).unwrap(), digest);
+            assert_eq!(fs::read(expected).unwrap() == digest, phase == "restore");
         }
     }
     #[test]

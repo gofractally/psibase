@@ -66,6 +66,14 @@ fn exact(url: &str, origin: &str) -> bool {
 // Keep the actual RP used in the WebAuthn response unchanged. The existing
 // Keychain service receives an account distinct from every bare RP and
 // from every other canonical hosted origin, including non-default ports.
+// Only the native client chooses the storage realm. WebAuthn input, even
+// an explicit credential ID or RP ID, can never select an earlier one.
+fn key_scope(origin: &str, realm: Option<&str>) -> String {
+    match realm {
+        None => origin.into(), // original pinned clients
+        Some(nonce) => format!("{origin}/vault/{nonce}"),
+    }
+}
 struct Scoped<S> {
     inner: S,
     origin: String,
@@ -217,12 +225,12 @@ fn denied() -> Refusal {
     }
 }
 #[cfg(target_os = "macos")]
-fn authenticate(call: &Request) -> Result<Value, Refusal> {
+fn authenticate(call: &Request, realm: Option<&str>) -> Result<Value, Refusal> {
     let vault = &call.to.vault;
     let auth = passkeys::Authenticator {
         store: Box::new(Scoped {
             inner: passkeys::macos::Keychain,
-            origin: vault.origin.clone(),
+            origin: key_scope(&vault.origin, realm),
         }),
         asker: Box::new(Confirm(vault.origin.clone())),
     };
@@ -239,15 +247,72 @@ fn authenticate(call: &Request) -> Result<Value, Refusal> {
     auth.handle(vault, &call.op, &call.payload)
 }
 #[cfg(not(target_os = "macos"))]
-fn authenticate(_: &Request) -> Result<Value, Refusal> {
+fn authenticate(_: &Request, _: Option<&str>) -> Result<Value, Refusal> {
     Err(denied())
+}
+
+// Never registered as a web operation. A native approval can use the
+// original passkey after rotation, even while the new Vault has no access
+// to that passkey. Do not fall back to an unauthenticated dialog.
+#[cfg(all(target_os = "macos", not(feature = "pside-webkit-test"), not(test)))]
+pub fn approve_owner(
+    network: &str,
+    initial_realm: Option<&str>,
+    owner: &crate::owner_approval::Owner,
+    message: &[u8],
+) -> crate::deployments::Check<Vec<u8>> {
+    let v = vault(network).ok_or("Invalid Vault network")?;
+    if owner.verifier != "verify-k1"
+        || !passkeys::macos::System.authenticate(
+            &format!(
+                "sign a PsiDE upgrade as {} on {}",
+                owner.account, owner.authority
+            ),
+            false,
+        )
+    {
+        return Err("Upgrade authentication was cancelled or unavailable.".into());
+    }
+    let store = Scoped {
+        inner: passkeys::macos::Keychain,
+        origin: key_scope(&v.origin, initial_realm),
+    };
+    sign_with_passkey(&store, &v.host, owner, message)
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "pside-webkit-test"))))]
+fn sign_with_passkey(
+    store: &dyn Store,
+    rp: &str,
+    owner: &crate::owner_approval::Owner,
+    message: &[u8],
+) -> crate::deployments::Check<Vec<u8>> {
+    let spki = owner.key()?;
+    let account = owner.id()?;
+    let chain = crate::owner_approval::digest(&owner.chain)?;
+    let seq = owner.sequence()?;
+    if owner.verifier != "verify-k1" {
+        return Err("A K1 owner is required.".into());
+    }
+    let credentials = store
+        .load(rp)
+        .map_err(|_| "Could not open the original Mac passkey.")?;
+    for credential in &credentials {
+        let answer = credential.owner_answer();
+        if let Ok(signature) =
+            crate::owner_key::sign_passkey(&spki, message, &answer, &chain, account, seq)
+        {
+            return Ok(signature);
+        }
+    }
+    Err("No matching owner passkey was found on this Mac.".into())
 }
 
 fn current(view: &WebView, to: &Destination) -> bool {
     view.url().is_ok_and(|url| exact(&url, &to.vault.origin))
 }
 
-pub fn handle(view: &WebView, proxy: EventLoopProxy<Msg>, request: Request) {
+pub fn handle(view: &WebView, proxy: EventLoopProxy<Msg>, request: Request, realm: Option<String>) {
     if !current(view, &request.to) {
         return;
     }
@@ -258,7 +323,7 @@ pub fn handle(view: &WebView, proxy: EventLoopProxy<Msg>, request: Request) {
         .name("hosted-passkey".into())
         .spawn(move || {
             let result = match ACTIVE.try_lock() {
-                Ok(_guard) => authenticate(&request),
+                Ok(_guard) => authenticate(&request, realm.as_deref()),
                 Err(_) => Err(denied()),
             };
             let _ = proxy.send_event(Msg::PasskeyReply(Reply {
@@ -346,6 +411,80 @@ mod tests {
         assert_ne!(key, name("test.tld", "vault.test.tld"));
     }
 
+    #[test]
+    fn replacement_vault_cannot_get_relabel_or_sign_with_the_original_passkey() {
+        use crate::owner_approval::Owner;
+        use k256::pkcs8::EncodePublicKey;
+        use psibase::files_format::hex;
+        use psibase_vault::derivation as d;
+        struct Shared(Arc<passkeys::Memory>);
+        impl Store for Shared {
+            fn load(&self, rp: &str) -> Result<Vec<Credential>, String> {
+                self.0.load(rp)
+            }
+            fn save(&self, rp: &str, rows: &[Credential]) -> Result<(), String> {
+                self.0.save(rp, rows)
+            }
+        }
+        let memory = Arc::new(passkeys::Memory::default());
+        let v = vault("verified.pside.test").unwrap();
+        let auth = |realm| passkeys::Authenticator {
+            store: Box::new(Scoped {
+                inner: Shared(memory.clone()),
+                origin: key_scope(&v.origin, realm),
+            }),
+            asker: Box::new(passkeys::Unattended),
+        };
+        let old = auth(None);
+        let made=old.handle(&v,"create",&json!({
+            "rp":{"name":"PsiDE"},"user":{"name":"alice","displayName":"Alice","id":"AQ"},
+            "challenge":URL_SAFE_NO_PAD.encode([7;32]),"pubKeyCredParams":[{"type":"public-key","alg":-7}]
+        })).unwrap();
+        let answer = old.store.load(&v.host).unwrap()[0].owner_answer();
+        let chain = [9; 32];
+        let mut owner = Owner {
+            format: 1,
+            authority: "test.localhost".into(),
+            chain: hex(&chain),
+            account: "alice".into(),
+            seq: "0".into(),
+            verifier: "verify-k1".into(),
+            spki: String::new(),
+        };
+        let root = d::passkey_root(&chain, &d::passkey_secret(&answer));
+        let scalar = d::k1_private_key(
+            &chain,
+            &d::owner_seed(&chain, &root, owner.id().unwrap(), 0),
+        );
+        let key = k256::ecdsa::SigningKey::from_slice(&scalar).unwrap();
+        owner.spki = hex(key.verifying_key().to_public_key_der().unwrap().as_bytes());
+        let message = b"local test";
+        for n in ["first-upgrade", "first-upgrade", "rollback"] {
+            let new = auth(Some(n));
+            let payload = json!({"rpId":v.host,"challenge":URL_SAFE_NO_PAD.encode([8;32]),"allowCredentials":[{"type":"public-key","id":made["id"]}],"extensions":{"prf":{"eval":{"first":URL_SAFE_NO_PAD.encode(b"psibase/prf/application-key/v1")}}}});
+            assert!(new.handle(&v, "get", &payload).is_err());
+            assert!(new.handle(&v, "approve_owner", &payload).is_err());
+            let _ = new.handle(
+                &v,
+                "forget",
+                &json!({"rpId":v.host,"credentialId":made["id"]}),
+            );
+            let _ = new.handle(
+                &v,
+                "relabel",
+                &json!({"rpId":v.host,"userId":"AQ","name":"other","displayName":"Other"}),
+            );
+            assert!(sign_with_passkey(new.store.as_ref(), &v.host, &owner, message).is_err());
+            assert_eq!(old.store.load(&v.host).unwrap()[0].user_name, "alice");
+            let sig = sign_with_passkey(old.store.as_ref(), &v.host, &owner, message).unwrap();
+            assert!(crate::owner_key::verify(
+                "verify-k1",
+                &owner.key().unwrap(),
+                message,
+                &sig
+            ));
+        }
+    }
     #[test]
     fn only_initialized_main_frame_can_queue_one_call() {
         let vault = vault("test.tld").unwrap();

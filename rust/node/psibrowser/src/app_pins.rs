@@ -3,6 +3,7 @@
 //! response header or package flag can authorize a privileged deployment.
 use crate::{
     deployments::{Check, Site, CORE},
+    owner_approval::{Core, History, Pending, Signed},
     upgrade_dialog::{self, Decision},
 };
 use psibase::files_format as files;
@@ -66,6 +67,23 @@ struct Book {
     format: u32,
     scope: String,
     apps: BTreeMap<String, Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history: Option<History>,
+    // Fresh enrollments must never reopen a prior install's credentials
+    // if its local pin file was lost. Format 1 existing installs keep theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_realm: Option<String>,
+}
+impl Book {
+    fn core(&self) -> Core {
+        CORE.into_iter()
+            .filter_map(|app| {
+                self.apps
+                    .get(app)
+                    .map(|e| (app.into(), e.release.digest.clone()))
+            })
+            .collect()
+    }
 }
 struct State {
     book: Book,
@@ -78,23 +96,46 @@ pub struct Request {
     before: String,
     after: String,
     automatic: bool,
-    reply: mpsc::Sender<Decision>,
+    pending: Pending,
+    reply: mpsc::Sender<Check<Option<(bool, Signed)>>>,
 }
 impl Request {
-    pub fn show(self, network: &str) {
+    pub fn show(self, authority: &str, network: &str, initial_realm: Option<&str>) {
         let decision = upgrade_dialog::review(
-            network,
+            authority,
             &self.app,
             Some(&self.before),
             &self.after,
             self.automatic,
             false,
         );
-        let _ = self.reply.send(decision);
+        let reply = self.decide(decision, |p, a| {
+            upgrade_dialog::authorize(p, a, network, initial_realm)
+        });
+        if let Err(reason) = &reply {
+            upgrade_dialog::message("Update blocked", reason);
+        }
+        let _ = self.reply.send(reply);
+    }
+    fn decide(
+        &self,
+        decision: Decision,
+        sign: impl FnOnce(&Pending, bool) -> Check<Signed>,
+    ) -> Check<Option<(bool, Signed)>> {
+        match decision {
+            Decision::Later => Ok(None),
+            Decision::Automatic if !self.automatic => Err("Automatic updates unavailable".into()),
+            _ => {
+                let auto = decision == Decision::Automatic;
+                Ok(Some((auto, sign(&self.pending, auto)?)))
+            }
+        }
     }
 }
 
 pub struct Pins {
+    authority: String,
+    chain: String,
     file: PathBuf,
     _guard: fs::File,
     state: Mutex<State>,
@@ -137,7 +178,7 @@ impl Pins {
                 let data: Book =
                     serde_json::from_slice(&raw).map_err(|_| "Invalid app pin file")?;
                 if data.scope != scope
-                    || data.format != 1
+                    || data.format != if data.history.is_some() { 2 } else { 1 }
                     || CORE.iter().any(|&name| !data.apps.contains_key(name))
                 {
                     return Err("Incomplete or mismatched app pin file".into());
@@ -150,16 +191,33 @@ impl Pins {
                         return Err("Invalid app update policy".into());
                     }
                 }
+                if let Some(initial) = &data.initial_realm {
+                    crate::owner_approval::digest(initial)?;
+                }
+                if let Some(h) = &data.history {
+                    h.verify(authority, chain, &data.core())?;
+                }
                 data
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book {
                 format: 1,
                 scope,
                 apps: BTreeMap::new(),
+                history: None,
+                initial_realm: Some({
+                    use rand_core::{OsRng, RngCore};
+                    let mut seed = [0; 32];
+                    OsRng
+                        .try_fill_bytes(&mut seed)
+                        .map_err(|_| "Cannot initialize the Vault profile")?;
+                    files::hex(&seed)
+                }),
             },
             Err(e) => return Err(e.to_string()),
         };
         Ok(Self {
+            authority: authority.into(),
+            chain: chain.into(),
             file,
             _guard: guard,
             state: Mutex::new(State {
@@ -199,10 +257,34 @@ impl Pins {
     }
     // Runs only on the native event loop, before WebKit receives a profile.
     // A first install or missing pins require an explicit baseline decision.
-    pub fn startup(
+    pub fn initial_realm(&self) -> Check<Option<String>> {
+        Ok(self.lock()?.book.initial_realm.clone())
+    }
+    pub fn vault_realm(&self) -> Check<Option<String>> {
+        let state = self.lock()?;
+        Ok(state
+            .book
+            .history
+            .as_ref()
+            .and_then(History::vault_epoch)
+            .map(str::to_owned)
+            .or_else(|| state.book.initial_realm.clone()))
+    }
+    #[cfg(test)]
+    fn startup(
+        &self,
+        releases: &BTreeMap<String, Release>,
+        ask: impl FnMut(&str, Option<&str>, &str, bool) -> Decision,
+    ) -> Check<()> {
+        self.startup_with(releases, ask, |p| {
+            crate::owner_approval::tests::authorize(p, false)
+        })
+    }
+    pub fn startup_with(
         &self,
         releases: &BTreeMap<String, Release>,
         mut ask: impl FnMut(&str, Option<&str>, &str, bool) -> Decision,
+        mut sign: impl FnMut(&Pending) -> Check<Signed>,
     ) -> Check<()> {
         let mut state = self.lock()?;
         let mut next = state.book.clone();
@@ -220,6 +302,18 @@ impl Pins {
                         trace("blocked", name);
                         return Err(format!("The {name} update was not approved. Saved credentials remain locked. Press ⌘R to review again."));
                     }
+                    let pending = Pending::create(
+                        &self.authority,
+                        &self.chain,
+                        next.history.as_ref(),
+                        &next.core(),
+                        name,
+                        &old.release.digest,
+                        &release.digest,
+                    )?;
+                    let signed = sign(&pending)?;
+                    pending.accept(&mut next.history, signed, false)?;
+                    next.format = 2;
                 }
                 None if first => summary.push(format!("{name}\n{}", release.label())),
                 None => return Err("Missing protected pin".into()),
@@ -272,6 +366,7 @@ impl Pins {
         }
         let mut automatic = false;
         let mut unattended = false;
+        let mut approval = None;
         if let Some(prev) = &old {
             let eligible = release.allows(app);
             if prev.automatic && prev.release.allows(app) && eligible {
@@ -279,6 +374,15 @@ impl Pins {
                 unattended = true;
                 trace("automatic", app);
             } else {
+                let pending = Pending::create(
+                    &self.authority,
+                    &self.chain,
+                    state.book.history.as_ref(),
+                    &state.book.core(),
+                    app,
+                    &prev.release.digest,
+                    &release.digest,
+                )?;
                 drop(state);
                 trace("review", app);
                 let (reply, rx) = mpsc::channel();
@@ -287,16 +391,23 @@ impl Pins {
                     before: prev.release.label(),
                     after: release.label(),
                     automatic: eligible,
+                    pending: pending.clone(),
                     reply,
                 });
-                let choice = rx.recv().unwrap_or(Decision::Later);
+                let choice = rx.recv().unwrap_or(Ok(None));
                 state = self.lock()?;
                 if state.book.apps.get(app) != old.as_ref() {
                     return Err("Update setting changed. Retry.".into());
                 }
                 match choice {
-                    Decision::Approve => (),
-                    Decision::Automatic if eligible => automatic = true,
+                    Ok(Some((auto, signed))) if !auto || eligible => {
+                        automatic = auto;
+                        approval = Some((pending, signed));
+                    }
+                    Err(reason) => {
+                        state.deferred.insert(app.into());
+                        return Err(reason);
+                    }
                     _ => {
                         state.deferred.insert(app.into());
                         trace("blocked", app);
@@ -308,6 +419,10 @@ impl Pins {
             }
         }
         let mut next = state.book.clone();
+        if let Some((pending, signed)) = approval {
+            pending.accept(&mut next.history, signed, automatic)?;
+            next.format = 2;
+        }
         next.apps.insert(
             app.into(),
             Entry {
@@ -327,17 +442,12 @@ impl Pins {
             .iter()
             .map(|(app, e)| (app.clone(), e.automatic, e.release.allows(app)))
             .collect::<Vec<_>>();
-        if let Some((app, automatic)) = upgrade_dialog::manage(network, &entries) {
-            self.set(&app, automatic, lookup)?;
+        if let Some(app) = upgrade_dialog::manage(network, &entries) {
+            self.pin(&app, lookup)?;
         }
         Ok(())
     }
-    fn set(
-        &self,
-        app: &str,
-        automatic: bool,
-        lookup: impl FnOnce(&str) -> Check<Release>,
-    ) -> Check<()> {
+    fn pin(&self, app: &str, lookup: impl FnOnce(&str) -> Check<Release>) -> Check<()> {
         validate(app)?;
         let mut state = self.lock()?;
         if CORE.contains(&app) || state.book.apps.is_empty() {
@@ -345,14 +455,8 @@ impl Pins {
         }
         let mut next = state.book.clone();
         if let Some(e) = next.apps.get_mut(app) {
-            if automatic && (!e.release.allows(app) || state.deferred.contains(app)) {
-                return Err("This app requires update approval.".into());
-            }
-            e.automatic = automatic;
+            e.automatic = false;
         } else {
-            if automatic {
-                return Err("Pin this app before enabling automatic updates.".into());
-            }
             let release = lookup(app)?;
             next.apps.insert(
                 app.into(),
@@ -386,7 +490,12 @@ mod tests {
             Self(dir)
         }
         fn open(&self) -> Pins {
-            Pins::open(&self.0, "signed.example", "chain").unwrap()
+            Pins::open(
+                &self.0,
+                crate::owner_approval::tests::HOST,
+                &crate::owner_approval::tests::chain(),
+            )
+            .unwrap()
         }
         fn enroll(&self) -> Pins {
             let pins = self.open();
@@ -427,7 +536,10 @@ mod tests {
     }
     fn reply(choice: Decision) -> impl FnOnce(Request) {
         move |r| {
-            r.reply.send(choice).unwrap();
+            r.reply
+                .send(r.decide(choice, crate::owner_approval::tests::authorize))
+                .ok()
+                .unwrap();
         }
     }
 
@@ -469,13 +581,108 @@ mod tests {
         );
     }
     #[test]
+    fn only_signed_exact_updates_survive_restart_and_no_rollback_reopens_a_vault() {
+        use crate::owner_approval::tests::authorize;
+        let lab = Lab::new();
+        let pins = lab.enroll();
+        let initial = pins.vault_realm().unwrap();
+        let mut releases = core();
+        releases.get_mut("vault").unwrap().digest = rev(3).digest;
+        let before = fs::read(&pins.file).unwrap();
+        assert!(pins
+            .startup_with(
+                &releases,
+                |_, _, _, _| Decision::Approve,
+                |_| Err("cancelled".into())
+            )
+            .is_err());
+        assert!(pins
+            .startup_with(
+                &releases,
+                |_, _, _, _| Decision::Approve,
+                |p| {
+                    let mut other = p.clone();
+                    other.intent.to = rev(4).digest;
+                    authorize(&other, false)
+                }
+            )
+            .is_err());
+        assert_eq!(fs::read(&pins.file).unwrap(), before);
+        pins.startup(&releases, |_, _, _, _| Decision::Approve)
+            .unwrap();
+        let approved = pins.vault_realm().unwrap();
+        assert_ne!(approved, initial);
+        drop(pins);
+        let pins = lab.open();
+        assert_eq!(pins.vault_realm().unwrap(), approved);
+        releases.get_mut("home").unwrap().digest = rev(5).digest;
+        pins.startup(&releases, |_, _, _, _| Decision::Approve)
+            .unwrap();
+        assert_eq!(pins.vault_realm().unwrap(), approved);
+        pins.startup(&core(), |_, _, _, _| Decision::Approve)
+            .unwrap();
+        assert_ne!(pins.vault_realm().unwrap(), approved);
+        assert_ne!(pins.vault_realm().unwrap(), initial);
+        let file = pins.file.clone();
+        drop(pins);
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for field in [
+            "/history/receipts/0/signature",
+            "/apps/vault/release/digest",
+            "/history/owner/chain",
+        ] {
+            let mut altered = data.clone();
+            *altered.pointer_mut(field).unwrap() = serde_json::json!(rev(19).digest);
+            fs::write(&file, serde_json::to_vec(&altered).unwrap()).unwrap();
+            assert!(Pins::open(
+                &lab.0,
+                crate::owner_approval::tests::HOST,
+                &crate::owner_approval::tests::chain()
+            )
+            .is_err());
+        }
+        let mut stripped = data;
+        stripped.as_object_mut().unwrap().remove("history");
+        fs::write(&file, serde_json::to_vec(&stripped).unwrap()).unwrap();
+        assert!(Pins::open(
+            &lab.0,
+            crate::owner_approval::tests::HOST,
+            &crate::owner_approval::tests::chain()
+        )
+        .is_err());
+        fs::remove_file(&file).unwrap();
+        let fresh = lab.enroll();
+        assert_ne!(fresh.initial_realm().unwrap(), initial);
+    }
+
+    #[test]
+    fn legacy_format_keeps_the_original_realm_only_until_vault_changes() {
+        let lab = Lab::new();
+        let pins = lab.enroll();
+        let path = pins.file.clone();
+        drop(pins);
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        data.as_object_mut().unwrap().remove("initial_realm");
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let pins = lab.open();
+        assert_eq!(pins.vault_realm().unwrap(), None);
+        let mut releases = core();
+        releases.get_mut("vault").unwrap().digest = rev(2).digest;
+        pins.startup(&releases, |_, _, _, _| Decision::Approve)
+            .unwrap();
+        assert!(pins.vault_realm().unwrap().is_some());
+        assert_eq!(pins.initial_realm().unwrap(), None);
+    }
+
+    #[test]
     fn core_changes_are_atomic_and_cannot_be_made_automatic() {
         let lab = Lab::new();
         let pins = lab.enroll();
         let before = fs::read(&pins.file).unwrap();
         let mut updates = core();
         for app in CORE {
-            assert!(pins.set(app, true, |_| unreachable!()).is_err());
+            assert!(pins.pin(app, |_| unreachable!()).is_err());
             updates.get_mut(app).unwrap().digest = rev(2).digest;
         }
         assert!(pins
@@ -486,7 +693,12 @@ mod tests {
             })
             .is_err());
         assert_eq!(fs::read(&pins.file).unwrap(), before);
-        assert!(Pins::open(&lab.0, "signed.example", "chain").is_err());
+        assert!(Pins::open(
+            &lab.0,
+            crate::owner_approval::tests::HOST,
+            &crate::owner_approval::tests::chain()
+        )
+        .is_err());
         drop(pins);
         let other = Pins::open(&lab.0, "signed.example", "other-chain").unwrap();
         assert!(other
@@ -499,17 +711,22 @@ mod tests {
         let path = pins.file.clone();
         drop(pins);
         fs::write(path, b"{").unwrap();
-        assert!(Pins::open(&lab.0, "signed.example", "chain").is_err());
+        assert!(Pins::open(
+            &lab.0,
+            crate::owner_approval::tests::HOST,
+            &crate::owner_approval::tests::chain()
+        )
+        .is_err());
     }
     #[test]
     fn pinning_is_per_app_and_consent_survives_restart() {
         let lab = Lab::new();
         let pins = lab.enroll();
-        pins.set("tokens", false, |_| Ok(rev(1))).unwrap();
+        pins.pin("tokens", |_| Ok(rev(1))).unwrap();
         pins.check("tickets", &rev(1), no_prompt).unwrap();
         pins.check("tokens", &rev(2), |r| {
             assert!(r.automatic);
-            r.reply.send(Decision::Automatic).unwrap();
+            reply(Decision::Automatic)(r);
         })
         .unwrap();
         drop(pins);
@@ -519,11 +736,11 @@ mod tests {
             .check("tickets", &rev(2), reply(Decision::Later))
             .is_err());
         assert!(pins.check("tickets", &rev(2), no_prompt).is_err());
-        pins.set("tokens", false, |_| unreachable!()).unwrap();
+        pins.pin("tokens", |_| unreachable!()).unwrap();
         assert!(pins
             .check("tokens", &rev(4), reply(Decision::Later))
             .is_err());
-        assert!(pins.set("tokens/other", false, |_| unreachable!()).is_err());
+        assert!(pins.pin("tokens/other", |_| unreachable!()).is_err());
     }
     #[test]
     fn metadata_is_a_ceiling_never_consent() {
@@ -560,10 +777,10 @@ mod tests {
         assert!(!c.eligible);
         pins.check("tokens", &c, |r| {
             assert!(!r.automatic);
-            r.reply.send(Decision::Approve).unwrap();
+            reply(Decision::Approve)(r);
         })
         .unwrap();
-        assert!(pins.set("tokens", true, |_| unreachable!()).is_err());
+        assert!(!pins.lock().unwrap().book.apps["tokens"].automatic);
         assert!(pins.check("tokens", &a, reply(Decision::Later)).is_err());
     }
 }

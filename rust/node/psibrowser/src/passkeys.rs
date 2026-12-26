@@ -56,11 +56,17 @@ fn not_allowed() -> Refusal {
 
 mod hex_bytes {
     use serde::{Deserialize, Deserializer, Serializer};
+    use std::fmt::Write;
+    use zeroize::Zeroizing;
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        let mut text = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+        for byte in bytes {
+            write!(&mut *text, "{byte:02x}").expect("writing to a String");
+        }
+        s.serialize_str(&text)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(d)?;
+        let text = Zeroizing::new(String::deserialize(d)?);
         if text.len() % 2 != 0 || !text.is_ascii() {
             return Err(serde::de::Error::custom("not hex"));
         }
@@ -88,6 +94,22 @@ pub struct Credential {
     cred_random: Vec<u8>,
     #[serde(with = "hex_bytes", default)]
     large_blob: Vec<u8>,
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+        self.cred_random.zeroize();
+        self.large_blob.zeroize();
+    }
+}
+
+#[cfg(feature = "pside")]
+impl Credential {
+    pub(crate) fn owner_answer(&self) -> zeroize::Zeroizing<[u8; 32]> {
+        zeroize::Zeroizing::new(prf(self, b"psibase/prf/application-key/v1"))
+    }
 }
 
 /// Where passkeys are kept, by relying party id.
@@ -196,13 +218,13 @@ fn public_point(key: &SigningKey) -> Vec<u8> {
 
 /// The PRF secret of WebAuthn's `prf` extension for `input`, as a CTAP
 /// authenticator with hmac-secret gives it.
-fn prf(credential: &Credential, input: &[u8]) -> Vec<u8> {
+fn prf(credential: &Credential, input: &[u8]) -> [u8; 32] {
     let mut salt = Sha256::new();
     salt.update(b"WebAuthn PRF\0");
     salt.update(input);
     let mut mac = Hmac::<Sha256>::new_from_slice(&credential.cred_random).expect("any key length");
     mac.update(&salt.finalize());
-    mac.finalize().into_bytes().to_vec()
+    mac.finalize().into_bytes().into()
 }
 
 fn client_data(kind: &str, challenge: &[u8], origin: &Origin) -> Vec<u8> {
@@ -550,7 +572,7 @@ pub mod macos {
     impl Store for Keychain {
         fn load(&self, rp_id: &str) -> Result<Vec<Credential>, String> {
             match security_framework::passwords::get_generic_password(SERVICE, rp_id) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
+                Ok(bytes) => serde_json::from_slice(&zeroize::Zeroizing::new(bytes))
                     .map_err(|e| format!("the keychain item for {rp_id}: {e}")),
                 Err(e) if e.code() == NOT_FOUND => Ok(Vec::new()),
                 Err(e) => Err(e.to_string()),
@@ -558,7 +580,9 @@ pub mod macos {
         }
 
         fn save(&self, rp_id: &str, credentials: &[Credential]) -> Result<(), String> {
-            let bytes = serde_json::to_vec(credentials).map_err(|e| e.to_string())?;
+            let bytes = zeroize::Zeroizing::new(
+                serde_json::to_vec(credentials).map_err(|e| e.to_string())?,
+            );
             security_framework::passwords::set_generic_password(SERVICE, rp_id, &bytes)
                 .map_err(|e| e.to_string())
         }
@@ -594,8 +618,8 @@ pub mod macos {
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
     }
 
-    impl Asker for System {
-        fn confirm(&self, reason: &str) -> bool {
+    impl System {
+        pub fn authenticate(&self, reason: &str, allow_dialog: bool) -> bool {
             use objc2_foundation::NSString;
             use objc2_local_authentication::{LAContext, LAPolicy};
             let policy = LAPolicy::DeviceOwnerAuthentication;
@@ -604,6 +628,9 @@ pub mod macos {
             unsafe {
                 let context = LAContext::new();
                 if context.canEvaluatePolicy_error(policy).is_err() {
+                    if !allow_dialog {
+                        return false;
+                    }
                     return dialog(&format!(
                         "display dialog {} with title \"psibrowser\" buttons {{\"Cancel\", \"Allow\"}} default button \"Cancel\" with icon caution",
                         quoted(&format!("psibrowser is trying to {reason}."))
@@ -624,7 +651,12 @@ pub mod macos {
                 rx.recv().unwrap_or(false)
             }
         }
+    }
 
+    impl Asker for System {
+        fn confirm(&self, reason: &str) -> bool {
+            self.authenticate(reason, true)
+        }
         fn choose(&self, prompt: &str, names: &[String]) -> Option<usize> {
             let list = names
                 .iter()
