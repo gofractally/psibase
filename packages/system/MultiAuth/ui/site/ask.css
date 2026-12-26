@@ -9,7 +9,9 @@ html, body { height: 100%; }
 .ask .whole li + li { border-top: 1px solid var(--line, rgba(128, 128, 128, 0.3)); }
 .ask .whole small { opacity: 0.7; }
 .ask label { display: block; font-weight: 600; margin: 12px 0 6px; }
-.ask textarea, .ask select { width: 100%; min-height: 44px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line, rgba(128, 128, 128, 0.4)); border-radius: 10px; padding: 10px 12px; box-sizing: border-box; }
+/* (16 px at every width, over the body's 14: a phone's browser zooms the whole page in, Home's window with it, when a
+   field whose text is smaller takes the caret; and this page never learns its width, it stands as "wide".) */
+.ask textarea, .ask select { width: 100%; min-height: 44px; font: inherit; font-size: 16px; color: inherit; background: transparent; border: 1px solid var(--line, rgba(128, 128, 128, 0.4)); border-radius: 10px; padding: 10px 12px; box-sizing: border-box; }
 .ask textarea { min-height: 60px; resize: vertical; }
 .ask .status { min-height: 0; }
 /* The two buttons stay in reach however short Home's window is: the page scrolls under them. */
