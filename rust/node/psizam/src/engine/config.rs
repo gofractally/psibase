@@ -100,6 +100,26 @@ pub enum Costs {
     EveryOperator,
 }
 
+/// WHAT THE NODE DRAWS FROM A RUN OF VERIFY CODE besides what the engine
+/// counts by [`every_operator_cost`] (`doc/consensus/claims-build.md`, 4.1:
+/// "The node's calls" and "Memory"). The engine draws none of these: the
+/// node does, from the gas of the run. They are kept beside the table
+/// because the two are one price list, and one vector file holds both.
+pub mod claim_draws {
+    /// A call to the node, taken before the call is looked at. Not for
+    /// `abortMessage`, which ends the run.
+    pub const CALL: u64 = 500;
+    /// A byte the node copies out of or into the caller's memory.
+    pub const BYTE_COPIED: u64 = 1;
+    /// A byte `sha256` hashes, in place of the byte copied.
+    pub const BYTE_HASHED: u64 = 20;
+    /// A page of memory an instance holds costs the chain's `setup`
+    /// divided by this, rounded down.
+    pub const PAGES_A_SETUP: u64 = 4;
+    /// The page that is charged: 64 KiB, whatever the pages of the host.
+    pub const PAGE_BYTES: u64 = 65536;
+}
+
 /// The table of [`Costs::EveryOperator`].
 pub fn every_operator_cost() -> wasmtime::OperatorCost {
     let mut cost = wasmtime::OperatorCost::new();
@@ -1368,13 +1388,22 @@ mod tests {
 
     /// The cost vector file as the node's table makes it.
     fn cost_vector_text() -> String {
-        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
+        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
         let [operators, by_size] = cost_entries(&every_operator_cost());
         let mut out = String::from("{\n");
         out += &format!("  \"about\": {},\n", quoted(about));
-        for (member, entries, last) in
-            [("operators", &operators, false), ("bySize", &by_size, true)]
-        {
+        let node = vec![
+            ("call".to_string(), claim_draws::CALL),
+            ("byteCopied".to_string(), claim_draws::BYTE_COPIED),
+            ("byteHashed".to_string(), claim_draws::BYTE_HASHED),
+            ("pagesASetup".to_string(), claim_draws::PAGES_A_SETUP),
+            ("pageBytes".to_string(), claim_draws::PAGE_BYTES),
+        ];
+        for (member, entries, last) in [
+            ("operators", &operators, false),
+            ("bySize", &by_size, false),
+            ("node", &node, true),
+        ] {
             out += &format!("  \"{member}\": {{\n");
             for (i, (name, cost)) in entries.iter().enumerate() {
                 let comma = if i + 1 < entries.len() { "," } else { "" };

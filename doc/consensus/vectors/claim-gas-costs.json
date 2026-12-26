@@ -1,5 +1,5 @@
 {
-  "about": "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.",
+  "about": "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.",
   "operators": {
     "Unreachable": 1,
     "Nop": 1,
@@ -647,5 +647,12 @@
     "array_init_elem_per_element": 1,
     "array_new_default_per_element": 1,
     "array_new_per_element": 1
+  },
+  "node": {
+    "call": 500,
+    "byteCopied": 1,
+    "byteHashed": 20,
+    "pagesASetup": 4,
+    "pageBytes": 65536
   }
 }

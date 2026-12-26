@@ -1272,3 +1272,37 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
         );
     }
 }
+
+/// WHAT A MODULE'S MEMORY IS MADE WITH IS READ FROM THE MODULE
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): the node draws a charge
+/// for each 64 KiB page of an instance of verify code before the instance
+/// is made, so the number has to be known from the compiled module, be the
+/// module's own (the least size its memory declares, whatever the greatest
+/// and whether or not the memory is exported) and be what the instance
+/// then has.
+#[test]
+fn a_module_says_how_many_pages_its_memory_is_made_with() {
+    let runtime =
+        Runtime::<()>::new(EngineOptions::unpooled(FloatProfile::Strict, false), &[]).unwrap();
+    for (memory, pages) in [
+        ("", 0),
+        ("(memory 1)", 1),
+        (r#"(memory (export "memory") 1)"#, 1),
+        (r#"(memory (export "memory") 3 17)"#, 3),
+        ("(memory 17 17)", 17),
+        ("(memory 0 4)", 0),
+    ] {
+        let wasm = wat::parse_str(format!("(module {memory} (func (export \"f\")))")).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        assert_eq!(module.memory_pages(), pages, "{memory}");
+        let instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(
+            instance.memory().len() as u64,
+            pages * 65536,
+            "{memory}: the instance"
+        );
+    }
+}

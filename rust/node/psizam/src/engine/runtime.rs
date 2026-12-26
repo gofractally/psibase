@@ -190,6 +190,8 @@ pub struct Module(pub(crate) Arc<ModuleParts>);
 pub(crate) struct ModuleParts {
     module: wasmtime::Module,
     entries: Entries,
+    /// [`Module::memory_pages`]
+    memory_pages: u64,
     /// Where the compiled code is, for the node's memory statistics
     /// (`ranges.rs`); registered until the last clone is dropped.
     #[allow(dead_code)] // held for its `Drop`
@@ -200,11 +202,25 @@ impl Module {
     fn with_entries(module: wasmtime::Module) -> Result<Module, CompileError> {
         let entries = entries_of(&module).map_err(CompileError::Refused)?;
         let code = crate::engine::ranges::CodeRange::of(&module);
+        let memory_pages = module
+            .resources_required()
+            .max_initial_memory_size
+            .unwrap_or(0);
         Ok(Module(Arc::new(ModuleParts {
             module,
             entries,
+            memory_pages,
             code,
         })))
+    }
+
+    /// How many pages of 64 KiB an instance of the module has when it is
+    /// made, before anything of the module runs: the least size its memory
+    /// declares, and nothing for a module without a memory. Read from the
+    /// module, so it is known before an instance is made and is the same
+    /// on every host.
+    pub fn memory_pages(&self) -> u64 {
+        self.0.memory_pages
     }
 
     /// The compiled artifact. Valid only for the same engine build, target

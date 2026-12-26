@@ -38,6 +38,7 @@ pub use cache::{
     artifact_key, artifact_key_under, ArtifactCache, ArtifactStore, CacheStats, CodeKey, Compiled,
     ModuleCache, ObtainError, Runtimes,
 };
+pub use config::claim_draws;
 pub use config::{
     build_identity, engine_config, every_operator_cost, Costs, EngineHandle, EngineOptions,
     DEFAULT_POOL_INSTANCES, NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
