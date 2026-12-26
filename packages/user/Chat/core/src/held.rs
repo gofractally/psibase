@@ -154,7 +154,10 @@
 //! when the device first took it), less the judge's own window
 //! (`ROOM_LIVE_WINDOW_MS`: a note dated that much before another may
 //! still be on its way as it is written). A note outside what was asked
-//! is not judged and raises nothing, whatever its date. NEVER ON A WORD
+//! is not judged and raises nothing, whatever its date. A note dated
+//! later than the time handed in and the window is refused by the judge,
+//! as history too (`crate::room`): it raises nothing, and no ceiling
+//! stands above the time an answer was taken at. NEVER ON A WORD
 //! THAT NOTHING IS NEW: two devices that come back together and ask each
 //! other first leave each other's ceiling where it was, and the peer
 //! that has the notes is asked from there. It never moves back.

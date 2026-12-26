@@ -420,7 +420,9 @@ row), which step 1 replaces.
     round which the judge believed (then, or when the device first took it), less the judge's own two
     minutes, by that constant's name (`ROOM_LIVE_WINDOW_MS`: a note dated that much before another may still
     be on its way as it is written). A note outside what was asked is not judged and raises nothing, whatever
-    its date; and an answer counts only once the caller knows of every writer in it. Never on a word that
+    its date; and an answer counts only once the caller knows of every writer in it. A note dated later than
+    the device's time and those two minutes is refused by the judge however it arrives, as history too, so
+    it raises nothing and no ceiling stands above the time an answer was taken at. Never on a word that
     nothing is new: two devices that come back together and ask each other first leave each other's ceiling
     where it was, and the peer that has the notes is asked from there.
 - **The lines written since** (`HeldRoom::ask_newer`). A line names the lines before it, so a device learns

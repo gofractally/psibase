@@ -2829,6 +2829,43 @@ fn a_note_outside_what_was_asked_is_not_judged_and_raises_no_ceiling() {
 }
 
 #[test]
+fn a_note_dated_past_the_judges_window_ahead_is_refused_as_history_and_raises_no_ceiling() {
+    type Became = ((Vec<Outcome>, Option<RoomAsk>), Option<u64>, Vec<u16>);
+    let carol = who(3);
+    let made = chain(5, &[]);
+    // Carol may take lines back. A peer gives, in answer to a round's first ask (every time from the beginning
+    // on is inside it), her delete of line 2 DATED AHEAD of the time the answer is handed in at. What became of
+    // the note, where the ceiling is after (the peer is done), and what a page reads.
+    let dated = |ahead: u64| -> Became {
+        let mut device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+        let ask = device.room.ask_notes(1).unwrap();
+        let gone = delete(&carol, NOW + ahead, id(&made[&2]));
+        let took = device.noted(&ask, &noting(&[&gone]), 0);
+        (took, device.head().ceiling, device.shown(NOW))
+    };
+    let refused: Became = (
+        (vec![Outcome::Dropped(Dropped::OutOfTime)], None),
+        None,
+        vec![1, 2, 3, 4, 5],
+    );
+    // A YEAR AHEAD, and a millisecond past the judge's window: the judge refuses the note, as history too. It is
+    // not believed, line 2 is read still, and no ceiling rises. AT THE WINDOW it is believed, and the ceiling is
+    // its time less the window: the time handed in. So no ceiling stands above the time an answer is taken at.
+    assert_eq!(
+        [
+            dated(365 * 24 * 3600 * S),
+            dated(ROOM_LIVE_WINDOW_MS + 1),
+            dated(ROOM_LIVE_WINDOW_MS)
+        ],
+        [
+            refused.clone(),
+            refused,
+            ((vec![KEPT], None), Some(NOW), vec![1, 3, 4, 5])
+        ]
+    );
+}
+
+#[test]
 fn an_old_pin_given_again_changes_nothing_once_a_newer_one_is_held() {
     let carol = who(3);
     let admin = reads(&carol, RIGHT_PIN);
