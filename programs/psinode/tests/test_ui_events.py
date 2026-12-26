@@ -1646,6 +1646,178 @@ class TestUiEvents(unittest.TestCase):
             # The other guest's token is what it was
             await answered(ws_good, 2)
 
+    # WHAT A SOCKET KEEPS WHERE WHO IT IS CHANGES (gofractally/psibase#2817).
+    # A filter reads as the account the socket was when the filter was made,
+    # for as long as the socket has it. Clients change who a socket is in
+    # two ways, and they want opposite things of what it had:
+    # - a page's own events keep one socket. Where the page's user changes
+    #   they send the new token ALONE (an empty one for nobody) and then
+    #   ask again. What the socket was sent as the last user is to end
+    #   there, whatever is asked next.
+    # - the feed of a page of many apps sends each app's query WITH that
+    #   app's own token, in one message. Who the socket is changes from
+    #   query to query, and what the earlier messages asked for is to go on.
+    # So a message that brings a `token` and asks neither a `query` nor a
+    # `subscribe`, and that makes the socket somebody else (another
+    # account, or nobody), DROPS EVERY FILTER THE SOCKET HAS. A token that
+    # comes with a query or a subscribe says whom that message's own
+    # filters read as, and drops nothing; neither does a token that comes
+    # alone and leaves the socket who it was. Two cases share what follows.
+    def feed_readers(self, t):
+        '''What the two cases ask and read with, on the node of `socket_owners`. Every
+        socket they look at is also sent the node's own event of every block, in
+        the name of `transact`: by it a case knows that a block is over, and
+        so that what the socket was not sent of that block was not for it.'''
+        emitter, transact = account_to_number(EMITTER), account_to_number('transact')
+        every_block = dict(mask=1 << 55, kinds=UI)
+        async def ask(ws, sub, service, token=None):
+            # ONE message: a query under `sub`, and with it the token where
+            # one is given. It is answered 200; the block it was read at is
+            # returned. (Asked of `transact`, it subscribes to the event of
+            # every block alone. What the socket is subscribed to already
+            # may come before the answer.)
+            only = every_block if service == 'transact' else {}
+            await ws.send(request(token=token, query=Query(
+                sub, account_to_number(service), target='/common/tapos/head', method='GET',
+                **only)))
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] == RESULT:
+                    break
+            _, fixed, got, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((fixed, got, status, at), (14, sub, 200, 14))
+            return block
+        async def emitted(witness):
+            # The three events of `emit`, and the block of the last: as a
+            # socket of alice's that listens to the emitter all along was
+            # sent them
+            await t.emit()
+            got = []
+            while 'for all' not in [text for text, _, _ in got]:
+                got += await witness.texts(1)
+            self.assertEqual([text for text, _, _ in got], ['for alice', 'for all'])
+            return got[-1][2]
+        async def told(ws, last):
+            # What the socket is sent of the emitter, by the number it comes
+            # under, up to the socket's first block event of a block AFTER
+            # `last`, and the number that one comes under:
+            # ({number: [text]}, number). The three events are in blocks up
+            # to `last`, so whatever of them is this socket's has come.
+            texts = {}
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] != EVENTS:
+                    # (a socket whose filters change is told again from
+                    # which block what it has under the number 0 holds)
+                    self.assertIn(message[0], (SUBSCRIBED, GAP))
+                    continue
+                _, _, block, sub = struct.unpack_from('<BIII', message, 0)
+                for service, _, data in parse(message)[2]:
+                    if service == emitter:
+                        texts.setdefault(sub, []).append(data.decode())
+                    elif service == transact and block > last:
+                        return texts, sub
+        return types.SimpleNamespace(
+            ask=ask, emitted=emitted, told=told,
+            every_block=Filter(transact, every_block['mask'], every_block['kinds']))
+
+    @testutil.psinode_test
+    async def test_token_alone_that_changes_who_the_socket_is_drops_its_filters(self, cluster):
+        # A socket of alice's is sent the emitter's events under the number
+        # 17, hers among them. Then it says ANOTHER token and nothing else in
+        # that message: an empty one (nobody), or bob's. From there nothing
+        # more comes under 17, and nothing of the emitter at all: not what
+        # is for alice alone, and not what is public either. The socket
+        # stays open, and what it asks next is read as whom the token said.
+        #
+        # (Between the token and the three events the socket asks for the
+        # event of every block again, under 18. It is answered, so the token
+        # message before it has been applied by then; and it is of another
+        # service, so it replaces nothing of the emitter's.)
+        #
+        # Fails if a token that comes alone leaves the socket's filters as
+        # they were: 'for alice' and 'for all' still come under 17.
+        t = self.socket_owners(cluster)
+        f = self.feed_readers(t)
+        async with open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+            for token, then_sent in (('', ['for all']), (t.bob, ['for bob', 'for all'])):
+                async with open_socket(t.a, t.url, {}) as ws:
+                    await f.ask(ws, 16, 'transact', token=t.alice)
+                    await f.ask(ws, 17, EMITTER)
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last),
+                                     ({17: ['for alice', 'for all']}, 16))
+
+                    await ws.send(request(token=token))
+                    await f.ask(ws, 18, 'transact')
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last), ({}, 18))
+
+                    # What the page does next: its query again, under a new
+                    # number, read as whom the token said
+                    await f.ask(ws, 19, EMITTER)
+                    last = await f.emitted(witness)
+                    self.assertEqual(await f.told(ws, last), ({19: then_sent}, 18))
+
+    @testutil.psinode_test
+    async def test_token_with_a_query_or_that_changes_nobody_drops_no_filter(self, cluster):
+        # WHAT DROPS NOTHING.
+        #
+        # A token that comes WITH a query or a subscribe, also where it is
+        # another account's than the socket's. This is the road of the feed
+        # of a page of many apps: its first message says who it is and asks
+        # for the event of every block, under the number 0; then each app's
+        # query comes with that app's own token, in one message. Here the
+        # first message is alice's and the query, of the emitter under 18,
+        # is bob's: the event of every block goes on coming under 0, and
+        # the emitter's events come under 18 as bob. Then a subscribe of
+        # one more service with alice's token: both go on, and what was
+        # asked as bob stays bob's.
+        #
+        # And a token that comes ALONE and leaves the socket who it was: the
+        # token the socket has, said again, and another token of the same
+        # account (a second sign-in of alice's). What the socket was sent
+        # under 17 it is sent still.
+        #
+        # Fails if the socket's filters are dropped wherever a message makes
+        # the socket somebody else (the first socket is sent no more block
+        # events: the read of them runs out of time), if they are dropped
+        # where a token comes with a subscribe and no query (the same, at
+        # the second step), and if they are dropped at every token that
+        # comes alone, or at every token that is not the very one the
+        # socket has (nothing more comes under 17).
+        t = self.socket_owners(cluster)
+        f = self.feed_readers(t)
+        async with open_socket(t.a, t.url, {}) as ws_witness:
+            witness = await t.listen(ws_witness, t.alice)
+
+            async with open_socket(t.a, t.url, {}) as ws:
+                await ws.send(request(token=t.alice, subscribe=[f.every_block]))
+                kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+                self.assertEqual(kind, SUBSCRIBED)
+                await f.ask(ws, 18, EMITTER, token=t.bob)
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+                # (answered `subscribed`: the message has been applied)
+                await ws.send(request(token=t.alice, subscribe=filters([{'service': SERVICE}])))
+                while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
+                    pass
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+
+            again = Transact(t.a).login('alice')
+            self.assertNotEqual(again, t.alice)
+            async with open_socket(t.a, t.url, {}) as ws:
+                await f.ask(ws, 17, EMITTER, token=t.alice)
+                await ws.send(request(token=t.alice))
+                await ws.send(request(token=again))
+                # (answered, so the two messages before it have been applied)
+                await f.ask(ws, 18, 'transact')
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({17: ['for alice', 'for all']}, 18))
+
     @testutil.psinode_test
     async def test_limits(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
