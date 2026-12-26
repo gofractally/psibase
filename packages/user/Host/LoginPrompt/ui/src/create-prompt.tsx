@@ -2,8 +2,6 @@ import { useStore } from "@tanstack/react-form";
 import { useState } from "react";
 import { z } from "zod";
 
-import { prompt } from "@psibase/common-lib";
-
 import { ConfirmKeyStep } from "@shared/components/account-key/confirm-key-step";
 import { SaveKeyStep } from "@shared/components/account-key/save-key-step";
 import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
@@ -25,10 +23,10 @@ import {
 import { Progress } from "@shared/shadcn/ui/progress";
 import { Spinner } from "@shared/shadcn/ui/spinner";
 
-import { FailureNote } from "./components/failure-note";
-import { useConnectAccount } from "./hooks/use-connect-account";
+import { SignInNote } from "./components/sign-in-note";
 import { useCreateAccount } from "./hooks/use-create-account";
-import { NOT_CREATED, NOT_SIGNED_IN, linesOf } from "./lib/failure";
+import { useSignIn } from "./hooks/use-sign-in";
+import { NOT_CREATED, linesOf } from "./lib/failure";
 import { CALLED_WORDS, leaveField, quietProps } from "./lib/quiet";
 
 export const CreatePrompt = () => {
@@ -40,7 +38,7 @@ export const CreatePrompt = () => {
     const { data: networkName } = useBranding();
 
     const createAccountMutation = useCreateAccount();
-    const connectAccountMutation = useConnectAccount();
+    const signIn = useSignIn();
 
     const createForm = useAppForm({
         defaultValues: {
@@ -200,31 +198,20 @@ export const CreatePrompt = () => {
                 />
             )}
 
-            {step === "3_CONFIRM" && connectAccountMutation.isError && (
-                <div className="px-6">
-                    <FailureNote
-                        sentence={NOT_SIGNED_IN}
-                        failure={connectAccountMutation.error}
-                    />
-                </div>
-            )}
+            {step === "3_CONFIRM" &&
+                (signIn.notSignedIn || signIn.notAccepted) && (
+                    <div className="px-6">
+                        <SignInNote signIn={signIn} />
+                    </div>
+                )}
 
             {step === "3_CONFIRM" && (
                 <ConfirmKeyStep
                     expectedAccount={createdAccount}
                     onBack={() => setStep("2_SAVE")}
-                    onImported={async (account) => {
-                        try {
-                            await connectAccountMutation.mutateAsync(account);
-                        } catch (e) {
-                            // (The key was taken: the step does not blame it. Said over the step; the
-                            // prompt is not finished.)
-                            console.error("Login failed");
-                            console.error(e);
-                            return;
-                        }
-                        prompt.finished();
-                    }}
+                    // (The key was taken: the step does not blame it for what follows. That is said
+                    // over the step: hooks/use-sign-in.ts.)
+                    onImported={(account) => signIn.signIn(account)}
                 />
             )}
         </BrandedGlowingCard>

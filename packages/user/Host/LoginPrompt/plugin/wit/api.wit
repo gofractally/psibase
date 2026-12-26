@@ -35,11 +35,24 @@ interface api {
     create-account: func(account-name: string) -> result<string, error>;
 
     /// Will connect the specified account with the active app, if not already
-    ///   connected, and login.
-    /// If there is currently an active invite, calling this will automatically accept it.
+    ///   connected, and login. NOTHING ELSE: an active invite is neither read nor accepted
+    ///   here (`accept-invite`), so an invite never stands between a person and their login.
     ///
-    /// The invite is read FIRST: where that read fails, the answer is the error and nothing
-    ///   was connected. A login that fails is the error too: the account's connection to
-    ///   the app is taken back and the invite is not accepted.
+    /// A login that fails is the error: the account's connection to the app is taken back.
     connect-account: func(account: string) -> result<_, error>;
+
+    /// Accepts the active invite as the account that is logged in to the active app. To be
+    ///   called AFTER `connect-account`, as a call of its own: what a call wrote outside its
+    ///   transaction is kept where the call fails, and the acceptance is sent only after
+    ///   this plugin has answered. One call that did both could fail with the login made,
+    ///   and its caller could not tell.
+    ///
+    /// * No active invite: nothing is added, and the answer is ok.
+    /// * Nobody is logged in to the active app: the error; nothing is added.
+    /// * A read of the invite that FAILS, or an acceptance that could not be added: the
+    ///   error, in the invite plugin's words.
+    ///
+    /// The login is not touched in any of these. A caller whose call fails (here, or when
+    ///   the transaction is sent) is logged in, with the invite not accepted.
+    accept-invite: func() -> result<_, error>;
 }

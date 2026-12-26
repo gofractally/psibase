@@ -10,10 +10,10 @@ use crate::invited::{self, Prompt};
 use crate::plugin::LoginPrompt;
 use crate::HOST_APP;
 
-/// WHAT THE THREE EXPORTS THAT LOOK AT THE ACTIVE INVITE ASK (invited.rs has
-/// what they answer and the order they act in): the host's plugins, the
-/// auth-sig plugin and the invite plugin. A failure of any of them is handed
-/// up as it was said.
+/// WHAT THE EXPORTS THAT SIGN IN, OR LOOK AT THE ACTIVE INVITE, ASK
+/// (invited.rs has what they answer and the order they act in): the host's
+/// plugins, the auth-sig plugin and the invite plugin. A failure of any of
+/// them is handed up as it was said.
 struct Live;
 
 impl Prompt for Live {
@@ -51,6 +51,10 @@ impl Prompt for Live {
         HostLoginAdmin::remove_connected_app(account, &Client::get_active_app());
     }
 
+    fn nobody_to_accept(&mut self) -> Error {
+        ErrorType::NobodyToAccept().into()
+    }
+
     fn accept_invite(&mut self) -> Result<(), Error> {
         Invites::accept()
     }
@@ -81,5 +85,11 @@ impl Api for LoginPrompt {
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
         invited::connect_account(&mut Live, &account)
+    }
+
+    fn accept_invite() -> Result<(), Error> {
+        assert_eq!(Client::get_sender(), Client::get_receiver());
+
+        invited::accept_invite(&mut Live)
     }
 }

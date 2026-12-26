@@ -2,19 +2,16 @@ import { CircleUserRound } from "lucide-react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { prompt } from "@psibase/common-lib";
-
 import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
 import { ErrorCard } from "@shared/components/error-card";
 import { CardContent, CardTitle } from "@shared/shadcn/ui/card";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { AccountListItem } from "./components/account-list-item";
-import { FailureNote } from "./components/failure-note";
-import { useConnectAccount } from "./hooks/use-connect-account";
+import { SignInNote } from "./components/sign-in-note";
 import { useGetAllAccounts } from "./hooks/use-get-all-accounts";
 import { useRemoveAccount } from "./hooks/use-remove-account";
-import { NOT_SIGNED_IN } from "./lib/failure";
+import { useSignIn } from "./hooks/use-sign-in";
 
 export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
     const navigate = useNavigate();
@@ -23,7 +20,7 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
     const { data: accounts, isPending, isSuccess, error } = useGetAllAccounts();
 
     // mutations
-    const connectAccountMutation = useConnectAccount();
+    const signIn = useSignIn();
     const removeAccountMutation = useRemoveAccount();
 
     const accountsList = Array.isArray(accounts) ? accounts : [];
@@ -36,15 +33,8 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
 
     const handleLogin = async (accountName: string) => {
         if (!isPrompt) return;
-        try {
-            await connectAccountMutation.mutateAsync(accountName);
-        } catch (e) {
-            // (Said in the card, over the accounts, which stay: the prompt is not finished.)
-            console.error("Login failed");
-            console.error(e);
-            return;
-        }
-        prompt.finished();
+        // (What it has to say is said in the card, over the accounts, which stay: hooks/use-sign-in.ts.)
+        await signIn.signIn(accountName);
     };
 
     const handleRemoveAccount = async (accountName: string) => {
@@ -87,12 +77,7 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                 <CardTitle className="mb-6 text-3xl font-normal">
                     {isPrompt ? "Choose an account" : "Your accounts"}
                 </CardTitle>
-                {connectAccountMutation.isError && (
-                    <FailureNote
-                        sentence={NOT_SIGNED_IN}
-                        failure={connectAccountMutation.error}
-                    />
-                )}
+                <SignInNote signIn={signIn} />
                 <div className="space-y-3">
                     <ul>
                         {accountsList.map((name) => {

@@ -3,8 +3,6 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
 
-import { prompt } from "@psibase/common-lib";
-
 import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
 import { useAppForm } from "@shared/components/form/app-form";
 import { FieldAccountExisting } from "@shared/components/form/field-account-existing";
@@ -31,10 +29,10 @@ import {
 } from "@shared/shadcn/ui/dialog";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
-import { FailureNote } from "./components/failure-note";
+import { SignInNote } from "./components/sign-in-note";
 import { useCanCreateAccount } from "./hooks/use-can-create-account";
-import { useConnectAccount } from "./hooks/use-connect-account";
-import { CHECK_FAILED, NOT_SIGNED_IN, reasonOf } from "./lib/failure";
+import { useSignIn } from "./hooks/use-sign-in";
+import { CHECK_FAILED, reasonOf } from "./lib/failure";
 import { AuthServices } from "./types";
 
 export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
@@ -56,7 +54,7 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
 
     // mutations
     const importExistingMutation = useImportExisting();
-    const connectAccountMutation = useConnectAccount();
+    const signIn = useSignIn();
 
     /** What "Create account" does with the check's answer: on to the form, or why not. */
     const onCanCreate = (canCreate: boolean) => {
@@ -99,15 +97,8 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
             return;
         }
 
-        try {
-            await connectAccountMutation.mutateAsync(account);
-        } catch (e) {
-            // (The key was taken: it is not blamed. Said in the card; the prompt is not finished.)
-            console.error("Login failed");
-            console.error(e);
-            return;
-        }
-        prompt.finished();
+        // (The key was taken: it is not blamed for what follows. That is said in the card: hooks/use-sign-in.ts.)
+        await signIn.signIn(account);
     };
 
     const form = useAppForm({
@@ -172,12 +163,7 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                                     Use your {networkName} account
                                 </CardDescription>
                             </div>
-                            {connectAccountMutation.isError && (
-                                <FailureNote
-                                    sentence={NOT_SIGNED_IN}
-                                    failure={connectAccountMutation.error}
-                                />
-                            )}
+                            <SignInNote signIn={signIn} />
                             <div className="flex flex-1 flex-col gap-4">
                                 <FieldAccountExisting
                                     form={form}

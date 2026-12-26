@@ -1,14 +1,15 @@
 //! The login prompt and the active invite (src/invited.rs): what
-//! `can-create-account`, `create-account` and `connect-account` answer, and in
-//! what order `connect-account` acts, with a played host in the plugin's
-//! place.
+//! `can-create-account`, `create-account`, `connect-account` and
+//! `accept-invite` answer, with a played host in the plugin's place.
 //!
 //! THE FAULTS: a read of the invite that FAILED read as "no account can be
 //! created here" (the invite plugin could say a failure only by stopping, and
-//! two of these three had no `result` to hand one on with); the invite read
-//! AFTER the account was connected and logged in, so that a failed read left a
-//! log-in behind a call that failed; and a log-in that failed dropped, the
-//! call answering as after a log-in.
+//! two of the exports had no `result` to hand one on with); a log-in that
+//! failed dropped, the call answering as after a log-in; and THE SIGN-IN AND
+//! THE INVITE IN ONE CALL: a read of the invite that failed, or an acceptance
+//! that failed, failed a call whose log-in stood (what a call wrote outside
+//! its transaction is kept where the call fails), so its caller said "not
+//! signed in" to a person who was.
 
 #[path = "../src/invited.rs"]
 mod invited;
@@ -83,6 +84,10 @@ impl Prompt for Played {
             .push(format!("the connection of {account} is taken back"));
     }
 
+    fn nobody_to_accept(&mut self) -> &'static str {
+        NOBODY
+    }
+
     fn accept_invite(&mut self) -> Result<(), &'static str> {
         self.accepting?;
         self.done.push("the invite is accepted".to_string());
@@ -94,6 +99,8 @@ impl Prompt for Played {
 const DOWN: &str = "Graphql error: the node answered 503: the node is starting";
 /// The words a log-in failed with.
 const NO_LOGIN: &str = "Account not found: alice1";
+/// The plugin's own words where there is an invite and nobody to accept it.
+const NOBODY: &str = "Nobody is logged in to accept the invite";
 
 fn steps(done: &[&str]) -> Vec<String> {
     done.iter().map(|step| step.to_string()).collect()
@@ -108,6 +115,21 @@ fn create(mut played: Played) -> (Result<String, &'static str>, Vec<String>) {
 /// What `connect-account` answered, and what had been asked and done.
 fn connect(mut played: Played) -> (Result<(), &'static str>, Vec<String>) {
     let answer = invited::connect_account(&mut played, "alice1");
+    (answer, played.done)
+}
+
+/// Somebody is logged in to the app; `invite` is what the invite plugin
+/// answers; every step goes through.
+fn logged_in(invite: Result<Option<bool>, &'static str>) -> Played {
+    Played {
+        logged_in: true,
+        ..arriving(invite)
+    }
+}
+
+/// What `accept-invite` answered, and what had been asked and done.
+fn accept(mut played: Played) -> (Result<(), &'static str>, Vec<String>) {
+    let answer = invited::accept_invite(&mut played);
     (answer, played.done)
 }
 
@@ -188,49 +210,27 @@ fn create_account_answers_a_failed_read_of_the_invite_as_its_error_and_not_as_ca
     );
 }
 
+// ---------------------------------------------------------------------------
+// THE SIGN-IN (`connect-account`) AND THE INVITE (`accept-invite`): two calls.
+
+/// THE SIGN-IN DOES NOT READ THE INVITE: an invite that cannot be read does
+/// not stand between a person and their log-in. (It was read here, and a read
+/// that failed failed the sign-in.)
 #[test]
-fn connect_account_reads_the_invite_connects_logs_in_and_accepts_in_that_order() {
+fn connect_account_is_not_failed_by_an_invite_that_cannot_be_read() {
+    assert_eq!(connect(arriving(Err(DOWN))).0, Ok(()));
+}
+
+#[test]
+fn connect_account_connects_and_logs_in_and_does_nothing_else_where_there_is_an_invite() {
     assert_eq!(
-        connect(arriving(Ok(Some(true)))),
-        (
-            Ok(()),
-            steps(&[
-                "the invite is asked for",
-                "alice1 is connected",
-                "alice1 is logged in",
-                "the invite is accepted"
-            ])
-        )
+        connect(arriving(Ok(Some(true)))).1,
+        steps(&["alice1 is connected", "alice1 is logged in"])
     );
 }
 
 #[test]
-fn connect_account_accepts_nothing_where_there_is_no_invite() {
-    assert_eq!(
-        connect(arriving(Ok(None))),
-        (
-            Ok(()),
-            steps(&[
-                "the invite is asked for",
-                "alice1 is connected",
-                "alice1 is logged in"
-            ])
-        )
-    );
-}
-
-/// THE ORDER: the invite is read BEFORE the account is connected and logged
-/// in. Read after them, a read that failed left the log-in behind.
-#[test]
-fn connect_account_has_connected_nothing_where_the_read_of_the_invite_failed() {
-    assert_eq!(
-        connect(arriving(Err(DOWN))),
-        (Err(DOWN), steps(&["the invite is asked for"]))
-    );
-}
-
-#[test]
-fn connect_account_answers_a_log_in_that_failed_takes_the_connection_back_and_accepts_nothing() {
+fn connect_account_answers_a_log_in_that_failed_and_takes_the_connection_back() {
     let no_login = Played {
         logging_in: Err(NO_LOGIN),
         ..arriving(Ok(Some(true)))
@@ -240,7 +240,6 @@ fn connect_account_answers_a_log_in_that_failed_takes_the_connection_back_and_ac
         (
             Err(NO_LOGIN),
             steps(&[
-                "the invite is asked for",
                 "alice1 is connected",
                 "the connection of alice1 is taken back"
             ])
@@ -249,10 +248,63 @@ fn connect_account_answers_a_log_in_that_failed_takes_the_connection_back_and_ac
 }
 
 #[test]
-fn connect_account_answers_an_acceptance_that_failed_as_its_error() {
+fn accept_invite_is_accepted_by_the_account_logged_in_whatever_the_invite_can_create() {
+    let accepted = || {
+        (
+            Ok(()),
+            steps(&["the invite is asked for", "the invite is accepted"]),
+        )
+    };
+    assert_eq!(
+        [
+            accept(logged_in(Ok(Some(true)))),
+            accept(logged_in(Ok(Some(false))))
+        ],
+        [accepted(), accepted()]
+    );
+}
+
+#[test]
+fn accept_invite_adds_nothing_and_is_no_failure_where_there_is_no_invite() {
+    assert_eq!(
+        accept(logged_in(Ok(None))),
+        (Ok(()), steps(&["the invite is asked for"]))
+    );
+}
+
+/// (The invite is asked for first: with none there is nothing to accept,
+/// whoever is or is not logged in.)
+#[test]
+fn accept_invite_is_no_failure_with_no_invite_and_nobody_logged_in() {
+    assert_eq!(accept(arriving(Ok(None))).0, Ok(()));
+}
+
+#[test]
+fn accept_invite_adds_nothing_where_nobody_is_logged_in() {
+    assert_eq!(
+        accept(arriving(Ok(Some(true)))),
+        (Err(NOBODY), steps(&["the invite is asked for"]))
+    );
+}
+
+#[test]
+fn accept_invite_answers_a_failed_read_of_the_invite_as_its_error_and_never_as_no_invite() {
+    assert_eq!(
+        accept(logged_in(Err(DOWN))),
+        (Err(DOWN), steps(&["the invite is asked for"]))
+    );
+}
+
+/// THE LOG-IN IS NOT TOUCHED: the person is signed in, and the caller says
+/// so. (Nothing here takes a connection back.)
+#[test]
+fn accept_invite_answers_an_acceptance_that_failed_and_touches_nothing_of_the_log_in() {
     let not_accepted = Played {
         accepting: Err(DOWN),
-        ..arriving(Ok(Some(true)))
+        ..logged_in(Ok(Some(true)))
     };
-    assert_eq!(connect(not_accepted).0, Err(DOWN));
+    assert_eq!(
+        accept(not_accepted),
+        (Err(DOWN), steps(&["the invite is asked for"]))
+    );
 }
