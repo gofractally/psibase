@@ -1,0 +1,1123 @@
+#!/usr/bin/env python3
+"""Fails when a kept file still names something tools/basesdk/removed-paths.txt removed,
+in a way that breaks a build, a test list or a link.
+
+One line for each finding: file:line: [rule] what is named. Exit 1 if there is any.
+
+What is looked at, and the rule each finding carries:
+
+  the list itself   still-tracked   a listed path that git still tracks (apply-removals.py)
+  cmake files       cmake-subdir    add_subdirectory of a removed folder
+                    cmake-path      a file or folder under a removed path (package sources,
+                                    page lists, include folders, manifests of a test)
+                    cmake-test      add_usr_/add_sys_cargo_psibase_test of a removed package
+                    cmake-target    add_dependencies on a removed package's target
+                    cmake-crate     a removed crate after -p, or in a list of crates
+                    cmake-workspace `yarn workspace <removed workspace>`
+                    package-decl    psibase_package(NAME <removed package>)
+                    package-dep     PACKAGE_DEPENDS that names a removed package (a kept
+                                    package's dependencies, and the package sets)
+                    package-index   write_package_index that names a removed package
+                    package-file    <removed package>.psi in a list of files
+  Cargo.toml        cargo-member    members / exclude of a workspace
+                    cargo-path      path = "..." and any other path into a removed folder
+                    cargo-dep       <name>.workspace = true for a path that is removed
+                    cargo-profile   [profile.*.package.<removed crate>]
+                    package-dep     [package.metadata.psibase.dependencies]
+  APPS.toml         apps-toml       path of an app; `needs` an app the file no longer has
+  package.json      yarn-workspace  the workspaces list
+                    yarn-dep        a dependency on a removed workspace
+  documents         doc-link        a link to a removed file, in a SUMMARY.md, in a
+                                    README.md under doc/ or docs/, and in the top README.md
+  everything else   script-path     a tool, a script or a test that names a removed path
+                    source-path     source code that does (an include, a file read)
+                    data-path       a data file a tool reads that does
+  with --locks      yarn-lock       yarn.lock / .pnp.cjs still hold a removed workspace
+                                    (mended by `yarn install`, not by hand)
+
+A removed thing is known by its PATH (the list) and by its NAMES: the crates, packages and
+yarn workspaces of a removed folder, read from the folder's own files as they were in the
+newest commit that had them (the commit being merged, if a merge is open), plus the names
+the list states ("#= ..."). A name that something kept also carries is not a removed name.
+A package is also known by its folder: packages/<group>/<Name>/ is the package <Name>.
+
+A line "#~ <kept file> <removed path>" in the list says that the file names the path and
+that nothing breaks by it (a check that lists the folders it does not enter). Those are
+passed over, with a note that counts them; only a path named by a script, a source or a
+data file can be passed over that way, never an entry of a build list.
+
+Not looked at: comments; prose and recorded evidence (*.md but for the document rule,
+doc/, docs/, *.csv, *.html); lock files, except with --locks. A name in CODE (an account
+in an allow list, a link in a page) is not a finding of this check: it breaks no build.
+
+The whole tree is read with `git ls-files` and `git grep` only.
+
+usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
+       check-tree.py --self-test
+
+  --pending-ok      a listed path that is still tracked is passed over (with a note), and
+                    so is everything that names it: for a tree where part of the list has
+                    not been applied yet
+  --as-if-removed   a listed path that is still tracked is treated as removed: what would
+                    have to be mended if it left now
+  --locks           also the lock-file rule
+  --self-test       every rule on a small made-up input that must fail, and on its mended
+                    form, which must pass
+
+Exit: 0 clean, 1 findings, 2 usage or a list not in its format, 3 not a git checkout.
+"""
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True        # no __pycache__ beside the tools
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import removedlist  # noqa: E402
+
+LIST_NAME = 'tools/basesdk/removed-paths.txt'
+
+# Not looked at by the rules for scripts, source and data, each with its reason.
+NOT_LOOKED_AT = [
+    ('doc/', 'documents and recorded evidence: a mention there breaks nothing'),
+    ('docs/', 'the same'),
+    ('external/', "other projects' trees"),
+    (LIST_NAME, 'the list itself'),
+    ('.pnp.cjs', 'generated by yarn (see --locks)'),
+    ('yarn.lock', 'generated by yarn (see --locks)'),
+]
+PROSE = ('.md', '.csv', '.tsv', '.html', '.htm', '.svg', '.hbs', '.lock', '.snap', '.map')
+SCRIPTS = ('.py', '.sh', '.bash', '.zsh', '.mjs', '.cjs', '.js', '.jsx', '.ts', '.tsx', '.mts',
+           '.rb', '.pl', '.yml', '.yaml')
+DATA = ('.json', '.toml', '.txt', '.ini', '.cfg', '.conf', '.in', '.graphql')
+TEST_PARTS = ('/test/', '/tests/', '/e2e/', '/live/', '/mock/', '/fixtures/')
+
+
+class Finding:
+    def __init__(self, path, line, rule, text, named=None):
+        self.path, self.line, self.rule, self.text = path, line, rule, text
+        self.named = named                 # the removed path a path rule found named
+
+    def key(self):
+        return (self.path, self.line, self.rule, self.text)
+
+    def __str__(self):
+        return '%s:%d: [%s] %s' % (self.path, self.line, self.rule, self.text)
+
+
+class Context:
+    """What is removed: the entries that count, and the names that left with them."""
+
+    def __init__(self, entries, packages=(), crates=(), workspaces=()):
+        self.entries = list(entries)
+        self.packages = set(packages)
+        self.crates = set(crates)
+        self.workspaces = set(workspaces)
+        for entry in self.entries:
+            parts = entry.path.split('/')
+            if entry.folder and len(parts) == 3 and parts[0] == 'packages':
+                self.packages.add(parts[2])
+
+    def covering(self, path):
+        return removedlist.covering(self.entries, path) if path else None
+
+    def resolve(self, bases, token):
+        """The removed entry a path token reaches from one of the bases, with the path."""
+        token = clean_token(token)
+        if not token:
+            return None, None
+        for base in bases:
+            path = join(base, token)
+            if path and self.covering(path):
+                return self.covering(path), path
+        return None, None
+
+
+def join(base, token):
+    """`token` taken from the folder `base`, from the repository's top; None if outside."""
+    path = posixpath.normpath(posixpath.join(base or '', token))
+    if path == '.' or path.startswith('../') or path == '..' or path.startswith('/'):
+        return None
+    return path
+
+
+def clean_token(token):
+    token = token.strip().strip('"\'`<>()[]{},;')
+    while token.startswith('/'):
+        token = token[1:]
+    token = re.sub(r'(/\*+)+$', '', token)      # folder/* and folder/**
+    token = re.sub(r'[*?].*$', '', token)       # folder/*.hpp: the folder
+    return token.rstrip('/.,:')
+
+
+def folder_of(path):
+    return posixpath.dirname(path)
+
+
+# ---------------------------------------------------------------------------- cmake
+
+def cmake_commands(text):
+    """The commands of a cmake file: (name, line, [(argument, line, quoted)])."""
+    commands = []
+    i, line, n = 0, 1, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\n':
+            line += 1
+            i += 1
+        elif c == '#':
+            while i < n and text[i] != '\n':
+                i += 1
+        elif c.isalpha() or c == '_':
+            j = i
+            while j < n and (text[j].isalnum() or text[j] == '_'):
+                j += 1
+            name = text[i:j]
+            k = j
+            while k < n and text[k] in ' \t':
+                k += 1
+            if k >= n or text[k] != '(':
+                i = j
+                continue
+            start = line
+            i = k + 1
+            depth = 1
+            arguments = []
+            while i < n and depth:
+                c = text[i]
+                if c == '\n':
+                    line += 1
+                    i += 1
+                elif c in ' \t\r':
+                    i += 1
+                elif c == '#':
+                    while i < n and text[i] != '\n':
+                        i += 1
+                elif c == '(':
+                    depth += 1
+                    i += 1
+                elif c == ')':
+                    depth -= 1
+                    i += 1
+                elif c == '"':
+                    at = line
+                    j = i + 1
+                    while j < n and text[j] != '"':
+                        if text[j] == '\\':
+                            j += 1
+                        elif text[j] == '\n':
+                            line += 1
+                        j += 1
+                    arguments.append((text[i + 1:j], at, True))
+                    i = j + 1
+                else:
+                    j = i
+                    while j < n and text[j] not in ' \t\r\n()#"':
+                        j += 1
+                    if j < n and text[j] == '"':        # an unquoted start, a quoted end
+                        j += 1
+                        while j < n and text[j] != '"' and text[j] != '\n':
+                            j += 1
+                        j = min(j + 1, n)
+                    arguments.append((text[i:j], line, False))
+                    i = j
+            commands.append((name, start, arguments))
+        else:
+            i += 1
+    return commands
+
+
+SOURCE_VARIABLES = {
+    'CMAKE_CURRENT_SOURCE_DIR': '<here>', 'CMAKE_CURRENT_LIST_DIR': '<here>',
+    'CMAKE_SOURCE_DIR': '<top>', 'ROOT_SOURCE_DIR': '<top>', 'PROJECT_SOURCE_DIR': '<top>',
+}
+KEYWORD = re.compile(r'^[A-Z][A-Z0-9_]+$')
+TUPLE = re.compile(r'^([A-Za-z0-9_./-]+):([A-Za-z0-9_-]+)$')
+PACKAGE_FOLDERS = ('packages/user', 'packages/system', 'packages/local')
+CRATE_LISTS = re.compile(r'^add_.*(tests?|component|workspace)', re.I)
+
+
+def check_cmake(path, text, ctx, declared=None):
+    """The findings of one cmake file. With `declared` (a set), the names of the packages
+    it declares with psibase_package and no file of a removed path are added to it."""
+    found = []
+    here = folder_of(path)
+    variables = {}
+    commands = cmake_commands(text)
+
+    def expand(value, depth=0):
+        def one(match):
+            name = match.group(1)
+            if name in SOURCE_VARIABLES:
+                return SOURCE_VARIABLES[name]
+            if name in variables and depth < 6:
+                return expand(variables[name], depth + 1)
+            return match.group(0)
+        value = re.sub(r'\$\{([A-Za-z0-9_]+)\}', one, value)
+        return value.replace('@ROOT_SOURCE_DIR@', '<top>')
+
+    def path_of(piece):
+        """(bases, token) for a piece of an argument, or None when it names no path."""
+        if piece.startswith('<here>'):
+            return [here], piece[len('<here>'):]
+        if piece.startswith('<top>'):
+            return [''], piece[len('<top>'):]
+        cut = max(piece.rfind('}'), piece.rfind('>'), piece.rfind('@'))
+        if cut >= 0:
+            rest = piece[cut + 1:]
+            return ([''], rest) if rest.startswith('/') else None
+        return [here, '', 'packages', 'packages/user'], piece
+
+    def add(line, rule, what):
+        found.append(Finding(path, line, rule, what))
+
+    for name, _, arguments in commands:
+        if name == 'set' and len(arguments) == 2:
+            variables[arguments[0][0]] = arguments[1][0]
+    for name, start, arguments in commands:
+        texts = [a[0] for a in arguments]
+        before = len(found)
+        # paths, anywhere
+        for argument, line, _ in arguments:
+            for piece in re.split(r'[;\s]+', expand(argument)):
+                if not piece:
+                    continue
+                tuple_form = TUPLE.match(piece)
+                if tuple_form and '::' not in piece and '/' not in tuple_form.group(1) \
+                        and not piece.startswith('<'):
+                    for folder in PACKAGE_FOLDERS:
+                        entry, hit = ctx.resolve([folder], tuple_form.group(1))
+                        if entry:
+                            add(line, 'cmake-path', '%s is %s (removed: %s)'
+                                % (piece, hit, entry.text))
+                    continue
+                if tuple_form and '/' in tuple_form.group(1) and not piece.startswith('<'):
+                    piece = tuple_form.group(1)
+                if '/' not in piece:
+                    continue
+                located = path_of(piece)
+                if not located:
+                    continue
+                entry, hit = ctx.resolve(*located)
+                if entry:
+                    add(line, 'cmake-path', '%s (removed: %s)' % (hit, entry.text))
+                package = re.search(r'/([A-Za-z0-9_]+)\.psi$', piece)
+                if package and package.group(1) in ctx.packages:
+                    add(line, 'package-file', '%s.psi (removed package)' % package.group(1))
+        if declared is not None and name == 'psibase_package' and 'NAME' in texts[:-1] \
+                and not [f for f in found[before:] if f.rule == 'cmake-path']:
+            declared.add(texts[texts.index('NAME') + 1])
+        # by command
+        if name == 'add_subdirectory' and arguments:
+            entry, hit = ctx.resolve([here], expand(texts[0]).replace('<here>/', ''))
+            if entry:
+                add(arguments[0][1], 'cmake-subdir', '%s (removed: %s)' % (hit, entry.text))
+        if name in ('add_usr_cargo_psibase_test', 'add_sys_cargo_psibase_test') and arguments:
+            group = 'packages/user' if 'usr' in name else 'packages/system'
+            entry, hit = ctx.resolve([group], texts[0])
+            if entry:
+                add(arguments[0][1], 'cmake-test', '%s (removed: %s)' % (hit, entry.text))
+        if name == 'add_dependencies':
+            for argument, line, _ in arguments:
+                base = re.sub(r'_(ext|js)$', '', argument)
+                if base in ctx.packages:
+                    add(line, 'cmake-target', '%s (a target of the removed package %s)'
+                        % (argument, base))
+        if name == 'psibase_package' and 'NAME' in texts[:-1]:
+            at = texts.index('NAME') + 1
+            if texts[at] in ctx.packages:
+                add(arguments[at][1], 'package-decl', '%s (removed package)' % texts[at])
+        if name == 'write_package_index':
+            for argument, line, _ in arguments[3:]:
+                if argument in ctx.packages:
+                    add(line, 'package-index', '%s (removed package)' % argument)
+        if 'PACKAGE_DEPENDS' in texts:
+            at = texts.index('PACKAGE_DEPENDS') + 1
+            while at < len(arguments):
+                argument, line, quoted = arguments[at]
+                if not quoted and KEYWORD.match(argument):
+                    break
+                dependency = argument.split('(')[0].strip()
+                if dependency in ctx.packages:
+                    add(line, 'package-dep', '%s (removed package)' % dependency)
+                at += 1
+        for at, (argument, line, quoted) in enumerate(arguments):
+            if argument == '-p' and at + 1 < len(arguments):
+                crate = texts[at + 1].split('@')[0]
+                if crate in ctx.crates:
+                    add(arguments[at + 1][1], 'cmake-crate', '-p %s (removed crate)' % crate)
+            if argument == 'workspace' and at and texts[at - 1] == 'yarn' \
+                    and at + 1 < len(arguments) and texts[at + 1] in ctx.workspaces:
+                add(arguments[at + 1][1], 'cmake-workspace',
+                    'yarn workspace %s (removed)' % texts[at + 1])
+        if CRATE_LISTS.match(name):
+            for at, (argument, line, quoted) in enumerate(arguments):
+                if argument in ctx.crates and not (at and texts[at - 1] == '-p'):
+                    add(line, 'cmake-crate', '%s (removed crate)' % argument)
+    return found
+
+
+# ---------------------------------------------------------------------------- cargo
+
+SECTION = re.compile(r'^\s*\[+\s*([^\]]+?)\s*\]+\s*$')
+STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+DEPENDENCY_SECTIONS = re.compile(r'(^|\.)(dev-|build-)?dependencies$')
+
+
+def toml_lines(text):
+    """(line number, text without its comment) for each line that says something."""
+    for number, raw in enumerate(text.split('\n'), 1):
+        line, quoted = [], False
+        for at, c in enumerate(raw):
+            if c == '"' and (at == 0 or raw[at - 1] != '\\'):
+                quoted = not quoted
+            if c == '#' and not quoted:
+                break
+            line.append(c)
+        line = ''.join(line).rstrip()
+        if line.strip():
+            yield number, line
+
+
+def manifest_names(text):
+    """(crate name, psibase package name) of a Cargo.toml; either may be None."""
+    crate = package = None
+    section = ''
+    for _, line in toml_lines(text):
+        head = SECTION.match(line)
+        if head:
+            section = head.group(1)
+            continue
+        named = re.match(r'\s*name\s*=\s*"([^"]+)"', line)
+        if named and section == 'package' and crate is None:
+            crate = named.group(1)
+        named = re.match(r'\s*package-name\s*=\s*"([^"]+)"', line)
+        if named and section.startswith('package.metadata.psibase'):
+            package = named.group(1)
+    return crate, package
+
+
+def check_cargo(path, text, ctx):
+    """A Cargo.toml. Also returns the workspace dependencies it declares by removed paths."""
+    found = []
+    here = folder_of(path)
+    section = ''
+    array = None
+    seen = set()
+
+    def add(line, rule, what):
+        if (line, what) not in seen:
+            seen.add((line, what))
+            found.append(Finding(path, line, rule, what))
+
+    for number, line in toml_lines(text):
+        head = SECTION.match(line)
+        if head and array is None:
+            section = head.group(1)
+            profile = re.match(r'profile\.[^.]+\.package\.(.+)$', section)
+            if profile and profile.group(1).strip('"') in ctx.crates:
+                add(number, 'cargo-profile', '%s (removed crate)' % profile.group(1).strip('"'))
+            continue
+        opened = re.match(r'\s*(members|exclude|default-members)\s*=\s*\[', line)
+        if opened and section == 'workspace':
+            array = opened.group(1)
+        if array:
+            for value in STRING.findall(line):
+                entry, hit = ctx.resolve([here], value)
+                if entry:
+                    add(number, 'cargo-member', '%s: %s (removed: %s)' % (array, hit, entry.text))
+            if ']' in line:
+                array = None
+            continue
+        paths = re.findall(r'\bpath\s*=\s*"([^"]+)"', line)
+        for value in STRING.findall(line):
+            if value not in paths and '/' not in value and not value.startswith('..'):
+                continue
+            if re.match(r'^[a-z][a-z0-9+.-]*://', value):
+                continue
+            entry, hit = ctx.resolve([here], value)
+            if entry:
+                add(number, 'cargo-path', '%s (removed: %s)' % (hit, entry.text))
+        key = re.match(r'\s*"?([A-Za-z0-9_-]+)"?\s*(=|\.)', line)
+        if key and section.startswith('package.metadata.psibase') \
+                and section.endswith('dependencies') and key.group(1) in ctx.packages:
+            add(number, 'package-dep', '%s (removed package)' % key.group(1))
+        if key and DEPENDENCY_SECTIONS.search(section) and 'workspace' in line \
+                and re.search(r'workspace\s*=\s*true', line) \
+                and key.group(1) in ctx.crates:
+            add(number, 'cargo-dep', '%s.workspace = true (removed crate)' % key.group(1))
+    return found
+
+
+# ---------------------------------------------------------------------------- lists
+
+def check_apps_toml(path, text, ctx):
+    found = []
+    here = folder_of(path)
+    apps = set()
+    needs = []
+    for number, line in toml_lines(text):
+        head = SECTION.match(line)
+        if head:
+            apps.add(head.group(1))
+            continue
+        value = re.match(r'\s*path\s*=\s*"([^"]+)"', line)
+        if value:
+            entry, hit = ctx.resolve([here], value.group(1))
+            if entry:
+                found.append(Finding(path, number, 'apps-toml',
+                                     'path %s (removed: %s)' % (hit, entry.text)))
+        if re.match(r'\s*needs\s*=', line):
+            needs += [(number, name) for name in STRING.findall(line)]
+    for number, name in needs:
+        if name not in apps:
+            found.append(Finding(path, number, 'apps-toml',
+                                 'needs "%s", which the file does not have' % name))
+    return found
+
+
+def line_of(text, needle, start=0):
+    at = text.find(needle, start)
+    return text.count('\n', 0, at) + 1 if at >= 0 else 1
+
+
+def check_package_json(path, text, ctx):
+    found = []
+    here = folder_of(path)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return found
+    if not isinstance(data, dict):
+        return found
+    workspaces = data.get('workspaces') or []
+    if isinstance(workspaces, dict):
+        workspaces = workspaces.get('packages') or []
+    for value in workspaces:
+        if not isinstance(value, str) or '*' in value:
+            continue
+        entry, hit = ctx.resolve([here], value)
+        if entry:
+            found.append(Finding(path, line_of(text, '"%s"' % value), 'yarn-workspace',
+                                 '%s (removed: %s)' % (hit, entry.text)))
+    for table in ('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'):
+        for name, value in (data.get(table) or {}).items():
+            if not isinstance(value, str):
+                continue
+            where = line_of(text, '"%s"' % name, max(text.find('"%s"' % table), 0))
+            if name in ctx.workspaces and value.startswith('workspace:'):
+                found.append(Finding(path, where, 'yarn-dep', '%s (removed workspace)' % name))
+            target = re.match(r'^(?:file|link|portal):(.+)$', value)
+            if target:
+                entry, hit = ctx.resolve([here], target.group(1))
+                if entry:
+                    found.append(Finding(path, where, 'yarn-dep',
+                                         '%s: %s (removed: %s)' % (name, hit, entry.text)))
+    return found
+
+
+LINK = re.compile(r'\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')
+
+
+def is_summary(path):
+    name = posixpath.basename(path)
+    if name == 'SUMMARY.md':
+        return True
+    return name == 'README.md' and (path == 'README.md' or path.startswith(('doc/', 'docs/')))
+
+
+def check_document(path, text, ctx):
+    found = []
+    here = folder_of(path)
+    for number, line in enumerate(text.split('\n'), 1):
+        for target in LINK.findall(line):
+            if re.match(r'^[a-z][a-z0-9+.-]*:', target) or target.startswith('#'):
+                continue
+            target = target.split('#')[0].split('?')[0]
+            entry, hit = ctx.resolve([here] if not target.startswith('/') else [''], target)
+            if entry:
+                found.append(Finding(path, number, 'doc-link',
+                                     '%s (removed: %s)' % (hit, entry.text)))
+    return found
+
+
+# ---------------------------------------------------------------------------- everything else
+
+PATH_RUN = re.compile(r'[A-Za-z0-9_.@+~/-]*/[A-Za-z0-9_.@+~/*-]*')
+VARIABLE = re.compile(r'\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*')
+# A line that starts with one of these is a comment: by the kind of file, since "#" opens
+# a comment in a script and an include or an attribute in C++ and Rust.
+SLASH_COMMENTS = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.ipp', '.rs', '.js', '.jsx',
+                  '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.go', '.java', '.wit', '.css', '.scss',
+                  '.json', '.jsonc')
+
+
+def kind_of(path):
+    """The rule a path finding in this file carries; None when the file is not looked at."""
+    for prefix, _ in NOT_LOOKED_AT:
+        if path == prefix or (prefix.endswith('/') and path.startswith(prefix)):
+            return None
+    lower = path.lower()
+    name = posixpath.basename(lower)
+    if lower.endswith(PROSE) or name in ('package-lock.json', 'cargo.lock'):
+        return None
+    if is_cmake(path) or name in ('cargo.toml', 'package.json') or path == 'APPS.toml':
+        return None                        # their own rules
+    padded = '/' + lower
+    if lower.endswith(SCRIPTS):
+        return 'script-path'
+    if lower.endswith(DATA):
+        return 'data-path'
+    if lower.startswith(('tools/', '.github/', '.vscode/')) \
+            or any(part in padded for part in TEST_PARTS) or '.' not in name:
+        return 'script-path'
+    return 'source-path'
+
+
+def is_cmake(path):
+    name = posixpath.basename(path)
+    return name == 'CMakeLists.txt' or name.endswith(('.cmake', '.cmake.in', '.cmake.build'))
+
+
+def strip_comment(path, line):
+    """The line without its comment (a whole-line comment gives nothing)."""
+    slashes = path.lower().endswith(SLASH_COMMENTS)
+    starts = ('//', '/*', '*', '<!--') if slashes else ('#', '<!--')
+    if line.lstrip().startswith(starts):
+        return ''
+    for marker in ((' // ', '\t// ') if slashes else (' # ', '\t# ')):
+        at = line.find(marker)
+        if at >= 0:
+            line = line[:at]
+    return line
+
+
+def check_line(path, number, line, ctx, crate_folder=None):
+    """The removed paths one line of a script, a source or a data file names."""
+    rule = kind_of(path)
+    if not rule:
+        return []
+    line = VARIABLE.sub(' ', strip_comment(path, line))
+    found, seen = [], set()
+    bases = [folder_of(path), '']
+    if crate_folder is not None and crate_folder not in bases:
+        bases.append(crate_folder)
+    for run in PATH_RUN.findall(line):
+        entry, hit = ctx.resolve(bases, run)
+        if entry and hit not in seen:
+            seen.add(hit)
+            found.append(Finding(path, number, rule, '%s (removed: %s)' % (hit, entry.text),
+                                 named=hit))
+    return found
+
+
+MENTION_RULES = ('script-path', 'source-path', 'data-path')
+
+
+def pass_over(findings, mentions):
+    """(the findings that stay, how many each mention line passed over).
+
+    Only a path a script, a source or a data file names can be passed over: an entry of a
+    build list, a test list, a workspace or a summary is always a finding.
+    """
+    used = dict((mention, 0) for mention in mentions)
+    stay = []
+    for finding in findings:
+        hit = None
+        if finding.rule in MENTION_RULES and finding.named:
+            for mention in mentions:
+                if mention[0] == finding.path and (finding.named == mention[1]
+                                                   or finding.named.startswith(mention[1] + '/')):
+                    hit = mention
+                    break
+        if hit:
+            used[hit] += 1
+        else:
+            stay.append(finding)
+    return stay, used
+
+
+def check_lock(path, text, ctx):
+    found = []
+    pattern = re.compile(r'workspace:([A-Za-z0-9_.@+~/-]+)')
+    for number, line in enumerate(text.split('\n'), 1):
+        for target in pattern.findall(line):
+            entry, hit = ctx.resolve([''], target)
+            if entry:
+                found.append(Finding(path, number, 'yarn-lock',
+                                     'workspace %s (removed: %s)' % (hit, entry.text)))
+    return found
+
+
+# ---------------------------------------------------------------------------- the tree
+
+def read(top, path):
+    try:
+        with open(os.path.join(top, path), encoding='utf-8', errors='replace') as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def blobs(top, specs):
+    """The contents of `<rev>:<path>` objects, by spec (one git process)."""
+    if not specs:
+        return {}
+    done = subprocess.run(['git', '-C', top, 'cat-file', '--batch'],
+                          input=('\n'.join(specs) + '\n').encode(),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, at, result = done.stdout, 0, {}
+    for spec in specs:
+        end = out.find(b'\n', at)
+        if end < 0:
+            break
+        head = out[at:end].split()
+        at = end + 1
+        if len(head) == 3 and head[1] == b'blob':
+            size = int(head[2])
+            result[spec] = out[at:at + size].decode('utf-8', 'replace')
+            at += size + 1
+    return result
+
+
+def reference_of(top, entry, merge_heads):
+    """The newest commit that has the removed path (the commit being merged first)."""
+    def has(rev):
+        return bool(removedlist.git(top, 'ls-tree', '--name-only', rev, '--', entry.path,
+                                    check=False).strip())
+    for rev in merge_heads:
+        if has(rev):
+            return rev
+    last = removedlist.git(top, 'rev-list', '-1', '--full-history', 'HEAD', '--', entry.path,
+                           check=False).strip()
+    if not last:
+        return None
+    family = removedlist.git(top, 'rev-list', '--parents', '-1', last, check=False).split()
+    for rev in family:
+        if has(rev):
+            return rev
+    return None
+
+
+def names_of(top, entry, rev):
+    """(crates, packages, workspaces) that the files of a removed path state, at `rev`."""
+    listed = removedlist.git(top, 'ls-tree', '-r', '--name-only', '-z', rev, '--', entry.path,
+                             check=False)
+    manifests = [name for name in listed.split('\0')
+                 if posixpath.basename(name) in ('Cargo.toml', 'package.json')
+                 and '/node_modules/' not in name]
+    contents = blobs(top, ['%s:%s' % (rev, name) for name in manifests])
+    crates, packages, workspaces = set(), set(), set()
+    for name in manifests:
+        text = contents.get('%s:%s' % (rev, name))
+        if text is None:
+            continue
+        if name.endswith('Cargo.toml'):
+            crate, package = manifest_names(text)
+            if crate:
+                crates.add(crate)
+            if package:
+                packages.add(package)
+        else:
+            try:
+                declared = json.loads(text).get('name')
+            except (ValueError, AttributeError):
+                declared = None
+            if isinstance(declared, str):
+                workspaces.add(declared)
+    return crates, packages, workspaces
+
+
+def run(top, list_file, pending_ok, as_if_removed, locks):
+    entries = removedlist.load(list_file)
+    stated = removedlist.load_names(list_file)
+    findings, notes = [], []
+    tracked = [name for name in removedlist.git(top, 'ls-files', '-z').split('\0') if name]
+    merge_heads = removedlist.git(top, 'rev-parse', '-q', '--verify', 'MERGE_HEAD',
+                                  check=False).split()
+
+    counted = []
+    pending = {}
+    for entry in entries:
+        files = removedlist.tracked_under(top, entry)
+        if files and not as_if_removed:
+            pending[entry.path] = len(files)
+            if not pending_ok:
+                findings.append(Finding(list_file or LIST_NAME, entry.line, 'still-tracked',
+                                        '%s is listed and still tracked (%d files): '
+                                        'run apply-removals.py' % (entry.text, len(files))))
+            continue
+        counted.append(entry)
+    if pending and pending_ok:
+        notes.append('%d listed paths are still tracked and were passed over: %s'
+                     % (len(pending), ', '.join(sorted(pending))))
+
+    ctx = Context(counted)
+    for entry in counted:
+        rev = 'HEAD' if removedlist.tracked_under(top, entry) else \
+            reference_of(top, entry, merge_heads)
+        if rev is None:
+            notes.append('%s: no commit that has it was found; its names are not known'
+                         % entry.text)
+            continue
+        crates, packages, workspaces = names_of(top, entry, rev)
+        ctx.crates |= crates
+        ctx.packages |= packages
+        ctx.workspaces |= workspaces
+    ctx.packages |= stated['package']
+    ctx.crates |= stated['crate']
+    ctx.workspaces |= stated['workspace']
+
+    kept = [name for name in tracked if not ctx.covering(name)]
+    texts = {}
+
+    def text_of(name):
+        if name not in texts:
+            texts[name] = read(top, name)
+        return texts[name]
+
+    # A name that something kept carries too is not a removed name.
+    cargo = [name for name in kept if posixpath.basename(name) == 'Cargo.toml']
+    cmake = [name for name in kept if is_cmake(name)]
+    for name in cargo:
+        text = text_of(name)
+        if text is None:
+            continue
+        crate, package = manifest_names(text)
+        ctx.crates.discard(crate)
+        ctx.packages.discard(package)
+    for name in kept:
+        if posixpath.basename(name) == 'package.json' and '/node_modules/' not in name:
+            try:
+                ctx.workspaces.discard(json.loads(text_of(name) or '{}').get('name'))
+            except (ValueError, AttributeError):
+                pass
+    declared = set()
+    paths_only = Context(counted)
+    paths_only.packages = set()
+    for name in cmake:
+        text = text_of(name)
+        if text is not None:
+            check_cmake(name, text, paths_only, declared)
+    ctx.packages -= declared
+    for name in kept:
+        parts = name.split('/')
+        if len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS:
+            ctx.packages.discard(parts[2])
+
+    for name in cmake:
+        text = text_of(name)
+        if text is not None:
+            findings += check_cmake(name, text, ctx)
+    for name in cargo:
+        text = text_of(name)
+        if text is not None:
+            findings += check_cargo(name, text, ctx)
+    for name in kept:
+        base = posixpath.basename(name)
+        if name == 'APPS.toml':
+            findings += check_apps_toml(name, text_of(name) or '', ctx)
+        elif base == 'package.json' and '/node_modules/' not in name:
+            findings += check_package_json(name, text_of(name) or '', ctx)
+        elif is_summary(name):
+            findings += check_document(name, text_of(name) or '', ctx)
+        elif locks and name in ('yarn.lock', '.pnp.cjs'):
+            findings += check_lock(name, text_of(name) or '', ctx)
+
+    # Everything else: the lines that hold a removed path's last part beside a "/".
+    lasts = sorted(set(posixpath.basename(entry.path) for entry in counted))
+    if lasts:
+        part = '[A-Za-z0-9_.@+~-]'
+        command = ['git', '-C', top, 'grep', '-n', '-I', '-z', '-E']
+        for last in lasts:
+            name = re.escape(last)
+            command += ['-e', '/%s([^A-Za-z0-9_.@+~-]|$)' % name,
+                        '-e', '(^|[^A-Za-z0-9_.@+~-])%s/' % name]
+        command += ['--', '.'] + [':(exclude,top,literal)' + entry.path for entry in counted]
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode > 1:
+            raise RuntimeError('git grep: ' + done.stderr.decode('utf-8', 'replace').strip())
+        manifests = set(folder_of(name) for name in cargo)
+        crate_folders = {}
+
+        def crate_folder(name):
+            folder = folder_of(name)
+            start = folder
+            while folder not in crate_folders:
+                if folder in manifests or not folder:
+                    crate_folders[folder] = folder
+                    break
+                folder = folder_of(folder)
+            crate_folders[start] = crate_folders[folder]
+            return crate_folders[start]
+
+        for record in done.stdout.decode('utf-8', 'replace').split('\n'):
+            fields = record.split('\0', 2)
+            if len(fields) != 3 or not fields[1].isdigit():
+                continue
+            name, number, line = fields[0], int(fields[1]), fields[2]
+            if kind_of(name) is None:
+                continue
+            findings += check_line(name, number, line, ctx,
+                                   crate_folder(name) if name.endswith('.rs') else None)
+
+    unique = {}
+    for finding in findings:
+        unique.setdefault(finding.key(), finding)
+    stay, used = pass_over(sorted(unique.values(), key=Finding.key),
+                           removedlist.load_mentions(list_file))
+    for mention in sorted(used):
+        if used[mention]:
+            notes.append('passed over, as the list says (#~): %d in %s naming %s'
+                         % (used[mention], mention[0], mention[1]))
+        elif ctx.covering(mention[1]):
+            notes.append('the list says %s names %s and it no longer does: drop the #~ line'
+                         % mention)
+    return stay, notes, ctx
+
+
+# ---------------------------------------------------------------------------- self-test
+
+SELF_LIST = """\
+## own repository: made up for the self-test
+packages/user/Gone/
+apps/gone-app/
+tools/gone-tool.sh
+"""
+
+# (rule, the file it is in, the input that must fail, its mended form)
+SELF_CASES = [
+    ('cmake-subdir', 'packages/user/CMakeLists.txt',
+     'add_subdirectory(Kept)\nadd_subdirectory(Gone)\n', 'add_subdirectory(Kept)\n'),
+    ('cmake-path', 'CMakeLists.txt',
+     'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/Kept.psi\n    PATH packages/user/Gone\n)\n',
+     'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/Kept.psi\n    PATH packages/user/Kept\n)\n'),
+    ('cmake-path', 'web-apps.cmake',
+     'set(UI_PROJECTS\n    user/Kept/ui:Kept_js\n    user/Gone/ui:Gone_js\n)\n',
+     'set(UI_PROJECTS\n    user/Kept/ui:Kept_js\n)\n'),
+    ('cmake-path', 'CMakeLists.txt',
+     'set(CLIENT_PLUGIN_APPS Kept:kept Gone:gone)\n', 'set(CLIENT_PLUGIN_APPS Kept:kept)\n'),
+    ('cmake-path', 'rust/CMakeLists.txt',
+     'set(G ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Gone)\n'
+     'add_test(NAME a COMMAND cargo test --manifest-path ${G}/model/Cargo.toml)\n',
+     '# set(G ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Gone)\n'),
+    ('cmake-path', 'libraries/psibase/CMakeLists.txt',
+     'target_include_directories(t PUBLIC ../../packages/user/Gone/include)\n',
+     'target_include_directories(t PUBLIC ../../packages/user/Kept/include)\n'),
+    ('cmake-test', 'packages/CMakeLists.txt',
+     'add_usr_cargo_psibase_test(Kept)\nadd_usr_cargo_psibase_test(Gone)\n',
+     'add_usr_cargo_psibase_test(Kept)\n'),
+    ('cmake-target', 'CMakeLists.txt',
+     'add_dependencies(Gone_ext ClientPlugins)\n', 'add_dependencies(Kept_ext ClientPlugins)\n'),
+    ('cmake-crate', 'rust/CMakeLists.txt',
+     'add_client_plugin_tests(Gone gone-client-plugin)\n',
+     'add_client_plugin_tests(Kept kept-client-plugin)\n'),
+    ('cmake-crate', 'CMakeLists.txt',
+     'ExternalProject_Add(X BUILD_COMMAND cargo build -p kept -p gone-cli-view)\n',
+     'ExternalProject_Add(X BUILD_COMMAND cargo build -p kept)\n'),
+    ('cmake-workspace', 'packages/CMakeLists.txt',
+     'add_test(NAME t COMMAND yarn workspace @psibase/gone-ui test)\n',
+     'add_test(NAME t COMMAND yarn workspace @psibase/kept-ui test)\n'),
+    ('package-decl', 'CMakeLists.txt',
+     'psibase_package(\n    OUTPUT ${SERVICE_DIR}/x.psi\n    NAME GoneService\n    DEPENDS wasm\n)\n',
+     'psibase_package(\n    OUTPUT ${SERVICE_DIR}/x.psi\n    NAME KeptService\n    DEPENDS wasm\n)\n'),
+    ('package-dep', 'CMakeLists.txt',
+     'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept "Gone(^0.29.0)"\n'
+     '                    Other\n)\n',
+     'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept\n                    Other\n)\n'),
+    ('package-index', 'CMakeLists.txt',
+     'write_package_index(package-index ${SERVICE_DIR} 1\n    Kept Gone)\n',
+     'write_package_index(package-index ${SERVICE_DIR} 1\n    Kept)\n'),
+    ('package-file', 'CMakeLists.txt',
+     'install(\n    FILES ${SERVICE_DIR}/Kept.psi\n          ${SERVICE_DIR}/Gone.psi\n)\n',
+     'install(\n    FILES ${SERVICE_DIR}/Kept.psi\n)\n'),
+    ('cargo-member', 'packages/user/Cargo.toml',
+     '[workspace]\nmembers = [\n    "Kept",\n    "Gone",\n    "Gone/service",\n]\n',
+     '[workspace]\nmembers = [\n    "Kept",\n]\n'),
+    ('cargo-member', 'packages/Cargo.toml',
+     '[workspace]\nmembers = ["user/Kept/plugin"]\nexclude = ["user/Gone/plugin"]\n',
+     '[workspace]\nmembers = ["user/Kept/plugin"]\nexclude = []\n'),
+    ('cargo-path', 'rust/tool/Cargo.toml',
+     '[dependencies]\ngone-core = { path = "../../packages/user/Gone/core" }\n',
+     '[dependencies]\nkept-core = { path = "../../packages/user/Kept/core" }\n'),
+    ('cargo-path', 'packages/user/Kept/service/Cargo.toml',
+     '[package.metadata.psibase]\ndata = [{ src = "../../Gone/ui/dist", dst = "/" }]\n',
+     '[package.metadata.psibase]\ndata = [{ src = "../ui/dist", dst = "/" }]\n'),
+    ('cargo-dep', 'packages/user/Kept/service/Cargo.toml',
+     '[dependencies]\ngone-core.workspace = true\n', '[dependencies]\nkept-core.workspace = true\n'),
+    ('cargo-profile', 'packages/user/Cargo.toml',
+     '[profile.release.package.gone-miner]\nopt-level = 3\n',
+     '[profile.release.package.kept-miner]\nopt-level = 3\n'),
+    ('package-dep', 'packages/user/Kept/Cargo.toml',
+     '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\nGone = "0.29.0"\n',
+     '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\n'),
+    ('apps-toml', 'APPS.toml',
+     '[kept]\npath = "examples/kept"\nneeds = ["gone-app"]\n\n[gone-app]\npath = "apps/gone-app"\n',
+     '[kept]\npath = "examples/kept"\n'),
+    ('apps-toml', 'APPS.toml',
+     '[kept]\npath = "examples/kept"\nneeds = ["gone-app"]\n', '[kept]\npath = "examples/kept"\n'),
+    ('yarn-workspace', 'package.json',
+     '{\n "workspaces": {\n  "packages": [\n   "packages/user/Kept/ui",\n'
+     '   "packages/user/Gone/ui"\n  ]\n }\n}\n',
+     '{\n "workspaces": {\n  "packages": [\n   "packages/user/Kept/ui"\n  ]\n }\n}\n'),
+    ('yarn-dep', 'packages/user/Kept/ui/package.json',
+     '{\n "name": "@psibase/kept-ui",\n "dependencies": {\n  "@psibase/gone-ui": "workspace:*"\n }\n}\n',
+     '{\n "name": "@psibase/kept-ui",\n "dependencies": {}\n}\n'),
+    ('doc-link', 'doc/src/SUMMARY.md',
+     '- [kept](default-apps/kept.md)\n- [gone](../../packages/user/Gone/README.md)\n',
+     '- [kept](default-apps/kept.md)\n'),
+    ('script-path', 'rust/tool/tests/two_test.py',
+     "LIVE = REPO + '/packages/user/Gone/live'\n", "LIVE = REPO + '/packages/user/Kept/live'\n"),
+    ('script-path', 'tools/landing/walk.sh',
+     '"$HERE/../gone-tool.sh" "$BUILD"\n', '# was: "$HERE/../gone-tool.sh" "$BUILD"\n'),
+    ('script-path', 'packages/local/XKept/ui/test/words.test.mjs',
+     'const s = readFileSync(new URL("../../../../../packages/user/Gone/query/src/lib.rs", '
+     'import.meta.url));\n',
+     '// packages/user/Gone/query/src/lib.rs is where the words came from\n'),
+    ('source-path', 'packages/user/Kept/service/src/tests.rs',
+     'const W: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), '
+     '"/../../Gone/dist/x.wasm"));\n',
+     'const W: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), '
+     '"/../../Kept/dist/x.wasm"));\n'),
+    ('data-path', 'tools/schema-docs/source-sites.json',
+     '[\n {\n  "path": "packages/user/Gone/service/src/lib.rs"\n }\n]\n',
+     '[\n {\n  "path": "packages/user/Kept/service/src/lib.rs"\n }\n]\n'),
+    ('yarn-lock', 'yarn.lock',
+     '"@psibase/gone-ui@workspace:packages/user/Gone/ui":\n  version: 0.0.0-use.local\n',
+     '"@psibase/kept-ui@workspace:packages/user/Kept/ui":\n  version: 0.0.0-use.local\n'),
+]
+
+
+def self_check(path, text, ctx):
+    base = posixpath.basename(path)
+    if is_cmake(path):
+        return check_cmake(path, text, ctx)
+    if base == 'Cargo.toml':
+        return check_cargo(path, text, ctx)
+    if path == 'APPS.toml':
+        return check_apps_toml(path, text, ctx)
+    if base == 'package.json':
+        return check_package_json(path, text, ctx)
+    if is_summary(path):
+        return check_document(path, text, ctx)
+    if path in ('yarn.lock', '.pnp.cjs'):
+        return check_lock(path, text, ctx)
+    crate = 'packages/user/Kept/service' if path.endswith('.rs') else None
+    found = []
+    for number, line in enumerate(text.split('\n'), 1):
+        found += check_line(path, number, line, ctx, crate)
+    return found
+
+
+def self_test():
+    entries = removedlist.parse(SELF_LIST, 'self-test')
+    ctx = Context(entries, packages={'GoneService'},
+                  crates={'gone', 'gone-core', 'gone-client-plugin', 'gone-cli-view', 'gone-miner'},
+                  workspaces={'@psibase/gone-ui'})
+    wrong = 0
+    rules = []
+    for rule, path, bad, good in SELF_CASES:
+        failing = [f for f in self_check(path, bad, ctx) if f.rule == rule]
+        passing = self_check(path, good, ctx)
+        fine = bool(failing) and not passing
+        wrong += not fine
+        rules.append(rule)
+        print('%s %-15s %-45s fails on the made-up input (%d), passes when mended (%d left)'
+              % ('ok   ' if fine else 'WRONG', rule, path, len(failing), len(passing)))
+        if not fine:
+            for finding in failing + passing:
+                print('      %s' % finding)
+    # The list's own rules, and the rule for a listed path that is still tracked.
+    refused = 0
+    for text in ('packages/user/Gone/\n', '## nowhere: x\na/\n', '## retired: x\na/*\n',
+                 '## retired: x\n../a/\n', '## retired: x\na/\na/\n', '## retired: x\na/\na/b\n',
+                 '## retired: x\n#= thing y\na/\n'):
+        try:
+            removedlist.parse(text, 'self-test')
+        except removedlist.ListError:
+            refused += 1
+    fine = refused == 7
+    wrong += not fine
+    print('%s %-15s %-45s 7 lists not in the format: %d refused'
+          % ('ok   ' if fine else 'WRONG', 'the list', LIST_NAME, refused))
+    covered = [removedlist.covering(entries, p) is not None for p in
+               ('packages/user/Gone', 'packages/user/Gone/a/b', 'tools/gone-tool.sh')]
+    kept = [removedlist.covering(entries, p) is None for p in
+            ('packages/user/GoneNot/a', 'packages/user', 'tools/gone-tool.sh.txt', 'apps')]
+    fine = all(covered) and all(kept)
+    wrong += not fine
+    print('%s %-15s %-45s 3 paths under the list, 4 beside it'
+          % ('ok   ' if fine else 'WRONG', 'the list', 'what a listed path covers'))
+    mentions = removedlist.parse_mentions('#~ tools/check-kept.sh packages/user/Gone/\n')
+    made = self_check('tools/check-kept.sh', "SKIPPED = ['packages/user/Gone/']\n", ctx) \
+        + self_check('tools/other.sh', "SKIPPED = ['packages/user/Gone/']\n", ctx) \
+        + check_cmake('CMakeLists.txt', 'add_subdirectory(packages/user/Gone)\n', ctx)
+    stay, used = pass_over(made, mentions)
+    fine = len(made) == 4 and len(stay) == 3 and list(used.values()) == [1]
+    wrong += not fine
+    print('%s %-15s %-45s 1 of 4 findings passed over: the one the list names'
+          % ('ok   ' if fine else 'WRONG', 'the list', 'a mention that breaks nothing (#~)'))
+    missing = sorted(set(RULES) - set(rules) - {'still-tracked'})
+    if missing:
+        wrong += 1
+        print('WRONG no case for: %s' % ', '.join(missing))
+    print('check-tree: self-test %s (%d cases, %d rules; still-tracked is shown by a run '
+          'on a tree with a listed path in it)'
+          % ('FAILED' if wrong else 'passed', len(SELF_CASES), len(set(rules))))
+    return 1 if wrong else 0
+
+
+RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-target',
+         'cmake-crate', 'cmake-workspace', 'package-decl', 'package-dep', 'package-index',
+         'package-file', 'cargo-member', 'cargo-path', 'cargo-dep', 'cargo-profile',
+         'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'script-path', 'source-path',
+         'data-path', 'yarn-lock')
+
+
+def main(argv):
+    arguments = argv[1:]
+    if arguments == ['--self-test']:
+        return self_test()
+    pending_ok = as_if_removed = locks = False
+    list_file = None
+    while arguments:
+        argument = arguments.pop(0)
+        if argument == '--pending-ok':
+            pending_ok = True
+        elif argument == '--as-if-removed':
+            as_if_removed = True
+        elif argument == '--locks':
+            locks = True
+        elif argument == '--list' and arguments:
+            list_file = arguments.pop(0)
+        else:
+            sys.stderr.write(__doc__)
+            return 2
+    if pending_ok and as_if_removed:
+        sys.stderr.write(__doc__)
+        return 2
+    try:
+        top = removedlist.toplevel()
+    except RuntimeError as error:
+        print('check-tree: %s; nothing was checked' % error)
+        return 3
+    try:
+        findings, notes, ctx = run(top, list_file, pending_ok, as_if_removed, locks)
+    except (removedlist.ListError, OSError) as error:
+        print('check-tree: %s' % error)
+        return 2
+    for finding in findings:
+        print(finding)
+    for note in notes:
+        print('check-tree: note: %s' % note)
+    print('check-tree: %d findings; %d removed paths, and the names that left with them: '
+          '%d packages, %d crates, %d yarn workspaces'
+          % (len(findings), len(ctx.entries), len(ctx.packages), len(ctx.crates),
+             len(ctx.workspaces)))
+    return 1 if findings else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
