@@ -15,7 +15,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
-| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the engine's count built in Rust, the rest to come |
+| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the unit decided, the engine's count and its vectors built in Rust, the rest to come |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -1122,18 +1122,18 @@ the three readers of an id give the vector's bytes.
 
 ## Step 4: the budget, metered and billed
 
-WRITTEN OUT, AND NOT BUILT, except the engine's setting of 4.1 (built and tested in the Rust
-node's engine crate; nothing runs under it yet). Each part below says BUILT or NOT BUILT.
+WRITTEN OUT, AND NOT BUILT, except the engine's setting of 4.1 with its vectors (built and
+tested in the Rust node's engine crate; nothing runs under it yet). Each part below says
+BUILT or NOT BUILT.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
 texts, and where the stated gas goes. Until it is built a node accepts any `claimBudget`,
 and what bounds a claim's run is what 3.2 says under that heading.
 
-ONE POINT IS TO BE DECIDED BEFORE THE REST IS BUILT: 4.1, "What the engine can count".
-The engine cannot count exactly "one unit for each operator executed". What it counts,
-the same on every node, is written there, and the rest of this step is written against
-it.
+THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (4.1), and
+`claims.md`, section 7, says what that count is. ONE EDGE OF IT IS STILL TO BE DECIDED: a
+grow that is refused (4.1, "The edge").
 
 ### 4.1 The unit: what is counted in verify mode
 
@@ -1144,41 +1144,77 @@ start function, if it has one) to the end of the check, across every code the ch
 enters. Making an instance (its memory, its data segments, its tables, its globals) is not
 counted: that is what `setup` is charged for.
 
-**What the engine can count** (the engine is the one both native node programs link; gas
-is its fuel, with the cost of each operator set by the node; BUILT as the engine setting
-`Costs::EveryOperator`, tested in `rust/node/psizam/src/engine/config.rs`):
+**What the engine counts** (the engine is the one both native node programs link; gas is
+its fuel, with the cost of each operator set by the node; BUILT as the engine setting
+`Costs::EveryOperator` of `rust/node/psizam/src/engine/config.rs`, and held to
+`vectors/claim-gas-unit.json`):
 
 | What runs | Units |
 |---|---|
-| any operator but the two below, in code that is reached (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
+| any operator but the two below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
 | a function of the module that BEGINS TO RUN, whoever entered it: a `call` or `call_indirect` of the module, or the node entering an export (`called`, `start`, the start function, `psibase_alloc`) | 1 more |
 | `memory.fill`, `memory.copy`, `memory.init` | 1 more for each byte |
-| `memory.grow` that is granted | 1 more for each page asked for (a refused one: nothing more) |
+| `memory.grow` that is granted | 1 more for each page |
 | `table.fill`, `table.copy`, `table.init`, and `table.grow` that is granted | 1 more for each element |
 
 So a call to a function of the module costs 2 before the function's own operators: 1 for
-`call`, 1 for the function. THAT SECOND UNIT, AND THE UNITS OF THE BULK OPERATORS, ARE
-MORE THAN `claims.md` SECTION 7 SAYS ("one unit for each WebAssembly operator"), and the
-nothing for `else` and `end` is less, if they are read as operators. The engine has no
-setting that leaves the function's unit out; the bulk units could be set to nothing, and
-then one unit would buy a fill of the whole memory. Proposed: gas is this count, and
-section 7 is changed to say so (it names the point as to be decided until then). A
-second implementation can follow it: it is a count over the operators executed and the
-functions entered, with nothing of the engine in it.
-(The engine's own table, which the index threads' gas is, counts nothing for `nop`, `drop`,
-`block`, `loop`, `return` and `unreachable` either. It is NOT used for claims.)
+`call`, 1 for the function. An operator that is not executed counts nothing. The count
+does not hang on how the engine is set (the profile, service debugging, a pool of
+instances: every vector is run under each), on the machine, or on the clock.
 
-The other way, READ FROM THE ENGINE'S SOURCE AND NOT MEASURED: set the cost of the four
-call operators (`call`, `call_indirect`, `return_call`, `return_call_indirect`) to 0, so
-that the function's own unit stands for the operator that called it; have the node add 1
-for a call to the node, and hand a run 1 more each time the node itself enters an export.
-That counts the operators and nothing for a function, at the price of two corrections in
-the node that both implementations must make alike. It does not settle the bulk
-operators: whatever is chosen, section 7 has to say what a filled or copied byte costs.
+Why this and not "one for each operator" alone (decided, and `claims.md` amended): the
+engine has no setting that leaves the function's unit out, and a bulk operator has to
+cost by its size or one unit would buy a fill of the whole memory. Counting the operators
+alone was possible with two corrections made by the node (the call operators at 0, 1
+added for a call to the node and for each export the node enters); two implementations
+would have to make them alike, which is where they drift. (The engine's own table, which
+the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
+`unreachable`. It is NOT used for claims.)
 
-The count does not hang on how the engine is set (the profile, service debugging, a pool
-of instances: tested), on the machine, or on the clock.
+**The vectors of the unit** are `vectors/claim-gas-unit.json`: 26 modules small enough to
+count by hand, each with the bytes of the module, the argument its export `run` is
+called with, what the call has used when it ends, and the count spelled out. The Rust
+node's engine crate runs the file's bytes and makes the file from its own tables
+(`what_each_cost_table_counts`); the native node program written in C++ is to run the
+same file.
+
+**The edge: a grow that is refused. TO BE DECIDED.** Measured, and in the vector file:
+
+| `memory.grow` of 1 page, refused (the memory's limit is 1 page) | Used |
+|---|---|
+| the number of pages read from a parameter | 3: the function, `local.get`, `memory.grow` |
+| the number of pages an `i32.const` | 4: the same 3, and 1 FOR THE PAGE |
+| a constant, set to a local and read back, in straight code | 6: 5, and 1 FOR THE PAGE |
+| the same inside a loop | 10: nothing for the page |
+
+The engine's compiler counts the units of a bulk operator after the operator has done its
+work, so that one which fails is not counted, EXCEPT where it sees the size as a constant
+of at most 128: then it counts them before, without looking at the outcome. For a fill, a
+copy or an init that changes nothing: they succeed or the run fails. A grow can be
+refused and the run go on, and then the count differs by what the compiler saw. What it
+sees is not a property of the module that a rule could state: the same local holding the
+same constant is seen in straight code and not in a loop. `table.grow` is the same (a
+vector: 1 element as a constant, refused, counts the element).
+
+Both native node programs link this one engine, so they count alike today. But the text
+above does not say what a refused grow costs, and no text could without describing that
+compiler. Three ways out, each a setting of the node's cost table and nothing else:
+
+1. `memory.grow` and `table.grow` cost nothing by their size (the two entries of the
+   table at 0): a grow is 1, as any operator. PROPOSED. The edge is gone, with nothing of
+   the engine left in the count. What a grow can cost a node is bounded by the limits of
+   the code (`max_pages`, `max_table_elements`), once for each instance, and that is what
+   `setup` is charged for; the pages do not cost more until they are written, which is
+   counted.
+2. A page or an element costs 129 to 255 (one byte holds the entry). A constant grow of
+   one page is then over the 128 and is counted after the work like any other, so only a
+   granted grow counts. The edge is gone as long as the engine keeps its 128; the vectors
+   would say when it does not.
+3. As it is, 1 for each page and element, and the edge stays the engine's own.
+
+What changes with the decision: the two entries in `every_operator_cost`, the counts of
+the grow vectors, and the sentences of `claims.md` that name the edge.
 
 **The node's calls** (NOT BUILT). On top of the 1 the engine counts for the `call` operator
 that makes it, a call to the node costs 500, taken before the call is looked at, and then
@@ -1317,27 +1353,33 @@ Accepted, the function answers `gas`, the whole stated amount: what the sender i
 it called included and its own `setup` not. A run is over where `used > R`.
 
 The engine does not stop at the operator that passes a limit: it looks at the gas left
-where a function begins, at the head of each turn of a loop and after a bulk operator,
-and stops a run that has by then used AS MUCH AS it was given, or more. So a run given
-`R` could end having used a few units more. The node therefore gives each run `R + 1`
-(`R` where that does not fit 64 bits) and counts it over where
+where a function begins, at the head of each turn of a loop and after a bulk operator
+(one whose size is not a constant of at most 128), and stops a run that has by then used
+AS MUCH AS it was given, or more. So a run given `R` could end having used a few units
+more (`limits` of `vectors/claim-gas-unit.json`: a module for each of the three places,
+with what a call does for each amount of gas around what it uses). The node therefore
+gives each run `R + 1` (`R` where that does not fit 64 bits) and counts it over where
 
 - the engine stopped it for gas, or
 - a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`) was more than
   it had left, or
 - it ended, in whatever way, with nothing left.
 
-Each of the three is so exactly when `used > R`, and a run that ends with something
-left has used exactly `R + 1` less what is left. A run that is over is refused with
-`a run is over the budget`, whatever else it did: returned `true`, returned anything
-else, aborted.
+Each of the three is so exactly when `used > R`, wherever the engine looks, and a run
+that ends with something left has used exactly `R + 1` less what is left. A run that is
+over is refused with `a run is over the budget`, whatever else it did: returned `true`,
+returned anything else, aborted.
 
-ONE THING IS THE ENGINE'S AND NOT THE RULE'S: a run that goes over `R` and then FAILS BY A
-TRAP (an out-of-bounds access, a division by zero, ...) before the engine has looked
-again is refused with the trap's text where the engine had not yet written its count
-down. Refused either way; only the text differs, and both native node programs run the
-same engine. (An abort is a call to the node, where the count is exact: an abort after
-`R` is passed is `a run is over the budget`.)
+A RUN THAT GOES OVER `R` AND THEN FAILS BY A TRAP (an out-of-bounds access, a division by
+zero, ...) before the engine has looked again is refused with the trap's text, not with
+the budget's. The engine writes its count down where a stretch of straight code ends (a
+branch, an `if`, a `loop`, a call, a `return`, `unreachable`, an `end`), not at each
+operator, so an operator that traps leaves its stretch uncounted. REFUSED EITHER WAY, AND
+THE TEXT OF A REFUSAL IS NOT CONSENSUS. Nothing else hangs on it: a trap ends the whole
+check, also a trap in code the checker called (3.2: only a code's own abort is given to
+its caller), so no run goes on with a count that a trap left short. An abort is a call to
+the node, where the count is exact: an abort after `R` is passed is
+`a run is over the budget`.
 
 Gas is carried from code to code: when verify code calls other code the callee goes on
 with what the caller has left, and the caller with what the callee left, whether the
@@ -1425,16 +1467,25 @@ What is missing, exactly:
 
 BUILT (the engine crate, `cargo test -p psizam --features engine --lib`):
 
-1. `what_each_cost_table_counts`: nine small modules counted by hand under the engine's
-   own table and under `Costs::EveryOperator`: one operator; the operators the engine's
-   table has free; `return`; a function that begins to run; `if` with either arm; a loop
-   of 100 turns and of none; a fill of 4,096 bytes.
-2. `the_count_is_the_same_however_the_engine_is_set`: both profiles, service debugging,
-   a pool.
-3. `a_limit_is_exact_when_the_call_is_given_one_more`: a run of 908 units ends when it
-   is given 904 to 907 (the engine does not look after 903), and for every limit from
-   898 to 911 "given one more, failed or nothing left" is exactly "used more than the
-   limit".
+The three read `vectors/claim-gas-unit.json` and run the bytes it holds; the file is what
+the tables of the tests make, so a count changes in both or the tests fail.
+
+1. `what_each_cost_table_counts`: the 26 modules of `counts`, each using exactly what
+   the file says: one operator; `nop`, `drop` and `block`; `return`; a function called
+   and one entered through a table; `if` with either arm; operators that are not
+   reached; a loop of 100 turns and of none; `memory.fill` (a size read and a constant
+   size), `memory.copy`, `memory.init`; `memory.grow` granted and refused, with the
+   number of pages read, a constant, and a constant read from a local in straight code
+   and in a loop; `table.fill`, `table.copy`, `table.init`; `table.grow` granted and
+   refused. Beside the file: what the engine's own table gives for seven of them, and
+   that the count is written down before an `unreachable` traps.
+2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 26 under both
+   profiles, with service debugging, and in a pool.
+3. `a_limit_is_exact_when_the_call_is_given_one_more`: the three modules of `limits`
+   (the head of a loop's turn, where a function begins, after a bulk operator). A run of
+   908 units ends when it is given 904 to 907: the engine does not look after 903. For
+   every limit the file has, "given one more, failed or nothing left" is exactly "used
+   more than the limit".
 
 NOT BUILT, each to be seen failing before its code (the node's `native_functions`
 tests unless said):

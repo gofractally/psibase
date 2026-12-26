@@ -608,9 +608,34 @@ they were (its first member was called `transactionHash`; it now holds `signedHa
 
 ## 7. The budget
 
-A proof is paid for in gas: one unit for each WebAssembly operator the checker executes, 500
-for each call it makes to the node and 1 for each byte the call copies. Gas is counted the
-same on every node, so whether a proof is in budget does not depend on a machine's speed.
+A proof is paid for in gas. Gas is a count, the same on every node, so whether a proof is in
+budget does not depend on a machine's speed. A run of a checker counts:
+
+- 1 for each WebAssembly operator it executes, but `else` and `end`, which are nothing (they
+  mark where a block, a loop, an `if` or a function ends). `nop`, `drop`, `block`, `loop`,
+  `return` and `unreachable` are operators like any other; `if` is one whichever arm runs, a
+  branch is one whether or not it is taken, `loop` is one each time it is entered from above
+  and not each turn;
+- 1 more for each function of its module that begins to run, whether the module called it
+  (`call`, `call_indirect`) or the node entered it;
+- 1 more for each byte of a `memory.fill`, `memory.copy` or `memory.init`;
+- 1 more for each page of a `memory.grow` that is granted;
+- 1 more for each element of a `table.fill`, `table.copy` or `table.init`, and of a
+  `table.grow` that is granted;
+- 500 for each call it makes to the node, and 1 for each byte the call copies.
+
+An operator that is not executed counts nothing. This is what the engine both native node
+programs link counts, under a cost table the node sets; it is written here so that another
+engine could count the same. (`vectors/claim-gas-unit.json`: 26 small modules, each with its
+count and how to make it by hand, and three that show where the engine looks at the gas
+left.)
+
+ONE EDGE OF THE COUNT IS THE ENGINE'S OWN, AND IS TO BE DECIDED (`claims-build.md`, 4.1): a
+`memory.grow` or a `table.grow` that is REFUSED still counts its pages or elements where
+the engine's compiler sees their number as a constant of at most 128. Whether it sees one
+hangs on how that compiler works: a constant read from a local is seen in straight code and
+not inside a loop (four of the vectors). No other engine could follow that from this text.
+The count of a run that ends hangs on nothing else of the engine.
 
 A transaction states ONE budget for all its claims, in the 2 bytes of `claimBudget`. They are
 not an amount but a share of the chain's limit `L` for one transaction's proofs:
@@ -651,11 +676,6 @@ held to the current pair.
 What the lines above leave open, as step 4 writes it out (`claims-build.md`, "Step 4", has
 each point with its exact refusal texts and says what of it is built):
 
-- **The count of an operator is TO BE DECIDED** (step 4, 4.1). The engine both native node
-  programs link counts 1 for each operator executed but `else` and `end`, 1 more for each
-  function that begins to run, and 1 more for each byte, page or element of a bulk operator
-  (`memory.fill`, `memory.copy`, `memory.grow`, ...). It cannot leave the function's unit
-  out. The first line of this section stands until that is decided.
 - A call to the node costs its 500 before the call is looked at, also where the call is
   refused. Its bytes are those the node copies out of or into the caller's memory; a byte
   `sha256` hashes costs 20 in place of 1. `abortMessage` costs nothing.
@@ -664,8 +684,16 @@ each point with its exact refusal texts and says what of it is built):
   draws nothing.
 - Before anything runs, in this order: the named block is held; there are as many proofs
   as claims; no claim states 0; `n * setup` is at most `gas`.
-- A run is over where it used more than `gas - n * setup`, exactly, wherever the engine
-  happens to stop it. Every run is given that same limit, whatever the other runs used.
+- A run is over where it used more than `gas - n * setup`: exactly, although the engine does
+  not stop a run at the operator that passes a limit. It looks at the gas left where a
+  function begins, at the head of each turn of a loop and after a bulk operator, and stops
+  a run that has by then used as much as it was given, or more. So the node gives a run its
+  limit and 1 more, and the run is over exactly where the engine stopped it for gas, or a
+  charge of the node was more than it had left, or it ended with nothing left.
+- A run that goes over its limit and then fails by a trap, before the engine has looked
+  again, is refused with the trap's text and not with the budget's. It is refused either
+  way, and the text of a refusal is no rule between nodes.
+- Every run is given that same limit, whatever the other runs used.
 - The verdict is that of checking the claims in their order: the first claim that is
   refused by itself refuses the transaction, with its own text. Only where none is are the
   runs added up. So a run over is said before a sum over.

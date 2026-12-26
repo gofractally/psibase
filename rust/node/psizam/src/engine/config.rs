@@ -542,16 +542,16 @@ mod tests {
         plain.call_dynamic("work", &[I32(1000)]).unwrap();
     }
 
-    /// What a call of `export` with `argument` uses, in an engine made
-    /// with `options`, for each amount of gas in `given`: what is left
-    /// when it ends, `None` when it fails.
-    fn gas_left(
+    /// What a call of `run` with `argument` does in an engine made with
+    /// `options`, for each amount of gas in `given`: whether it ended, and
+    /// the gas the store has left afterwards (also after a call that
+    /// failed).
+    fn gas_runs(
         options: EngineOptions,
-        text: &str,
-        export: &str,
+        wasm: &[u8],
         argument: i32,
         given: &[u64],
-    ) -> Vec<Option<u64>> {
+    ) -> Vec<(bool, u64)> {
         use crate::engine::runtime::{InstanceLimits, Runtime};
         use crate::engine::Value::I32;
         let runtime = if options.pool_instances != 0 {
@@ -559,14 +559,13 @@ mod tests {
         } else {
             Runtime::<()>::new(options, &[]).unwrap()
         };
-        let wasm = wat::parse_str(text).unwrap();
         let limits = crate::admission::VmOptions::default();
-        let costs = crate::admission::admit_with(&wasm, &limits, 0, crate::admission::Scope::Module)
+        let costs = crate::admission::admit_with(wasm, &limits, 0, crate::admission::Scope::Module)
             .unwrap()
             .costs;
         let module = runtime
             .engine()
-            .compile_metered(&wasm, &costs, None)
+            .compile_metered(wasm, &costs, None)
             .unwrap();
         given
             .iter()
@@ -578,18 +577,23 @@ mod tests {
                     .unwrap();
                 instance.init_without_start(1 << 20).unwrap();
                 instance.set_fuel(gas);
-                instance
-                    .call_dynamic(export, &[I32(argument)])
-                    .ok()
-                    .map(|_| instance.fuel().unwrap())
+                let ended = instance.call_dynamic("run", &[I32(argument)]).is_ok();
+                (ended, instance.fuel().unwrap())
             })
             .collect()
     }
 
     /// What a call uses, given far more than it needs.
-    fn gas_used(options: EngineOptions, text: &str, argument: i32) -> u64 {
+    fn gas_used(options: EngineOptions, wasm: &[u8], argument: i32) -> u64 {
         const AMPLE: u64 = 1 << 40;
-        AMPLE - gas_left(options, text, "run", argument, &[AMPLE])[0].unwrap()
+        let (ended, left) = gas_runs(options, wasm, argument, &[AMPLE])[0];
+        assert!(ended);
+        AMPLE - left
+    }
+
+    /// The engine of a claim's run, as the vectors of the unit are run.
+    fn every_operator() -> EngineOptions {
+        EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator()
     }
 
     /// A loop of `n` turns of nine operators, in a block; then one
@@ -603,102 +607,649 @@ mod tests {
             (br $next)))
           (local.get $i)))"#;
 
-    /// WHAT EACH OF THE TWO COST TABLES COUNTS ([`Costs`]), operator by
-    /// operator, on modules small enough to count by hand. Under
-    /// [`Costs::EveryOperator`] a call that ends has used exactly: one for
-    /// each operator it executed (`else` and `end` are none), one for each
-    /// function that began to run, and one for each byte of a bulk
-    /// operator. Under the engine's own table `nop`, `drop`, `block`,
-    /// `loop` and `return` are free besides.
+    const TWO_CALLS: &str = r#"(module (memory (export "memory") 1)
+        (func $leaf (result i32) (i32.const 7))
+        (func (export "run") (param i32) (result i32)
+          (i32.add (call $leaf) (call $leaf))))"#;
+
+    const FILL: &str = r#"(module (memory (export "memory") 1)
+        (func (export "run") (param $n i32) (result i32)
+          (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
+          (i32.const 0)))"#;
+
+    /// One vector of the unit: a module, the argument `run` is called
+    /// with, what the call has used when it ends, and the count by hand.
+    struct Count {
+        name: &'static str,
+        text: &'static str,
+        argument: i32,
+        gas: u64,
+        count: &'static str,
+    }
+
+    /// THE VECTORS OF THE UNIT OF A CLAIM'S GAS, each small enough to count
+    /// by hand. `gas` is written as the sum `count` explains.
+    fn counts() -> Vec<Count> {
+        vec![
+            Count {
+                name: "one operator",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+                argument: 0,
+                gas: 1 + 1,
+                count: "1 the function that begins to run; 1 i32.const. end is nothing",
+            },
+            Count {
+                name: "nop, drop and block are operators",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      nop nop nop (drop (i32.const 5)) (block nop) (i32.const 0)))"#,
+                argument: 0,
+                gas: 1 + 8,
+                count: "1 the function; 8: nop nop nop i32.const drop block nop i32.const",
+            },
+            Count {
+                name: "return",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32) (return (i32.const 0))))"#,
+                argument: 0,
+                gas: 1 + 2,
+                count: "1 the function; 2: i32.const return",
+            },
+            Count {
+                name: "a function that begins to run is one more",
+                text: TWO_CALLS,
+                argument: 0,
+                gas: 1 + 3 + 3 + 1,
+                count: "1 the function; twice 3: call, the function called, its i32.const; 1 i32.add",
+            },
+            Count {
+                name: "a function entered through a table",
+                text: r#"(module (memory (export "memory") 1)
+                    (type $t (func (result i32)))
+                    (table 1 funcref)
+                    (elem (i32.const 0) $leaf)
+                    (func $leaf (result i32) (i32.const 7))
+                    (func (export "run") (param i32) (result i32)
+                      (call_indirect (type $t) (i32.const 0))))"#,
+                argument: 0,
+                gas: 1 + 2 + 2,
+                count: "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const",
+            },
+            Count {
+                name: "if, the first arm",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (if (result i32) (local.get $n)
+                        (then (i32.const 1)) (else (i32.const 2)))))"#,
+                argument: 1,
+                gas: 1 + 3,
+                count: "1 the function; 3: local.get if i32.const. else and end are nothing",
+            },
+            Count {
+                name: "if, the other arm",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (if (result i32) (local.get $n)
+                        (then (i32.const 1)) (else (i32.const 2)))))"#,
+                argument: 0,
+                gas: 1 + 3,
+                count: "1 the function; 3: local.get if i32.const. else and end are nothing",
+            },
+            Count {
+                name: "operators that are not reached",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (block (br 0) nop nop) (i32.const 0)))"#,
+                argument: 0,
+                gas: 1 + 3,
+                count: "1 the function; 3: block br i32.const. The two nop are not executed",
+            },
+            Count {
+                name: "a loop of 100 turns",
+                text: NINE_A_TURN,
+                argument: 100,
+                gas: 1 + 2 + 900 + 4 + 1,
+                count: "1 the function; 2: block loop, once each; 100 turns of 9; 4 of the turn that leaves: local.get local.get i32.ge_u br_if; 1 local.get",
+            },
+            Count {
+                name: "a loop of no turn",
+                text: NINE_A_TURN,
+                argument: 0,
+                gas: 1 + 2 + 4 + 1,
+                count: "1 the function; 2: block loop; 4 of the turn that leaves; 1 local.get",
+            },
+            Count {
+                name: "memory.fill of 4096 bytes",
+                text: FILL,
+                argument: 4096,
+                gas: 1 + 5 + 4096,
+                count: "1 the function; 5: i32.const i32.const local.get memory.fill i32.const; 4096 bytes",
+            },
+            Count {
+                name: "memory.fill of 64 bytes, the size a constant",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (memory.fill (i32.const 0) (i32.const 7) (i32.const 64))
+                      (i32.const 0)))"#,
+                argument: 0,
+                gas: 1 + 5 + 64,
+                count: "1 the function; 5: i32.const i32.const i32.const memory.fill i32.const; 64 bytes",
+            },
+            Count {
+                name: "memory.copy of 4096 bytes",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (memory.copy (i32.const 0) (i32.const 8192) (local.get $n))
+                      (i32.const 0)))"#,
+                argument: 4096,
+                gas: 1 + 5 + 4096,
+                count: "1 the function; 5: i32.const i32.const local.get memory.copy i32.const; 4096 bytes",
+            },
+            Count {
+                name: "memory.init of 16 bytes",
+                text: r#"(module (memory (export "memory") 1)
+                    (data $d "0123456789abcdef")
+                    (func (export "run") (param $n i32) (result i32)
+                      (memory.init $d (i32.const 0) (i32.const 0) (local.get $n))
+                      (i32.const 0)))"#,
+                argument: 16,
+                gas: 1 + 5 + 16,
+                count: "1 the function; 5: i32.const i32.const local.get memory.init i32.const; 16 bytes",
+            },
+            Count {
+                name: "memory.grow of 3 pages, granted",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (memory.grow (local.get $n))))"#,
+                argument: 3,
+                gas: 1 + 2 + 3,
+                count: "1 the function; 2: local.get memory.grow; 3 pages",
+            },
+            Count {
+                name: "memory.grow of 3 pages, granted, the pages a constant",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (memory.grow (i32.const 3))))"#,
+                argument: 0,
+                gas: 1 + 2 + 3,
+                count: "1 the function; 2: i32.const memory.grow; 3 pages",
+            },
+            Count {
+                name: "memory.grow of 1 page, refused",
+                text: r#"(module (memory (export "memory") 1 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (memory.grow (local.get $n))))"#,
+                argument: 1,
+                gas: 1 + 2,
+                count: "1 the function; 2: local.get memory.grow; nothing for the page",
+            },
+            Count {
+                name: "memory.grow of 1 page, refused, the pages a constant",
+                text: r#"(module (memory (export "memory") 1 1)
+                    (func (export "run") (param i32) (result i32)
+                      (memory.grow (i32.const 1))))"#,
+                argument: 0,
+                gas: 1 + 2 + 1,
+                count: "1 the function; 2: i32.const memory.grow; 1 THE PAGE, THOUGH REFUSED",
+            },
+            Count {
+                name: "memory.grow of 1 page, refused, the constant read from a local",
+                text: r#"(module (memory (export "memory") 1 1)
+                    (func (export "run") (param i32) (result i32) (local $p i32)
+                      (local.set $p (i32.const 1))
+                      (memory.grow (local.get $p))))"#,
+                argument: 0,
+                gas: 1 + 4 + 1,
+                count: "1 the function; 4: i32.const local.set local.get memory.grow; 1 THE PAGE, THOUGH REFUSED",
+            },
+            Count {
+                name: "memory.grow of 1 page, refused, the constant read from a local in a loop",
+                text: r#"(module (memory (export "memory") 1 1)
+                    (func (export "run") (param i32) (result i32) (local $p i32) (local $r i32)
+                      (local.set $p (i32.const 1))
+                      (loop $next
+                        (local.set $r (memory.grow (local.get $p)))
+                        (br_if $next (i32.const 0)))
+                      (local.get $r)))"#,
+                argument: 0,
+                gas: 1 + 9,
+                count: "1 the function; 9: i32.const local.set loop local.get memory.grow local.set i32.const br_if local.get; nothing for the page",
+            },
+            Count {
+                name: "table.fill of 10 elements",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 16 funcref)
+                    (func (export "run") (param $n i32) (result i32)
+                      (table.fill (i32.const 0) (ref.null func) (local.get $n))
+                      (i32.const 0)))"#,
+                argument: 10,
+                gas: 1 + 5 + 10,
+                count: "1 the function; 5: i32.const ref.null local.get table.fill i32.const; 10 elements",
+            },
+            Count {
+                name: "table.copy of 8 elements",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 16 funcref)
+                    (func (export "run") (param $n i32) (result i32)
+                      (table.copy (i32.const 0) (i32.const 8) (local.get $n))
+                      (i32.const 0)))"#,
+                argument: 8,
+                gas: 1 + 5 + 8,
+                count: "1 the function; 5: i32.const i32.const local.get table.copy i32.const; 8 elements",
+            },
+            Count {
+                name: "table.init of 4 elements",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 16 funcref)
+                    (elem $e func $leaf $leaf $leaf $leaf)
+                    (func $leaf (result i32) (i32.const 7))
+                    (func (export "run") (param $n i32) (result i32)
+                      (table.init $e (i32.const 0) (i32.const 0) (local.get $n))
+                      (i32.const 0)))"#,
+                argument: 4,
+                gas: 1 + 5 + 4,
+                count: "1 the function; 5: i32.const i32.const local.get table.init i32.const; 4 elements",
+            },
+            Count {
+                name: "table.grow of 5 elements, granted",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 1 funcref)
+                    (func (export "run") (param $n i32) (result i32)
+                      (table.grow (ref.null func) (local.get $n))))"#,
+                argument: 5,
+                gas: 1 + 3 + 5,
+                count: "1 the function; 3: ref.null local.get table.grow; 5 elements",
+            },
+            Count {
+                name: "table.grow of 1 element, refused",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 1 1 funcref)
+                    (func (export "run") (param $n i32) (result i32)
+                      (table.grow (ref.null func) (local.get $n))))"#,
+                argument: 1,
+                gas: 1 + 3,
+                count: "1 the function; 3: ref.null local.get table.grow; nothing for the element",
+            },
+            Count {
+                name: "table.grow of 1 element, refused, the elements a constant",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 1 1 funcref)
+                    (func (export "run") (param i32) (result i32)
+                      (table.grow (ref.null func) (i32.const 1))))"#,
+                argument: 0,
+                gas: 1 + 3 + 1,
+                count: "1 the function; 3: ref.null i32.const table.grow; 1 THE ELEMENT, THOUGH REFUSED",
+            },
+        ]
+    }
+
+    /// One vector of where the engine looks at the gas left: a module, a
+    /// call, what the call uses, where the engine looks, and the largest
+    /// amount of gas with which the call fails.
+    struct Limit {
+        name: &'static str,
+        text: &'static str,
+        argument: i32,
+        gas: u64,
+        fails_with: u64,
+        looks: &'static str,
+    }
+
+    fn limits() -> Vec<Limit> {
+        vec![
+            Limit {
+                name: "the head of each turn of a loop",
+                text: NINE_A_TURN,
+                argument: 100,
+                gas: 908,
+                fails_with: 903,
+                looks: "the last look is at the head of the turn that leaves, with 903 used; 5 more follow it",
+            },
+            Limit {
+                name: "where a function begins",
+                text: TWO_CALLS,
+                argument: 0,
+                gas: 8,
+                fails_with: 6,
+                looks: "the last look is where the second call's function begins, with 6 used; 2 more follow it",
+            },
+            Limit {
+                name: "after a bulk operator",
+                text: FILL,
+                argument: 4096,
+                gas: 4102,
+                fails_with: 4101,
+                looks: "the last look is after the fill, with 4101 used; 1 more follows it",
+            },
+        ]
+    }
+
+    /// Where the vectors of the unit are: the file both node programs
+    /// read.
+    fn unit_vector_path() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../doc/consensus/vectors/claim-gas-unit.json")
+    }
+
+    fn one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn quoted(text: &str) -> String {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn bytes_of(hex: &str) -> Vec<u8> {
+        assert!(hex.len() % 2 == 0);
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The vector file as the tables above make it.
+    fn unit_vector_text() -> String {
+        let about = "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run by making an instance of `module` (the bytes, as hex; `text` is the same module as text), giving it gas and calling `run` with `argument`. In `counts`, `gas` is what the call has used when it ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left.";
+        let rule = [
+            "1 for each operator executed, but else and end, which are nothing",
+            "1 more for each function of the module that begins to run, called by the module or entered from outside",
+            "1 more for each byte of a memory.fill, memory.copy or memory.init",
+            "1 more for each page of a memory.grow that is granted",
+            "1 more for each element of a table.fill, table.copy or table.init, and of a table.grow that is granted",
+            "THE ENGINE'S OWN, which the lines above do not say, and to be decided (claims-build.md, 4.1): a memory.grow or table.grow whose amount the engine's compiler sees as a constant of at most 128 counts its pages or elements also when it is refused",
+            "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
+            "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
+        ];
+        let mut out = String::from("{\n");
+        out += &format!("  \"about\": {},\n", quoted(about));
+        out += "  \"rule\": [\n";
+        for (i, line) in rule.iter().enumerate() {
+            let comma = if i + 1 < rule.len() { "," } else { "" };
+            out += &format!("    {}{comma}\n", quoted(line));
+        }
+        out += "  ],\n  \"counts\": [\n";
+        let counts = counts();
+        for (i, case) in counts.iter().enumerate() {
+            let comma = if i + 1 < counts.len() { "," } else { "" };
+            out += "    {\n";
+            out += &format!("      \"name\": {},\n", quoted(case.name));
+            out += &format!("      \"text\": {},\n", quoted(&one_line(case.text)));
+            out += &format!(
+                "      \"module\": {},\n",
+                quoted(&hex_of(&wat::parse_str(case.text).unwrap()))
+            );
+            out += &format!("      \"argument\": {},\n", case.argument);
+            out += &format!("      \"gas\": {},\n", case.gas);
+            out += &format!("      \"count\": {}\n", quoted(case.count));
+            out += &format!("    }}{comma}\n");
+        }
+        out += "  ],\n  \"limits\": [\n";
+        let limits = limits();
+        for (i, case) in limits.iter().enumerate() {
+            let comma = if i + 1 < limits.len() { "," } else { "" };
+            out += "    {\n";
+            out += &format!("      \"name\": {},\n", quoted(case.name));
+            out += &format!("      \"text\": {},\n", quoted(&one_line(case.text)));
+            out += &format!(
+                "      \"module\": {},\n",
+                quoted(&hex_of(&wat::parse_str(case.text).unwrap()))
+            );
+            out += &format!("      \"argument\": {},\n", case.argument);
+            out += &format!("      \"gas\": {},\n", case.gas);
+            out += &format!("      \"looks\": {},\n", quoted(case.looks));
+            out += "      \"given\": [\n";
+            let given: Vec<u64> = (case.gas.saturating_sub(10)..=case.gas + 3).collect();
+            for (j, gas) in given.iter().enumerate() {
+                let comma = if j + 1 < given.len() { "," } else { "" };
+                if *gas <= case.fails_with {
+                    out += &format!("        {{\"gas\": {gas}, \"ends\": false}}{comma}\n");
+                } else {
+                    out += &format!(
+                        "        {{\"gas\": {gas}, \"ends\": true, \"left\": {}}}{comma}\n",
+                        gas.saturating_sub(case.gas)
+                    );
+                }
+            }
+            out += "      ]\n";
+            out += &format!("    }}{comma}\n");
+        }
+        out += "  ]\n}\n";
+        out
+    }
+
+    /// A value of the vector file. Read here by hand: the tests of the
+    /// engine crate have no JSON library, and the file needs little of
+    /// one (no escape but of `"` and `\`, no number but a whole one).
+    #[derive(Debug)]
+    enum Json {
+        Flag(bool),
+        Number(u64),
+        Text(String),
+        List(Vec<Json>),
+        Object(Vec<(String, Json)>),
+    }
+
+    impl Json {
+        fn read(text: &str) -> Json {
+            let bytes = text.as_bytes();
+            let mut at = 0;
+            let value = Json::value(bytes, &mut at);
+            Json::space(bytes, &mut at);
+            assert_eq!(at, bytes.len(), "something follows the value");
+            value
+        }
+
+        fn space(bytes: &[u8], at: &mut usize) {
+            while *at < bytes.len() && bytes[*at].is_ascii_whitespace() {
+                *at += 1;
+            }
+        }
+
+        /// Reads over `byte`, which must be next.
+        fn expect(bytes: &[u8], at: &mut usize, byte: u8) {
+            Json::space(bytes, at);
+            assert_eq!(bytes[*at], byte, "at byte {at}");
+            *at += 1;
+        }
+
+        /// Whether `close` is next (read over then); otherwise a comma is
+        /// read over before every member but the first.
+        fn closes(bytes: &[u8], at: &mut usize, close: u8, first: bool) -> bool {
+            Json::space(bytes, at);
+            if bytes[*at] == close {
+                *at += 1;
+                return true;
+            }
+            if !first {
+                Json::expect(bytes, at, b',');
+            }
+            false
+        }
+
+        fn value(bytes: &[u8], at: &mut usize) -> Json {
+            Json::space(bytes, at);
+            match bytes[*at] {
+                b'{' => {
+                    *at += 1;
+                    let mut members = Vec::new();
+                    while !Json::closes(bytes, at, b'}', members.is_empty()) {
+                        let Json::Text(name) = Json::value(bytes, at) else {
+                            panic!("a member has no name, at byte {at}")
+                        };
+                        Json::expect(bytes, at, b':');
+                        members.push((name, Json::value(bytes, at)));
+                    }
+                    Json::Object(members)
+                }
+                b'[' => {
+                    *at += 1;
+                    let mut values = Vec::new();
+                    while !Json::closes(bytes, at, b']', values.is_empty()) {
+                        values.push(Json::value(bytes, at));
+                    }
+                    Json::List(values)
+                }
+                b'"' => {
+                    *at += 1;
+                    let mut text = Vec::new();
+                    while bytes[*at] != b'"' {
+                        if bytes[*at] == b'\\' {
+                            *at += 1;
+                            assert!(matches!(bytes[*at], b'"' | b'\\'), "at byte {at}");
+                        }
+                        text.push(bytes[*at]);
+                        *at += 1;
+                    }
+                    *at += 1;
+                    Json::Text(String::from_utf8(text).unwrap())
+                }
+                b't' | b'f' => {
+                    let flag = bytes[*at] == b't';
+                    let word: &[u8] = if flag { b"true" } else { b"false" };
+                    assert!(bytes[*at..].starts_with(word), "at byte {at}");
+                    *at += word.len();
+                    Json::Flag(flag)
+                }
+                b'0'..=b'9' => {
+                    let from = *at;
+                    while *at < bytes.len() && bytes[*at].is_ascii_digit() {
+                        *at += 1;
+                    }
+                    Json::Number(
+                        std::str::from_utf8(&bytes[from..*at])
+                            .unwrap()
+                            .parse()
+                            .unwrap(),
+                    )
+                }
+                other => panic!("byte {other:#x} at {at}"),
+            }
+        }
+
+        fn get(&self, name: &str) -> Option<&Json> {
+            let Json::Object(members) = self else {
+                panic!("not an object: {self:?}")
+            };
+            members
+                .iter()
+                .find(|(member, _)| member == name)
+                .map(|(_, value)| value)
+        }
+
+        fn member(&self, name: &str) -> &Json {
+            self.get(name)
+                .unwrap_or_else(|| panic!("no member {name}"))
+        }
+
+        fn text(&self) -> &str {
+            let Json::Text(text) = self else {
+                panic!("not text: {self:?}")
+            };
+            text
+        }
+
+        fn number(&self) -> u64 {
+            let Json::Number(number) = self else {
+                panic!("not a number: {self:?}")
+            };
+            *number
+        }
+
+        fn flag(&self) -> bool {
+            let Json::Flag(flag) = self else {
+                panic!("not true or false: {self:?}")
+            };
+            *flag
+        }
+
+        fn list(&self) -> &[Json] {
+            let Json::List(values) = self else {
+                panic!("not a list: {self:?}")
+            };
+            values
+        }
+    }
+
+    /// The vector file, read. It is what the tables of this file make
+    /// (`PSIZAM_WRITE_CLAIM_GAS_UNIT_VECTORS=1` writes it again), so that a
+    /// change of a module or of a count is a change of the file.
+    fn unit_vectors() -> Json {
+        let text = unit_vector_text();
+        let path = unit_vector_path();
+        if std::env::var_os("PSIZAM_WRITE_CLAIM_GAS_UNIT_VECTORS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let recorded =
+            std::fs::read_to_string(&path).expect("doc/consensus/vectors/claim-gas-unit.json");
+        assert!(
+            recorded == text,
+            "claim-gas-unit.json is not what the tables of this test make"
+        );
+        Json::read(&recorded)
+    }
+
+    /// WHAT A CLAIM'S RUN COUNTS ([`Costs::EveryOperator`]): every case of
+    /// `counts` in the vector file, run from the file's bytes, has used
+    /// exactly the file's `gas` when it ends. The cases are small enough
+    /// to count by hand, and the file says how: one for each operator
+    /// executed (`else` and `end` are none), one for each function that
+    /// begins to run, one for each byte, page or element of a bulk
+    /// operator.
     #[test]
     fn what_each_cost_table_counts() {
-        let engine = EngineOptions::unpooled(FloatProfile::Strict, false).metered();
-        let every = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
-        // (module, argument, the engine's own table, every operator)
-        let cases: [(&str, &str, i32, u64, u64); 9] = [
-            // the function, and its one operator
-            (
-                "one operator",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
-                0,
-                1 + 1,
-                1 + 1,
-            ),
-            // nop nop nop, const, drop, block, nop, const: eight operators,
-            // of which the engine's own table counts the two constants
-            (
-                "the operators the engine's table has free",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param i32) (result i32)
-                       nop nop nop (drop (i32.const 5)) (block nop) (i32.const 0)))"#,
-                0,
-                1 + 2,
-                1 + 8,
-            ),
-            (
-                "return",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param i32) (result i32) (return (i32.const 0))))"#,
-                0,
-                1 + 1,
-                1 + 2,
-            ),
-            // call, then the function called (one for it, one for its
-            // operator): three a call; twice, and an add
-            (
-                "a function that begins to run is one more",
-                r#"(module (memory (export "memory") 1)
-                     (func $leaf (result i32) (i32.const 7))
-                     (func (export "run") (param i32) (result i32)
-                       (i32.add (call $leaf) (call $leaf))))"#,
-                0,
-                1 + 3 + 3 + 1,
-                1 + 3 + 3 + 1,
-            ),
-            // local.get, if, and the constant of the arm taken: `else` and
-            // `end` are nothing, whichever arm runs
-            (
-                "if, the first arm",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param $n i32) (result i32)
-                       (if (result i32) (local.get $n)
-                         (then (i32.const 1)) (else (i32.const 2)))))"#,
-                1,
-                1 + 3,
-                1 + 3,
-            ),
-            (
-                "if, the other arm",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param $n i32) (result i32)
-                       (if (result i32) (local.get $n)
-                         (then (i32.const 1)) (else (i32.const 2)))))"#,
-                0,
-                1 + 3,
-                1 + 3,
-            ),
-            // nine a turn, four for the turn that leaves, one local.get;
-            // `block` and `loop` once each, however many turns
-            ("a loop of 100 turns", NINE_A_TURN, 100, 1 + 900 + 4 + 1, 1 + 2 + 900 + 4 + 1),
-            ("a loop of no turn", NINE_A_TURN, 0, 1 + 4 + 1, 1 + 2 + 4 + 1),
-            // three constants or locals, the fill, a constant; and a byte
-            // each
-            (
-                "a fill of 4096 bytes",
-                r#"(module (memory (export "memory") 1)
-                     (func (export "run") (param $n i32) (result i32)
-                       (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
-                       (i32.const 0)))"#,
-                4096,
-                1 + 5 + 4096,
-                1 + 5 + 4096,
-            ),
-        ];
-        for (name, text, argument, by_engine, by_every) in cases {
-            assert_eq!(gas_used(engine, text, argument), by_engine, "{name}, the engine's table");
-            assert_eq!(gas_used(every, text, argument), by_every, "{name}, every operator");
+        let vectors = unit_vectors();
+        let cases = vectors.member("counts").list();
+        assert_eq!(cases.len(), counts().len());
+        for case in cases {
+            let wasm = bytes_of(case.member("module").text());
+            let argument = case.member("argument").number() as i32;
+            assert_eq!(
+                gas_used(every_operator(), &wasm, argument),
+                case.member("gas").number(),
+                "{}",
+                case.member("name").text()
+            );
         }
+
+        // The engine's own table, which is the gas of the index threads
+        // and not a claim's, counts nothing for `nop`, `drop`, `block`,
+        // `loop`, `return` and `unreachable`: the same modules, and what
+        // it gives for each.
+        let engine = EngineOptions::unpooled(FloatProfile::Strict, false).metered();
+        let by_the_engines_table = [
+            ("one operator", 1 + 1),
+            ("nop, drop and block are operators", 1 + 2),
+            ("return", 1 + 1),
+            ("a function that begins to run is one more", 1 + 3 + 3 + 1),
+            ("a loop of 100 turns", 1 + 900 + 4 + 1),
+            ("a loop of no turn", 1 + 4 + 1),
+            ("memory.fill of 4096 bytes", 1 + 5 + 4096),
+        ];
+        for (name, gas) in by_the_engines_table {
+            let case = cases
+                .iter()
+                .find(|case| case.member("name").text() == name)
+                .unwrap();
+            let wasm = bytes_of(case.member("module").text());
+            let argument = case.member("argument").number() as i32;
+            assert_eq!(gas_used(engine, &wasm, argument), gas, "{name}");
+        }
+
+        // `unreachable` ends the call, so no call that ends can show its
+        // one. The engine writes its count down before it traps: a
+        // constant, a drop, the `unreachable`, and the function.
+        let trap = wat::parse_str(
+            r#"(module (memory (export "memory") 1)
+                 (func (export "run") (param i32) (result i32)
+                   (drop (i32.const 0)) unreachable))"#,
+        )
+        .unwrap();
+        assert_eq!(gas_runs(every_operator(), &trap, 0, &[100]), [(false, 100 - 4)]);
+        assert_eq!(gas_runs(engine, &trap, 0, &[100]), [(false, 100 - 2)]);
     }
 
     /// The count does not hang on how the engine is set: the float
@@ -711,44 +1262,72 @@ mod tests {
             EngineOptions::unpooled(FloatProfile::Strict, true),
             EngineOptions::pooled(FloatProfile::Strict, false, 4),
         ];
+        // Every case of the vector file, the ones that hang on what the
+        // compiler sees as a constant among them.
+        let vectors = unit_vectors();
         for options in settings {
-            assert_eq!(
-                gas_used(options.metered_every_operator(), NINE_A_TURN, 100),
-                908,
-                "{options:?}"
-            );
-            assert_eq!(gas_used(options.metered(), NINE_A_TURN, 100), 906, "{options:?}");
+            for case in vectors.member("counts").list() {
+                let wasm = bytes_of(case.member("module").text());
+                let argument = case.member("argument").number() as i32;
+                assert_eq!(
+                    gas_used(options.metered_every_operator(), &wasm, argument),
+                    case.member("gas").number(),
+                    "{}, {options:?}",
+                    case.member("name").text()
+                );
+            }
+            let nine = wat::parse_str(NINE_A_TURN).unwrap();
+            assert_eq!(gas_used(options.metered(), &nine, 100), 906, "{options:?}");
         }
     }
 
     /// WHERE THE ENGINE STOPS IS NOT WHERE THE GAS RUNS OUT, AND HOW A
     /// LIMIT IS HELD EXACTLY ALL THE SAME. The engine looks at what is
-    /// left at the head of a loop and where a function begins, and stops a
-    /// call that has used AS MUCH AS it was given or more. So a call given
-    /// a little less than it uses still ends (with nothing left). A limit
-    /// `R` is exact when the call is given `R + 1` and counted over where
-    /// it fails or ends with nothing left: that is so exactly when it uses
-    /// more than `R`.
+    /// left where a function begins, at the head of each turn of a loop
+    /// and after a bulk operator, and stops a call that has used AS MUCH
+    /// AS it was given or more. So a call given a little less than it uses
+    /// may still end (with nothing left). A limit `R` is exact when the
+    /// call is given `R + 1` and counted over where it fails or ends with
+    /// nothing left: that is so exactly when it uses more than `R`. The
+    /// cases are `limits` of the vector file.
     #[test]
     fn a_limit_is_exact_when_the_call_is_given_one_more() {
-        let every = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
-        let uses = gas_used(every, NINE_A_TURN, 100);
-        assert_eq!(uses, 908);
-        // The last place the engine looks is the head of the turn that
-        // leaves: 903 are used by then, and five more after it.
-        let given: Vec<u64> = (uses - 10..=uses + 3).collect();
-        let left = gas_left(every, NINE_A_TURN, "run", 100, &given);
-        for (&given, &left) in given.iter().zip(&left) {
-            let expected = if given <= 903 { None } else { Some(given.saturating_sub(uses)) };
-            assert_eq!(left, expected, "given {given}");
-        }
-        // Given one more than the limit, over is: failed, or nothing left.
-        for limit in uses - 10..=uses + 3 {
-            let over = !matches!(
-                gas_left(every, NINE_A_TURN, "run", 100, &[limit + 1])[0],
-                Some(left) if left > 0
-            );
-            assert_eq!(over, uses > limit, "a limit of {limit}");
+        let vectors = unit_vectors();
+        let cases = vectors.member("limits").list();
+        assert_eq!(cases.len(), limits().len());
+        for case in cases {
+            let name = case.member("name").text();
+            let wasm = bytes_of(case.member("module").text());
+            let argument = case.member("argument").number() as i32;
+            let uses = case.member("gas").number();
+            assert_eq!(gas_used(every_operator(), &wasm, argument), uses, "{name}");
+            // What the file says of each amount: whether the call ends,
+            // and with how much left
+            let mut said = std::collections::BTreeMap::new();
+            for entry in case.member("given").list() {
+                let given = entry.member("gas").number();
+                let ends = entry.member("ends").flag();
+                let (ended, left) = gas_runs(every_operator(), &wasm, argument, &[given])[0];
+                assert_eq!(ended, ends, "{name}, given {given}");
+                if ends {
+                    assert_eq!(left, entry.member("left").number(), "{name}, given {given}");
+                }
+                said.insert(given, (ends, left));
+            }
+            // Given one more than the limit, over is: failed, or nothing
+            // left. For every limit the file has the amount for.
+            let mut limits_held = 0;
+            for (&given, &(ends, left)) in &said {
+                let Some(limit) = given.checked_sub(1) else {
+                    continue;
+                };
+                let over = !ends || left == 0;
+                assert_eq!(over, uses > limit, "{name}, a limit of {limit}");
+                limits_held += 1;
+            }
+            // (limits on both sides of what the call uses)
+            assert!(limits_held >= 11, "{name}");
+            assert!(said.contains_key(&uses) && said.contains_key(&(uses + 2)), "{name}");
         }
     }
 
