@@ -551,13 +551,30 @@ await step("send 1.5 psi: the command resolves when applied; the balance changes
     return `in block ${receipt.block} (the reply's block.number ${node.inBlock}; the reply was stamped Psibase-Block ${node.block}); the push waited for its block and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
 });
 
+/**
+ * WHAT A SEND OF MORE THAN THE BALANCE COMES TO, in the product's own words: the PLUGIN's failure (`source`: the plugin
+ * answered, common-lib client-plugin.ts), of the kind `chain` (the chain refused the transaction: the supervisor hands
+ * its refusal on as one text, `chain: <the service's words>`, src/supervisor.ts `hostSubmit`), with the token service's
+ * sentence for an amount the balance does not hold (packages/user/Tokens/core/src/lib.rs, `Insufficient`). A send that
+ * failed any other way (not signed in, no fuel, the node not reached, a plugin that did not answer) was not refused
+ * by the chain for want of balance.
+ */
+const OVER_THE_BALANCE = "plugin: chain: insufficient balance";
+/** A send of more than the balance, through `attempt`: "ok", or the failure's source and its words. */
+const sendOverTheBalance = () =>
+    page.evaluate(async () => {
+        const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });
+        return a.ok ? "ok" : `${a.error.source}: ${a.error.message}`;
+    });
+/** Fails unless `came` (of `sendOverTheBalance`) is the chain's refusal for want of balance; says what it was. */
+const refusedOverTheBalance = (came) => expect(came === OVER_THE_BALANCE, came === "ok" ? "a send of more than the balance was applied" : `a send of more than the balance failed, but not with the chain's refusal for want of balance: ${came}`);
+
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
     expect(legacyBundleRequests().some((u) => /legacy-start-/.test(u)), "the legacy supervisor was not loaded, yet a transaction was signed");
     const files = requests.filter((u) => new URL(u).host.startsWith("supervisor.") || /\.wasm/.test(u)).length;
     const before = requests.length;
     // One the chain refuses: it is signed and sent all the same, and nothing changes.
-    const second = await page.evaluate(() => window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false }));
-    expect(!second.ok, "a send of more than the balance was applied");
+    refusedOverTheBalance(await sendOverTheBalance());
     const after = requests.slice(before).filter((u) => /\/assets\/|\.wasm/.test(u));
     expect(after.length === 0, `a later transaction fetched files again: ${after.slice(0, 3).join(" ")}`);
     return `${files} supervisor and plugin files so far; the next transaction fetched none`;
@@ -588,11 +605,8 @@ await step("two transactions back to back, the second depending on the first: a 
 });
 
 await step("a send the chain refuses rejects with the reason, and nothing changes", async () => {
-    const r = await page.evaluate(async () => {
-        const a = await window.plugin.attempt("send", { token: 1, to: "prod", amount: "100000.0000", memo: "", require_ack: false });
-        return a.ok ? "ok" : `${a.error.source}: ${a.error.message}`;
-    });
-    expect(r !== "ok", "it was applied");
+    const r = await sendOverTheBalance();
+    refusedOverTheBalance(r);
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     expect(got.edges.find((e) => e.node.token.id === 1)?.node.amount === "98.5000", "the balance moved");
     return r.slice(0, 120);
@@ -1506,8 +1520,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         await allow(otherTab, OTHER, SHOP, OUT);
                         const [now, answer] = await through();
                         expect(now && answer.startsWith("200 application/json"), `the pairing, allowed: ${now} ${answer}`);
-                        // ...and that allowed nothing for the other app's own plugin.
-                        expect(!(await outside(otherTab, "/proof"))[0], `${OTHER}'s own plugin was served on the pairing's allowance`);
+                        // ...and that allowed nothing for the other app's own plugin: it is refused as it was before, in the
+                        // host's own words for a host that is not on the list (src/host/host.ts, `not-allowed`).
+                        const [still, whyStill] = await outside(otherTab, "/proof");
+                        expect(!still && whyStill.startsWith(`not-allowed: ${OTHER} may not contact ${OUT}: it is not on your list of outside hosts`),`${OTHER}'s own plugin, after the pairing was allowed, ${still ? "was served on the pairing's allowance" : `was refused, but with: ${whyStill}`}`);
                         return `${whyOwn.split(":").slice(0, 2).join(":")} | ${why.split(":").slice(0, 2).join(":")} | allowed: ${answer}`;
                     });
                     await step("OUTSIDE: the host's own page stays closed. A script in /host.html cannot connect to the outside host (its policy has no https:), and /outside.html reads the list itself: handed a host that is not on it, it sends nothing", async () => {
