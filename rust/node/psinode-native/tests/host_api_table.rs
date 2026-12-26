@@ -108,6 +108,17 @@ fn the_index_gas_is_the_tables() {
     }
 }
 
+/// The most bytes of an abort a node keeps. An abort can be an answer
+/// (doc/consensus/claims-build.md, 3.5), so every node has to have the same
+/// number: the table's.
+#[test]
+fn the_abort_maximum_is_the_tables() {
+    assert_eq!(
+        number(&table(), "MAX_ABORT_BYTES"),
+        psinode_native::native_functions::MAX_ABORT_BYTES as u64
+    );
+}
+
 /// A module with these exports and nothing else, each a function of the
 /// given type.
 fn module_exporting(exports: &[(&str, &[&str], &[&str])]) -> Vec<u8> {

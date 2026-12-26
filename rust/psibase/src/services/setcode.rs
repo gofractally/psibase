@@ -64,6 +64,23 @@ mod service {
         unimplemented!();
     }
 
+    /// The sender holds code that is stored: one more holder of it, so
+    /// the code stays stored while the hold stands, whoever else lets go
+    /// of it. For a service that stores what only that code can check (a
+    /// key, with the id of its checker's code). `vmVersion` is the
+    /// version the code is stored under. Refused for code that is not
+    /// stored; a hold the sender already has changes nothing.
+    #[action]
+    fn holdCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        unimplemented!()
+    }
+
+    /// The sender lets go of code it holds (`holdCode`).
+    #[action]
+    fn releaseCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        unimplemented!()
+    }
+
     #[action]
     fn setFlags(service: crate::AccountNumber, flags: u64) {
         unimplemented!()

@@ -13,3 +13,4 @@ doctest = false
 [dependencies]
 psio.workspace = true
 psibase.workspace = true
+psibase-system-workspace-hack.workspace = true

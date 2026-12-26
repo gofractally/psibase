@@ -51,7 +51,12 @@ namespace SystemService
 
       /// One signature of one key. The message signed is the 32 bytes of
       /// `transactionHash`.
-      void verifySys(psibase::Checksum256 transactionHash,
+      ///
+      /// Answers `true` (the one byte 01) where the proof is the key's
+      /// signature of the hash, and aborts with its reason otherwise: it
+      /// never answers `false`. Whoever asks takes `true` and nothing else
+      /// (doc/consensus/claims-build.md, 3.2 and 3.3).
+      bool verifySys(psibase::Checksum256 transactionHash,
                      psibase::Claim       claim,
                      std::vector<char>    proof);
 
@@ -74,7 +79,10 @@ namespace SystemService
       /// that account only: a proof is public once it has been used, and one
       /// over the key alone (the IETF scheme's own PopProve) could be
       /// presented by anybody, for any account.
-      void verifyPop(psibase::AccountNumber account,
+      ///
+      /// Answers `true` (the one byte 01) for such a proof and aborts
+      /// otherwise, as `verifySys` does.
+      bool verifyPop(psibase::AccountNumber account,
                      std::vector<char>      key,
                      std::vector<char>      proof);
 

@@ -4,7 +4,8 @@
   "codeHash = SHA-256(the code's bytes as they are stored: the compressed module); the id does not look inside the bytes, and the `code` of the cases below is not compressed",
   "codeId = the first 8 bytes of codeHash, in order",
   "when code is stored: an id not bound yet is bound to the hash; an id bound to the same hash is accepted; an id bound to another hash is refused; 8 zero bytes are refused",
-  "removing the code's bytes does not remove the entry"
+  "removing the code's bytes does not remove the entry",
+  "what is bound is kept in native table 31 (`table`)"
  ],
  "ids": [
   {
@@ -72,5 +73,138 @@
    "after": null,
    "note": "the hash is made up: 8 zero bytes are a claim that names no code"
   }
- ]
+ ],
+ "table": {
+  "note": "where a node keeps what is bound: native table 31 of the database `native`, written by the node alone when a code row is put (and for each code of the first block), never changed and never removed. Its key is the table (2 bytes), the index (1 byte, zero) and the id; its value is the id and the hash, 40 bytes. `row` is the row of the empty module. `rows` is what a node that is given the table's rows in a state delta holds each to, in the order form, key, id: a refusal reads `state delta: native table 31: ` and the text",
+  "number": 31,
+  "row": {
+   "codeId": "93a44bbb96c75121",
+   "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "key": "001f0093a44bbb96c75121",
+   "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+  },
+  "rows": [
+   {
+    "name": "the row of the empty module",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the row of another module",
+    "key": "001f0098a79e4eef215b72",
+    "value": "98a79e4eef215b7298a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a row one byte short",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f94",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "a row with one byte more",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f947600",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "no bytes",
+    "key": "001f0093a44bbb96c75121",
+    "value": "",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "the row under the key of another id",
+    "key": "001f0098a79e4eef215b72",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the row under a key with a byte after the id",
+    "key": "001f0093a44bbb96c7512100",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the row under a key that is the table and the index alone",
+    "key": "001f00",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "an id that is not the first 8 bytes of its hash, under that id's key",
+    "key": "001f0098a79e4eef215b72",
+    "value": "98a79e4eef215b7293a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect codeId"
+   },
+   {
+    "name": "the same under the key of the hash's own id: the key is looked at first",
+    "key": "001f0093a44bbb96c75121",
+    "value": "98a79e4eef215b7293a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the id of 8 zero bytes, with a hash that begins with them (made up)",
+    "key": "001f000000000000000000",
+    "value": "000000000000000000000000000000008e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect codeId"
+   }
+  ]
+ },
+ "entry": {
+  "note": "how a node enters the code a claim names, to check one proof: ONE action. sender: the zero account. service: the claim's codeId, its 8 bytes as they are (as a number: least significant byte first; `number` is that number in decimal). method: verifySys (`method`: its 8 bytes, least significant byte first; typed into the program that wrote this file, not worked out by it). rawData (`args`): the packed record of signedHash (what a key signs), the claim as the transaction holds it, and the proof. `action` is the packed action, as a trace has it. The signedHash of case N is made up: SHA-256 of the text `entry vector N`.",
+  "method": "0000000000cffd7c",
+  "cases": [
+   {
+    "name": "a key's claim and a proof of 64 bytes",
+    "signedHash": "e02bdad386a5dc1b03dc47d16bf2286832795a772cbc3dbfde68e0925e5eae6f",
+    "codeId": "93a44bbb96c75121",
+    "number": "2400919526566503571",
+    "rawData": "02404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "proof": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "args": "28000000e02bdad386a5dc1b03dc47d16bf2286832795a772cbc3dbfde68e0925e5eae6f28000000590000000c00000093a44bbb96c751210c00000002404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "action": "1c000000000000000000000093a44bbb96c751210000000000cffd7c1c00000028000000e02bdad386a5dc1b03dc47d16bf2286832795a772cbc3dbfde68e0925e5eae6f28000000590000000c00000093a44bbb96c751210c00000002404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+   },
+   {
+    "name": "a claim with no data and an empty proof",
+    "signedHash": "48be6d1e8050646e6df969cf7681a06600b7f85bac90a147a7ad526ea69ecb86",
+    "codeId": "98a79e4eef215b72",
+    "number": "8240217254904375192",
+    "rawData": "",
+    "proof": "",
+    "args": "2800000048be6d1e8050646e6df969cf7681a06600b7f85bac90a147a7ad526ea69ecb8628000000380000000c00000098a79e4eef215b720c000000",
+    "action": "1c000000000000000000000098a79e4eef215b720000000000cffd7c1c0000002800000048be6d1e8050646e6df969cf7681a06600b7f85bac90a147a7ad526ea69ecb8628000000380000000c00000098a79e4eef215b720c000000"
+   },
+   {
+    "name": "an id whose last byte is the number's highest",
+    "signedHash": "c54ca31a62b4c3647e57633ebe9c149195d4066e89dbfc8ccf83bb0888bef69d",
+    "codeId": "0102030405060788",
+    "number": "9801809732607083009",
+    "rawData": "00",
+    "proof": "ff",
+    "args": "28000000c54ca31a62b4c3647e57633ebe9c149195d4066e89dbfc8ccf83bb0888bef69d28000000390000000c00000001020304050607880c00000000ff",
+    "action": "1c000000000000000000000001020304050607880000000000cffd7c1c00000028000000c54ca31a62b4c3647e57633ebe9c149195d4066e89dbfc8ccf83bb0888bef69d28000000390000000c00000001020304050607880c00000000ff"
+   },
+   {
+    "name": "a proof of 300 bytes",
+    "signedHash": "409d599b4b91d3d40da343d32d056bb14641cbcd72c8dfcb5d4c7fe7202ab8bd",
+    "codeId": "191c49b64864b6ba",
+    "number": "13454051200274603033",
+    "rawData": "02404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "proof": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "args": "28000000409d599b4b91d3d40da343d32d056bb14641cbcd72c8dfcb5d4c7fe7202ab8bd28000000590000000c000000191c49b64864b6ba0c00000002404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "action": "1c0000000000000000000000191c49b64864b6ba0000000000cffd7c1c00000028000000409d599b4b91d3d40da343d32d056bb14641cbcd72c8dfcb5d4c7fe7202ab8bd28000000590000000c000000191c49b64864b6ba0c00000002404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  ]
+ }
 }

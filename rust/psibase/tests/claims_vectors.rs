@@ -564,6 +564,78 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
         outcomes.insert(format!("{result:?}"));
     }
     assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
+
+    // Where a node keeps what is bound: native table 31. The row and its
+    // key are the file's bytes, and each of the file's rows that is taken
+    // is a row this library writes for its hash.
+    let table = &file["table"];
+    assert_eq!(n32(&table["number"]), u32::from(psibase::CODE_ID_TABLE));
+    let row = psibase::CodeIdRow::of_code(&hash(&table["row"]["codeHash"]));
+    assert_eq!(row.codeId.to_vec(), hex(&table["row"]["codeId"]));
+    assert_eq!(psio::to_pssz(&row), hex(&table["row"]["value"]));
+    assert_eq!(psio::to_key(&row.key()), hex(&table["row"]["key"]));
+    assert_eq!((psio::to_pssz(&row).len(), psio::to_key(&row.key()).len()), (40, 11));
+    assert!(row.id_is_of_its_hash());
+    let mut taken = 0;
+    for case in cases(table, "rows") {
+        if case["outcome"] != "accepted" {
+            continue;
+        }
+        let value = hex(&case["value"]);
+        let row: psibase::CodeIdRow = psio::from_pssz(&value).unwrap();
+        assert_eq!(row, psibase::CodeIdRow::of_code(&row.codeHash), "{}", case["name"]);
+        assert_eq!(psio::to_key(&row.key()), hex(&case["key"]), "{}", case["name"]);
+        assert!(row.id_is_of_its_hash(), "{}", case["name"]);
+        taken += 1;
+    }
+    assert_eq!(taken, 2);
+    // An id that is not its hash's, and the id of zero bytes
+    let other = psibase::CodeIdRow { codeId: [7u8; 8], ..row };
+    assert!(!other.id_is_of_its_hash());
+    assert!(!psibase::CodeIdRow::of_code(&[0u8; 32]).id_is_of_its_hash());
+}
+
+/// How a node enters the code a claim names (doc/consensus/claims-build.md,
+/// 3.2, "The entry"): the one action and its arguments are the file's
+/// bytes. The action is the library's (`make_verify`, C++ `makeVerify`),
+/// which is what the Rust node hands the code and puts into the trace.
+#[test]
+fn the_entry_to_a_claims_code_is_the_files_bytes() {
+    let file = vectors("code-id.json");
+    let entry = &file["entry"];
+    let verify = psibase::MethodNumber::from("verifySys");
+    assert_eq!(verify.value.to_le_bytes().to_vec(), hex(&entry["method"]));
+    let mut seen = 0;
+    for case in cases(entry, "cases") {
+        let name = case["name"].as_str().unwrap();
+        let id: [u8; 8] = hex(&case["codeId"]).try_into().unwrap();
+        // The id as the number `called` is handed: its bytes, least
+        // significant first.
+        let number = u64::from_le_bytes(id);
+        assert_eq!(number.to_string(), case["number"].as_str().unwrap(), "{name}");
+        let signed = hash(&case["signedHash"]);
+        let proof = hex(&case["proof"]);
+        let claim = psibase::Claim {
+            service: psibase::AccountNumber::new(number),
+            rawData: hex(&case["rawData"]),
+        };
+        let action = psibase::make_verify(&signed, &claim, &proof);
+        assert_eq!(action.sender, psibase::AccountNumber::default(), "{name}");
+        assert_eq!(action.service.value, number, "{name}");
+        assert_eq!(action.method, verify, "{name}");
+        assert_eq!(action.rawData, hex(&case["args"]), "{name}: args");
+        assert_eq!(psio::to_pssz(&action), hex(&case["action"]), "{name}: action");
+        // What the code unpacks is what the node packed.
+        let args: psibase::VerifyArgs = psio::from_pssz(&hex(&case["args"])).unwrap();
+        assert_eq!(args.transactionHash, signed, "{name}");
+        assert_eq!(args.claim, claim, "{name}");
+        assert_eq!(args.proof, proof, "{name}");
+        // And packed again it is the file's bytes: the node's other
+        // builder of the arguments packs this record.
+        assert_eq!(psio::to_pssz(&args), hex(&case["args"]), "{name}: args packed back");
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
 }
 
 /// Code is one Brotli stream and nothing else (doc/consensus/claims.md,

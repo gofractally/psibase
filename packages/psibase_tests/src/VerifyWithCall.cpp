@@ -5,7 +5,7 @@
 using namespace psibase;
 using namespace TestService;
 
-void VerifyWithCall::verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof)
+bool VerifyWithCall::verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof)
 {
    if (!proof.empty())
    {
@@ -15,6 +15,9 @@ void VerifyWithCall::verifySys(Checksum256 transactionHash, Claim claim, std::ve
          call(action);
       }
    }
+   // Every action it was handed returned: accepted, as a verify service
+   // says it.
+   return true;
 }
 
 PSIBASE_DISPATCH(VerifyWithCall)

@@ -84,8 +84,9 @@ member. Tracked in #3275.
 this page only) was built as a whole on the Linux build machine on 25 December (both node
 programs, every package, warnings denied). Its tests were run, 30 of 32 entries passed and
 the two red ones are expected and named below, and one chain was run on the Rust node
-program from its packages (see "What was run"). No browser has run against a chain of this
-tip, and no chain has run on the node program written in C++.
+program from its packages (see "What was run"). One browser run was made on its packages
+(Chromium, on macOS; the last paragraph of "What was run"). No chain has run on the node
+program written in C++.
 
 - A transaction that names a slot of the record never written is refused in ONE wording, by
   both nodes and both Transacts: "the transaction names a block this chain does not hold".
@@ -285,8 +286,23 @@ stating one byte more refused; a package installed by the node's own install and
 service used. The terminal client's walk on a node of the same packages: a sign-in under
 another key refused; a sign-in taken, the balance answered with the token and refused
 without; two transactions applied, and the plugin handed the answer of its action in
-each. NOT run on this tip: the whole test set, a chain on the node program written in
-C++, the own tests of the tester written in C++, any browser.
+each. NOT run there on this tip: the whole test set, a chain on the node program written
+in C++, the own tests of the tester written in C++.
+
+A browser on macOS against that package set (the browser session's figures), 25 December:
+Chromium, headless, a chain of the production set on the Rust node program, which was
+built on macOS from the same tree (only the packages are the Linux build machine's). The
+admin page booted the chain; its steps, a sign-up, a restart and an unlock passed (26 of
+26). Then the keys walk of pull request #3320 (a draft, not on this branch) to its step
+11 (11 of 11): each of the five owner-level actions after one use of the passkey on the
+vault's page (the signing key replaced, a pause for two accounts, a freeze, a change of
+the recovery partner asked for), the sign-up service's approval that makes a second
+account the first one's partner, the keys' panel, the export of the signing key, and the
+page's offer for a frozen account. NOT shown: the walk's steps 12 to 19; WebKit; the
+`psibase` tool signing with an exported key; the terminal client and the vault program,
+which were not started in this run; an account whose name is stored hashed. Open and not
+explained: the partner's approval failed once in three tries, on an earlier package set,
+and has not failed on this one.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.

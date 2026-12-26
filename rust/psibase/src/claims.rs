@@ -97,6 +97,25 @@ pub fn code_id(code_hash: &Checksum256) -> CodeId {
     id
 }
 
+/// The id a claim names: the 8 bytes that held an account's number, least
+/// significant first.
+pub fn claimed_code_id(claim: &crate::Claim) -> CodeId {
+    claim.service.value.to_le_bytes()
+}
+
+/// The claim of a TRANSACTION for the key `key` (the DER bytes of its
+/// SubjectPublicKeyInfo), to be checked by the code of id `checker`: the
+/// id's 8 bytes where an account's number was, as [`claimed_code_id`]
+/// reads them back. Whoever forms the transaction read the id from the
+/// chain (`psibase::ClaimIds`; doc/consensus/claims-build.md, 3.4). A
+/// BLOCK's claim is not formed here: it names a verify service's account.
+pub fn key_claim(checker: CodeId, key: &[u8]) -> crate::Claim {
+    crate::Claim {
+        service: crate::AccountNumber::new(u64::from_le_bytes(checker)),
+        rawData: key.to_vec().into(),
+    }
+}
+
 /// Why code may not be stored under its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeIdRefusal {

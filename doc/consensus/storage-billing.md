@@ -366,13 +366,18 @@ both arms of the cost reached by the stated size and by the value's length,
 and at the limit, each with what is counted when it is written and when it
 is removed, which is 0; `row`: the bytes of one row), which
 `vectors/claim_vectors.py` writes. The Rust node runs it in
-`a_code_row_is_counted_as_four_times_what_it_inflates_to` and
+`a_code_row_is_counted_as_four_times_what_it_inflates_to` (which also
+writes a row of code the chain runs over itself, in later blocks: counted
+once, and nothing more for the same row written again) and
 `a_code_row_is_held_to_the_size_stated_for_it`
 (`rust/node/psinode-native/tests/native_functions.rs`), with the count of
 one write over a code row in `stored_code_count_tests`
 (`rust/node/psinode-native/src/native_functions.rs`); the library in
 `rust/psibase/tests/claims_vectors.rs`. The native node program written in
-C++ has no rule for stored code yet.
+C++ counts the same way (`storedRowCost` and `countedChange`,
+`libraries/psibase/native/src/NativeFunctions.cpp`); it runs the file in
+`StoredCodeVectorsTests.cpp` and a row put through a transaction, and put
+again, in `PsizamTests.cpp`.
 
 Each node runs them: Rust in
 `rust/node/psinode-native/tests/native_functions.rs`

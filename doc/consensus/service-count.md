@@ -56,6 +56,19 @@ call; storage is now counted by the node itself: `storage-billing.md`.)
    other run modes: `exceeded maximum number of running services`. The
    failure is the node's: it is raised in the caller, the name is not
    counted, and no caller can catch it; the execution fails.
+5. **The codes a service asks count with the names.** A call with the flag
+   value 3 (`claims-build.md`, 3.5) names stored code by its id, and the
+   node runs that code and every code it calls by id. Each such id is
+   counted where the service that asks is counted: in the execution's own
+   count, or in the count of the other run modes where the service runs in
+   one of them. An id is counted once in an execution, however often it is
+   asked or called and in however many such calls, and it stays counted
+   when the call ends. Names and ids together are held to the one limit
+   of rule 4: a call that names a service not yet counted, and a code not
+   yet counted, each fail if the names and the ids counted already equal
+   the limit, with rule 4's message for that count. An id and a name are
+   counted apart, even where the numbers are equal. (In the Rust node; the
+   node program written in C++ follows.)
 
 ## The order of the checks at a call
 
@@ -67,7 +80,7 @@ the outcome:
 | 1 | the caller has stack left for a call | `stack overflow` |
 | 2 | the call is not deeper than `maxCallDepth` | `call depth exceeded: at most N nested calls` |
 | 3 | the action is well formed | `call: invalid data format` |
-| 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction; any flag other than 0, 1, 2 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
+| 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction (the value 3, a claim's code run for a service, `claims-build.md` 3.5: from any run but that of verify code); any flag other than 0, 1, 2, 3 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
 | 5 | a service that sends as another account is privileged | `service is not authorized to call as another sender` |
 | 6 | no service of this execution has aborted (only where aborts return to callers) | the first abort's message, or `the transaction was aborted` |
 | 6a | only for a call with a run-mode flag, which is the call that changes the run mode: the code row of the service that call names (the chain's row, `DbId::native`, as it is at that moment, with what the transaction has written so far) has the flag for the mode asked for, `allowSubjectiveMode` (bit 2) for RPC mode, `allowCallbackMode` (bit 3) for callback mode; an account with no code row has neither (gofractally/psibase#2416) | `service may not be called in subjective mode`; `service may not be called in callback mode` |
@@ -87,6 +100,35 @@ block makes check 6a like the producer (it reads chain state only) and
 does not make an RPC-mode call at all: no check from 7 on is made
 for it and the result recorded in the block is returned
 (`missing subjective data` if the block has none).
+
+A call with the flag value 3 (`claims-build.md`, 3.5; in the Rust node,
+the node program written in C++ follows) names code by its id and not a
+service. Checks 1 to 6 are made as for any call and 6a is not made.
+Then, in place of 7 to 9, in this order:
+
+- V1 to V3 of the code the id names, with their texts;
+- the limits for proofs are read, from the state as it is at this call
+  ("Which state the limits are read from", below);
+- the count of this one call: it starts at zero with each such call and is
+  held to `numExecutionMemories` of the *proof* wasm configuration just
+  read, as the verification of one proof is (below). No room:
+  `exceeded maximum number of running services`;
+- the count of rule 5: the id, if this execution has not counted it, is
+  counted with the names of the service that asks, against that count's
+  limit. No room: rule 4's message for that count;
+- the time; V4.
+
+Each code the asked code calls passes the two counts in the same order
+before it is looked for. A code refused by either count is counted in
+neither. When the call ends its own count is gone and the instances it
+made are gone; what it counted by rule 5 stays. Every node makes the
+call: the outcome is a consensus outcome wherever the caller's is, and
+for a transaction's own count the limit of rule 5 is the consensus number
+`maxServicesPerTransaction`.
+
+Check 6 after such a call: where the code that was asked aborted, the
+service that asked is told and no service of the execution "has aborted"
+by it: the execution goes on (`claims-build.md`, 3.5).
 
 ## Every execution has its own count
 
@@ -136,7 +178,8 @@ the sender `transact`, and the callback's action must have the sender
 ## Which state the limits are read from, and when
 
 All limits of an execution are read once, when it starts, before its root
-call, from the state the execution starts in:
+call, from the state the execution starts in (with one exception, after
+the list):
 
 - `maxServicesPerTransaction`: `ConfigRow` (native table `configTable`),
   member `maxServicesPerTransaction`; 32 when the member or the row is
@@ -148,6 +191,16 @@ A transaction that changes one of them is itself held, to its end, to the
 value it started with; the new value holds from the next execution, which
 may be the next transaction of the same block. This is so for the setter
 `transact::setMaxServicesPerTransaction` too.
+
+**The exception: the limits for proofs of a call with the flag value 3.**
+Such a call runs under the `WasmConfigRow` of `proofWasmConfigTable`, all
+of it (`numExecutionMemories` for the call's own count, and every limit a
+module is admitted, compiled and run under), and that row is read AT THE
+CALL, from the state as it is then, what the execution has written so far
+included. An execution that writes the row is held to what it wrote in
+its later calls of this kind, and two such calls of one execution can run
+under different limits. Nothing else is read again: the limit the ids are
+counted against by rule 5 is the execution's own, read at its start.
 
 A node accepts a row only within these ranges, whoever writes it, and the
 write fails otherwise:
@@ -182,7 +235,9 @@ is therefore not objective, and:
   wasm configuration. The chain's own services use it too (opening a table
   is a call in RPC mode to `db`: 1 name on the default chain). Reaching the
   bound fails the call on the producer, which then does not include the
-  transaction.
+  transaction;
+- the codes a service asks from inside such a call (rule 5) are counted
+  with those names, against that bound.
 
 The bound's *value* is chain state, read like every other limit, so every
 producer evaluates the same number. It is not a consensus *outcome*: a node
@@ -199,7 +254,11 @@ its linear memory, so the ranges above are derived from the address space:
 - **Slots.** One execution context (a thread of the node that executes)
   can have at most `ceiling + max numExecutionMemories` = 64 + 64 = **128**
   services running at once: the execution's own and those of the other run
-  modes. Each node keeps a pool of exactly 128 slots per context
+  modes. The codes of a call with the flag value 3 are within the 128:
+  each is counted with the names of the service that asks (rule 5), so the
+  services a count has entered and the codes of its open call are together
+  at most that count's limit, and such a call is never open inside
+  another. Each node keeps a pool of exactly 128 slots per context
   (`WasmConfigRow::executionMemorySlots`), made with the context and never
   resized.
 - **Bytes per slot in use.** The psizam engines (JIT, LLVM): **8 GiB** and
@@ -290,3 +349,13 @@ produces by a C++ node, with transactions at the limit and at the other
 modes' bound in their blocks; each node refuses the transaction one over
 with the same message; and the start of a block runs an objective callback
 above the producers' limit on both.
+
+Rule 5 (the Rust node alone, until the node program written in C++ has the
+flag value; `rust/node/psinode-native/tests/native_functions.rs`):
+`the_codes_a_service_asks_are_counted_with_the_services_it_enters` (names
+and ids at a limit of 16 in a transaction, and at the node's bound in a
+query) and
+`two_groups_and_the_codes_they_ask_have_no_more_than_128_instances` (the
+largest limits: 64 and 64 and a call of 64 codes). `claims-build.md`, 3.5,
+says what each holds and by which faults it was seen to fail. The vectors
+file has no case of rule 5 yet: both nodes run it.

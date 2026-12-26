@@ -12,6 +12,7 @@
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
+#include <services/test/CheckerStub.hpp>
 #include <services/user/Nft.hpp>
 
 using namespace SystemService;
@@ -822,6 +823,71 @@ TEST_CASE("Producers: a candidate's key is proven when it is registered")
                   .succeeded());
       CHECK(registered(elena)->proven);
    }
+}
+
+// THE C++ BUILD TAKES A CHECKER'S `true` AND NOTHING ELSE
+// (doc/consensus/claims-build.md, 3.3, "A caller by account takes `true`
+// and nothing else"). The chain runs the Rust build of `producers`, which
+// the case above holds to its checkers. Here the C++ build (Producers.wasm)
+// runs under an account of its own: it keeps its candidates in that
+// account's tables and sets nothing of the chain's consensus. The checker a
+// claim names is code that answers what the proof asks for (CheckerStub).
+// The faults this fails on: a build that takes "the checker did not abort"
+// for "the checker accepted" proves the key for `false`, `02`, `01 00` and
+// for no answer; one that reads the answer and does not look at its value
+// proves it for `false`.
+TEST_CASE("Producers, the C++ build: a key is proven only where its checker answers true")
+{
+   DefaultTestChain t;
+   constexpr auto   cpp = AccountNumber{"producers2"};
+   t.addService(cpp, "Producers.wasm");
+   t.addService(TestService::CheckerStub::service, "CheckerStub.wasm",
+                TestService::CheckerStub::flags);
+   using Answer = TestService::CheckerStub::Answer;
+   using TestService::CheckerStub;
+
+   const auto alice = t.addAccount("alice"_a);
+   auto       to    = [&] { return TestChain::ServiceUser<Producers>(t, alice, cpp, KeyList{}); };
+   auto       proof = [](Answer answer) { return std::vector<char>{static_cast<char>(answer)}; };
+   auto       row   = [&] { return to().getCandidate(alice).returnVal(); };
+
+   // A CANDIDATE'S KEY (`regCandidate`, the checker's `verifySys`)
+   const Claim claim{CheckerStub::service, {'a', ' ', 'k', 'e', 'y'}};
+   auto        reg = [&](Answer answer)
+   { return to().regCandidate(std::string{"https://alice"}, claim, proof(answer)); };
+   const std::string_view noBool = "value returned from verifySys was not serialized as expected";
+
+   CHECK(reg(CheckerStub::answersFalse).failed("the claim's code did not accept the proof"));
+   CHECK(reg(CheckerStub::answersNothing).failed(noBool));
+   CHECK(reg(CheckerStub::answersTwo).failed(noBool));
+   CHECK(reg(CheckerStub::answersTrueAndMore).failed(noBool));
+   // The checker's own abort is the refusal, as before; and an abort is no
+   // answer, whatever its bytes are (here the one byte 01).
+   CHECK(reg(CheckerStub::abortsWithText).failed(CheckerStub::refusal));
+   CHECK(reg(CheckerStub::abortsWithTrue).failed(""));
+   CHECK(!row().has_value());
+   // `true`, the one byte 01: registered, and proven
+   REQUIRE(reg(CheckerStub::answersTrue).succeeded());
+   REQUIRE(row().has_value());
+   CHECK(row()->proven);
+   CHECK(row()->claim == claim);
+
+   // A FINALITY KEY (`regFinality`, the checker's `verifyPop`)
+   const Claim finality{CheckerStub::service, {'i', 't', 's', ' ', 'k', 'e', 'y'}};
+   auto        regFinality = [&](Answer answer)
+   { return to().regFinality(std::optional{finality}, proof(answer)); };
+   const std::string_view noBoolPop =
+       "value returned from verifyPop was not serialized as expected";
+
+   CHECK(regFinality(CheckerStub::answersFalse)
+             .failed("the claim's code did not accept the proof"));
+   CHECK(regFinality(CheckerStub::answersNothing).failed(noBoolPop));
+   CHECK(regFinality(CheckerStub::answersTwo).failed(noBoolPop));
+   CHECK(regFinality(CheckerStub::answersTrueAndMore).failed(noBoolPop));
+   CHECK(regFinality(CheckerStub::abortsWithText).failed(CheckerStub::refusal));
+   CHECK(!row()->finality.has_value());
+   REQUIRE(regFinality(CheckerStub::answersTrue).succeeded());
+   CHECK(row()->finality == std::optional{finality});
 }
 
 TEST_CASE("Producers: only a candidate with a proven key is made a producer")

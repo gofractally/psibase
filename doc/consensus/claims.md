@@ -126,10 +126,9 @@ codeId   = the first 8 bytes of codeHash, in order
 A claim's `verifier` is a `codeId`. The node runs that code, whichever account holds it: no
 account is named, and an account changing its code changes nothing for a claim.
 
-**An id is bound for good.** (The rule; it is NOT BUILT yet. The node's table and the check
-come with the next part of step 3. Today a node stores any code that passes the checks
-below, and the library function `bind_code_id`, which the vector file is run against, is
-called by no node.) The node keeps, in a table only it writes, the whole hash each id was
+**An id is bound for good.** (Built in the Rust node, not yet in the C++ node: native
+table 31, written out in `claims-build.md`, 3.1. The Rust node's check of a transaction's
+claim reads it: 3.2 there.) The node keeps, in a table only it writes, the whole hash each id was
 first seen with. Storing code:
 
 - an id not seen before is bound to the code's hash;
@@ -143,10 +142,17 @@ Removing the code's bytes does not remove the binding. A claim that names code w
 are not stored is refused until someone stores the same bytes again.
 (`vectors/code-id.json`.)
 
-**The key and its checker are a pair.** The auth service stores the `codeId` beside each key
-of an account and accepts a claim only if `verifier` and `rawData` are that pair. Moving a key
-to newer verify code is the account's own act; no upload by anyone else can reach an existing
-key.
+**The key and its checker are a pair.** An auth service that stores an account's keys
+(`auth-sig`; `auth-multi` for a member that is a key, written and not built) stores the
+`codeId` beside each key and accepts a claim only if `verifier` and `rawData` are that pair.
+It holds the code of that id, so that the code stays stored (section 5, "Who keeps the
+bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
+can reach such a key. A key that no service stored with an id (a credential's key, a key
+under `auth-recover`) is checked by the code its checker's account holds when the key is
+used: that follows the chain's own authority over those accounts, not this rule
+(`claims-build.md`, 3.3). In both cases an account counts as a standard checker only where
+it carries the flag `isVerify`, which the chain's authority alone sets: a name is not
+enough, because anybody can make an account that a chain does not have.
 
 ### The compressed form
 
@@ -250,6 +256,7 @@ The first that fails refuses the write, and with it the transaction:
 | 5 | `inflatedSize` is at most the limit | `the code states a size above the limit for a module` |
 | 6 | `code` is one stream that inflates to exactly `inflatedSize` | one of three texts, below |
 | 7 | where `vmType` is 0 (code the chain runs): the inflated module passes the chain's admission rule, as before | the admission rule's own texts |
+| 7a | the code's id (the first 8 bytes of `codeHash`) is not zero and is not bound to other code; an id that is free is bound here (`claims-build.md`, 3.1; the Rust node) | `the code's id is zero, which names no code`, `the code's id is bound to other code` |
 | 8 | the row is counted (below) | |
 
 Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
@@ -473,10 +480,18 @@ counted.
 
 **Who compresses.** Whoever forms the upload. A package holds each service's module as it
 was built, not compressed: the tool that installs a package compresses each module (the
-encoder's highest quality) and states its length; whoever boots a chain does the same for
-the first block (quickly, at a low quality, so the same module booted and installed later
-is two codes with two ids). A package that holds its code already compressed would be a
-change of tooling, not of these rules, and is not part of this set.
+encoder's highest quality) and states its length; whoever boots a chain from packages
+does the same for the first block, with the same setting, so that the same package
+installed again by the same tool stores nothing twice. A package that holds its code
+already compressed would be a change of tooling, not of these rules, and is not part of
+this set.
+
+An id names the stored bytes, which are the compressed ones. The same program compressed
+in another place (another encoder, another version or another build of one: the tools'
+library runs natively and, in a browser, as wasm) or at another setting can have other
+bytes and so another id, and that is accepted (above, "The compressed form": what must
+hold is that two different codes never answer to one id). To compare deployed code with a
+build, inflate both and compare the programs, never the ids.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
@@ -535,6 +550,13 @@ admission. Verify code reading its transaction is therefore not part of this set
 |---|---|---|
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
+| the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
+| a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
+| the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
+| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | written, not built | no C++ build |
+| a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
+| the same in the relay and its checker `verify-rly` (with step 5), in the node-local services that check a signature themselves, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
@@ -551,18 +573,22 @@ hash or key; what rows are counted as, written and removed.)
 Nothing special: `setCode` on any account the uploader controls, as for any service. No flag,
 nobody's approval, no change of consensus. The id is known before the upload (hash the
 compressed file).
-Claims can name it from the block after the one that stored it, for as long as some account
-holds those bytes.
+Claims can name it from the block after the one that stored it, for as long as its row is
+stored: while some account runs it, has staged it, or holds it (`holdCode`, below).
 
 The standard checkers stay where they are (`verify-k1`, `verify-r1`, ...). The id of one is
 the first 8 bytes of the `codeHash` in that account's code row; a wallet reads it when a key
 is registered, and afterwards reads the pair the auth service stored. Never build an id into
 a program: it changes whenever the checker is rebuilt.
 
-**Who keeps the bytes.** The account of a standard checker always holds the newest version for
-its kind of key. Before a release replaces it, the release sets the old code on an archive
-account of the system, so the old bytes stay and every key registered with them keeps working.
-Moving a key to the newer checker is offered to its owner, never forced.
+**Who keeps the bytes.** The service that stores a key keeps the code the key is checked by.
+`setcode` lets an account hold stored code without running it (`holdCode`, `releaseCode`; a
+hold is one more holder of the code), and `auth-sig` holds the code of every id it stores a
+key with, for good. So the account of a standard checker can be given a newer version, or
+the same module compressed again, and every key stored with the older code goes on being
+checked by it. Moving a key to the newer checker is offered to its owner, never forced. What
+this costs (code found to be wrong is not withdrawn by replacing an account's code) is said
+in `claims-build.md`, 3.3.
 
 ## 6. What verify code is given and may do
 
@@ -695,13 +721,18 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
   service asks for a checker to be run, the numbers of the node's three new tables);
 - the member names in section 2 (`claimBudget`, `verifier`, `signedHash`), if review asks;
 - how a wallet learns what a proof needs (constants now, data on the chain later);
-- how the bytes a stored key depends on are kept: a rule of each release now; later the auth
-  service holds a reference to the code of every key it stores, so that no replacement of
-  code by anyone can remove bytes a key depends on.
+- whether code found to be wrong can be withdrawn from the keys stored with it (a list of
+  withdrawn ids in the key service, set by the chain's authority: proposed, not built).
 
 **Written down, not built yet** (section 5 says which):
 
-- the binding of an id to its hash (the node's table 31) and a claim naming code by its id;
+- a claim naming code by its id, in `auth-multi`, the signers, the relay and the node-local
+  services that check a signature themselves. (Built and run in Rust: the binding of an id
+  to its hash, the node's check of a claim by the code its id names, `verify-k1`,
+  `verify-r1`, `verify-bls`, `auth-sig`, the hold of code in `setcode`, and `credentials`'
+  `get_active`. Changed and compiled, not run: `auth-recover`, `credentials`'
+  `checkAuthSys` and the three checkers that have a Rust build only. `claims-build.md`,
+  3.1 to 3.3.);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 
@@ -722,7 +753,7 @@ ever carries. Checks of producers' signatures are not metered.
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
-| `vectors/code-id.json` | the id of code; the binding rule |
+| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither

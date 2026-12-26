@@ -1,0 +1,1218 @@
+// The auth-sig query service (`auth-sig+1`) answers pql in front of its
+// GraphQL text (`psibase::servePql` with the root `serveGraphQL` has), and
+// every key it hands out carries `checker`: the id of the code that checks
+// the key's signatures, 8 bytes (gofractally/psibase#3275;
+// doc/consensus/claims-build.md, 3.3 and 3.4). The member that was there,
+// `verifier` (an account's name), is gone.
+//
+// THE ROWS ARE WRITTEN HERE AS THE RUST BUILD OF `auth-sig` STORES THEM
+// (`stored`, below, declared from ../../service-rs/src/lib.rs and
+// rust/psibase/src/services/auth_sig.rs), straight into the service's
+// table: the query service must read what that build writes, whichever
+// build of `auth-sig` the test chain runs.
+//
+// TWO FILES ARE HELD TO WHAT THE RUNNING SERVICE ANSWERS, so that every
+// reader is held to one file and not to its own reading:
+//   ../vectors/record-pql.json   the packed request and answer of each case
+//   ../../schema.bin             the schema a page's queries are prepared
+//                                against at build time
+// A run with PSIO_WRITE_FIXTURES=1 in its environment writes both from the
+// service and FAILS (a run that writes compares nothing); every other run
+// compares and writes nothing. Nobody computes these bytes by hand.
+//
+// Each case names the fault it fails for.
+#include <catch2/catch_all.hpp>
+#include <psibase/DefaultTestChain.hpp>
+#include <psibase/claims.hpp>
+#include <psibase/nativeTables.hpp>
+#include <psibase/schema.hpp>
+#include <psibase/testerApi.hpp>
+#include <psio/graphql/pql_client.hpp>
+#include <psio/json.hpp>
+#include <psio/json_value.hpp>
+#include <services/system/AuthSig.hpp>
+#include <services/system/RAuthSig.hpp>
+
+#include <algorithm>
+#include <cstdlib>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+using namespace SystemService;
+using namespace psibase;
+using AuthSig::AccountState;
+using AuthSig::ChangeKind;
+using AuthSig::RAuthSig;
+using AuthSig::SubjectPublicKeyInfo;
+using AuthService = AuthSig::AuthSig;
+
+#ifndef AUTHSIG_TEST_DIR
+#error "AUTHSIG_TEST_DIR: the directory of this test's CMakeLists.txt, in the source tree"
+#endif
+
+namespace stored
+{
+   // A key as the Rust build stores it: the 8 bytes of its checker's id,
+   // the key, the sequence value.
+   struct AuthKey
+   {
+      CodeId               verifier = {};
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+   };
+   PSIO_REFLECT(AuthKey, verifier, key, seq)
+
+   struct PriorOwnerKey
+   {
+      CodeId               verifier = {};
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      TimePointSec         expires;
+      bool                 paused = false;
+   };
+   PSIO_REFLECT(PriorOwnerKey, verifier, key, seq, expires, paused)
+
+   struct PendingChange
+   {
+      ChangeKind                   kind = ChangeKind::ownerKeys;
+      std::optional<AuthKey>       owner;
+      std::optional<AuthKey>       active;
+      std::optional<AccountNumber> partner;
+      std::optional<std::uint32_t> pauseSeconds;
+      std::optional<std::uint32_t> freezeSeconds;
+      TimePointSec                 requested;
+   };
+   PSIO_REFLECT(PendingChange, kind, owner, active, partner, pauseSeconds, freezeSeconds, requested)
+
+   struct AuthRecord
+   {
+      AccountNumber                account;
+      AuthKey                      owner;
+      AuthKey                      active;
+      std::optional<AccountNumber> partner;
+      std::uint32_t                pauseSeconds  = 0;
+      std::uint32_t                freezeSeconds = 0;
+      AccountState                 state         = AccountState::normal;
+      std::optional<TimePointSec>  stateSince;
+      std::optional<TimePointSec>  stateUntil;
+      std::optional<PendingChange> pending;
+      std::vector<PriorOwnerKey>   priorOwners;
+      std::uint32_t                nextRequestId = 1;
+   };
+   PSIO_REFLECT(AuthRecord,
+                account,
+                owner,
+                active,
+                partner,
+                pauseSeconds,
+                freezeSeconds,
+                state,
+                stateSince,
+                stateUntil,
+                pending,
+                priorOwners,
+                nextRequestId)
+}  // namespace stored
+
+namespace
+{
+   namespace pql = psio::graphql::pql;
+
+   // ---- the vector file -------------------------------------------------
+
+   // A key in plain members: `checker` is the id (16 hex digits), `key` the
+   // DER SubjectPublicKeyInfo (hex).
+   struct FileKey
+   {
+      std::string   checker;
+      std::string   key;
+      std::uint64_t seq = 0;
+   };
+   PSIO_REFLECT(FileKey, checker, key, seq)
+   struct FilePrior
+   {
+      std::string   checker;
+      std::string   key;
+      std::uint64_t seq = 0;
+      TimePointSec  expires;
+      bool          paused = false;
+   };
+   PSIO_REFLECT(FilePrior, checker, key, seq, expires, paused)
+   struct FilePending
+   {
+      ChangeKind                   kind = ChangeKind::ownerKeys;
+      std::optional<FileKey>       owner;
+      std::optional<FileKey>       active;
+      std::optional<AccountNumber> partner;
+      std::optional<std::uint32_t> pauseSeconds;
+      std::optional<std::uint32_t> freezeSeconds;
+      TimePointSec                 requested;
+   };
+   PSIO_REFLECT(FilePending, kind, owner, active, partner, pauseSeconds, freezeSeconds, requested)
+   struct FileRecord
+   {
+      AccountNumber                account;
+      FileKey                      owner;
+      FileKey                      active;
+      std::optional<AccountNumber> partner;
+      std::uint32_t                pauseSeconds  = 0;
+      std::uint32_t                freezeSeconds = 0;
+      AccountState                 state         = AccountState::normal;
+      std::optional<TimePointSec>  stateSince;
+      std::optional<TimePointSec>  stateUntil;
+      std::optional<FilePending>   pending;
+      std::vector<FilePrior>       priorOwners;
+      std::uint32_t                nextRequestId = 1;
+   };
+   PSIO_REFLECT(FileRecord,
+                account,
+                owner,
+                active,
+                partner,
+                pauseSeconds,
+                freezeSeconds,
+                state,
+                stateSince,
+                stateUntil,
+                pending,
+                priorOwners,
+                nextRequestId)
+   struct FileCase
+   {
+      std::string name;
+      // The account the query asks for
+      AccountNumber account;
+      std::string   query;
+      // What is stored for the account; nothing: it has no record
+      std::optional<FileRecord> record;
+      // The compiled query as it is POSTed to `/pql`, and the answer: hex.
+      // Written by a run with PSIO_WRITE_FIXTURES=1, never by hand.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FileCase, name, account, query, record, request, answer)
+   struct File
+   {
+      std::string              about;
+      std::vector<std::string> rule;
+      std::vector<FileCase>    cases;
+   };
+   PSIO_REFLECT(File, about, rule, cases)
+
+   const std::string vectorPath = std::string{AUTHSIG_TEST_DIR} + "/vectors/record-pql.json";
+   const std::string schemaPath = std::string{AUTHSIG_TEST_DIR} + "/../schema.bin";
+
+   bool writing()
+   {
+      const char* asked = std::getenv("PSIO_WRITE_FIXTURES");
+      return asked && std::string_view{asked} == "1";
+   }
+
+   std::optional<std::vector<char>> readFile(const std::string& path)
+   {
+      int fd = ::open(path.c_str(), O_RDONLY);
+      if (fd < 0)
+         return std::nullopt;
+      std::vector<char> out;
+      char              buffer[4096];
+      for (;;)
+      {
+         auto count = ::read(fd, buffer, sizeof(buffer));
+         REQUIRE(count >= 0);
+         if (count == 0)
+            break;
+         out.insert(out.end(), buffer, buffer + count);
+      }
+      ::close(fd);
+      return out;
+   }
+
+   void writeFile(const std::string& path, std::span<const char> bytes)
+   {
+      int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      INFO("cannot write " << path);
+      REQUIRE(fd >= 0);
+      while (!bytes.empty())
+      {
+         auto count = ::write(fd, bytes.data(), bytes.size());
+         REQUIRE(count > 0);
+         bytes = bytes.subspan(static_cast<std::size_t>(count));
+      }
+      ::close(fd);
+   }
+
+   // ---- bytes -----------------------------------------------------------
+
+   std::string hex(std::span<const char> bytes, bool upper = false)
+   {
+      const char* digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+      std::string out;
+      for (auto c : bytes)
+      {
+         auto byte = static_cast<unsigned char>(c);
+         out.push_back(digits[byte >> 4]);
+         out.push_back(digits[byte & 0xf]);
+      }
+      return out;
+   }
+
+   std::vector<char> unhex(std::string_view text)
+   {
+      auto digit = [](char c) -> int
+      {
+         if (c >= '0' && c <= '9')
+            return c - '0';
+         if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+         if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+         return -1;
+      };
+      REQUIRE(text.size() % 2 == 0);
+      std::vector<char> out;
+      for (std::size_t i = 0; i < text.size(); i += 2)
+      {
+         REQUIRE(digit(text[i]) >= 0);
+         REQUIRE(digit(text[i + 1]) >= 0);
+         out.push_back(static_cast<char>(digit(text[i]) << 4 | digit(text[i + 1])));
+      }
+      return out;
+   }
+
+   std::string upper(std::string text)
+   {
+      for (auto& c : text)
+         if (c >= 'a' && c <= 'z')
+            c = static_cast<char>(c - ('a' - 'A'));
+      return text;
+   }
+
+   bool contains(std::span<const char> in, std::span<const char> what)
+   {
+      return std::search(in.begin(), in.end(), what.begin(), what.end()) != in.end();
+   }
+   bool containsText(std::span<const char> in, std::string_view what)
+   {
+      return contains(in, std::span<const char>{what.data(), what.size()});
+   }
+
+   CodeId idOf(std::string_view text)
+   {
+      auto bytes = unhex(text);
+      REQUIRE(bytes.size() == 8);
+      CodeId id;
+      for (std::size_t i = 0; i < 8; ++i)
+         id[i] = static_cast<std::uint8_t>(bytes[i]);
+      return id;
+   }
+
+   SubjectPublicKeyInfo keyOf(std::string_view text)
+   {
+      auto bytes = unhex(text);
+      return SubjectPublicKeyInfo{std::vector<unsigned char>(bytes.begin(), bytes.end())};
+   }
+
+   stored::AuthKey rowOf(const FileKey& key)
+   {
+      return {idOf(key.checker), keyOf(key.key), key.seq};
+   }
+   std::optional<stored::AuthKey> rowOf(const std::optional<FileKey>& key)
+   {
+      if (!key)
+         return std::nullopt;
+      return rowOf(*key);
+   }
+
+   stored::AuthRecord rowOf(const FileRecord& r)
+   {
+      stored::AuthRecord row{
+          .account       = r.account,
+          .owner         = rowOf(r.owner),
+          .active        = rowOf(r.active),
+          .partner       = r.partner,
+          .pauseSeconds  = r.pauseSeconds,
+          .freezeSeconds = r.freezeSeconds,
+          .state         = r.state,
+          .stateSince    = r.stateSince,
+          .stateUntil    = r.stateUntil,
+          .nextRequestId = r.nextRequestId,
+      };
+      if (r.pending)
+         row.pending = stored::PendingChange{
+             .kind          = r.pending->kind,
+             .owner         = rowOf(r.pending->owner),
+             .active        = rowOf(r.pending->active),
+             .partner       = r.pending->partner,
+             .pauseSeconds  = r.pending->pauseSeconds,
+             .freezeSeconds = r.pending->freezeSeconds,
+             .requested     = r.pending->requested,
+         };
+      for (const auto& prior : r.priorOwners)
+         row.priorOwners.push_back(stored::PriorOwnerKey{idOf(prior.checker), keyOf(prior.key),
+                                                         prior.seq, prior.expires, prior.paused});
+      return row;
+   }
+
+   // ---- answers ---------------------------------------------------------
+
+   struct OctetBody
+   {
+      std::string       contentType() const { return "application/octet-stream"; }
+      std::vector<char> body() const { return bytes; }
+      std::vector<char> bytes;
+   };
+
+   std::string header(const HttpReply& reply, std::string_view name)
+   {
+      auto value = reply.getHeader(name);
+      return value ? std::string{*value} : std::string{"<no header>"};
+   }
+
+   psio::json_value parse(const std::string& text)
+   {
+      return psio::from_ijson<psio::json_value>(std::span<const char>{text.data(), text.size()});
+   }
+
+   // The member at `path` of a response; the test ends where there is none.
+   const psio::json_value& at(const psio::json_value&                 response,
+                              std::initializer_list<std::string_view> path)
+   {
+      const psio::json_value* found = &response;
+      for (auto key : path)
+      {
+         INFO("member " << key << " of " << psio::to_ijson(response));
+         found = found->find(key);
+         REQUIRE(found != nullptr);
+      }
+      return *found;
+   }
+
+   bool hasErrors(const psio::json_value& response)
+   {
+      auto errors = response.find("errors");
+      auto list   = errors ? errors->as_array() : nullptr;
+      return list && !list->empty();
+   }
+
+   // The names of an object type's fields, sorted; a slot with no field is
+   // `<hidden>`.
+   std::vector<std::string> fieldsOf(const pql::published_schema& schema, std::string_view name)
+   {
+      auto found =
+          std::ranges::find_if(schema.objects, [&](const auto& o) { return o.name == name; });
+      if (found == schema.objects.end())
+         return {"<no such type: " + std::string{name} + ">"};
+      std::vector<std::string> out;
+      for (const auto& slot : found->slots)
+         out.push_back(slot ? slot->name : std::string{"<hidden>"});
+      std::sort(out.begin(), out.end());
+      return out;
+   }
+
+   // `a,b,c`: the arguments of a field of the query root, in order.
+   std::string argsOf(const pql::published_schema& schema, std::string_view field)
+   {
+      for (const auto& slot : schema.objects[schema.query].slots)
+         if (slot && slot->name == field)
+         {
+            std::string out;
+            for (std::size_t i = 0; i < slot->args.size(); ++i)
+               out += (i ? "," : "") + slot->args[i].name;
+            return out;
+         }
+      return "<no such field>";
+   }
+
+   std::vector<std::string> sorted(std::vector<std::string> names)
+   {
+      std::sort(names.begin(), names.end());
+      return names;
+   }
+
+   // Whether `text` reads as an account's name: what a reader that numbered
+   // it would take for the checker's account.
+   bool readsAsAccountName(std::string_view text)
+   {
+      return !text.empty() && AccountNumber{text}.value != 0;
+   }
+
+   const char* const keyFields = "checker key seq";
+
+   struct Fixture
+   {
+      DefaultTestChain t;
+      // Pushes the transactions that ask the text door
+      AccountNumber asker = t.addAccount("asker");
+      AccountNumber bob   = t.addAccount("bob");
+
+      Fixture()
+      {
+         // The tester refuses a write to the chain's state while a block is
+         // being built.
+         t.finishBlock();
+      }
+
+      // The record of an account, as the Rust build of auth-sig stores it:
+      // table 0 of `auth-sig`, by its primary key.
+      void store(const stored::AuthRecord& row)
+      {
+         t.kvPut(DbId::service,
+                 std::tuple{AuthService::service, std::uint16_t{0}, std::uint8_t{0}, row.account},
+                 row);
+         tester::raw::commitState(t.nativeHandle());
+      }
+
+      HttpReply getSchema(std::string_view        target  = "/pql-schema",
+                          std::vector<HttpHeader> headers = {})
+      {
+         return t.http(HttpRequestBuilder{}.get(AuthService::service, target, std::move(headers)));
+      }
+
+      pql::published_schema schema()
+      {
+         auto reply = getSchema();
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         auto read = pql::read_schema(reply.body);
+         INFO((read ? std::string{} : read.error()));
+         REQUIRE(read.has_value());
+         return std::move(*read);
+      }
+
+      // The request `query` compiles to against `schema`: what a client
+      // POSTs to `/pql`.
+      std::vector<char> request(const pql::published_schema& schema,
+                                std::string_view             query,
+                                pql::compiled_query&         compiled)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto       made = pql::compile(schema, query, pql::compile_options{.handlers = &handlers});
+         INFO(query << ": " << (made ? std::string{} : made.error().to_string()));
+         REQUIRE(made.has_value());
+         compiled  = std::move(*made);
+         auto body = compiled.request();
+         REQUIRE(body.has_value());
+         return std::move(*body);
+      }
+
+      // The answer of `POST /pql`, from nobody (no token).
+      std::vector<char> pqlAnswer(const pql::published_schema& schema,
+                                  std::string_view             query,
+                                  pql::compiled_query&         compiled)
+      {
+         auto reply =
+             t.post(AuthService::service, "/pql", OctetBody{request(schema, query, compiled)});
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         return std::move(reply.body);
+      }
+
+      // An answer as the JSON of a GraphQL response, by the I-JSON rule (a
+      // byte array is one hex string).
+      psio::json_value read(const pql::published_schema& schema,
+                            const pql::compiled_query&   compiled,
+                            std::span<const char>        answer)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto json = pql::read_answer(schema, compiled, answer, pql::read_options{.handlers = &handlers});
+         INFO((json ? *json : json.error()));
+         REQUIRE(json.has_value());
+         return parse(*json);
+      }
+
+      // The service's OWN text door, asked in a transaction: over HTTP,
+      // `/graphql` of a service that publishes a pql schema is the node's
+      // (HttpServer, "the virtual /graphql").
+      HttpReply ownText(std::string_view query)
+      {
+         HttpRequest request{.host        = "auth-sig.psibase.io",
+                             .method      = "POST",
+                             .target      = "/graphql",
+                             .contentType = "application/graphql",
+                             .body        = {query.begin(), query.end()}};
+         auto result = t.from(asker).to<RAuthSig>().serveSys(
+             request, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+         REQUIRE(result.succeeded());
+         auto reply = result.returnVal();
+         REQUIRE(reply.has_value());
+         return *reply;
+      }
+
+      // `/graphql` as a page posts it
+      HttpReply nodeText(std::string_view query)
+      {
+         return t.post(AuthService::service, "/graphql", GraphQLBody{query});
+      }
+   };
+
+   std::string text(const HttpReply& reply)
+   {
+      return std::string(reply.body.begin(), reply.body.end());
+   }
+
+   // A P-256 key in the encoding the verifiers take; the point is made of
+   // `x` and `y` repeated and is on no curve (nothing here checks one).
+   SubjectPublicKeyInfo someKey(unsigned char x, unsigned char y)
+   {
+      std::vector<unsigned char> der{0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48,
+                                     0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
+                                     0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04};
+      der.insert(der.end(), 32, x);
+      der.insert(der.end(), 32, y);
+      return SubjectPublicKeyInfo{std::move(der)};
+   }
+
+   // alice: an owner key and an active key with two different ids, and a
+   // replaced owner key with a third.
+   const CodeId ownerId  = {0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21};
+   const CodeId activeId = {0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72};
+   const CodeId priorId  = {0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba};
+   // An id whose hex is decimal digits only: as text it would read as an
+   // account's name.
+   const CodeId digitsId = {0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56};
+
+   std::span<const char> bytesOf(const CodeId& id)
+   {
+      return {reinterpret_cast<const char*>(id.data()), id.size()};
+   }
+
+   // A key's DER bytes
+   std::span<const char> bytesOf(const SubjectPublicKeyInfo& key)
+   {
+      return {reinterpret_cast<const char*>(key.data.data()), key.data.size()};
+   }
+
+   // A key's text as the type itself writes it (its JSON is this text in
+   // one string): the PEM armor of its bytes.
+   std::string pemOf(const SubjectPublicKeyInfo& key)
+   {
+      return AuthSig::SubjectPublicKeyInfoText::text(key);
+   }
+
+   stored::AuthRecord aliceRow(AccountNumber partner)
+   {
+      stored::AuthRecord row{
+          .account       = AccountNumber{"alice"},
+          .owner         = {ownerId, someKey(0x11, 0x12), 1},
+          .active        = {activeId, someKey(0x21, 0x22), 2},
+          .partner       = partner,
+          .pauseSeconds  = 86400,
+          .freezeSeconds = 604800,
+      };
+      row.priorOwners.push_back(stored::PriorOwnerKey{
+          priorId, someKey(0x31, 0x32), 3,
+          TimePointSec{Seconds{4102444800}},  // 2100-01-01: its window has not ended
+          false});
+      return row;
+   }
+}  // namespace
+
+// The engine leaves a field whose type it cannot write out of the published
+// schema, with no compile error. Fails when a root field auth-sig has under
+// GraphQL, or a member of what it returns, is not in the schema
+// `GET /pql-schema` publishes; when a key is handed out without `checker`;
+// and when any type still has a member `verifier`.
+TEST_CASE("auth-sig publishes every GraphQL field in its pql schema, with checker and no verifier")
+{
+   Fixture f;
+   auto    schema = f.schema();
+   REQUIRE(schema.query < schema.objects.size());
+
+   std::vector<std::string> root;
+   for (const auto& slot : schema.objects[schema.query].slots)
+      root.push_back(slot ? slot->name : std::string{"<hidden>"});
+   CHECK(root == std::vector<std::string>{"accWithKey", "account", "accountsByPartner",
+                                          "requestsForPartner"});
+   CHECK(argsOf(schema, "account") == "name");
+   for (auto [field, first] : {std::pair{"accWithKey", "pubkeyPem"},
+                               std::pair{"accountsByPartner", "partner"},
+                               std::pair{"requestsForPartner", "partner"}})
+   {
+      auto args = argsOf(schema, field);
+      INFO(field << "(" << args << ")");
+      CHECK(args.starts_with(std::string{first} + ","));
+      // a page of them
+      CHECK(("," + args + ",").find(",first,") != std::string::npos);
+      CHECK(("," + args + ",").find(",after,") != std::string::npos);
+   }
+
+   CHECK(fieldsOf(schema, "AuthKey") == sorted({"checker", "key", "seq"}));
+   CHECK(fieldsOf(schema, "PriorOwnerKey") ==
+         sorted({"checker", "key", "seq", "expires", "paused"}));
+   CHECK(fieldsOf(schema, "PendingChange") ==
+         sorted({"kind", "owner", "active", "partner", "pauseSeconds", "freezeSeconds",
+                 "requested"}));
+   CHECK(fieldsOf(schema, "RecoveryRequest") ==
+         sorted({"account", "id", "owner", "active", "signedBy", "time"}));
+   // The record's members are the account's own (`flatten`), beside its
+   // recovery requests.
+   CHECK(fieldsOf(schema, "AccountStatus") ==
+         sorted({"account", "owner", "active", "partner", "pauseSeconds", "freezeSeconds", "state",
+                 "stateSince", "stateUntil", "pending", "priorOwners", "nextRequestId",
+                 "recoveryRequests"}));
+
+   for (const auto& object : schema.objects)
+      for (const auto& slot : object.slots)
+      {
+         INFO(object.name);
+         CHECK((!slot || slot->name != "verifier"));
+      }
+}
+
+// Fails when `checker` is not the 8 bytes stored with the key (another
+// key's, the account's default checker's, an id worked out from a name),
+// when it is in the packed answer as text (hex, or an account's name) and
+// not as its 8 bytes, or when a record the Rust build of auth-sig stored is
+// not read member for member.
+TEST_CASE("auth-sig hands out the id stored with each key, as 8 bytes")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   auto schema = f.schema();
+
+   pql::compiled_query compiled;
+   auto                answer = f.pqlAnswer(schema,
+                                            "query { account(name: \"alice\") { owner { key seq checker } "
+                                            "active { key seq checker } priorOwners { key checker } "
+                                            "partner } }",
+                                            compiled);
+   REQUIRE(!answer.empty());
+   // 0: data and field errors (1: refused, 2: compiled for other fields).
+   REQUIRE(answer[0] == 0);
+
+   // The bytes themselves, each id once
+   for (const auto* id : {&ownerId, &activeId, &priorId})
+   {
+      INFO(hex(bytesOf(*id)));
+      CHECK(contains(answer, bytesOf(*id)));
+      // ... and not as text
+      CHECK(!containsText(answer, hex(bytesOf(*id))));
+      CHECK(!containsText(answer, hex(bytesOf(*id), true)));
+   }
+   CHECK(!containsText(answer, "verify-"));
+   // The keys, as their DER bytes
+   auto der = someKey(0x11, 0x12).data;
+   CHECK(contains(answer, std::span<const char>{reinterpret_cast<const char*>(der.data()), der.size()}));
+
+   // What the answer says, member by member
+   auto response = f.read(schema, compiled, answer);
+   CHECK(!hasErrors(response));
+   CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "checker"})) ==
+         "\"" + hex(bytesOf(ownerId), true) + "\"");
+   CHECK(psio::to_ijson(at(response, {"data", "account", "active", "checker"})) ==
+         "\"" + hex(bytesOf(activeId), true) + "\"");
+   CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "seq"})) == "1");
+   CHECK(psio::to_ijson(at(response, {"data", "account", "active", "seq"})) == "2");
+   CHECK(psio::to_ijson(at(response, {"data", "account", "partner"})) == "\"bob\"");
+   auto priors = at(response, {"data", "account", "priorOwners"}).as_array();
+   REQUIRE(priors != nullptr);
+   REQUIRE(priors->size() == 1);
+   CHECK(psio::to_ijson(at((*priors)[0], {"checker"})) == "\"" + hex(bytesOf(priorId), true) + "\"");
+}
+
+// Fails when a reader that still asks `verifier` is answered at any door:
+// with an id under the old name, with an account, or with anything that is
+// not a refusal of the field.
+TEST_CASE("auth-sig refuses a query that asks verifier")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   auto schema = f.schema();
+
+   for (std::string_view query :
+        {"query { account(name: \"alice\") { owner { key seq verifier } } }",
+         "query { account(name: \"alice\") { active { verifier } } }",
+         "query { account(name: \"alice\") { priorOwners { key verifier } } }",
+         "query { account(name: \"alice\") { pending { owner { verifier } } } }"})
+   {
+      INFO(query);
+      // It does not compile against what the service publishes ...
+      const auto handlers = psibase::psibase_types();
+      auto made = pql::compile(schema, query, pql::compile_options{.handlers = &handlers});
+      REQUIRE(!made.has_value());
+      CHECK(made.error().to_string().find("verifier") != std::string::npos);
+
+      // ... the service's own text door refuses the field ...
+      auto own = f.ownText(query);
+      INFO("own text door: " << text(own));
+      auto ownResponse = parse(text(own));
+      CHECK(hasErrors(ownResponse));
+      CHECK(text(own).find("verifier") != std::string::npos);
+      if (auto data = ownResponse.find("data"))
+         CHECK(data->is_null());
+
+      // ... and so does `/graphql` as a page posts it. Nothing of the
+      // record is in either refusal.
+      auto node = f.nodeText(query);
+      INFO("node /graphql: " << text(node));
+      auto nodeResponse = parse(text(node));
+      CHECK(hasErrors(nodeResponse));
+      if (auto data = nodeResponse.find("data"))
+         CHECK(data->is_null());
+      for (const auto& reply : {own, node})
+      {
+         CHECK(!containsText(reply.body, hex(bytesOf(ownerId))));
+         CHECK(!containsText(reply.body, hex(bytesOf(ownerId), true)));
+         CHECK(!containsText(reply.body, "verify-"));
+      }
+   }
+}
+
+// What a page that posts GraphQL text is answered (`/graphql` over HTTP:
+// the node compiles the text, asks `/pql` and writes the JSON). The readers
+// of the record do not use this form; it must still not be one a reader
+// could number as an account. Fails when `checker` comes out there as text
+// that reads as an account's name: the id of this case is 12 34 56 78 90 12
+// 34 56, whose hex is decimal digits only.
+TEST_CASE("auth-sig's checker is never text that reads as an account's name over /graphql")
+{
+   Fixture f;
+   auto    row      = aliceRow(f.bob);
+   row.owner.verifier = digitsId;
+   f.store(row);
+   REQUIRE(readsAsAccountName("1234567890123456"));
+
+   auto reply = f.nodeText("query { account(name: \"alice\") { owner { checker } } }");
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto        response = parse(text(reply));
+   const auto& checker  = at(response, {"data", "account", "owner", "checker"});
+   auto        shown    = psio::to_ijson(checker);
+   INFO("checker: " << shown);
+   // A JSON string is `"..."`: what is inside the quotes is the text.
+   if (shown.size() >= 2 && shown.front() == '"' && shown.back() == '"')
+      CHECK(!readsAsAccountName(std::string_view{shown}.substr(1, shown.size() - 2)));
+}
+
+// A READER THAT POSTS TEXT TO `/graphql` AND ASKS `key` GETS WHAT IT ALWAYS
+// GOT, the PEM text of the key; the same query, compiled, gets the key's
+// bytes at `/pql`. Over HTTP the text is not answered by the service's own
+// text door: the node compiles it, asks `/pql` and writes the JSON by the
+// schema (GraphqlProxy). The PEM there is the handler GraphqlProxy has for
+// the id `SubjectPublicKeyInfo` in a table of its own (proxyTypes in
+// packages/system/HttpServer/src/GraphqlProxy.cpp).
+//
+// The text half fails when GraphqlProxy reads the answer with a table that
+// has no handler for the id (the key is then an array of numbers, which is
+// where this stood before the handler), or with one that writes another
+// text than the type's own (another label, base64 with no armor, hex). The
+// packed half fails when the query object declares `key` as text, or
+// anything else puts the armor and not the DER bytes into the packed
+// answer.
+TEST_CASE("auth-sig answers key as its PEM text at /graphql and as its bytes at /pql")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   const SubjectPublicKeyInfo ownerKey  = someKey(0x11, 0x12);
+   const SubjectPublicKeyInfo activeKey = someKey(0x21, 0x22);
+   const SubjectPublicKeyInfo priorKey  = someKey(0x31, 0x32);
+   // What a reader of today asks: no `checker`
+   const std::string_view query =
+       "query { account(name: \"alice\") { owner { key seq } active { key seq } "
+       "priorOwners { key } } }";
+   // The armor, said once in so many words
+   REQUIRE(pemOf(ownerKey).starts_with("-----BEGIN PUBLIC KEY-----\n"));
+   REQUIRE(pemOf(ownerKey).ends_with("-----END PUBLIC KEY-----\n"));
+
+   SECTION("text posted to /graphql: the PEM of the stored key")
+   {
+      auto reply = f.nodeText(query);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(reply.contentType.starts_with("application/json"));
+      auto response = parse(text(reply));
+      CHECK(!hasErrors(response));
+      // The text of a member that is one JSON string; anything else (an
+      // array of numbers, an object) is shown as what it is.
+      auto shown = [](const psio::json_value& member) -> std::string
+      {
+         auto string = member.as_string();
+         return string ? *string : "<not one JSON string: " + psio::to_ijson(member) + ">";
+      };
+      const auto& owner = at(response, {"data", "account", "owner", "key"});
+      CHECK(shown(owner) == pemOf(ownerKey));
+      CHECK(shown(at(response, {"data", "account", "active", "key"})) == pemOf(activeKey));
+      auto priors = at(response, {"data", "account", "priorOwners"}).as_array();
+      REQUIRE(priors != nullptr);
+      REQUIRE(priors->size() == 1);
+      CHECK(shown(at((*priors)[0], {"key"})) == pemOf(priorKey));
+      CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "seq"})) == "1");
+      // ... and the type itself reads that member back to the stored key
+      if (owner.is_string())
+      {
+         const std::string json = psio::to_ijson(owner);
+         CHECK(psio::from_ijson<SubjectPublicKeyInfo>(
+                   std::span<const char>{json.data(), json.size()}) == ownerKey);
+      }
+   }
+
+   SECTION("the same query, compiled, at /pql: the key's bytes")
+   {
+      auto                schema = f.schema();
+      pql::compiled_query compiled;
+      auto                answer = f.pqlAnswer(schema, query, compiled);
+      REQUIRE(!answer.empty());
+      REQUIRE(answer[0] == 0);
+      for (const auto* key : {&ownerKey, &activeKey, &priorKey})
+         CHECK(contains(answer, bytesOf(*key)));
+      // No armor in the packed answer
+      CHECK(!containsText(answer, "PUBLIC KEY"));
+
+      // Member by member, read with an empty table: the wire type's text,
+      // which for a list of bytes is their hex.
+      psio::pssz_ir::CustomHandlers none;
+      auto json = pql::read_answer(schema, compiled, answer, pql::read_options{.handlers = &none});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      auto response = parse(*json);
+      auto member   = at(response, {"data", "account", "owner", "key"}).as_string();
+      REQUIRE(member != nullptr);
+      auto der = bytesOf(ownerKey);
+      CHECK(unhex(*member) == std::vector<char>(der.begin(), der.end()));
+   }
+}
+
+// THE SHARED TABLE, psibase::psibase_types(), HAS NO TEXT OF ITS OWN FOR A
+// KEY. By it a key is its wire type's text: one string of hex digits (upper
+// case) by the I-JSON rule, an array of numbers in plain JSON, and never
+// PEM. The PEM of `/graphql` is GraphqlProxy's own handler (the case above)
+// and nothing of the shared table.
+//
+// The shared table has twins that write a key the same way: in Rust
+// `psibase::schema_handlers()`, in JavaScript the browser host's table and
+// the Config page's. An id is put into all of them together or into none.
+// Fails when a handler for `SubjectPublicKeyInfo` is put into the shared
+// table alone (to give `/graphql` its PEM there, or for any other reason):
+// the key then comes out of it as PEM text and the id is found in it.
+TEST_CASE("psibase_types() writes a key as its wire type's text and not as PEM")
+{
+   const auto shared = psibase::psibase_types();
+   CHECK(shared.find("SubjectPublicKeyInfo") == nullptr);
+
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   const SubjectPublicKeyInfo ownerKey = someKey(0x11, 0x12);
+   const auto                 der      = bytesOf(ownerKey);
+   auto                       schema   = f.schema();
+   pql::compiled_query        compiled;
+   auto answer =
+       f.pqlAnswer(schema, "query { account(name: \"alice\") { owner { key } } }", compiled);
+   REQUIRE(!answer.empty());
+   REQUIRE(answer[0] == 0);
+
+   SECTION("by the I-JSON rule: one string of hex digits, upper case")
+   {
+      auto json =
+          pql::read_answer(schema, compiled, answer, pql::read_options{.handlers = &shared});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      CHECK(json->find("PUBLIC KEY") == std::string::npos);
+      auto response = parse(*json);
+      auto member   = at(response, {"data", "account", "owner", "key"}).as_string();
+      REQUIRE(member != nullptr);
+      CHECK(*member == hex(der, true));
+   }
+
+   SECTION("in plain JSON: an array of numbers")
+   {
+      auto json = pql::read_answer(schema, compiled, answer,
+                                   pql::read_options{.handlers = &shared, .plain = true});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      CHECK(json->find("PUBLIC KEY") == std::string::npos);
+      // [48,89,48,19,...]: each byte as its number
+      std::string numbers = "[";
+      for (std::size_t i = 0; i < der.size(); ++i)
+         numbers += (i ? "," : "") + std::to_string(static_cast<unsigned char>(der[i]));
+      numbers += "]";
+      CHECK(json->find(numbers) != std::string::npos);
+   }
+}
+
+// NO READER OF THE TEXT DOOR BREAKS. For a text that does not ask `checker`,
+// what `/graphql` answers over HTTP (compiled by the node, asked of `/pql`,
+// written by the schema) is what the service's own text door answers, member
+// for member: keys as PEM, times, enumerators, names, numbers, nulls. The
+// record is paused with a pending change and a replaced owner key, so that
+// every kind of member is there. Fails when any member of the record comes
+// out of the node's door in another JSON form than the service's own.
+TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own text door does")
+{
+   Fixture f;
+   auto    row    = aliceRow(f.bob);
+   row.state      = AccountState::paused;
+   row.stateSince = TimePointSec{Seconds{4102358400}};  // 2099-12-31
+   row.stateUntil = TimePointSec{Seconds{4102444800}};  // 2100-01-01: the pause has not ended
+   row.pending    = stored::PendingChange{
+          .kind      = ChangeKind::ownerKeys,
+          .owner     = stored::AuthKey{priorId, someKey(0x41, 0x42), 4},
+          .active    = stored::AuthKey{priorId, someKey(0x43, 0x44), 5},
+          .requested = TimePointSec{Seconds{4102358400}},
+   };
+   f.store(row);
+
+   const std::string_view query =
+       "query { account(name: \"alice\") { account owner { key seq } active { key seq } partner "
+       "pauseSeconds freezeSeconds state stateSince stateUntil "
+       "pending { kind owner { key seq } active { key seq } partner pauseSeconds freezeSeconds "
+       "requested } priorOwners { key seq expires paused } nextRequestId "
+       "recoveryRequests { id } } }";
+
+   auto own  = f.ownText(query);
+   auto node = f.nodeText(query);
+   INFO("the service's own text door: " << text(own));
+   INFO("/graphql over HTTP:           " << text(node));
+   REQUIRE(node.status == HttpStatus::ok);
+   auto ownResponse  = parse(text(own));
+   auto nodeResponse = parse(text(node));
+   CHECK(!hasErrors(ownResponse));
+   CHECK(!hasErrors(nodeResponse));
+   // The record is there, at the door this test takes the other's word from
+   const auto& ownKey = at(ownResponse, {"data", "account", "owner", "key"});
+   REQUIRE(ownKey.as_string() != nullptr);
+   CHECK(*ownKey.as_string() == pemOf(someKey(0x11, 0x12)));
+   CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
+}
+
+// Who is signed in is http-server's word, at BOTH doors. Fails when the pql
+// door is answered before the rule is applied (a caller that is not
+// http-server names a user of its choosing and is believed), when the
+// partner's own session is refused at the pql door, or when a request with
+// no session is told a partner's accounts there.
+TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
+{
+   Fixture f;
+   auto    schema = f.schema();
+   const std::string query =
+       "query { accountsByPartner(partner: \"bob\", first: 10) { edges { node { account } } } }";
+   pql::compiled_query compiled;
+   auto                body = f.request(schema, query, compiled);
+
+   SECTION("a caller that is not http-server is nobody, whoever it says it is")
+   {
+      HttpRequest packed{.host        = "auth-sig.psibase.io",
+                         .method      = "POST",
+                         .target      = "/pql",
+                         .contentType = "application/octet-stream",
+                         .body        = body};
+      HttpRequest asText{.host        = "auth-sig.psibase.io",
+                         .method      = "POST",
+                         .target      = "/graphql",
+                         .contentType = "application/graphql",
+                         .body        = {query.begin(), query.end()}};
+      for (const auto& request : {packed, asText})
+      {
+         INFO(request.target);
+         auto result = f.t.from(f.asker).to<RAuthSig>().serveSys(
+             request, std::optional<std::int32_t>{}, std::optional<AccountNumber>{f.bob});
+         CHECK(result.failed("permission denied"));
+      }
+   }
+   SECTION("the partner's own session is answered at the pql door")
+   {
+      auto token = f.t.login(f.bob, AuthService::service);
+      auto reply = f.t.post(AuthService::service, "/pql", OctetBody{body}, token);
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(!reply.body.empty());
+      CHECK(reply.body[0] == 0);
+      auto response = f.read(schema, compiled, reply.body);
+      CHECK(!hasErrors(response));
+      CHECK(at(response, {"data", "accountsByPartner", "edges"}).as_array() != nullptr);
+   }
+   SECTION("a request with no session is refused at the pql door")
+   {
+      auto reply = f.t.post(AuthService::service, "/pql", OctetBody{body});
+      INFO(text(reply));
+      CHECK(!(reply.status == HttpStatus::ok && !reply.body.empty() && reply.body[0] == 0));
+      CHECK(text(reply).find("permission denied") != std::string::npos);
+   }
+}
+
+// The pages that read the record are on another origin (the supervisor's)
+// and may have no session. Fails when the schema or an answer of the pql
+// door, a refusal there, or the answer to a request the service does not
+// take, cannot be read from another origin: a browser then gives the page
+// no status and no body, only its own error.
+TEST_CASE("auth-sig's pql door can be read from another origin with no session")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+
+   auto plain = f.getSchema();
+   CHECK(plain.status == HttpStatus::ok);
+   CHECK(header(plain, "Access-Control-Allow-Origin") == "*");
+   CHECK(header(plain, "Access-Control-Expose-Headers") == "ETag");
+   CHECK(plain.getHeader("Access-Control-Allow-Methods").has_value());
+   CHECK(plain.getHeader("Access-Control-Allow-Headers").has_value());
+
+   // The schema is cached by the hash of the code that publishes it
+   auto code = f.t.kvGet<CodeRow>(CodeRow::db, codeKey(RAuthSig::service));
+   REQUIRE(code.has_value());
+   const auto tag = "\"" +
+                    hex(std::span<const char>{reinterpret_cast<const char*>(code->codeHash.data()),
+                                              code->codeHash.size()}) +
+                    "\"";
+   CHECK(header(plain, "ETag") == tag);
+   auto again = f.getSchema("/pql-schema", {HttpHeader{"If-None-Match", tag}});
+   CHECK(again.status == HttpStatus::notModified);
+   CHECK(header(again, "Access-Control-Allow-Origin") == "*");
+
+   auto                schema = f.schema();
+   pql::compiled_query compiled;
+   auto body = f.request(schema, "query { account(name: \"alice\") { owner { checker } } }", compiled);
+   auto answered = f.t.post(AuthService::service, "/pql", OctetBody{body});
+   CHECK(answered.status == HttpStatus::ok);
+   CHECK(header(answered, "Access-Control-Allow-Origin") == "*");
+
+   SECTION("a request that is no query is refused, readably")
+   {
+      auto refused = f.t.post(AuthService::service, "/pql", OctetBody{{'n', 'o', 't', ' ', 'p', 'q', 'l'}});
+      CHECK(refused.status == HttpStatus::ok);
+      REQUIRE(!refused.body.empty());
+      CHECK(refused.body[0] != 0);
+      CHECK(header(refused, "Access-Control-Allow-Origin") == "*");
+   }
+   SECTION("a path of the door asked the wrong way is not found, readably")
+   {
+      auto missing = f.t.get(AuthService::service, "/pql");
+      CHECK(missing.status == HttpStatus::notFound);
+      CHECK(header(missing, "Access-Control-Allow-Origin") == "*");
+   }
+}
+
+// THE SCHEMA FILE. A page's queries are prepared against it at build time
+// (web-apps.cmake, `psibase_page_queries ... SCHEMA <this file>`). Fails
+// when the file is not, byte for byte, what the service publishes: a member
+// added, renamed or retyped in the query object without the file. A run with
+// PSIO_WRITE_FIXTURES=1 writes the file and fails.
+TEST_CASE("auth-sig's schema file is the schema the query service publishes")
+{
+   Fixture f;
+   auto    reply = f.getSchema();
+   REQUIRE(reply.status == HttpStatus::ok);
+   REQUIRE(pql::read_schema(reply.body).has_value());
+
+   if (writing())
+   {
+      writeFile(schemaPath, reply.body);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << schemaPath << "; run again without it to compare");
+   }
+   auto file = readFile(schemaPath);
+   INFO(schemaPath << " is made by a run of this test with PSIO_WRITE_FIXTURES=1");
+   REQUIRE(file.has_value());
+   CHECK(hex(*file) == hex(reply.body));
+}
+
+// THE VECTOR FILE. For each case: the record in the file's plain members is
+// stored as the Rust build stores it, the case's query is compiled against
+// the published schema and POSTed, and the request's and the answer's bytes
+// are the file's. Fails when a compiled query or an answer changes by one
+// byte (a member moved, a type widened, `checker` in another form), when
+// the answer does not say what the plain members say, or when the file has
+// no bytes for a case. A run with PSIO_WRITE_FIXTURES=1 writes the bytes
+// into the file and fails.
+TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
+{
+   auto bytes = readFile(vectorPath);
+   INFO(vectorPath);
+   REQUIRE(bytes.has_value());
+   auto file = psio::from_ijson<File>(*bytes);
+   // no record; owner and active; prior owner keys; a pending change; a key
+   // stored with another id than its type's default checker holds
+   REQUIRE(file.cases.size() == 5);
+
+   Fixture f;
+   auto    schema = f.schema();
+
+   for (auto& c : file.cases)
+   {
+      INFO(c.name);
+      if (c.record)
+      {
+         REQUIRE(c.record->account == c.account);
+         f.store(rowOf(*c.record));
+      }
+      else
+         REQUIRE(!f.t.kvGet<stored::AuthRecord>(
+                       DbId::service, std::tuple{AuthService::service, std::uint16_t{0},
+                                                 std::uint8_t{0}, c.account})
+                      .has_value());
+
+      pql::compiled_query compiled;
+      auto                request = f.request(schema, c.query, compiled);
+      auto                reply   = f.t.post(AuthService::service, "/pql", OctetBody{request});
+      REQUIRE(reply.status == HttpStatus::ok);
+      const auto& answer = reply.body;
+      REQUIRE(!answer.empty());
+      REQUIRE(answer[0] == 0);
+
+      // The answer says what the plain members say (whatever the bytes of
+      // the file are, and before any are written into it).
+      auto response = f.read(schema, compiled, answer);
+      CHECK(!hasErrors(response));
+      const auto& account = at(response, {"data", "account"});
+      CHECK(account.is_null() == !c.record.has_value());
+      if (c.record)
+      {
+         const auto& r = *c.record;
+         CHECK(psio::to_ijson(at(account, {"account"})) == "\"" + r.account.str() + "\"");
+         auto sameKey = [&](const psio::json_value& shown, const FileKey& key)
+         {
+            CHECK(psio::to_ijson(at(shown, {"checker"})) == "\"" + upper(key.checker) + "\"");
+            CHECK(psio::to_ijson(at(shown, {"seq"})) == std::to_string(key.seq));
+            CHECK(contains(answer, unhex(key.checker)));
+            CHECK(contains(answer, unhex(key.key)));
+         };
+         sameKey(at(account, {"owner"}), r.owner);
+         sameKey(at(account, {"active"}), r.active);
+         auto priors = at(account, {"priorOwners"}).as_array();
+         REQUIRE(priors != nullptr);
+         REQUIRE(priors->size() == r.priorOwners.size());
+         for (std::size_t i = 0; i < r.priorOwners.size(); ++i)
+         {
+            CHECK(psio::to_ijson(at((*priors)[i], {"checker"})) ==
+                  "\"" + upper(r.priorOwners[i].checker) + "\"");
+            CHECK(psio::to_ijson(at((*priors)[i], {"paused"})) ==
+                  (r.priorOwners[i].paused ? "true" : "false"));
+         }
+         const auto& pending = at(account, {"pending"});
+         CHECK(pending.is_null() == !r.pending.has_value());
+         if (r.pending && r.pending->owner)
+            sameKey(at(pending, {"owner"}), *r.pending->owner);
+         if (r.pending && r.pending->active)
+            sameKey(at(pending, {"active"}), *r.pending->active);
+      }
+
+      if (writing())
+      {
+         c.request = hex(request);
+         c.answer  = hex(answer);
+      }
+      else
+      {
+         INFO("the file has no bytes for this case: they are made by a run of this test with "
+              "PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.request.has_value());
+         REQUIRE(c.answer.has_value());
+         CHECK(hex(request) == *c.request);
+         CHECK(hex(answer) == *c.answer);
+      }
+   }
+
+   if (writing())
+   {
+      auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
+      laidOut += '\n';
+      writeFile(vectorPath, laidOut);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
+   }
+}

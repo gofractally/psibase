@@ -466,10 +466,16 @@ pub fn run_action(
             token: Err(Error::msg("block context has no writer")),
         };
     };
-    let token_of = |failed: bool| -> Result<Checksum256> {
+    // `called`: the run of a claim's code called other code. Its token
+    // then stands for nothing a check of a claim accepts
+    // (`BlockContext::claim_run_context`).
+    let token_of = |failed: bool, called: bool| -> Result<Checksum256> {
         let _session = bc.db.start_write(writer.clone())?;
         let context = if row.mode == RunMode::VERIFY {
-            bc.get_verify_context_id()?
+            // (code the chain does not hold: the run failed, and no check
+            // expects the token of a failure)
+            bc.claim_run_context(action.service, called)?
+                .unwrap_or([0u8; 32])
         } else {
             [0u8; 32]
         };
@@ -487,7 +493,7 @@ pub fn run_action(
     }
     let budget = bc.system_context.thread_budget.borrow().clone();
 
-    let trace = {
+    let (trace, called) = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -557,9 +563,9 @@ pub fn run_action(
                 usage.add_time(UsageField::CallbackNs, time);
             }
         }
-        finish_trace(&tc, &result)
+        (finish_trace(&tc, &result), tc.verify_made_call.get())
     };
-    let token = token_of(trace.error.is_some());
+    let token = token_of(trace.error.is_some(), called);
     ActionResult { trace, token }
 }
 

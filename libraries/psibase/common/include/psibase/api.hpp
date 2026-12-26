@@ -89,6 +89,18 @@ namespace psibase
       /// It is unspecified whether services that have been used in earlier
       /// subjective calls in the same transaction will be instantiated again.
       runModeCallback = 2,
+
+      /// The run mode `verify`: the node runs the code an id names, as it
+      /// runs the code a transaction's claim names
+      /// (doc/consensus/claims-build.md, 3.5). The callee is no account:
+      /// `service` is the id of stored code, as a number.
+      ///
+      /// Asked through [checkerAccepts] (psibase/checker.hpp) and through
+      /// nothing else of the SDK: what such code answered is taken for a
+      /// yes only where it is exactly the one byte 01, and no reader of a
+      /// returned value here is held to that. So [callInto], and with it
+      /// every call of the SDK, aborts where it is handed this value.
+      runModeVerify = 3,
    };
 
    enum class SocketFlags : std::uint32_t
@@ -718,6 +730,9 @@ namespace psibase
    /// puts back what an entry of this service that never returned has left
    /// behind (its stack, its arguments, the action it was running), so
    /// that the caller has the room to word its own abort.
+   ///
+   /// Aborts where `flags` is [CallFlags::runModeVerify]: that run mode is
+   /// asked through [checkerAccepts] (psibase/checker.hpp) alone.
    std::int64_t callInto(AccountNumber         sender,
                          AccountNumber         service,
                          MethodNumber          method,

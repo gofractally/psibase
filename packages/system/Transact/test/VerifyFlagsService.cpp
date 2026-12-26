@@ -9,7 +9,7 @@ using namespace psibase;
 struct VerifyFlagsService : Service
 {
    static constexpr auto sudoAccount = AccountNumber{"other"};
-   void verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof);
+   bool verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof);
    void sudo() { check(getSender() == sudoAccount, "wrong sender"); }
    void setRow()
    {
@@ -26,7 +26,7 @@ PSIO_REFLECT(VerifyFlagsService,
              method(setRow),
              method(recv))
 
-void VerifyFlagsService::verifySys(Checksum256       transactionHash,
+bool VerifyFlagsService::verifySys(Checksum256       transactionHash,
                                    Claim             claim,
                                    std::vector<char> proof)
 {
@@ -35,6 +35,8 @@ void VerifyFlagsService::verifySys(Checksum256       transactionHash,
    {
       Native::tables().open<ConfigTable>().put({});
    }
+   // Accepted, as a verify service says it
+   return true;
 }
 
 PSIBASE_DISPATCH(VerifyFlagsService)

@@ -12,9 +12,12 @@ mod service {
 
     const SERVICE_FLAGS: u64 = crate::CodeRow::IS_VERIFY;
 
-    /// One signature of one key, of the 32 bytes of `transactionHash`
+    /// One signature of one key, of the 32 bytes of `transactionHash`. It
+    /// returns `true` or aborts with the refusal's text: the node takes a
+    /// transaction's claim only where the code it names returned `true`
+    /// (doc/consensus/claims-build.md, 3.2 and 3.3).
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         unimplemented!()
     }
 
@@ -28,8 +31,13 @@ mod service {
     /// A proof of possession, made for one account: the signature by `key`
     /// itself, under the tag of proofs, of the account's number (8 bytes,
     /// least significant first) and then the 48 bytes of `key`.
+    ///
+    /// It returns `true` or aborts with the refusal's text: a caller takes
+    /// `true` and nothing else for a yes (doc/consensus/claims-build.md,
+    /// 3.3). NOT SO YET in the C++ build of the service, which returns
+    /// nothing until it has moved.
     #[action]
-    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) {
+    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) -> bool {
         unimplemented!()
     }
 }

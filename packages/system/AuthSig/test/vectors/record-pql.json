@@ -1,0 +1,157 @@
+{
+ "about": "gofractally/psibase#3275: what the auth-sig query service (auth-sig+1) answers at POST /pql for an account's record, where every key carries `checker`, the id of the code that checks its signatures. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
+ "rule": [
+  "`query` is the GraphQL text; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/AuthSig/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
+  "`record` is what is stored for `account` when the query is asked, in plain members; null: the account has no record. `checker` is the 8 bytes stored with the key (16 hex digits), `key` the DER SubjectPublicKeyInfo (the points are made up and are on no curve), a time is RFC 3339",
+  "in an answer `checker` is those 8 bytes in order and `key` the DER bytes: neither is text",
+  "the ids are those of doc/consensus/vectors/code-id.json, and 1234567890123456, whose hex is decimal digits only (as text it would read as an account's name)",
+  "`request` and `answer` are written by the service's own test, from the running service (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp, run with PSIO_WRITE_FIXTURES=1), and by nothing else; a case without them has not been run yet"
+ ],
+ "cases": [
+  {
+   "name": "no record for the account",
+   "account": "nobody",
+   "query": "query { account(name: \"nobody\") { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+   "record": null
+  },
+  {
+   "name": "a record with an owner key and an active key",
+   "account": "alice",
+   "query": "query { account(name: \"alice\") { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+   "record": {
+    "account": "alice",
+    "owner": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000411111111111111111111111111111111111111111111111111111111111111111212121212121212121212121212121212121212121212121212121212121212",
+     "seq": 1
+    },
+    "active": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000421212121212121212121212121212121212121212121212121212121212121212222222222222222222222222222222222222222222222222222222222222222",
+     "seq": 2
+    },
+    "partner": "bob",
+    "pauseSeconds": 86400,
+    "freezeSeconds": 604800,
+    "state": "normal",
+    "stateSince": null,
+    "stateUntil": null,
+    "pending": null,
+    "priorOwners": [],
+    "nextRequestId": 1
+   }
+  },
+  {
+   "name": "prior owner keys, one of another type of key with another id",
+   "account": "carol",
+   "query": "query { account(name: \"carol\") { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+   "record": {
+    "account": "carol",
+    "owner": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000431313131313131313131313131313131313131313131313131313131313131313232323232323232323232323232323232323232323232323232323232323232",
+     "seq": 5
+    },
+    "active": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000441414141414141414141414141414141414141414141414141414141414141414242424242424242424242424242424242424242424242424242424242424242",
+     "seq": 6
+    },
+    "partner": null,
+    "pauseSeconds": 86400,
+    "freezeSeconds": 604800,
+    "state": "normal",
+    "stateSince": null,
+    "stateUntil": null,
+    "pending": null,
+    "priorOwners": [
+     {
+      "checker": "93a44bbb96c75121",
+      "key": "3056301006072a8648ce3d020106052b8104000a0342000451515151515151515151515151515151515151515151515151515151515151515252525252525252525252525252525252525252525252525252525252525252",
+      "seq": 3,
+      "expires": "2100-01-01T00:00:00Z",
+      "paused": false
+     },
+     {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000461616161616161616161616161616161616161616161616161616161616161616262626262626262626262626262626262626262626262626262626262626262",
+      "seq": 4,
+      "expires": "2100-06-01T00:00:00Z",
+      "paused": true
+     }
+    ],
+    "nextRequestId": 1
+   }
+  },
+  {
+   "name": "a pending change of the owner keys, the account paused",
+   "account": "dave",
+   "query": "query { account(name: \"dave\") { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+   "record": {
+    "account": "dave",
+    "owner": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000471717171717171717171717171717171717171717171717171717171717171717272727272727272727272727272727272727272727272727272727272727272",
+     "seq": 1
+    },
+    "active": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000481818181818181818181818181818181818181818181818181818181818181818282828282828282828282828282828282828282828282828282828282828282",
+     "seq": 2
+    },
+    "partner": "bob",
+    "pauseSeconds": 86400,
+    "freezeSeconds": 604800,
+    "state": "paused",
+    "stateSince": "2099-12-31T00:00:00Z",
+    "stateUntil": "2100-01-01T00:00:00Z",
+    "pending": {
+     "kind": "ownerKeys",
+     "owner": {
+      "checker": "191c49b64864b6ba",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000491919191919191919191919191919191919191919191919191919191919191919292929292929292929292929292929292929292929292929292929292929292",
+      "seq": 7
+     },
+     "active": {
+      "checker": "191c49b64864b6ba",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "seq": 8
+     },
+     "partner": null,
+     "pauseSeconds": null,
+     "freezeSeconds": null,
+     "requested": "2099-12-31T00:00:00Z"
+    },
+    "priorOwners": [],
+    "nextRequestId": 1
+   }
+  },
+  {
+   "name": "a key stored with another id than the one its type's default checker holds",
+   "account": "erin",
+   "query": "query { account(name: \"erin\") { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+   "record": {
+    "account": "erin",
+    "owner": {
+     "checker": "1234567890123456",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "seq": 1
+    },
+    "active": {
+     "checker": "98a79e4eef215b72",
+     "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+     "seq": 2
+    },
+    "partner": null,
+    "pauseSeconds": 86400,
+    "freezeSeconds": 604800,
+    "state": "normal",
+    "stateSince": null,
+    "stateUntil": null,
+    "pending": null,
+    "priorOwners": [],
+    "nextRequestId": 1
+   }
+  }
+ ]
+}

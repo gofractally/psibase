@@ -6,6 +6,7 @@
 //! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
+use crate::db::Database;
 use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
@@ -43,10 +44,85 @@ pub struct ExecutionContext {
     this: Weak<ExecutionContext>,
 }
 
+/// The texts of doc/consensus/claims-build.md, 3.2: a transaction's claim
+/// names its checker by the id of its code.
+pub const CLAIM_NAMES_NO_CODE: &str = "a transaction's claim names no code";
+pub const CLAIM_CODE_NOT_HELD: &str = "the claim names code this chain does not hold";
+pub const CLAIM_NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+pub const VERIFY_CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+
+/// The id of code as the 8 bytes it is, where a claim or a call gives it
+/// as a number: the bytes in order are the number's, lowest first.
+pub fn code_id_of_number(number: AccountNumber) -> psibase::CodeId {
+    number.value.to_le_bytes()
+}
+
+/// THE CODE AN ID NAMES (claims-build.md, 3.2, checks V2 and V3): the
+/// hash the id is bound to (native table 31), and the version of the
+/// first row of stored code of that hash which the chain runs (table 3,
+/// `vmType` 0), in the order of the keys. `None`: the id is not bound (the
+/// zero id never is), or the chain holds no such row now. It is read from
+/// the chain's state every time, so that a node which has the module
+/// compiled and one which has not agree. No value is copied.
+pub fn code_of_id(
+    database: &Database,
+    id: psibase::CodeId,
+) -> Result<Option<(psibase::Checksum256, u8)>> {
+    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &nt::code_id_key(id))?;
+    let Some(bound) = bound else {
+        return Ok(None);
+    };
+    // table 3, the hash, vmType 0: every version of this code that the
+    // chain runs, the lowest first
+    let mut versions = psio::to_key(&nt::code_by_hash_key(&bound.codeHash, 0, 0));
+    versions.pop();
+    let found = database.kv_greater_equal_key(DbId::Native, &versions, versions.len())?;
+    // (a key of this table is the matched bytes and the version's one)
+    Ok(found
+        .filter(|key| key.len() == versions.len() + 1)
+        .map(|key| (bound.codeHash, key[versions.len()])))
+}
+
+/// V1 to V3 for the code a transaction's claim names, with the claim's
+/// texts: made before the code is run and also where nothing is run (a
+/// node-local pre-check stood for the run).
+pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<()> {
+    let id = code_id_of_number(named);
+    check_as(id != [0u8; 8], Cause::Code, CLAIM_NAMES_NO_CODE)?;
+    check_as(
+        code_of_id(database, id)?.is_some(),
+        Cause::Code,
+        CLAIM_CODE_NOT_HELD,
+    )
+}
+
 /// C++ `ExecutionContextImpl::getCode`: which code runs for an account, and
-/// the database its record is in.
-fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId)> {
+/// the database its record is in; then the version its stored row is
+/// under, which for an account is the row's own.
+///
+/// In verify mode by id (claims-build.md, 3.2) `service` is no account
+/// but the id of code, as a number: the code is what the id names, it has
+/// no flag, and it runs under the strict profile (`vmVersion` 0) whatever
+/// version its row was stored under.
+fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId, u8)> {
     let database = &tc.block_context.db;
+    if tc.db_mode.get().verify_by_id() {
+        let Some((code_hash, stored_version)) =
+            code_of_id(database, code_id_of_number(service))?
+        else {
+            // (the code a claim names was looked for before this, with
+            // the claim's text: what is not held here is code it calls)
+            return Err(Error::caused(Cause::Code, VERIFY_CALLS_NOT_HELD));
+        };
+        let code = CodeRow {
+            codeNum: service,
+            flags: 0,
+            codeHash: code_hash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        return Ok((code, DbId::Native, stored_version));
+    }
     if tc.db_mode.get().is_subjective {
         // Check subjective first, then objective
         let ca = database.kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
@@ -54,7 +130,8 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
             if ca.codeHash != [0u8; 32] {
                 ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
                 ca.flags |= IS_LOCAL;
-                return Ok((ca, DbId::NativeSubjective));
+                let version = ca.vmVersion;
+                return Ok((ca, DbId::NativeSubjective, version));
             }
         }
     }
@@ -72,7 +149,8 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
         "service account has no code",
     )?;
     ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
-    Ok((ca, DbId::Native))
+    let version = ca.vmVersion;
+    Ok((ca, DbId::Native, version))
 }
 
 impl ExecutionContext {
@@ -84,11 +162,11 @@ impl ExecutionContext {
         service: AccountNumber,
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
-        let (mut code, db) = get_code(tc, service)?;
+        let (mut code, db, stored_version) = get_code(tc, service)?;
         // The code itself is read only to compile it. The record must
         // still exist, so that a node with the module cached and one
         // without agree.
-        let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
+        let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, stored_version);
         check_as(
             database.kv_contains(db, &psio::to_key(&code_key))?,
             Cause::Code,
@@ -102,7 +180,7 @@ impl ExecutionContext {
             Cause::Code,
             "vmVersion is not supported",
         )?;
-        if tc.db_mode.get().verify_only {
+        if tc.db_mode.get().verify_listed {
             check_as(
                 code.flags & CodeRow::IS_VERIFY != 0,
                 Cause::Refused,
@@ -274,8 +352,8 @@ impl ExecutionContext {
             // The service is re-entered while one of its calls is suspended
             // in a host function.
             if self.initializing.get() {
-                // The C++ would construct a second instance over the running
-                // one here. No service does this; refuse it.
+                // Refused, with this text in both nodes
+                // (doc/consensus/host-api.md, section 9).
                 return (
                     ac,
                     Err(Error::caused(

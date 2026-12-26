@@ -1205,6 +1205,12 @@ fn genesis(load: Load) -> SignedTransaction {
             .push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
         data.services
             .push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
+        // (code that a transaction's claim names by its id: held by an
+        // account, which needs no flag for it)
+        data.services
+            .push(service("idxshav", 0, hashing_checker(false)));
+        data.services
+            .push(service("idxshavbad", 0, hashing_checker(true)));
     }
     if load == Load::Sequence {
         data.services.push(service("idxseq", 0, sequencing()));
@@ -3463,7 +3469,7 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         ("trial run", DbMode::speculative()),
         ("query", DbMode::rpc()),
         ("callback", DbMode::callback()),
-        ("proof verification", DbMode::verify()),
+        ("proof verification", DbMode::verify_listed()),
     ] {
         assert_eq!(run_in(mode, "idxsha"), None, "{name}");
         let error =
@@ -3472,8 +3478,12 @@ fn sha256_is_the_same_in_every_kind_of_run() {
     }
 
     // Proof verification as the node does it for a transaction's claim:
-    // the service named by the claim is run in verify mode
-    let verify = |service: &str| {
+    // the code the claim names by its id is run in verify mode (the id of
+    // a module is the first 8 bytes of the hash of its stored stream,
+    // which is the one the first block made of it)
+    let verify = |module: &[u8]| {
+        let stored = GenesisService::of_module(account("idxshav"), 0, 1, module).code;
+        let id = psibase::code_id(&psibase::sha256(&stored));
         let bc = node.begin();
         // (a proof is checked for the block its transaction names: the head)
         let head_num = bc.current.borrow().header.blockNum - 1;
@@ -3484,7 +3494,7 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             },
             actions: Vec::new(),
             claims: vec![Claim {
-                service: account(service),
+                service: AccountNumber::new(u64::from_le_bytes(id)),
                 rawData: Vec::new(),
             }],
         };
@@ -3497,9 +3507,14 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             .1
             .map_err(|e| e.to_string())
     };
-    assert_eq!(verify("idxsha"), Ok(()));
-    let error = verify("idxshabad").unwrap_err();
+    assert_eq!(verify(&hashing_checker(false)), Ok(()));
+    let error = verify(&hashing_checker(true)).unwrap_err();
     assert!(error.contains("unreachable"), "{error}");
+    // (the same checks without the accepting return are no acceptance)
+    assert_eq!(
+        verify(&hashing(false, &[])).unwrap_err(),
+        "the claim's code did not accept the proof"
+    );
 }
 
 /// What `recorded_blocks_vectors` states of a node after a block: the

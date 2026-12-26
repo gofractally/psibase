@@ -3631,9 +3631,13 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       const AccountNumber verifier = data.verifier.value_or(requireVerifierFor(data.key));
       if (!isAllowedVerifier(verifier, data.key))
          return make400("That service does not verify this kind of key");
+      // The verify service answers `true` for the key's signature, and
+      // nothing else is taken for it: "it did not abort" is not "it
+      // accepted" (doc/consensus/claims-build.md, 3.3).
       Actor<VerifyInterface> verify(RTransact::service, verifier);
-      verify.verifySys(sha256(message.data(), message.size()), Claim{verifier, data.key},
-                       data.sig);
+      check(verify.verifySys(sha256(message.data(), message.size()), Claim{verifier, data.key},
+                             data.sig),
+            "the claim's code did not accept the proof");
 
       auto exp = now + std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(30))
                            .count();
@@ -3707,8 +3711,12 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          {
             Actor<VerifyInterface> verify(RTransact::service, claims[i].service());
             // A sign-in names no block and is never put in one: its keys
-            // signed the hash with 32 zero bytes in the block's place.
-            verify.verifySys(signedHash(noBlockId, loginId), claims[i], trx.proofs[i]);
+            // signed the hash with 32 zero bytes in the block's place. The
+            // claim's service answers `true`, and nothing else is taken
+            // for it: a service that only returns has accepted nothing
+            // (doc/consensus/claims-build.md, 3.3).
+            check(verify.verifySys(signedHash(noBlockId, loginId), claims[i], trx.proofs[i]),
+                  "the claim's code did not accept the proof");
          }
          // check auth
          auto account = to<Accounts>().getAccount(sender);

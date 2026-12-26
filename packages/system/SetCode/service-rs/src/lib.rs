@@ -1,7 +1,10 @@
 //! The `setcode` service: the code of accounts, its reference counts, the
 //! staged code and the flags of services. The Rust form of
 //! `../../src/SetCode.cpp`: the same tables, rows, order of checks and
-//! texts. Privileged: it writes the native code tables.
+//! texts, and one thing more until that build has moved: an account can
+//! hold stored code without running it (`holdCode`, `releaseCode`;
+//! doc/consensus/claims-build.md, 3.3). Privileged: it writes the native
+//! code tables.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -99,6 +102,34 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // Code an account holds without running it (`holdCode`): it counts as
+    // one more holder of the code, so the code stays stored while the row
+    // is there. A service that stores a key with the id of its checker's
+    // code holds that code (doc/consensus/claims-build.md, 3.3).
+    #[table(name = "CodeHoldTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CodeHoldRow {
+        pub holder: AccountNumber,
+        pub codeHash: Checksum256,
+        pub vmType: u8,
+        pub vmVersion: u8,
+    }
+    impl CodeHoldRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, Checksum256, u8, u8) {
+            (self.holder, self.codeHash, self.vmType, self.vmVersion)
+        }
+    }
 }
 
 /// The UI event of a change of code (C++ `SystemService::CodeChanged`)
@@ -140,6 +171,9 @@ pub mod service {
     // The stated size of code (doc/consensus/claims.md, section 5)
     const REMOVAL_STATES_NO_SIZE: &str = "removing code states no size";
     const STORED_WITH_ANOTHER_SIZE: &str = "the code is stored with another size than was stated";
+    // Code that is held (`holdCode`, `releaseCode`)
+    const NOT_STORED: &str = "the code to hold is not stored";
+    const NO_HOLD: &str = "the sender does not hold that code";
     const CODE_CHANGED_EVENT_BIT: u64 = 1;
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
@@ -352,6 +386,10 @@ pub mod service {
         for row in staged.get_index_pk().iter() {
             count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
         }
+        // and the code that is held (`holdCode`)
+        for row in CodeHoldTable::read().get_index_pk().iter() {
+            count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
+        }
     }
 
     // One more reference to code that is stored, for `init`: the size is
@@ -364,16 +402,24 @@ pub mod service {
         vm_type: u8,
         vm_version: u8,
     ) {
-        let size = match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
-            Some(count) => count.inflatedSize,
-            None => kv_get::<CodeByHashRow, _>(
-                native,
-                &code_by_hash_key(&code_hash, vm_type, vm_version),
-            )
-            .unwrap()
-            .map_or(0, |stored| stored.inflatedSize),
-        };
+        let size = stored_size(refs, native, code_hash, vm_type, vm_version).unwrap_or(0);
         increment_ref_count(refs, code_hash, vm_type, vm_version, size);
+    }
+
+    // The size code is stored with, if it is stored: from its count, or
+    // (before `init` has counted it) from the head of the code's own row.
+    // The size is read, not the code (`stored_code_size`).
+    fn stored_size(
+        refs: &CodeRefCountTable,
+        native: &KvHandle,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) -> Option<u32> {
+        match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
+            Some(count) => Some(count.inflatedSize),
+            None => psibase::stored_code_size(native, &code_hash, vm_type, vm_version),
+        }
     }
 
     fn code_changed(row: &CodeRow) {
@@ -682,6 +728,63 @@ pub mod service {
         kv_put(&native, &code_key(service), &account);
         code_changed(&account);
         prove_code(&account);
+    }
+
+    // THE SENDER HOLDS CODE THAT IS STORED: one more holder of it, so the
+    // code stays stored while the hold stands, whoever else lets go of it.
+    // For a service that stores what only that code can check: a key, with
+    // the id of its checker's code. `vmVersion` is the version the code is
+    // stored under (no default is put in its place). A hold the sender has
+    // already changes nothing.
+    #[action]
+    fn holdCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        let holds = CodeHoldTable::read_write();
+        let row = CodeHoldRow {
+            holder: get_sender(),
+            codeHash,
+            vmType,
+            vmVersion,
+        };
+        if holds
+            .get_index_pk()
+            .get(&(row.holder, codeHash, vmType, vmVersion))
+            .is_some()
+        {
+            return;
+        }
+        // (the zero hash names no code, whatever is counted under it: the
+        // rows of accounts that have flags and no code)
+        if codeHash == Checksum256::default() {
+            abort_message(NOT_STORED)
+        }
+        let refs = CodeRefCountTable::read_write();
+        let Some(size) = stored_size(&refs, &native(KvMode::Read), codeHash, vmType, vmVersion)
+        else {
+            abort_message(NOT_STORED)
+        };
+        increment_ref_count(&refs, codeHash, vmType, vmVersion, size);
+        holds.put(&row).unwrap();
+    }
+
+    // The sender lets go of code it holds. The code's row is removed where
+    // it was the last holder, as for any holder.
+    #[action]
+    fn releaseCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        let holds = CodeHoldTable::read_write();
+        let Some(row) = holds
+            .get_index_pk()
+            .get(&(get_sender(), codeHash, vmType, vmVersion))
+        else {
+            abort_message(NO_HOLD)
+        };
+        decrement_ref_count(
+            &CodeRefCountTable::read_write(),
+            &native(KvMode::ReadWrite),
+            codeHash,
+            vmType,
+            vmVersion,
+        );
+        holds.remove(&row);
     }
 
     #[action]
