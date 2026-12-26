@@ -1374,9 +1374,12 @@ mod tests {
     const P384_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
 
     /// What the verify-384 service does with a claim's key, a transaction
-    /// id and a proof, or the step that refuses them: the steps of
-    /// `verify_message` in packages/system/VerifyP384/core, in its order
-    /// (tests/p384.rs has the same rule; this one says which step).
+    /// id and a proof, or the step that refuses them. It follows
+    /// `verify_message` of the verify-384 core
+    /// (packages/system/VerifyP384/core/src/lib.rs) step for step, in its
+    /// order: the proof's length, the key's encoding, the point's form, the
+    /// point on the curve, r and s in range, s low, and the signature
+    /// against SHA-384 of the id.
     fn verify_384(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), &'static str> {
         use p384::ecdsa::signature::hazmat::PrehashVerifier;
         use p384::elliptic_curve::scalar::IsHigh;
@@ -1495,7 +1498,10 @@ mod tests {
 
     /// Signs with keys held by a PKCS #11 token (SoftHSM). A token returns
     /// whichever s it computed and cannot be told otherwise, so this checks
-    /// that the signer normalizes afterwards.
+    /// that the signer normalizes afterwards. It also holds every proof of
+    /// a P-384 key on the token to verify-384's rule (`verify_384`): such a
+    /// key is handed another digest than the 256-bit curves' keys are, and
+    /// its proof is 96 bytes.
     ///
     /// Runs when PSIBASE_TEST_SOFTHSM2 is the path of libsofthsm2.so.
     #[test]
