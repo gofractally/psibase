@@ -2004,7 +2004,13 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const hinted = await open(id, "nobodyhere");
                         const other = await shown(hinted);
                         await hinted.close();
-                        expect(other.includes("This request was made as another account") && !other.includes("nobodyhere") && !other.includes("0.2500") && !other.includes(`@${SHOP}`), `under another account's hint the page shows: ${other}`);
+                        // THE PAGE'S OWN LINE for an account this device does not know (Tokens ui src/approve/ask.ts
+                        // `notOpenAsScreen`): who the wallet is open as here, the name from the address NOT said, and the
+                        // ordinary chooser to press.
+                        expect(
+                            other.includes(`The wallet is open as @${A} here.`) && other.includes("Choose the account") && !other.includes("nobodyhere") && !other.includes("0.2500") && !other.includes(`@${SHOP}`),
+                            `under another account's hint the page shows: ${other}`,
+                        );
                         return `${unknown.slice(0, 60)} | ${other.slice(0, 80)}`;
                     });
 
