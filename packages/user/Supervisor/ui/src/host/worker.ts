@@ -31,6 +31,7 @@ const connect = serveHost(
             submit: services.submit,
             refused: services.refused,
             outside: services.outside,
+            credential: services.credential,
             appKeys: services.appKeys,
             log: (line) => console.debug(`client host (worker): ${line}`),
         });

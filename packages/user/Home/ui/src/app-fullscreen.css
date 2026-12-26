@@ -1,0 +1,81 @@
+/* Keep the frame in its original slot. The chip lives outside the app's
+   stacking context, inside Home or its current offline dialog. */
+body[data-app-fullscreen] #top,
+body[data-app-fullscreen] #opened,
+dialog[data-app-fullscreen] > :not(iframe, #app-fullscreen-exit) {
+    display: none !important;
+}
+body[data-app-fullscreen] #stage {
+    inset: 0 !important;
+}
+dialog[open][data-app-fullscreen] {
+    padding: 0 !important;
+}
+iframe[data-app-fullscreen] {
+    width: 100%;
+    height: 100%;
+}
+#app-fullscreen-exit {
+    position: fixed;
+    z-index: 2147483647;
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    right: calc(6px + env(safe-area-inset-right, 0px));
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    max-width: min(144px, 85vw);
+    padding: 0 10px;
+    background: var(--bar);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    box-shadow: 0 2px 12px #0005, 0 0 0 1px #fff2;
+    font-size: 13px;
+    font-weight: 600;
+    pointer-events: auto;
+    touch-action: manipulation;
+}
+#app-fullscreen-exit:has(.avatar) { padding-left: 6px; }
+#app-fullscreen-exit span:not(.avatar) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+#app-fullscreen-exit svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+#app-fullscreen-exit:hover { background: var(--hi); }
+#app-fullscreen-exit:focus-visible,
+#app-fullscreen-ask button:focus-visible {
+    outline: 2px solid var(--acc);
+    outline-offset: 2px;
+}
+#app-fullscreen-ask {
+    width: min(400px, calc(100vw - 28px));
+    padding: 22px;
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    background: var(--bar);
+    color: var(--text);
+    box-shadow: var(--shadow);
+    overflow-wrap: anywhere;
+}
+#app-fullscreen-ask::backdrop { background: rgba(4, 8, 15, .68); }
+#app-fullscreen-ask strong { color: var(--acc); font-size: 14px; }
+#app-fullscreen-ask h2 { margin: 10px 0; font-size: 21px; line-height: 1.23; }
+#app-fullscreen-ask p { margin: 0; font-size: 15px; line-height: 1.45; }
+#app-fullscreen-ask footer { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-top: 22px; gap: 8px; }
+#app-fullscreen-ask button { min-height: 42px; min-width: 84px; }
+#app-fullscreen-ask button:disabled { opacity: .52; cursor: default; }
+@media (pointer: coarse), (max-width: 600px) {
+    #app-fullscreen-ask button { flex: 1; min-height: 44px; }
+    #app-fullscreen-exit { height: 44px; }
+}

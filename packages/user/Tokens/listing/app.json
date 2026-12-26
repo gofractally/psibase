@@ -1,0 +1,9 @@
+{
+    "account": "tokens",
+    "dependencies": {
+        "ipfs": { "reason": "Use Files to store an icon for a token you issue." },
+        "profiles": { "reason": "With permission, show an account's display name and picture." },
+        "terms": { "reason": "Show token terms from issuers that use the shared terms page." },
+        "merkle": { "reason": "Record a proof when a transfer requests one." }
+    }
+}

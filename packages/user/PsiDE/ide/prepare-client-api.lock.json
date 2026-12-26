@@ -1,0 +1,142 @@
+{
+  "accounts": [
+    "Accounts",
+    "5ffd01aa810d48da4ed75d680f46f3fe9e0c54883036389fbada377dc46799f6"
+  ],
+  "ai": [
+    "Ai",
+    "e6f34eab3d562de283a8c7a3f4fedd3850e1aa1d7bdc83c6f74b54e0ec00c1be"
+  ],
+  "appstore": [
+    "AppStore",
+    "8279f26061cfc0a8303d8cedcb6f5ecd6090dd878383e6810fb80d55b52b2d5e"
+  ],
+  "auth-delg": [
+    "AuthDelegate",
+    "e034d80727c7b0c2058b3769eafb87e13599407fa6e9592bd267e2a763fdc762"
+  ],
+  "auth-multi": [
+    "MultiAuth",
+    "aadf0e26fbd64767db0d5154b3099bd16afd952383f9030555ac908ef2f1e4de"
+  ],
+  "auth-sig": [
+    "AuthSig",
+    "82a0a474b1ce4130323f774be878121ba99f88aa1c4d8d1cab239aef2b443d44"
+  ],
+  "bridge": [
+    "Bridge",
+    "a5c66bc6ca181073792124385c1c230d9b32ae06c573c167ff684e2481aeee6e"
+  ],
+  "chat": [
+    "Chat",
+    "0d5e8b5d614ede6f6244d8aa5d082f8f4edad0d1f554bf89d81eb424654645b2"
+  ],
+  "contacts": [
+    "Contacts",
+    "5ad8863c8ba211f40678eacd5add7e9477691eaeb93ebaceb6d377c15381bb10"
+  ],
+  "favor": [
+    "Favor",
+    "333fcf0f65276a4e7cd72d25ee36c884e7f46788d8944f10c0411e03d825a101"
+  ],
+  "forum": [
+    "Forum",
+    "a618b058a665bb06f604c5459c2ed686bba68988cf3094442b08d991c8d95aa7"
+  ],
+  "home": [
+    "Home",
+    "91bf7ea513c0207fe6eded0c011cc4d921939012fab300e546142d8080db3e51"
+  ],
+  "hosts": [
+    "Hosts",
+    "7cce8e7441b517ec1f95dcf8836c7ded4e7c0afb104a7abd90a4b61fdf9f5748"
+  ],
+  "invite": [
+    "Invite",
+    "628566f709483b3673588b5280e12ec2aa3cf73b6da87c9f3f367b393e754dcc"
+  ],
+  "ipfs": [
+    "Ipfs",
+    "5d623d8f1812e944cc8ad484d608017ce9f185e0e9c275c5164c58cda8f6f7d4"
+  ],
+  "key-roots": [
+    "KeyRoots",
+    "17e790946c653485d8a596d7d3199c965cdb60947bb2f1bbafa9b5958b313337"
+  ],
+  "mail": [
+    "Mail",
+    "5315b4a9595fdb6c96e9b1633c9ffb83309c707974d6a467aef633604ef6111c"
+  ],
+  "mailbox": [
+    "Mailbox",
+    "483706ed035a043e02ed3e4f59ded7da5708d39c30cdbf331a7aaea1d10d33da"
+  ],
+  "mining": [
+    "Mining",
+    "0476bd3bbadf5b92e176b5ddcd391d072f710788b659b80368a589ac024c0756"
+  ],
+  "nft": [
+    "Nft",
+    "d20d99221322754e0ba363c0fdf3eadab690cb76f8730c97ee2430b043205494"
+  ],
+  "notes-x": [
+    "KeyNotes",
+    "e4ddbea98381e283c573f4d5ab198d12c3ce51aaf9884f751da8e59f9c76bbf5"
+  ],
+  "notes-y": [
+    "KeyNotes",
+    "d38a17d9748abec2e7625ba39a31f6eda68eb08b1b133d106ea8c161f93e6247"
+  ],
+  "profiles": [
+    "Profiles",
+    "5bcf396bb684d2bd7063f382085c78dd9bb95feeea543ef1a94b317ca0509db0"
+  ],
+  "psi": [
+    "Psi",
+    "91f8eceff729b850b19e1737ccf94315c7f9f9ad293e5a9b2ae9a83ced8b5bba"
+  ],
+  "pside": [
+    "PsiDE",
+    "45ed4754237c9c139e520001bd1f28326c9edede933b8f589d264ad25b8e45d9"
+  ],
+  "relay": [
+    "Relay",
+    "6c2d7d3952c4507ce9fd6bb580b39c68225c70098c4931d0b8aec57281385a53"
+  ],
+  "roles": [
+    "Roles",
+    "58e87e315b1d969ec2884f8d24c9c29602e3cd7b6f7f428cd56a6c878df7030e"
+  ],
+  "sites": [
+    "Sites",
+    "e8182ec90a8d6237a266ac5299919a9e322eeca9a1049977591894be5438e47a"
+  ],
+  "teams": [
+    "Teams",
+    "93c6863f11d5f1175cd275751dfb31cae5e135b9ae4834a743d79c79e2a5cbe0"
+  ],
+  "tickets": [
+    "Tickets",
+    "fdddec6b3a85dcda9873c826eaa969504473d552d1e42bb6a8b7186ebbc79525"
+  ],
+  "tokens": [
+    "Tokens",
+    "55de636314c5ba4aa04e636504c75a76fa24df57effc24d2c8828f5763d979ba"
+  ],
+  "transact": [
+    "Transact",
+    "31c680455bb31c8fa03340c96cf1ac84882c1a63d70a3eef0f5049402cab7313"
+  ],
+  "union-vote": [
+    "UnionVote",
+    "7f099680c0b0b732463516b7c8ba86a086218e99c6fff77517f1e1552fdb1756"
+  ],
+  "vserver": [
+    "VirtualServer",
+    "6c771acff63d3e430635ee6f6bd22e6a220d498b2727f942bef4f986d323f0aa"
+  ],
+  "www": [
+    "Www",
+    "87939a1055a9c38507718833718851434c015f8634ccfa11f287d2f2a2952873"
+  ]
+}

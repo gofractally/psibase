@@ -1,15 +1,18 @@
 # Profile
 
-What your account says of itself: a display name and a few words. Other
-accounts and other apps show it beside your account's name.
+Choose a display name, add a picture and write a short introduction
+for your account. Other people can use these details to recognise you.
 
-## What you can do
+## What you publish
 
-- **Say who you are.** Set your display name and a few words about
-  yourself, and change them when you like.
-- **Decide which apps read profiles.** When an app first wants to show
-  names and pictures, it asks, and the request waits here for your
-  decision.
-- **Change your mind.** The page lists the apps you let read profiles
-  and the apps you said no to. An app you said no to shows account
-  names only, and does not ask again.
+Profile information is public on this network. Share only details you
+are comfortable making public. A display name can change. Use the
+account name when you need to identify someone.
+
+## Requests from apps
+
+Review requests from apps that want to show profile details through
+your Profile plugin. You can see which apps you allowed or declined
+and change your decision later. These permissions control how apps
+use the plugin on your device. Published profiles remain publicly
+readable through the network.

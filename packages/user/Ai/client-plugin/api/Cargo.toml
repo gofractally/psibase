@@ -1,0 +1,11 @@
+[package]
+name = "ai-client-api"
+description = "Home interface for scoped inference on a user-selected model"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

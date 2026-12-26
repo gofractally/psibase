@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "interfaces": {
+    "tokens": {
+      "sha256": "fb996642dba075963a93d5dcb163d2ec78a0014e147ed43aa16230f2f0c8ce29",
+      "methods": [
+        "canReceive",
+        "getNamed",
+        "getToken"
+      ]
+    },
+    "transact": {
+      "sha256": "79152b381463b80b1a6bb59329d94d47fc41c6789a40526385b0e86c62cd1818",
+      "methods": [
+        "getTransaction"
+      ]
+    }
+  },
+  "libraries": {}
+}

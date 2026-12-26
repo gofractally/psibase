@@ -1,18 +1,24 @@
 # Wallet
 
-The wallet holds the tokens of your account on this network.
+See the tokens your account holds, send a payment and review what other
+apps ask you to spend.
 
-## What you can do
+## Sending and receiving
 
-- **See what you have.** Every token you hold, and its balance.
-- **Send** tokens to another account, with a note for the receiver.
-- **Receive.** What somebody sent you and is waiting for you is listed
-  until you take it.
-- **Let other apps ask.** When another app needs to move your tokens, the
-  wallet is what asks you, in its own words, and you decide: once, or as
-  a standing permission with limits you choose and can take back.
+- Check the account, token and amount before you send. A profile picture
+  or display name can help you recognise someone. Always check the account.
+- See which payments are waiting for you to accept. A waiting payment
+  becomes spendable only after you receive it.
+- Choose how to handle incoming payments for each token. You can let
+  payments arrive automatically, review them first or reject them.
 
-## Yours
+## Requests from apps
 
-Only your account moves your tokens. The wallet holds no key: your vault
-signs, on your device.
+An app can ask to read balances or to make a payment. Permission to
+read a balance gives the app no permission to spend.
+
+For a payment, review the requesting app, the destination and the
+amount. A standing permission lets a matching request go through within
+the limits you chose. You can review and revoke these permissions in
+Wallet. Revoking a permission stops future use. It leaves completed
+payments in place.

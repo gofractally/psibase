@@ -1,0 +1,54 @@
+{
+  "name": "Common Good",
+  "entry": "ui/main.tsx",
+  "queries": "ui/queries",
+  "schema": "schema/schema.bin",
+  "sdl": "schema/schema.graphql",
+  "generated": "ui/generated",
+  "cargo": "funding-v1",
+  "implementation": "rust",
+  "components": [
+    {
+      "role": "service",
+      "account": "give",
+      "language": "rust",
+      "source": "services/give.rs",
+      "dependencies": ["tokens"]
+    },
+    {
+      "role": "query",
+      "account": "give+1",
+      "language": "rust",
+      "source": "services/give_query.rs",
+      "dependencies": ["give", "tokens"]
+    },
+    {
+      "role": "types",
+      "account": "give",
+      "language": "rust",
+      "source": "shared/give_types.rs",
+      "dependencies": []
+    },
+    {
+      "role": "api",
+      "account": "give",
+      "language": "rust",
+      "source": "shared/give_api.rs",
+      "dependencies": ["give+1"]
+    },
+    {
+      "role": "plugin",
+      "account": "give",
+      "language": "rust",
+      "source": "client/give_plugin.rs",
+      "dependencies": ["give", "give+1", "tokens", "home"]
+    },
+    {
+      "role": "ui",
+      "account": "give",
+      "language": "tsx",
+      "source": "ui/main.tsx",
+      "dependencies": ["home", "give"]
+    }
+  ]
+}

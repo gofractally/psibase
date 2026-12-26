@@ -372,6 +372,8 @@ crate::interface! {
         /// One request to `https://<host><path>`, if the user's list
         /// allows it. Use [`outside`].
         fn outside(host: String, request: OutsideRequest) -> OutsideResponse;
+        /// Use a Vault-bound HTTP credential. See [`http_credential`].
+        fn http_credential(request: String) -> String;
         // ---- the user's key in THIS app (see [`app_decap`]); a host
         // without a vault answers "no such method" ----
         /// The secret of each box sealed to the user's key in the asking
@@ -1053,6 +1055,21 @@ pub const OUTSIDE_CAP: usize = 1 << 20;
 pub fn outside(host: impl Into<String>, request: OutsideRequest) -> Call<OutsideResponse> {
     // (No time of the plugin's: the host bounds the exchange, and a person asked takes as long as they take.)
     api::Proxy(Remote::new(HOST).timeout(0)).outside(host.into(), request)
+}
+
+/// Use a named HTTP connection owned by this plugin's account.
+///
+/// The browser Supervisor derives the signed-in user, plugin and initiating
+/// page from the current call. Setup and removal are restricted to the
+/// owner's own view. The user supplies a key in Vault and approves the
+/// destination, path, methods and any use by other applications through
+/// this plugin. The credential is never a result of this interface.
+///
+/// The request and reply are JSON, specified in
+/// `packages/user/Supervisor/HTTP-CREDENTIALS.md`. The host bounds the
+/// request lifetime. A host without the capability reports no such method.
+pub fn http_credential(request: String) -> Call<String> {
+    api::Proxy(Remote::new(HOST).timeout(0)).http_credential(request)
 }
 
 /// What a plugin asks the user to choose from their own files.

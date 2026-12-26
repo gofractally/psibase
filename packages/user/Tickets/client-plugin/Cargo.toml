@@ -1,0 +1,30 @@
+[package]
+name = "tickets-client-plugin"
+description = "Tickets app"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "../client/tickets_plugin.rs"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+tickets-client-api = { path = "api", version = "0.29.0" }
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+tickets-core = { path = "../core", version = "0.29.0" }
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+nft-client-api = { path = "../../Nft/client-plugin/api", version = "0.29.0" }
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
+client-picture = { path = "../../ClientPicture", version = "0.29.0" }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+ecdsa = { version = "0.16", default-features = false, features = ["verifying"] }
+
+[[test]]
+name = "live"
+path = "../tests/live.rs"

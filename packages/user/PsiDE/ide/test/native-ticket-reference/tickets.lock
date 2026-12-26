@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "package": "packages/user/Tickets",
+  "commit": "f7e5272f37b8a5589d9772f115430492897440a9",
+  "tree": "d6967946d905e9f3032a8e1279a0439bacb2a13f",
+  "sources": {
+    "Cargo.toml": "5d7ac7dbfa6ffb12fc8a9be53b7c7d672cbb2dd4450be1646af81515925fda14",
+    "cli-view/Cargo.toml": "5163520fcb784f94c3322d2e4f97dbdd061a1875fee7ffd5f21c29d2b5161605",
+    "cli-view/src/lib.rs": "796ba451cd3b74a2e7244e42e0b1c4eb77f2cbfba019eae227ba60359eb63273",
+    "cli-view/tests/screen.rs": "55c806a1d3feae19937dfde20e6aa69a7e510a853df09ce9b649e430469781b1",
+    "client-plugin/Cargo.toml": "0c20e1736ec258ec330e6b4428fdc931952afa7c3077afb7a6ac9a371e6132ce",
+    "client-plugin/api/Cargo.toml": "2d2c02d65b8cf5951ce8d71f466e69e41cfccc0164e1687ee8ee63c642a6894e",
+    "client-plugin/api/node.bin": "3eb328a14cb33e17160d1e92c50c704fe1717db591196c5ffe984e3c9856807e",
+    "client-plugin/api/schema.bin": "8b386cfb44f48259771d309d4d87ad90a27681b3617d5c848018acda0c4b9252",
+    "client-plugin/api/schema.graphql": "028187d4d41f9fd1809848684c5d1dac3233ab06c061735fb4b780ac2dde970d",
+    "client-plugin/api/src/lib.rs": "27d572f9674c5516eafbee91da893356d51f061c448fa8f8866fd7d329079bd4",
+    "client-plugin/api/src/live.rs": "d07738a4b37eed15c3c270c7ba27332fe93d230fea040235459d1b81fddf7703",
+    "client-plugin/api/tests/schema.rs": "bc4a6adb043f822faaec82afb02e38a4fcad72fa63ecc4b714b832c61ec2a183",
+    "client-plugin/src/lib.rs": "94c9464aeb9076b2188d03132f4a6774253b14b89bbd7f302ce61742c5d3697a",
+    "client-plugin/src/node.rs": "045663fe035edb4482ba22fe4b282b6bd349c1f7b0e3e8908c2cde0a4071a787",
+    "client-plugin/src/pass.rs": "0bd79eaae6ea706b55b9c967973b6815d4b2c4d9f641a48a0ee237a1b4b3e33f",
+    "client-plugin/src/picture.rs": "201cf47ad3dd15bb8f87286da227350b0e66efb6fe3e0508ccbaceab78981014",
+    "client-plugin/tests/live.rs": "fda2f3eed0beff7c7e8e151afd23581518d2d347553f2fdbb8c0dff061cc1c9c",
+    "core/Cargo.toml": "52f96dc20b6627444286c7f3c62e1c06bf8321a444e623ecab9e351d9d190fd3",
+    "core/src/lib.rs": "f1d33a904715a7ce71ac9490255ad2dd26fe20942b43cda2e42bdce869f71323",
+    "core/src/query.rs": "6154798a4fe0419b9c40cf1ff062d2925949d6cf1a2f426951cce3cfe6a4c9b5",
+    "query-service/Cargo.toml": "b6907d96b73eee5c89dcc2f31fd9e8f17fea30149080ca7af8be92dc6a7f7ea5",
+    "query-service/src/lib.rs": "73ce56c185c11cfbda5f0f1a2bf1f096b00afd3b8247f8a84eed2b201118f93d",
+    "service/Cargo.toml": "1a7fa046ccaa3e07d09f5aef758d16412320c0970c965693ce364928e3b594bf",
+    "service/src/audit.rs": "eb5a57afc7394b0e1fe68b13f5c536d642ef1773f00eaca742fb297f3c8221b1",
+    "service/src/lib.rs": "e16c65ae1d3cd094a3d99c962c2ea70c8b096f2b0b277a22cd05bfa00daf16cd",
+    "service/src/tests.rs": "8ff8186acf0fe6fe1e156f1e8b2062bad7654fb51d8f1b78ea666a459eb0c8b0",
+    "src/lib.rs": "d77fc84ed4c8bf2f13a575ec39e2355aa27e7260fbe4790fcdeb45b9854b3e67",
+    "verify/Cargo.toml": "ddfed93a27a12e9aaa362af79a84910f9d88eb45bbb07577a997205c5e25fe06",
+    "verify/src/lib.rs": "a5ddbb4a0d2bfc8a8f10af57151a729c33cafe72a62c1caa79dd0ea77d93dad0"
+  },
+  "binaries": {
+    "release/client/client-plugin.wasm": "fdddec6b3a85dcda9873c826eaa969504473d552d1e42bb6a8b7186ebbc79525",
+    "release/cli/cli.wasm": "77c760727c789fdfd1c2ff0bfb7f9d34e6a4335c74b3be6124c28b6861034cf8"
+  },
+  "services": [
+    {
+      "account": "tickets",
+      "package": "Tickets",
+      "version": "0.29.0",
+      "archive": "b8d5eb20fd8e9ad271bcbeba873db9a099cc00a2c84909f61c289762e03b2a8a",
+      "sha256": "d5f814e753af83cff84b8aca1c034562c3a7654f0e386ed76650f3f0d30ea6c5",
+      "size": 239807,
+      "schema": "8479a1a6982daa675e3dfd7cd7a1a9a2e1c7c91fb11495079087a18b34fb4392"
+    },
+    {
+      "account": "tickets+1",
+      "package": "Tickets",
+      "version": "0.29.0",
+      "archive": "b8d5eb20fd8e9ad271bcbeba873db9a099cc00a2c84909f61c289762e03b2a8a",
+      "sha256": "98a290b70e09fc786930bb881e599a1441e62cf61b9a35dc40daee9a0990d54c",
+      "size": 334570
+    },
+    {
+      "account": "verify-tkt",
+      "package": "Tickets",
+      "version": "0.29.0",
+      "archive": "b8d5eb20fd8e9ad271bcbeba873db9a099cc00a2c84909f61c289762e03b2a8a",
+      "sha256": "447f15d05b27ef975768af070addd71a8203d34faf8bafbc8aa121b679e33988",
+      "size": 77086
+    }
+  ]
+}

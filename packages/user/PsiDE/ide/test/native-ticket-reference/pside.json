@@ -1,0 +1,8 @@
+{
+  "name": "Tickets",
+  "entry": "src/main.tsx",
+  "queries": "src/queries",
+  "schema": "schema/schema.bin",
+  "sdl": "schema/schema.graphql",
+  "generated": "src/generated"
+}

@@ -1,21 +1,21 @@
 # Contacts
 
-A contact is an account you gave a name of your own, so that you can
-find it again and recognise it.
+Save an account with a nickname and a personal note. Search by the
+name you remember and check the account before sending a payment.
 
-## What you can do
+## Sharing with other apps
 
-- **Add a contact**: an account of this network, with a nickname and a
-  note. Only you see them.
-- **Find** a contact by its nickname, change it, or remove it.
-- **Show names and pictures.** If you turn it on, each contact is shown
-  with the name and picture the account gave itself in Profile.
-- **Move to another device.** Save your contacts as a file, and bring a
-  saved list in elsewhere. Anyone who has the file can read it.
-- **Decide which apps may look up names** in your contacts. An app is
-  asked about the first time it wants to.
+- Choose an account in Contacts when another app asks you to pick
+  someone. The app receives the account you chose.
+- Decide which apps may look up a nickname. You can revoke their
+  lookup permission later.
+- Review a suggested contact and edit its nickname before saving it.
+- Turn on public names and pictures if you want to see information
+  people publish through Profile.
 
-## Yours
+## Moving to another device
 
-Your contacts are kept on this device only. Nobody else can see them,
-and they are not stored on the network.
+Contacts keeps the address book on this device. Save a copy before
+clearing local storage or switching devices. Import that copy on the
+new device. Anyone with the exported file can read its contents,
+including your notes.

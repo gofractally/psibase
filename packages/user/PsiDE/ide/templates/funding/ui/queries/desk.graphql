@@ -1,0 +1,8 @@
+query {
+  desk {
+    user
+    precision
+    campaigns { id owner title story goal raised closed }
+    receipts { id campaign donor amount }
+  }
+}

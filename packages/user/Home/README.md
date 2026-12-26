@@ -697,9 +697,12 @@ Each with the alternative that was not taken.
     in, so the dock starts nobody, and `pwa.ts` covers the stage with "You
     are offline", the network's host, and "Try again" (it also tries by
     itself, and starts the dock when the node answers). A connection lost
-    while the dock is open is one line under the bar; the open pages stay.
-    Alternative not taken: showing the last account's desk offline; every
-    app in it would be a browser's error page in a frame.
+    while the dock is open leaves the open pages in place. The fuel
+    bar turns gray. When this device holds saved tickets the disconnected
+    shell also offers **My Tickets**. See [Offline passes](#offline-passes).
+    [Offline apps](OFFLINE-APPS.md) can register a local entry on their own
+    origin. The launcher uses saved profiles for display only. A network
+    reconnect waits for the person to leave an open local workspace.
 32. **How to install is SHOWN, for the browser and device a person is on,
     by one component, wherever installing is offered** (`ui/src/how.ts`;
     2026-12-12, the owner: "The installed web app needs to have some
@@ -1405,6 +1408,54 @@ level a device can be at, and says why Full State has none.
   in a frame; approvals, the vault's passkey rules and the gate are as
   they were. WebAuthn in a Home Screen app works on iOS 16 and later as
   in Safari; older systems were not considered.
+
+## Offline passes
+
+**My Tickets** works after closing Home completely. The installed Home
+shell includes the pass display, PIN prompt and binary QR encoder. The
+service worker keeps the public shell. On a cold launch without network
+access, no app or account session starts. A local passcode opens only this
+device's saved admissions. An usher still needs a connection.
+
+Each pass has a nonextractable P-256 signing key in Home's IndexedDB.
+A 6–16 digit passcode protects the admission details using PBKDF2-SHA-256
+(600,000 iterations with a random salt) and AES-GCM. The authenticated
+data binds the owner, Home origin, Tickets protocol, slot, ticket and public
+key. A new passcode cannot recover old tickets. To reset, sign out, sign
+in and rebind each ticket online. Switching accounts or signing out
+invalidates access across tabs. Backgrounding the app or two minutes of
+inactivity locks the display. Device storage eviction may require setup
+again. These protections assume a trusted Home origin and browser profile.
+The passcode provides a local lock, with a delay after failed attempts.
+Keep the device itself locked when unattended.
+
+The frame sends `psibase-pass` requests with a request ID. Home confirms
+the source window, origin, greeted slot and current account, and replies
+to the originating frame with `psibase-pass-result`. Only the Tickets
+app acting as the signed-in person can request a ticket action.
+
+- `key` prepares a key for an NFT and returns the 33-byte compressed
+  public key. The app binds its digest on chain.
+- `status` checks that key and the presence of a saved ticket. `sync`
+  stores the confirmed event, context, revision and block. A changed
+  context requires unlocking before the pass is available offline.
+- `show` asks Home to display a fresh QR. No signature or private key
+  is returned to the requesting frame.
+- `suspend` removes the saved presentation while keeping the key.
+  `remove` removes both. `reconcile` accepts the complete confirmed
+  list of owned NFT IDs and its block. It retires absent passes,
+  preserving newer records and keys prepared ahead of a purchase.
+- An app can separately request one-time `camera` access. Only a press
+  in Home opens a new frame at the current route with camera permission.
+  This permission grants no microphone access. The browser controls
+  the device permission itself.
+
+From `packages/user/Home/ui`, run `yarn node e2e/offline-passes.mjs`
+with `PLAYWRIGHT_CORE` pointing to the Playwright installation. Set
+`WALK_BROWSER=webkit` for WebKit. The test supplies a fixture app slot and
+an installed-app response. It closes the browser and server, starts the
+browser offline with its saved profile, checks the PIN prompt, and decodes
+and verifies the refreshed QR with the scanner's decoder and Node crypto.
 
 ## What is cached, and what a launch costs
 

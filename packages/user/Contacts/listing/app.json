@@ -1,0 +1,8 @@
+{
+    "account": "contacts",
+    "dependencies": {
+        "accounts": { "reason": "Check that a network account exists before adding it." },
+        "profiles": { "reason": "Show public names and pictures when you enable them." },
+        "invite": { "reason": "Check whether an invitation created your account." }
+    }
+}

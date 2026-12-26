@@ -50,9 +50,9 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, NEW_ACCOUNT_PATH, OWNED_AUTH, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
-import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
+import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, isThroughHome, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
 import type { ChangedKey } from "./hooks";
@@ -90,15 +90,22 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { listenForCredentials } from "./http-credential";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalAddress, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
+import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes, startCreation } from "./enter-ask";
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
+import { readiness } from "./offline-protocol";
+import { offline, rememberOfflineAccount } from "./offline-account";
+import * as accountApi from "@psibase/common-lib/account";
+import { appFullscreen } from "./app-fullscreen";
 import { pwa } from "./pwa";
+import { cameraQuestion, passOwner, passRequest } from "./passes";
+import { checkDisplay, displayGone, displayRemoved, displayRows, refuseDisplay, requestDisplay } from "./capture";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
@@ -245,6 +252,8 @@ let pending: { app: string; path: string | undefined; push: boolean; asker?: str
 const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
+listenForCredentials(originOf("supervisor", here), originOf("vault", here),
+    (app, user) => !!who && who === user && !rolePath.length && active === app && frames.has(app));
 /**
  * EVERY frame of an app's page the dock made, by a number of the dock's own: an app's page on the stage, and an
  * app's approval page on top of another (`asked`: what it was put up for). A message is taken from a window that
@@ -263,6 +272,8 @@ const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) =>
 const front = makeFront<PageId>();
 const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
 const tellShown = () => {
+    checkDisplay();
+    appFullscreen.check();
     for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
         const page = pages.get(id);
         page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
@@ -272,6 +283,8 @@ document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
+    appFullscreen.revoke(frame);
+    displayGone(id);
     carry?.gone(id);
     peer.gone(id);
     loadNotes.gone(id);
@@ -337,6 +350,7 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     // (AND A FRAME THAT ASKED FOR SOMEBODY, `signInAsked`: the dock's words are over its place from then on, whether
     // its page had come up or not. An app's own page that said hello and then asked is as covered as a slot is.)
     const covered = !!slot.cover || atSignIn.has(frame);
+    if (covered) appFullscreen.revoke(frame);
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
     if (covered) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
@@ -432,16 +446,17 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     return canonicalOf(path, asIs, slashed);
 };
 
-const frameFor = (app: string, path: string): HTMLIFrameElement => {
+const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement => {
     const had = frames.get(app);
     if (had) return had;
     const frame = document.createElement("iframe");
     // The app keeps its own origin (and with it its own session and storage); it cannot navigate this tab or open
     // windows. Downloads are the file store's.
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
-    // (The camera and microphone only for an app the account lets have them: desk.ts `frameAllow`. Read as the frame
-    // is made: a change of the setting holds from the next time the app's frame is made.)
-    frame.setAttribute("allow", frameAllow(settings?.get(), app));
+    // Permissions are read when the frame is made. A one-time camera grant
+    // belongs to this document alone. Calls use the existing media settings.
+    // Full-window mode belongs to Home. Never let an app cover Home's exit control.
+    frame.setAttribute("allow", frameAllow(settings?.get(), app, camera) + "; fullscreen 'none'");
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO WITH THE WORD OF ITS LOAD (dock.css; slot.ts): a page takes the
     // person's scheme as its library starts, and until then its box could be the other scheme's inside this
@@ -451,8 +466,10 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
-    if (who) loadNotes.made(nextPage, inUse(who, rolePath), listedNow());
-    pages.set(nextPage++, { app, frame });
+    const id = nextPage++;
+    const creator = app === OWNED_AUTH && path.split(/[?#]/, 1)[0] === NEW_ACCOUNT_PATH ? who : null;
+    if (who && !creator) loadNotes.made(id, inUse(who, rolePath), listedNow());
+    pages.set(id, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
     // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
     // that, posted when its hello is taken.)
@@ -473,7 +490,23 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
         started = true;
         frame.src = `${own}${at}`;
     };
-    if (known !== undefined) start(known);
+    if (creator) {
+        // An app may open the creation page directly, without ever opening the account menu.
+        // Read the registry before this document can create an account. Keep the answer
+        // specific to this frame, even if a concurrent menu read finishes first.
+        const of = inUse(creator, rolePath);
+        const current = () => pages.get(id)?.frame === frame && who === creator && inUse(creator, rolePath) === of;
+        whenRoleKnown(() => {
+            void startCreation(
+                () => readThrough(() => roles.rolesOf(of), current),
+                current,
+                (listed) => {
+                    if (listed) loadNotes.made(id, of, listed);
+                    start(path);
+                },
+            );
+        });
+    } else if (known !== undefined) start(known);
     else {
         const asked = canonicalPath(app, path);
         /** The node had not answered in time and the path was started as written. */
@@ -509,6 +542,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
         // again) nothing is posted: the word is dead and the slot covered at once.
         if (frames.get(app) !== frame) return;
         const slot = slotLoaded(slots.get(app) ?? made);
+        if (slot.loads > 1) displayGone(id);
         slotIs(app, frame, slot);
         const word = posts(slot);
         if (word === undefined) return;
@@ -530,13 +564,13 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
  * through the dock goes with it, as at any load) and a new one made at `to`, with a word of its own. The app's
  * place, and the tab's own address while the app is in front, are that path.
  */
-const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
+const loadAnew = (app: string, frame: HTMLIFrameElement, to: string, camera = false) => {
     forget(frame);
     frame.remove();
     frames.delete(app);
     slots.delete(app);
     greeted.delete(app);
-    frameFor(app, to);
+    frameFor(app, to, camera);
     desk.routes[app] = to;
     // (What the page before said of itself is not the new page's; it says its own.)
     titles.delete(app);
@@ -1025,6 +1059,32 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 /** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit. */
 const icons = readIcons(localStorage.getItem(ICONS_KEY));
 
+// Offline Home cannot fetch the store's listing. Reuse only a small
+// raster of its public mark, with the same size limit as a page icon.
+// Do not keep the proxy response or load an address supplied by a frame.
+const rememberListingIcon = ({ app, icon }: App) => {
+    if (!isThroughHome(icon, STORE_APP, "/listing/" + app + "/icon") || Object.hasOwn(icons, app)) return;
+    const image = new Image();
+    image.onload = () => {
+        if (Object.hasOwn(icons, app) || !apps.some((a) => a.app === app && a.icon === icon)) return;
+        try {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 40;
+            const context = canvas.getContext("2d");
+            if (!context) return;
+            context.drawImage(image, 0, 0, 40, 40);
+            const png = canvas.toDataURL();
+            if (isIcon(png)) {
+                icons[app] = png;
+                localStorage.setItem(ICONS_KEY, JSON.stringify(icons));
+            }
+        } catch {
+            // A missing icon never prevents a launch.
+        }
+    };
+    image.src = icon;
+};
+
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
     // (The listing's own picture, where the app has one in the store; else what its page told the dock.)
@@ -1089,6 +1149,7 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         const rows = [
             ...reachRows(),
             ...mediaRows(),
+            ...displayRows(who, () => drawPanels()),
             ...askRows(),
             ...hostRows(),
             ...(switches ? backgroundRows(el, switches.rows(), switches.said(), named, lines ? signedBeside(el, lines.lines(), lines.said(), named) : undefined) : []),
@@ -1490,7 +1551,11 @@ const whenDockRead = (then: () => void) => {
 /** What the store said of the account's apps is taken: the dock's list is that. */
 const dockSaid = (cards: StoreCard[]) => {
     noteCards(cards);
+    const previousApps = apps;
     apps = dockOf(cards, CANDIDATES, who ?? "");
+    if (who) offline.installed(who, apps);
+    appFullscreen.check();
+    if (who) for (const prior of previousApps) if (!inDock(prior.app)) displayRemoved(who, prior.app);
     dockRead = true;
     dropGone();
     // (The account's apps are known: the dock is present for those that may reach it while closed.)
@@ -2465,6 +2530,7 @@ const openPanel = (which: Panel) => {
     if (!who) return;
     const moved = panel !== which;
     panel = which;
+    appFullscreen.check();
     forgot = false;
     document.body.dataset.panel = which;
     drawTop();
@@ -2819,6 +2885,7 @@ const roleRead = () => {
 const confirmedRole = () => {
     roleRead();
     roleConfirmed = true;
+    if (who) offline.confirmed(who, rolePath.map((step) => step.account));
     // (The person acts as themselves again, and the frame has said so: their figures are watched again. `roleChanged`)
     if (!rolePath.length) watchFigures();
     hearMembers();
@@ -2915,6 +2982,10 @@ const sayRole = async (atLeast?: number): Promise<void> => {
         roleAuth = down.said;
         return confirmedRole();
     }
+    // An explicit refusal breaks this route at the first rejected step.
+    // A different signer or a different path to the same role survives.
+    offline.confirmed(as, stack.slice(0, down.kept));
+    offline.forget([as, ...stack.slice(0, down.kept + 1)]);
     if (down.kept > 0 && down.said) {
         // A RUNG COULD NOT BE ENTERED: the person stays in the role they entered it from, and is told in plain words.
         console.debug(`dock: ${stack[down.kept]} was not confirmed through ${stack[down.kept - 1]}: ${down.why ?? ""}`);
@@ -3685,6 +3756,8 @@ document.addEventListener("click", (event) => {
             forgetFragment(tabKeeper());
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
+            passOwner(null);
+            rememberOfflineAccount(null);
             return void account.signOut();
         case "again":
             // ("Try again", in the place of a value that could not be read: its watch is opened again. The panel stays.)
@@ -3726,6 +3799,70 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
+    const ready = readiness(app, event.data?.type);
+    if (ready !== undefined) {
+        const item = apps.find((a) => a.app === app);
+        if (who && item && !page.asked && frames.get(app) === page.frame && slots.get(app)?.greeted &&
+            !page.frame.dataset.waiting && !left.has(app) && !roleLeft && (!rolePath.length || roleConfirmed)) {
+            offline.register(who, pageSession(app).account, item, ready);
+            if (ready) rememberListingIcon(item);
+        }
+        return;
+    }
+    // An installed app may ask through its own foreground document only.
+    // Never delegate display capture to an iframe. Only Home sees the stream.
+    if (event.data?.type === "psibase-display" || event.data?.type === "psibase-fullscreen") {
+        const port = event.ports[0];
+        if (!port || event.ports.length !== 1) return;
+        const owner = who;
+        const current = () =>
+            !!owner && owner === who && apart === undefined && !roleLeft &&
+            !page.asked && pages.get(page.id)?.frame === page.frame && active === app && frames.get(app) === page.frame && inDock(app) &&
+            !!slots.get(app)?.greeted && !page.frame.dataset.waiting && !left.has(app) &&
+            !page.frame.inert && !underAsk && !underBackground && !panel;
+        if (event.data.type === "psibase-fullscreen") {
+            const route = desk.routes[app];
+            const acting = rolePath;
+            const shown = pageSession(app).account;
+            appFullscreen.handle(event, {
+                frame: page.frame, origin: event.origin, app, name: appOf(app)?.name, owner: shown,
+                avatar: shown ? mark(shown, shown, "avatar") : undefined,
+                current: () => current() && shownNow(page) && route === desk.routes[app] &&
+                    !!shown && acting === rolePath && (!acting.length || roleConfirmed) && pageSession(app).account === shown &&
+                    !asking && !hostWanted && !wanted && !outside && !unpublished && !(app === STORE_APP && carried),
+            });
+            return;
+        }
+        const asSelf = () => current() && !rolePath.length;
+        if (!owner || !asSelf() || !shownNow(page)) return refuseDisplay(port, "Open this app as yourself first.");
+        return requestDisplay({ owner, app, origin: event.origin, page: page.id, current: asSelf }, event.data, port);
+    }
+    // Home's local pass and camera requests come from an ordinary, greeted
+    // app slot. A caller cannot supply the account, role, app or reply origin.
+    if (event.data?.type === "psibase-pass") {
+        const { id, op } = event.data;
+        if (typeof id !== "string" || !id || id.length > 128 || page.asked) return;
+        const owner = who;
+        const slot = () => frames.get(app) === page.frame && slots.get(app)?.greeted && !page.frame.dataset.waiting && !left.has(app);
+        const reply = (result: object) => {
+            if (who === owner && slot()) page.frame.contentWindow?.postMessage({ type: "psibase-pass-result", id, ...result }, event.origin);
+        };
+        const changes = op === "reconcile" || op === "status" || op === "suspend" || op === "remove" || (op === "sync" && !event.data.unlock);
+        const current = () => !!(owner && owner === who && apart === undefined && !roleLeft && !rolePath.length && slot() &&
+            (changes || (shownNow(page) && !page.frame.inert && !panel)));
+        if (!owner || !current()) return reply({ ok: false, error: "Open this app as yourself first." });
+        if (op === "camera") {
+            if (page.frame.allow.split(";").some((part) => part.trim() === "camera")) return reply({ ok: true });
+            // Permissions Policy is read at navigation. Re-make only the
+            // requesting slot, once, without granting microphone access.
+            return void cameraQuestion(app).then((yes) => {
+                if (!yes || !current()) return reply({ ok: false, error: "Camera access wasn’t granted." });
+                loadAnew(app, page.frame, desk.routes[app] ?? "/", true);
+            });
+        }
+        if (app !== "tickets") return reply({ ok: false, error: "This app cannot open My Tickets." });
+        return passRequest(owner, event.data, current, reply);
+    }
     // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
     // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame is left from an account before.)
     if (who && carry?.from(page.id, app, event.data)) return;
@@ -3772,7 +3909,12 @@ window.addEventListener("message", (event: MessageEvent) => {
             const shown = shownNow(page);
             front.greeted(page.id, shown);
             // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
-            whenRoleKnown(() => page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here)));
+            whenRoleKnown(() => {
+                if (asking !== mine || !mine.greeted || pages.get(page.id)?.frame !== page.frame) return;
+                const session = pageSession(app);
+                if (!session.account || session.account !== mine.approvalAccount) return endAsking(true);
+                page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...session, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here));
+            });
             drawAsking();
         }
         return;
@@ -3877,6 +4019,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "route": {
             // ("Account & keys" has one place in the dock, whatever its page says of its own address.)
             if (!isRoute(m.path) || app === KEYS_APP) return;
+            if (desk.routes[app] !== m.path) appFullscreen.revoke(page.frame);
             desk.routes[app] = m.path;
             titles.set(app, said(m.title));
             // (The store's page went elsewhere than the app a place is kept for: the place is let go.)
@@ -4033,6 +4176,8 @@ window.addEventListener("resize", () => {
 
 /** (`slot`: the approval page's frame is under the same rule as an app's, slot.ts: a word for its load, the path the dock started, one load.) */
 type Asking = Asked & {
+    /** Account bound to the approval frame, absent for the dock's own role-send sheet. */
+    approvalAccount?: string;
     frame: HTMLIFrameElement;
     greeted: boolean;
     timer: number;
@@ -4405,6 +4550,34 @@ const backRole = () => {
     void runRelay(mine, person);
 };
 
+// An approval can be the first use of a network service such as NFT.
+// Resolve the two facts that show() would learn by navigating to it.
+// Store-listed apps still require installation. A lookup failure, stale
+// frame or account change never counts as producer ownership.
+const resolveApproval = async (request: Asked) => {
+    const { app, askerApp } = request;
+    const owner = who;
+    const frame = frames.get(askerApp);
+    const carrier = carry;
+    const current = () => who === owner && carry === carrier && !!frame && frame === frames.get(askerApp) && active === askerApp;
+    if (!owner || !carrier || !current() || asking || !mayAsk({ asks: asksNow() }, askerApp) ||
+        mayShow(app) || isListed(app) || !mayBeAccount(app, accountNumber)) return ask(request);
+    try {
+        const card = await asked(hooks.app(app));
+        if (!current()) return void carrier.undecided(request);
+        if (card) noteCards([card]);
+        else {
+            const standing = await roles.standingOf(app);
+            if (!current()) return void carrier.undecided(request);
+            if (!isListed(app)) standings.set(app, standing);
+        }
+    } catch {
+        return void carrier.undecided(request);
+    }
+    // Recheck requester, visibility, installed status and blocking policy.
+    ask(request);
+};
+
 const ask = (asked: Asked) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
@@ -4447,8 +4620,12 @@ const ask = (asked: Asked) => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     const owner = originOf(asked.app, here);
-    const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
-    const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
+    // Bind the URL hint to the account the answering app's plugin and frame both see.
+    // For Files in an owned account this is the role, not the person who signs.
+    const target = approvalAddress(asked.request, roleLeft ? null : pageSession(asked.app).account);
+    if (!target) return void carry?.undecided(asked);
+    const approve = target.path;
+    const mine: Asking = { ...asked, approvalAccount: target.account, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
     frame.src = `${owner}${approve}`;
     /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
@@ -4520,6 +4697,7 @@ const ask = (asked: Asked) => {
 let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
+    if (on) appFullscreen.check();
     // (A frame the dock covers stays inert when the window goes: `slotIs`.)
     for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
@@ -4608,6 +4786,7 @@ const sheetUp = { background: false, signed: false };
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
     underBackground = sheetUp.background || sheetUp.signed;
+    if (underBackground) appFullscreen.check();
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
@@ -4970,6 +5149,8 @@ let begun = false;
 const start = (account_: string | null) => {
     if (begun && account_ === who) return;
     begun = true;
+    rememberOfflineAccount(account_);
+    passOwner(account_);
     // Another account (or nobody): nothing of the last one stays loaded, and nothing of its figures stays in the bar.
     unloadAll();
     closePanel();
@@ -5082,7 +5263,7 @@ const start = (account_: string | null) => {
         // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)
         shownTo: shownTo,
         onStack: (account) => rolePath.some((step) => step.account === account),
-        present: (asked) => ask(asked),
+        present: (request) => void resolveApproval(request),
         unpublished: (why) => {
             unpublished = why === "" ? undefined : why;
             drawUnpublished();
@@ -5453,9 +5634,21 @@ const onDevice = (user: string) => {
     },
 };
 
+// Older preview hosts lack this key check. Missing data must
+// never remove remembered paths or stand in for an online session.
+const checkLoginKeys = () => {
+    if (!answered || !who || !navigator.onLine) return;
+    const read = Reflect.get(accountApi, "loginKeyState");
+    if (typeof read === "function") void offline.reconcile(read);
+};
+window.addEventListener("online", checkLoginKeys);
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkLoginKeys();
+});
 draw();
 account.on("change", (now) => {
     start(now);
+    checkLoginKeys();
     // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
     drawPanels();
 });

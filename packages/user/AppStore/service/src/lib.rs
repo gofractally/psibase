@@ -599,6 +599,39 @@ pub mod service {
         row.added
     }
 
+    /// Publish a staged folder in the sender's own Files as its site.
+    /// The path is `/name` or `/apps/<primary account>/name` (up to 286 bytes).
+    /// `expected` is the 59-byte CID the sender approved. Files independently
+    /// checks the owner's transaction and the folder before switching sites.
+    /// A release neither installs service code nor opts an app into the store.
+    #[action]
+    fn release(folder: String, expected: String) {
+        use psibase::services::ipfs;
+        let app = get_sender();
+        require(
+            ipfs::release_path(&folder).is_some(),
+            "invalid release folder",
+        );
+        require(expected.len() == 59, "expected a folder content id");
+        let staged = folder_id(app, &folder, "")
+            .unwrap_or_else(|| abort_message("no such release folder in your files"));
+        require(staged == expected, "release folder changed");
+
+        // Only carry forward a listing that was current immediately before
+        // publication. An unlisted app and a stale card stay unlisted.
+        let listed = ListingTable::new().get_index_pk().get(&app).filter(|row| {
+            row.folder == "/site"
+                && folder_id_of_site(app).as_deref() == Some(row.folder_id.as_str())
+        });
+        ipfs::Wrapper::call().releaseSite(app, folder, expected);
+        if let Some(row) = listed {
+            let category = crate::CATEGORIES[row.category as usize];
+            if let Err(why) = put_listing(app, row.folder, row.name, row.line, category.into()) {
+                abort_message(why);
+            }
+        }
+    }
+
     /// The sender lists itself as an app, or brings its listing up to
     /// date: sent after the deploy, by the app's own account.
     ///

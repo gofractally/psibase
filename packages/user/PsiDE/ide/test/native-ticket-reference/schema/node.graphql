@@ -1,0 +1,161 @@
+scalar UInt64
+
+scalar AccountNumber
+
+type Query {
+  """
+  Events and resale offers, plus tickets, usher appointments and
+  admission counts visible to this session. Each list has a key cursor.
+  """
+  desk(after: UInt64, first: Int): Desk!
+  "An event's public Markdown at the selected revision."
+  brochure(id: UInt64!, revision: UInt64!): String
+  "Public event brochures at a common revision in input order."
+  brochures(ids: [UInt64!]!, revision: UInt64!): [String]
+  "The selected event's usher may see the admission context and public-key commitment."
+  scan(event: UInt64!, id: Int!): Scan
+  "Admission contexts in input order. An inaccessible record is null."
+  scans(event: UInt64!, ids: [Int!]!): [Scan]
+  "The winning usher's check-in receipt, when visible to the reader."
+  receipt(event: UInt64!, id: Int!): Receipt
+  "Receipts in input order. A hidden or missing receipt is null."
+  receipts(event: UInt64!, ids: [Int!]!): [Receipt]
+  "A page of an organizer's usher roster, after the given account number."
+  roster(event: UInt64!, after: UInt64): [Usher!]!
+}
+
+"Bounded initial selections for the public and signed-in views."
+type Desk {
+  "Published events."
+  events: [Event!]!
+  "Tickets held by or offered to the viewer."
+  tickets: [Ticket!]!
+  "Public secondary offers."
+  listings: [Listing!]!
+  "Assignments made or received by the viewer."
+  ushers: [Usher!]!
+  "Admission totals visible to the organizer."
+  stats: [Stats!]!
+}
+
+"Public event facts and the complete set of interchangeable offers."
+type Event {
+  "Stable event number."
+  id: UInt64!
+  "Account responsible for the event, its proceeds and its ushers."
+  organizer: AccountNumber!
+  "Event name."
+  title: String!
+  "Venue and address."
+  venue: String!
+  "Display time zone. Times in the protocol are UTC."
+  zone: String!
+  "Entry begins at this Unix second."
+  starts: Int!
+  "Entry and sales close at this Unix second."
+  ends: Int!
+  "Sales open at this Unix second."
+  sale: Int!
+  "Maximum number of primary issues across all prices."
+  capacity: Int!
+  "Number issued, independent of transfers, use and destruction."
+  issued: Int!
+  "Version of the terms and matching immutable brochure."
+  revision: UInt64!
+  "A buyer chooses exactly one."
+  prices: [Price!]!
+}
+
+"One purchase option. The quantity is in this token's smallest units."
+type Price {
+  "Token service ID."
+  token: Int!
+  "Whole number of base units."
+  amount: UInt64!
+}
+
+"Owner's view of an issued ticket, also available to its intended recipient."
+type Ticket {
+  "NFT number."
+  id: Int!
+  "Event number."
+  event: UInt64!
+  "Issue number within the event."
+  serial: Int!
+  "Current NFT owner."
+  owner: AccountNumber!
+  "Exact outstanding NFT recipient if any."
+  offered: AccountNumber
+  "Admission revision. Monotone across transfers, withdrawals and device changes."
+  revision: UInt64!
+  "SHA-256 of the canonical compressed admission key, empty until prepared."
+  key: [Int!]!
+  "Digest of the current ticket identity and binding, empty when unbound."
+  context: [Int!]!
+  "Unix time of admission, zero before use."
+  used: Int!
+}
+
+"One public secondary sale of an individual NFT."
+type Listing {
+  "NFT number."
+  id: Int!
+  "Event number."
+  event: UInt64!
+  "Seller and recipient of the sale proceeds."
+  seller: AccountNumber!
+  "Version that must match the buyer's quote."
+  revision: UInt64!
+  "A buyer chooses one price."
+  prices: [Price!]!
+}
+
+"One organizer appointment, visible only to its two parties."
+type Usher {
+  "Event number."
+  event: UInt64!
+  "Account authorized to check in guests."
+  account: AccountNumber!
+}
+
+"Organizer's count of admissions."
+type Stats {
+  "Event number."
+  event: UInt64!
+  "Tickets already admitted."
+  admitted: Int!
+}
+
+"Information an assigned usher needs to reconstruct a statement."
+type Scan {
+  "Event number."
+  event: UInt64!
+  "NFT number."
+  id: Int!
+  "Current admission revision."
+  revision: UInt64!
+  "Current public key digest, empty when unbound."
+  key: [Int!]!
+  "Current ticket digest without the holder identity."
+  context: [Int!]!
+  "Unix time of admission, zero before use."
+  used: Int!
+  "Prepared, unspent and unencumbered. Time is checked in the action."
+  eligible: Boolean!
+}
+
+"Private confirmation of the winning scanner and transaction block."
+type Receipt {
+  "Event number."
+  event: UInt64!
+  "NFT number."
+  id: Int!
+  "Account that admitted the ticket."
+  usher: AccountNumber!
+  "Scanner-generated attempt identifier."
+  scan: UInt64!
+  "Unix time of admission."
+  used: Int!
+  "Chain block containing the winning check-in."
+  block: Int!
+}

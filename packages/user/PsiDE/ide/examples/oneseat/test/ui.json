@@ -1,0 +1,42 @@
+[
+  [
+    "",
+    "#owner",
+    "Available"
+  ],
+  [
+    "#reserve-alice",
+    "#owner",
+    "Alice"
+  ],
+  [
+    "#reserve-bob",
+    "#notice",
+    "Already reserved"
+  ],
+  [
+    "",
+    "#owner",
+    "Alice"
+  ],
+  [
+    "#cancel-bob",
+    "#notice",
+    "Only the holder can cancel"
+  ],
+  [
+    "",
+    "#owner",
+    "Alice"
+  ],
+  [
+    "#cancel-alice",
+    "#owner",
+    "Available"
+  ],
+  [
+    "#reserve-bob",
+    "#owner",
+    "Bob"
+  ]
+]

@@ -371,6 +371,8 @@ describe("the account's settings", () => {
         expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "mailapp")).toBe(true);
         // "May use the camera and microphone": NO app until the account says so, whatever its name; it is the frame's `allow`.
         expect(cleanSettings({ media: { chat: false, mailapp: true, "Not An App": true } })).toEqual({ media: { chat: false, mailapp: true } });
+        expect(frameAllow(undefined, "tickets", true)).toBe("clipboard-write; camera");
+        expect(frameAllow(undefined, "tickets")).toBe("clipboard-write");
         expect(frameAllow(undefined, "chat")).toBe("clipboard-write");
         expect(frameAllow({}, "chat")).toBe("clipboard-write");
         expect(frameAllow({ media: { chat: true } }, "chat")).toBe("clipboard-write; camera; microphone");

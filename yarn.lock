@@ -2627,6 +2627,25 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/tickets-ui@workspace:packages/user/Tickets/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/tickets-ui@workspace:packages/user/Tickets/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
+    eslint: "npm:^9.15.0"
+    jsqr: "npm:1.4.0"
+    lucide-react: "npm:^0.475.0"
+    psio: "workspace:*"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/tokens-ui@workspace:packages/user/Tokens/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/tokens-ui@workspace:packages/user/Tokens/ui"
@@ -10196,6 +10215,13 @@ __metadata:
     graceful-fs:
       optional: true
   checksum: 10c0/e1abf000ecee9942d4d028a8e02dc752617face227d72afd1cfb2187e2433079e625bf82b807a313689db71b6472c6b2b389a2340d2798737b1199a39631c28a
+  languageName: node
+  linkType: hard
+
+"jsqr@npm:1.4.0":
+  version: 1.4.0
+  resolution: "jsqr@npm:1.4.0"
+  checksum: 10c0/69fbfe4c866a04c97b377901a166544a583bfc76b838c275efa9af058d64e5612267079b1e96ea7b6434385803571b1c6a97a43c85f4373e8afa4f4034fc916c
   languageName: node
   linkType: hard
 

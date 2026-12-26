@@ -1,0 +1,11 @@
+{
+  "account": "give",
+  "site": {
+    "single-page": false,
+    "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: tokens.{{root}}/icon/;font-src 'self';connect-src 'self' tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+  },
+  "dependencies": {
+    "tokens": { "reason": "Review and approve the exact pledge in Tokens." },
+    "home": { "reason": "Run the app in Home with the selected account." }
+  }
+}

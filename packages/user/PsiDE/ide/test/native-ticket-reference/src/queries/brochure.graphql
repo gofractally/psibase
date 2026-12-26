@@ -1,0 +1,1 @@
+query($id: UInt64!, $revision: UInt64!) { brochure(id: $id, revision: $revision) }

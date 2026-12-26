@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Psibase AI",
+  "version": "1.0.0",
+  "description": "Use Apple Intelligence on this Mac from trusted Psibase Home web apps.",
+  "permissions": ["nativeMessaging"],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [{
+    "matches": ["https://*/host.html*"],
+    "js": ["supervisor.js"],
+    "run_at": "document_start",
+    "all_frames": true
+  }]
+}

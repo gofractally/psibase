@@ -195,9 +195,46 @@ pub mod live {
     }
 }
 
+/// One exact site publication. The broker supplies both identities.
+/// The page gets this information from the request record, never the URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ReleaseRequest {
+    pub id: String,
+    pub app: String,
+    pub account: String,
+    pub folder: String,
+    pub expected: String,
+}
+
+/// The public card that the app's owner approves with this exact folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Listing {
+    pub title: String,
+    pub summary: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Publication {
+    pub release: ReleaseRequest,
+    pub listing: Option<Listing>,
+}
+
 interface! {
     pub trait Api = "appstore" {
         fn login(user: String, service: String, chain: String);
+
+        /// Another app's plugin asks to publish one named release from
+        /// its own folder in Files, in the transaction it opened.
+        fn request_release(tx: u64, name: String, expected: String);
+        /// The store's own approval page reads and decides a pending release.
+        fn release_request(id: String) -> ReleaseRequest;
+        fn answer_release(id: String, allow: bool);
+        /// Publish the site and opt into or update its /site listing atomically.
+        fn request_listing(tx: u64, name: String, expected: String, listing: Listing);
+        /// Review all fields. A legacy site-only approval cannot authorize a listing.
+        fn publication_request(id: String) -> Publication;
+        fn answer_listing(id: String, allow: bool);
 
         /// A LIVE QUERY of this app's own view (the dock speaks as it):
         /// `query` is a request prepared against the schema this plugin

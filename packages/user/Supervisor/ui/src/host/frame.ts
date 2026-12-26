@@ -379,6 +379,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     /** Outside requests go through this frame's one child, `/outside.html` (outside-client.ts): made when first needed. */
     let door: OutsideDoor | undefined;
     const outside: OutsideDoor = (request, who) => (door ??= outsideDoor())(request, who);
+    // Separate from ordinary outside requests. Only a signed-in plugin
+    // call can reach the Vault door, never an untrusted page message.
+    const credential: import("./http-frame").CredentialDoor = async (request, who, signal) => {
+        const { credentials } = await import("./http-frame");
+        return credentials(request, who, signal);
+    };
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
@@ -401,6 +407,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         submit: services.submit,
                         refused: services.refused,
                         outside: services.outside,
+                        credential: services.credential,
                         appKeys: services.appKeys,
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
@@ -408,7 +415,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // This frame is "gone" for its host when it lets the host go (./host-set.ts): the host ends then, with its plugins.
             (_lock, run) => void (letGo = run),
         )(ports.host);
-        const host = remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        const host = remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys, credential);
         return {
             ...host,
             end() {
@@ -450,6 +457,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             refusedFrame,
             outside,
             legacy.appKeys,
+            credential,
         );
         return {
             ...host,

@@ -17,6 +17,7 @@ site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    { src = "../approval", dst = "/" },
     # The site's settings, which are files of the folder (Ipfs/SITES.md):
     # `_spa` (one document for every address under it: `/app/<account>`)
     # and `_csp` (the default policy with the key vault's frame, the

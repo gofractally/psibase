@@ -3,8 +3,8 @@
 The key vault of a network, on an origin of its own: `vault.<root>`
 (gofractally/psibase#2334). It is where an account's passkey is used, where
 the account's keys are derived from it, and where the signing key is kept in
-this browser. No app, no plugin and not Supervisor ever holds a key: they ask
-the vault's frame, by message, for a signature.
+this browser. Supervisor asks the vault for signatures. The account's signing
+key stays in Vault during these calls.
 
 The site is a small fixed set of its own files: no framework, no shared UI,
 no plugin, nothing remote. The service account `vault` has no actions; it
@@ -12,20 +12,20 @@ only owns the site.
 
 ## Pages and their policies
 
-Every page has `default-src 'none'; script-src 'self'; style-src 'self'
-'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none';
-object-src 'none'`. They differ in two directives only (`postinstall.json`):
+The default and per-page policies in `site-settings/` limit each page to
+Vault scripts and restrict who can embed it.
 
 | Page | What it is | `frame-ancestors` | `form-action` |
 |---|---|---|---|
 | `/` (`index.html`) | The vault's own page: see, lock, back up or restore one account's vault; show or take in a recovery phrase, or destroy keys, when an app asked | `'none'` | `'none'` |
 | `/passkey.html` | Where the account's passkey is used (sign-up, log-in, unlock, replacing a key); the visitor is sent here and back | `'none'` | `'none'` |
+| `/http-credential.html` | Review an HTTP destination and enter an API credential | `home.<root>` | `'none'` |
 | `/frame.html` | The frame Supervisor talks to: signatures and the key store, by message; it shows nothing | `<root>` and `*.<root>` | `'none'` |
 | `/cli-login.html` | Signs a terminal client in: hands the account's signing key, sealed, to a listener on this computer | `'none'` | `http://127.0.0.1:*` |
 | `/grant.html` | On the way into an app, in a browser that keeps the vault's storage apart under each site: names the app and the account and gives the app's pages their keys, sealed to the vault's frame there | `'none'` | `'none'` |
 | `/enter.html` | The frame of the node's entering page on an app's host: says whether a key is needed there, and takes the grant; it shows nothing | `*.<root>` | `'none'` |
 
-`connect-src 'self'` holds everywhere: the vault's pages reach no other host.
+The HTTP credential page only connects to Vault. The passkey page may also reach the network's signup service.
 `/cli-login.html` is the only page that may post a form, and only to this
 computer. `/enter.html` has no style or image source at all: it is one script.
 
@@ -33,6 +33,37 @@ computer. `/enter.html` has no style or image source at all: it is one script.
 to an app to the entering page (and so to this frame) only while the vault's
 site serves this file (gofractally/psibase#2380). A vault that has the file
 must have a frame that works.
+
+## HTTP credentials
+
+Supervisor registers a pending request with the host-only
+`ks/http-credential` operation. It supplies the signed-in account, the
+plugin's service and the initiating app. Only an owner can request setup
+or removal. Home opens Vault's confirmation page as a direct child and
+passes a random ticket in the fragment. The ticket locates a pending
+request for five minutes. The trusted page reads the policy from Vault,
+displays the provider, methods, routes and delegation, and accepts the
+credential and any tighter limits. Only this page's private worker can
+approve a request. Home receives a completion signal. Cancelling a
+replacement keeps the previous credential usable.
+
+Vault seals the credential, approved policy, version and remaining budget
+together under the account's app settings key. A separate authenticated
+domain binds the ciphertext to this chain, account, owner and credential
+name. The ciphertext stays in this browser's Vault storage partition.
+The signing key and app settings key remain inside Vault. The user must
+have an unlocked Vault or an active grant in that partition.
+
+Status requests return metadata. Supervisor validates a request against
+that policy, then asks Vault to use that exact version. Delegated use
+requires the owner's approved delegation policy and the applicable app
+permissions. Web Locks serialize use, replacement and removal across
+tabs. Vault commits any budget debit before releasing the HTTP credential
+to Supervisor's private transport. Failed network attempts still count.
+Only the approved provider receives the credential over the network.
+The provider must be trusted with it and with the response sent back to
+the app. Removing the connection deletes the local grant. Revoke the
+provider's token separately to invalidate it at the provider.
 
 ## Two ways the frames work
 
@@ -635,13 +666,23 @@ visitors to `/passkey.html`; the link a terminal client prints names
 `supervisor.<root>/cli-login.html`, which only sends the visitor on to the
 vault's page with the fragment as it came.
 
+## Testing HTTP credentials
+
+Build `ui/dist` with `yarn build` in `ui/`. Run
+`node e2e/http-credential.mjs` from this directory for Chromium or
+`node e2e/http-credential.mjs webkit` for WebKit. The script uses
+`playwright-core` from the current project or a project directory named by
+`PLAYWRIGHT_CORE`. Optionally point `CHROME` or `WEBKIT` at an executable.
+All browser requests are intercepted. The test runs the built Vault
+pages, workers and storage under a synthetic Home session. It checks
+approval, cancellation, persistence, concurrent use and removal.
+Supervisor, Home and the account service are test fixtures.
+
 ## Updating the site by hand
 
-A packaged install sets the pages' policies after the files (`postinstall.json`).
-Uploading the site by hand (`psibase upload -r -S vault dist /`) does not: a
-file uploaded again loses the policy of its own path and is served the
-site-wide one, which forbids framing and form posts. `/frame.html` then
-cannot be framed by Supervisor (sign-up stalls at the passkey) and
-`/cli-login.html` cannot deliver to a terminal. After any upload by hand, push
-the three `setcsp` actions of `postinstall.json` again. This holds until
-gofractally/psibase#2369 is fixed (a path's policy belonging to the path).
+A packaged install applies the policies from `site-settings/`. For a
+manual upload, reapply the site policy and the per-path policies from
+`site-settings/_csp-paths` after uploading. Replacing a file can remove
+its policy (gofractally/psibase#2369). The default policy blocks embedding
+and form posts, so a missing path policy can stop sign-in, HTTP
+credential setup and terminal login.

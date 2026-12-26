@@ -1,0 +1,9 @@
+# Working on Common Good
+
+Read `pside.json`, `psibase.json` and `pside.lock` before editing. The Cargo profile binds the service to `give` and its query account to `give+1`. Keep package names and dependency manifests fixed. Changing accounts or dependencies requires an SDK profile update.
+
+- Put authoritative rules in `services/give.rs`. Verify the sender, ownership, allowed transitions, token identity, integer quantities and payment effects on the service. Treat the browser, cached data and request parameters as untrusted.
+- Keep public reads bounded and return only public fields. Prepare PQL from `ui/queries` against the generated LiveQuery schema. Dispose of subscriptions on account changes.
+- Send writes through the client plugin. Preserve the token owner's approval flow. Never request, store or embed keys.
+- Keep generated schemas and Wasm outside this tree. Build with the pinned SDK and verify the release against its source snapshot. Check the preview and test real service behavior separately using disposable accounts.
+- Review the target, permissions, listing, terms and all source files before anyone publishes. A local preview or verified build alone gives no assurance about the safety of funds.

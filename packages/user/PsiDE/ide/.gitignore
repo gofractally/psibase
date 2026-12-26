@@ -1,0 +1,8 @@
+# Hydrated from a trusted release using source-setup.mjs.
+/sdk/
+/bin/
+/cli/
+/client/
+/.source-setup-*/
+!**/AGENTS.md
+!/cargo-tools/build-binaryen.py

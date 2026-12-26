@@ -3,12 +3,13 @@
 //!
 //! It reads the store's own query service (the host attaches the
 //! person's session) and sends actions of the store's own service: `add`
-//! and `remove`, `review` and `removeReview`. It asks nothing of any
-//! other app.
+//! and `remove`, `review` and `removeReview`. It can also add one
+//! explicitly approved site release and optional listing to another app's transaction.
 
 pub use appstore_client_api as api;
 
 pub mod live;
+mod release;
 
 use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
 use appstore::Wrapper as Service;
@@ -218,6 +219,42 @@ impl ApiHandler for Store {
         live::all_changed();
         live::start();
         Ok(())
+    }
+
+    async fn request_release(&self, tx: u64, name: String, expected: String) -> Result<()> {
+        release::request_release(tx, name, expected, None).await
+    }
+
+    async fn release_request(&self, id: String) -> Result<api::ReleaseRequest> {
+        let approved = release::pending(&id).await?;
+        approved.check_scope(false)?;
+        Ok(approved.request)
+    }
+
+    async fn answer_release(&self, id: String, allow: bool) -> Result<()> {
+        release::answer(id, allow, false).await
+    }
+
+    async fn request_listing(
+        &self,
+        tx: u64,
+        name: String,
+        expected: String,
+        listing: api::Listing,
+    ) -> Result<()> {
+        release::request_release(tx, name, expected, Some(listing)).await
+    }
+
+    async fn publication_request(&self, id: String) -> Result<api::Publication> {
+        let row = release::pending(&id).await?;
+        Ok(api::Publication {
+            release: row.request,
+            listing: row.listing,
+        })
+    }
+
+    async fn answer_listing(&self, id: String, allow: bool) -> Result<()> {
+        release::answer(id, allow, true).await
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
@@ -550,7 +587,7 @@ psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [],
+    tables: [release::Approval],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Store, &m.method, &m.body).await
     },

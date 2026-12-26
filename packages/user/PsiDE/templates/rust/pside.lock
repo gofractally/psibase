@@ -1,0 +1,6 @@
+{
+  "format": 1,
+  "profile": "pside-rust",
+  "algorithm": "sha256-file-list-v1",
+  "sdk": "9e1bd4d8827037a0aae017955690334266c7aa4ab5a3f73db88814512ce22021"
+}

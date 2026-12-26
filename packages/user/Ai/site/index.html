@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI • Connections</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./app.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./icon.svg" alt="" width="40" height="40" /><strong
+          >AI</strong
+        >
+        <span id="who"></span>
+      </header>
+      <h1>Model access</h1>
+      <p class="intro">
+        Add models once, then choose which ones each app can see. Home asks for
+        permission before an app can use a model.
+      </p>
+      <a class="local-setup" id="local-guide" href="./local.html">
+        <span>Set up local AI</span>
+        <span>Mac · Windows · Linux <span aria-hidden="true">→</span></span>
+      </a>
+      <div id="message" role="status">Checking your connections…</div>
+      <button id="retry" hidden>Try again</button>
+      <fieldset id="setup" disabled>
+        <button class="secondary" id="back" hidden>Back to models</button>
+        <section aria-labelledby="browse-title">
+          <div class="topline">
+            <h2 id="browse-title">Find models</h2>
+            <small id="key-state"></small>
+          </div>
+          <label for="cloud-provider">Provider</label>
+          <select id="cloud-provider"></select>
+          <div id="apple-settings" hidden>
+            <div class="device-intro">
+              <img src="./icon.svg" alt="" width="44" height="44" />
+              <div>
+                <h3>Psibase AI for Mac</h3>
+                <p>Use Apple Intelligence offline. No API key or per-token fee.</p>
+              </div>
+            </div>
+            <p class="hint">Requires an Apple Intelligence–capable Mac with macOS 26 or later, the downloaded model and Safari or a Safari Dock web app.</p>
+            <div class="row">
+              <a id="apple-download" hidden download="Psibase-AI-macOS.zip">Download for Mac</a>
+              <span id="apple-release">A signed Mac download is not available on this network yet.</span>
+            </div>
+            <details id="apple-instructions">
+              <summary>Set up Safari or a Dock web app</summary>
+              <ol>
+                <li>Open the downloaded ZIP. Move Psibase AI to Applications and open it once.</li>
+                <li>Open Settings → Extensions in Safari or in the Home web app. Turn on Psibase AI and allow access for this trusted Home network.</li>
+                <li>Reload Home, return here and check availability. Add the model and choose which apps may use it.</li>
+              </ol>
+              <p class="hint">The extension connects Supervisor to the model on this Mac. It needs no local server or open companion window.</p>
+            </details>
+            <p id="apple-status" role="status"></p>
+          </div>
+          <div id="local-settings" hidden>
+            <div class="server-fields">
+              <label
+                >Local server address
+
+                <input
+                  id="origin"
+                  type="url"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  placeholder="http://localhost:port"
+                />
+              </label>
+              <label
+                >Server type
+                <select id="local-api">
+                  <option value="compatible">OpenAI-compatible</option>
+                  <option value="lmstudio">LM Studio</option>
+                  <option value="ollama">Ollama</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint">
+              Allow keyless browser requests from Supervisor. Choose LM Studio
+              or Ollama for more model details. This can use additional
+              requests.
+            </p>
+          </div>
+          <p class="hint" id="destination"></p>
+          <p id="connection-note"></p>
+          <div id="cloud-actions" class="row">
+            <button id="use-local" class="secondary">Use a local server</button>
+          </div>
+          <div id="discovery" hidden>
+            <div class="row">
+              <input
+                type="search"
+                id="discovery-search"
+                aria-label="Search available models"
+                placeholder="Search models"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="discovery-refresh" class="secondary">Refresh</button>
+            </div>
+            <details id="discovery-filters" hidden>
+              <summary>
+                Filter by capabilities, context and cost
+                <span id="filter-count"></span>
+              </summary>
+              <div
+                id="requirements"
+                role="group"
+                aria-label="Required capabilities"
+              ></div>
+              <div id="price-limits">
+                <label
+                  >Min context
+                  <input
+                    id="min-context"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Min input
+                  <input
+                    id="min-input-tokens"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Min output
+                  <input
+                    id="min-output-tokens"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Max input price
+                  <input
+                    id="max-input-price"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="USD per 1M"
+                    inputmode="decimal"
+                  />
+                </label>
+                <label
+                  >Max output price
+                  <input
+                    id="max-output-price"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="USD per 1M"
+                    inputmode="decimal"
+                  />
+                </label>
+              </div>
+              <div class="row">
+                <p class="hint">
+                  Filters use confirmed values. Estimated USD rates per million
+                  text tokens reflect the minimum input length you specify.
+                </p>
+                <button id="clear-filters" class="secondary">
+                  Clear filters
+                </button>
+              </div>
+            </details>
+            <p id="discovery-status" class="hint" role="status"></p>
+            <div
+              id="discovery-list"
+              role="group"
+              aria-label="Available models"
+            ></div>
+            <div class="row" id="discovery-actions">
+              <button id="discovery-add" disabled>Add selected</button>
+              <span id="selection-count" role="status"></span>
+            </div>
+            <details id="manual">
+              <summary>Enter a model ID manually</summary>
+              <label for="model">Model ID</label>
+              <div class="row">
+                <input
+                  id="model"
+                  maxlength="160"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                />
+                <button id="manual-add" class="secondary">Add model</button>
+              </div>
+            </details>
+            <p class="hint" id="discovery-error" role="alert"></p>
+            <p class="hint" id="discovery-hint">
+              Models stay private until you share them. Some may lack chat or
+              tool support. Provider directory requests count toward any Vault request limit.
+            </p>
+          </div>
+          <p class="hint" id="setup-note"></p>
+          <div id="switch-note" class="row" hidden>
+            <span id="replace-actions"></span>
+            <p class="hint">
+              Replacing a key resets sharing and permissions for every model
+              that uses it.
+            </p>
+          </div>
+        </section>
+      </fieldset>
+      <div id="active" hidden>
+        <section class="session">
+          <div class="topline">
+            <h2>Your models</h2>
+            <button id="edit">Add model</button>
+          </div>
+          <div id="models"></div>
+          <p class="hint">
+            Disconnecting a model ends its sharing and permissions. Removing it
+            also deletes its entry here. Saved keys stay in Vault.
+          </p>
+        </section>
+        <section id="sharing" hidden>
+          <h2>Share with an app</h2>
+          <p>
+            The app can see the selected models, their capabilities and prices.
+            Using them requires separate approval. Sharing stays in effect
+            across Home sessions on this device.
+          </p>
+          <fieldset id="share-controls">
+            <label for="share-app">App account</label>
+            <input
+              id="share-app"
+              placeholder="Enter an account or choose below"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div id="shortcuts" class="row"></div>
+            <div id="share-access" hidden>
+              <div id="share-models"></div>
+              <div class="row">
+                <button id="share-save">Save sharing</button>
+                <button id="share-none" class="secondary">
+                  Clear selection
+                </button>
+              </div>
+              <p id="share-status" class="hint" role="status"></p>
+            </div>
+          </fieldset>
+        </section>
+        <section>
+          <h2>Session permissions</h2>
+          <p class="hint">
+            Revoke an app to stop its calls across all models. It can still see
+            shared models. Requests already sent may incur charges.
+          </p>
+          <div id="grants"></div>
+        </section>
+      </div>
+      <section id="activity" hidden>
+        <h2>Session usage</h2>
+        <p class="hint">
+          Totals by app and model, based on provider reports. Missing reports
+          are excluded from token totals.
+        </p>
+        <div id="usage"></div>
+      </section>
+      <section id="saved" hidden>
+        <h2>Saved connections</h2>
+        <p class="hint">
+          Forgetting a provider deletes its saved key, all its models and their
+          permissions on this device.
+        </p>
+        <div id="saved-keys"></div>
+      </section>
+    </main>
+  </body>
+</html>

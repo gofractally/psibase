@@ -39,9 +39,9 @@
 //! queries say so loudly; "no such content" is only ever said of an id or
 //! a path that nothing names.
 //!
-//! ONLY THE ACCOUNT ITSELF CHANGES ITS FILES: every action that takes a
-//! path works under the sender's own top row, and there is no way to name
-//! another account's.
+//! An account controls its own files. In addition to scoped app folders,
+//! Files allows App Store to publish an exact release that the site owner
+//! authorized in this transaction (`releaseSite`).
 
 #![allow(non_snake_case)]
 
@@ -650,6 +650,52 @@ pub mod service {
     #[action]
     fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
         store::deploy(get_sender(), &folder, code, site)
+    }
+
+    /// Files grants App Store one standing permission: publish an exact
+    /// folder as its owner's site, on that owner's request. This grants no
+    /// storage quota and accepts neither code files nor a destination.
+    /// A release name (1–255 bytes) may be at the top level or one
+    /// level inside a named app's storage. Its canonical CID is 59 bytes.
+    #[action]
+    fn releaseSite(owner: AccountNumber, folder: String, expected: String) {
+        use psibase::services::{appstore, ipfs, transact};
+
+        if get_sender() != appstore::SERVICE {
+            abort_message("only App Store may publish a release");
+        }
+        let Some(names) = ipfs::release_path(&folder) else {
+            abort_message("invalid release folder");
+        };
+        if expected.len() != 59 {
+            abort_message("expected a folder content id");
+        }
+        // An inline call as App Store is insufficient. The transaction
+        // must authorize this precise action from the owner of the site.
+        let request = appstore::Wrapper::pack_from(owner).release(folder.clone(), expected.clone());
+        if !transact::Wrapper::call()
+            .getTransaction()
+            .actions
+            .contains(&request)
+        {
+            abort_message("missing owner's App Store release request");
+        }
+        let Some(entry) = store::find(Wrapper::SERVICE, owner, &names)
+            .filter(|entry| entry.kind == crate::FOLDER)
+        else {
+            abort_message("no such release folder in your files");
+        };
+        if entry.cid.to_string() != expected {
+            abort_message("release folder changed");
+        }
+        let row = crate::tables::FolderTable::read()
+            .get_index_pk()
+            .get(&entry.cid.digest)
+            .unwrap_or_else(|| abort_message("missing release folder"));
+        if row.entries == 0 {
+            abort_message("empty release folder");
+        }
+        store::deploy(owner, &folder, vec![], true);
     }
 
     /// Makes an empty folder at `path` in the sender's files. The folder

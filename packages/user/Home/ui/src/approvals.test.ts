@@ -2,10 +2,10 @@
 // approved, and what an app, a service or a page supplied is set apart as its own. Each test names what it holds.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_WORDS, MAX_REASON, approvalAddress, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
-import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
+import { type Entered, type Relay, approvalOf, relayStart, shownAccount } from "./roles-core";
 import type { Action } from "./roles-hooks";
 
 type Made = { tag: string; attrs: Record<string, string>; kids: (Made | string)[] };
@@ -13,6 +13,26 @@ const el = ((tag: string, attrs: Record<string, string> = {}, ...kids: (Made | s
 /** What a person reads of it: its text, in order. */
 const read = (made: Made | string): string => (typeof made === "string" ? made : made.kids.map(read).join(""));
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+
+describe("the account on an app's approval page", () => {
+    it("uses the owned account for Files and the App Store, with the signer reserved for its own auth service", () => {
+        const page = (app: string) => approvalAddress("7&user=wrong", shownAccount("redcedar", ["appleplace"], true, ["auth-sig", "auth-delg"], app));
+        expect(page("ipfs")).toEqual({ account: "appleplace", path: "/approve.html?request=7%26user%3Dwrong&user=appleplace" });
+        expect(page("appstore")).toEqual(page("ipfs"));
+        expect(page("auth-delg")?.account).toBe("redcedar");
+    });
+    it("leaves a personal session alone and refuses an unknown or signed-out account", () => {
+        expect(approvalAddress("7", shownAccount("alice", [], true, [], "ipfs"))?.path).toBe("/approve.html?request=7&user=alice");
+        expect(approvalAddress("7", shownAccount("alice", ["shop"], false, [], "ipfs"))).toBeUndefined();
+        expect(approvalAddress("7", null)).toBeUndefined();
+    });
+    it("issues the hint for the answering app and rechecks the active frame and account before sending hello", () => {
+        expect(main).toContain("approvalAddress(asked.request, roleLeft ? null : pageSession(asked.app).account)");
+        expect(main).toContain("if (!target) return void carry?.undecided(asked);");
+        expect(main).toContain("asking !== mine || !mine.greeted || pages.get(page.id)?.frame !== page.frame");
+        expect(main).toContain("if (!session.account || session.account !== mine.approvalAccount) return endAsking(true);");
+    });
+});
 
 describe("a host for an app's files: the dock's question", () => {
     const asked = { app: "psitube", name: "PsiTube Video", domain: "files.example.org", claimants: ["alice", "bob"], outside: "Psibase" };

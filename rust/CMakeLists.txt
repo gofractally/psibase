@@ -463,6 +463,13 @@ add_test(
 )
 set_tests_properties(PowerPlay-ui-tests PROPERTIES TIMEOUT 600)
 
+add_test(
+    NAME Tickets-ui-tests
+    COMMAND yarn test
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Tickets/ui
+)
+set_tests_properties(Tickets-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -616,6 +623,8 @@ add_client_plugin_tests(Psi psi-core psi-client-plugin psi-client-api psi-cli-vi
 # service shares with it (core), the round's program against its reference (generator), and the page's miner
 # against the rules.
 add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
+# Tickets covers the admission format and verifier, the app, its schema and its terminal view.
+add_client_plugin_tests(Tickets tickets-core verify-tkt tickets-client-plugin tickets-client-api tickets-cli-view)
 add_client_plugin_tests(Relay relay-client-plugin)
 add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)

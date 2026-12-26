@@ -158,11 +158,11 @@ const penalty = (modules: boolean[][]): number => {
 };
 
 /**
- * The symbol for `text`: rows of modules, true for dark, without the quiet
- * zone. Undefined if the text is longer than a version 10 symbol holds.
+ * The symbol for a link or a binary payload: rows of modules, true for dark, without the quiet
+ * zone. Undefined if the payload is longer than a version 10 symbol holds.
  */
-export const qr = (text: string): boolean[][] | undefined => {
-    const bytes = new TextEncoder().encode(text);
+export const qr = (text: string | Uint8Array): boolean[][] | undefined => {
+    const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
     const version = versionFor(bytes.length);
     if (!version) return undefined;
     const size = 17 + 4 * version;
@@ -256,14 +256,14 @@ export const qr = (text: string): boolean[][] | undefined => {
 const SVG = "http://www.w3.org/2000/svg";
 
 /** The symbol as a picture: dark on white, with the quiet zone of four modules a reader needs. */
-export const qrElement = (text: string): SVGSVGElement | undefined => {
+export const qrElement = (text: string | Uint8Array, label = "QR code of the invite link"): SVGSVGElement | undefined => {
     const modules = qr(text);
     if (!modules) return undefined;
     const size = modules.length + 8;
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "QR code of the invite link");
+    svg.setAttribute("aria-label", label);
     svg.setAttribute("shape-rendering", "crispEdges");
     const back = document.createElementNS(SVG, "rect");
     back.setAttribute("width", String(size));

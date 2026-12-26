@@ -113,3 +113,27 @@ export const makeLoadNotes = <Id>() => {
         },
     };
 };
+
+/**
+ * Keep the creation page behind the first read of the registry. An unavailable
+ * or truncated list is not evidence that an account is new. In that case the
+ * page can still create accounts and the person can enter one from the menu.
+ */
+export const startCreation = async (
+    read: () => Promise<readonly { account: string; more?: boolean }[]>,
+    current: () => boolean,
+    start: (listed: string[] | undefined) => void,
+): Promise<void> => {
+    if (!current()) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let listed: string[] | undefined;
+    try {
+        const rows = await Promise.race([read(), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 10_000); })]);
+        if (rows && !rows.some((row) => row.more)) listed = rows.map((row) => row.account);
+    } catch {
+        // Fail closed. A later answer, after creation, cannot replace this baseline.
+    } finally {
+        clearTimeout(timer);
+    }
+    if (current()) start(listed);
+};
