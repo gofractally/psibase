@@ -7179,6 +7179,73 @@ struct MultiInvite {
     label: String,
 }
 
+/// A member that is an account and may approve
+fn account_member(name: &str) -> MultiMember {
+    MultiMember {
+        account: Some(account(name)),
+        key: None,
+        level: 3,
+        label: String::new(),
+    }
+}
+
+/// Makes the account `team` whose members are three accounts under the
+/// service, each with the one key given for it, two of them needed for a
+/// send and for a change of control. (An account becomes a member by an
+/// invite it accepts: the team starts with the K1 key `first`, which then
+/// leaves.) Answers the record's members.
+fn team_of_three(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    team: &str,
+    first: &Key,
+    members: [(&str, MultiMember); 3],
+) -> Vec<MultiMember> {
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let names = members.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    for (name, key) in members {
+        multi_team(chain, now, name, &[key], 1);
+    }
+    multi_team(chain, now, team, &[key_member(k1, &first.spki)], 1);
+    let invites: Vec<MultiInvite> = names
+        .iter()
+        .map(|name| MultiInvite {
+            person: account(name),
+            level: 3,
+            label: String::new(),
+        })
+        .collect();
+    let invited = action(
+        team,
+        "auth-multi",
+        "inviteMembers",
+        psio::to_pssz(&(account(team), invites)),
+    );
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    for name in &names {
+        let accepted = by_itself(
+            chain,
+            now,
+            action(name, "auth-multi", "acceptInvite", psio::to_pssz(&(account(team),))),
+        );
+        assert_eq!(accepted, Ok(Vec::new()));
+    }
+    let three: Vec<MultiMember> = names.iter().map(|name| account_member(name)).collect();
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), set_record(team, &three, 2), &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        multi_record(chain, team).map(|record| (record.members, record.needed, record.control)),
+        Some((three.clone(), 2, 2))
+    );
+    three
+}
+
 // EACH CLAIM COUNTS FOR ONE MEMBER, AND A CLAIM A TRANSACTION CARRIES TWICE
 // IS ONE CLAIM: a key two members share is one approval, however often the
 // transaction carries its claim. FAULT (found by reading while the mend
@@ -7198,56 +7265,20 @@ fn auth_multi_counts_a_claim_a_transaction_carries_twice_once() {
     const THREE: &str = "memberthree";
     let k1 = genesis_id(VERIFY_K1_WASM);
     let by_k1 = id_number(k1);
-    let account_member = |name: &str| MultiMember {
-        account: Some(account(name)),
-        key: None,
-        level: 3,
-        label: String::new(),
-    };
 
-    // Three accounts under the service, each with one key: the first two
-    // with THE SAME key
-    for (name, key) in [(ONE, &shared), (TWO, &shared), (THREE, &other)] {
-        multi_team(&mut chain, &mut now, name, &[key_member(k1, &key.spki)], 1);
-    }
-    // A team of the three, two of them needed. (An account becomes a
-    // member by an invite it accepts; the team's first key leaves.)
-    multi_team(&mut chain, &mut now, TEAM, &[key_member(k1, &first.spki)], 1);
-    let invites: Vec<MultiInvite> = [ONE, TWO, THREE]
-        .iter()
-        .map(|name| MultiInvite {
-            person: account(name),
-            level: 3,
-            label: String::new(),
-        })
-        .collect();
-    assert_eq!(
-        run_naming(
-            &mut chain,
-            &mut now,
-            &mut nonce,
-            by_k1,
-            action(TEAM, "auth-multi", "inviteMembers", psio::to_pssz(&(account(TEAM), invites))),
-            &[&first]
-        ),
-        (Ok(()), Ok(Vec::new()))
-    );
-    for name in [ONE, TWO, THREE] {
-        let accepted = by_itself(
-            &mut chain,
-            &mut now,
-            action(name, "auth-multi", "acceptInvite", psio::to_pssz(&(account(TEAM),))),
-        );
-        assert_eq!(accepted, Ok(Vec::new()));
-    }
-    let three = vec![account_member(ONE), account_member(TWO), account_member(THREE)];
-    assert_eq!(
-        run_naming(&mut chain, &mut now, &mut nonce, by_k1, set_record(TEAM, &three, 2), &[&first]),
-        (Ok(()), Ok(Vec::new()))
-    );
-    assert_eq!(
-        multi_record(&chain, TEAM).map(|record| (record.members, record.needed, record.control)),
-        Some((three, 2, 2))
+    // Three accounts under the service, each with one key, the first two
+    // with THE SAME key; and a team of the three, two of them needed
+    team_of_three(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        TEAM,
+        &first,
+        [
+            (ONE, key_member(k1, &shared.spki)),
+            (TWO, key_member(k1, &shared.spki)),
+            (THREE, key_member(k1, &other.spki)),
+        ],
     );
 
     let no = not_approved(TEAM, "accounts", "getAuthOf");
@@ -7291,4 +7322,306 @@ fn auth_multi_counts_a_claim_a_transaction_carries_twice_once() {
         ),
         (Ok(()), taken_as_multi())
     );
+}
+
+/// A P-256 key that signs
+struct P256Key {
+    signing: p256::ecdsa::SigningKey,
+    spki: Vec<u8>,
+}
+
+fn p256_key(seed: u8) -> P256Key {
+    P256Key {
+        signing: p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap(),
+        spki: p256_spki(seed),
+    }
+}
+
+/// A key of either curve, for a claim that names code of its own
+#[derive(Clone, Copy)]
+enum Signs<'a> {
+    K1(&'a Key),
+    P256(&'a P256Key),
+}
+
+impl Signs<'_> {
+    fn spki(&self) -> &[u8] {
+        match self {
+            Signs::K1(key) => &key.spki,
+            Signs::P256(key) => &key.spki,
+        }
+    }
+
+    /// The proof for what a transaction's keys sign: this key's signature
+    /// of it, in the low-S form the checkers take
+    fn proof(&self, signed: &[u8]) -> Vec<u8> {
+        match self {
+            Signs::K1(key) => {
+                use k256::ecdsa::signature::hazmat::PrehashSigner;
+                let signature: k256::ecdsa::Signature = key.signing.sign_prehash(signed).unwrap();
+                signature.normalize_s().unwrap_or(signature).to_bytes().to_vec()
+            }
+            Signs::P256(key) => {
+                use p256::ecdsa::signature::hazmat::PrehashSigner;
+                let signature: p256::ecdsa::Signature = key.signing.sign_prehash(signed).unwrap();
+                signature.normalize_s().unwrap_or(signature).to_bytes().to_vec()
+            }
+        }
+    }
+}
+
+/// [`run_naming`] for a transaction whose claims each name code of their
+/// own: for each claim, the id it names and the key
+fn run_claims(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    act: Action,
+    claimed: &[(psibase::CodeId, Signs)],
+) -> (Result<(), String>, Result<Vec<u8>, String>) {
+    *now += 1;
+    *nonce += 1;
+    let bc = chain.block_at(*now);
+    bc.call_start_block().unwrap();
+    let head = status(chain).head.unwrap();
+    let tapos = Tapos {
+        expiration: TimePointSec::from_ticks(*now + 1 + (*nonce % 8) as i64),
+        flags: 0,
+        refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+        claimBudget: 0,
+    };
+    let claims = claimed
+        .iter()
+        .map(|(id, key)| Claim {
+            service: id_number(*id),
+            rawData: key.spki().to_vec().into(),
+        })
+        .collect();
+    let transaction = psio::pssz::Nested::new(&Transaction {
+        tapos,
+        actions: vec![packed_empty(act)],
+        claims,
+    })
+    .unwrap();
+    let signed = psibase::signed_hash(&head.blockId, &psibase::sha256(transaction.bytes()));
+    let proofs = claimed.iter().map(|(_, key)| key.proof(&signed).into()).collect();
+    let trx = Rc::new(SignedTransaction {
+        transaction,
+        proofs,
+        subjectiveData: None,
+    });
+    let mut proofs = Ok(());
+    for i in 0..claimed.len() {
+        let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
+        if proofs.is_ok() {
+            proofs = verified.map_err(|e| e.what());
+        }
+    }
+    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let answer = result.map_err(|e| e.what()).map(|_| {
+        let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+        let results: Vec<Vec<u8>> = if answer.is_empty() {
+            Vec::new()
+        } else {
+            psio::from_pssz(&answer).unwrap()
+        };
+        results.into_iter().next().unwrap_or_default()
+    });
+    chain.finish(bc);
+    (proofs, answer)
+}
+
+// ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER. Each member is
+// met by its own whole claim (the id and the key); what is COUNTED is keys,
+// by their bytes alone. FAULT (before this change): approvals were told
+// apart by whole claims, and a claim is an id and a key. Two members that
+// are accounts, whose own auth service has the same key stored under the
+// ids of two checkers of its type, were two approvals by that key's one
+// holder: in a transaction of the account that lists both claims, and as
+// two approvals of a proposal.
+#[test]
+fn auth_multi_counts_one_key_as_one_approver_whatever_ids_it_is_claimed_under() {
+    let (first, other) = (k1_key(69), k1_key(70));
+    let shared = p256_key(71);
+    // (`verify-br1` is a checker of this chain: a P-256 key has two)
+    let (mut chain, mut now) =
+        multi_chain_with("auth-multi-one-key-two-ids", CodeRow::IS_VERIFY, Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let (r1, br1) = (genesis_id(VERIFY_R1_WASM), genesis_id(&accepts_anything_too()));
+    // The claims: the shared key under the code of each of its type's two
+    // checkers, and the other key
+    let by_r1 = (r1, Signs::P256(&shared));
+    let by_br1 = (br1, Signs::P256(&shared));
+    let by_other = (k1, Signs::K1(&other));
+
+    // THREE ACCOUNTS UNDER THE SERVICE, the members of a team that needs
+    // two of them. The first two have THE SAME KEY, each stored under
+    // another id; the third has another key.
+    let three = team_of_three(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        TEAM,
+        &first,
+        [
+            (ONE, key_member(r1, &shared.spki)),
+            (TWO, key_member(br1, &shared.spki)),
+            (THREE, key_member(k1, &other.spki)),
+        ],
+    );
+    // Each of the two is met by ITS OWN WHOLE CLAIM, the id and the key,
+    // and not by the other's
+    assert_eq!(
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(ONE), &[by_r1]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TWO), &[by_br1]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TWO), &[by_r1]),
+        (Ok(()), not_approved(TWO, "accounts", "getAuthOf"))
+    );
+
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let not_yet: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let approve = |name: &str| action(name, "auth-multi", "approve", psio::to_pssz(&(1u64,)));
+    let send = |name: &str| action(name, "auth-multi", "sendPreApproved", psio::to_pssz(&(1u64,)));
+    // (each step with what the node said of the proofs and what the action
+    // answered)
+    let mut seen = Vec::new();
+
+    // IN A TRANSACTION OF THE ACCOUNT. One claim of the shared key is one
+    // approval; so are its two claims, each the stored claim of another
+    // member, and the node takes both proofs.
+    seen.push((
+        "the team's action, one claim of the shared key",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_r1]),
+    ));
+    seen.push((
+        "the team's action, the shared key's two claims",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_r1, by_br1]),
+    ));
+    // Two different keys are two approvals, whichever claim of the shared
+    // key is listed
+    seen.push((
+        "the team's action, the shared key by one id and the other key",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_r1, by_other]),
+    ));
+    seen.push((
+        "the team's action, the shared key by the other id and the other key",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_br1, by_other]),
+    ));
+
+    // AS APPROVALS OF A PROPOSAL. The first member proposes an action of
+    // the team (its proposal carries its approval), the second approves:
+    // each by a transaction of its own that carries the shared key. They
+    // are one approval, and the proposal is not sent.
+    let proposed = action(
+        ONE,
+        "auth-multi",
+        "propose",
+        psio::to_pssz(&(
+            account(TEAM),
+            vec![asks_its_auth(TEAM)],
+            String::from("one key, two members"),
+            None::<u32>,
+        )),
+    );
+    seen.push((
+        "the first member proposes",
+        run_claims(&mut chain, &mut now, &mut nonce, proposed, &[by_r1]),
+    ));
+    seen.push((
+        "the second member approves, by the same key",
+        run_claims(&mut chain, &mut now, &mut nonce, approve(TWO), &[by_br1]),
+    ));
+    seen.push((
+        "a member sends it",
+        run_claims(&mut chain, &mut now, &mut nonce, send(THREE), &[by_other]),
+    ));
+    // The third member's approval is by another key: two, and it is sent
+    seen.push((
+        "the third member approves, by another key",
+        run_claims(&mut chain, &mut now, &mut nonce, approve(THREE), &[by_other]),
+    ));
+    seen.push((
+        "a member sends it again",
+        run_claims(&mut chain, &mut now, &mut nonce, send(THREE), &[by_other]),
+    ));
+
+    // FOR THE CONTROL RULE the same: the shared key's two claims do not
+    // change the record.
+    let fewer = vec![account_member(TWO), account_member(THREE)];
+    seen.push((
+        "a change of the record, the shared key's two claims",
+        run_claims(&mut chain, &mut now, &mut nonce, set_record(TEAM, &fewer, 2), &[by_r1, by_br1]),
+    ));
+    let record_before = multi_record(&chain, TEAM).map(|record| record.members);
+    // NO CLAIM THAT IS RIGHTLY THERE IS DROPPED. With the other key the
+    // record is changed: the first member leaves. The shared key now
+    // stands for the second member alone, whose claim is listed AFTER the
+    // one under the other id, which is nobody's: it is still met.
+    seen.push((
+        "the change, with the other key too",
+        run_claims(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            set_record(TEAM, &fewer, 2),
+            &[by_r1, by_br1, by_other],
+        ),
+    ));
+    seen.push((
+        "the team's action, the second member's claim listed after the other id's",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_r1, by_br1, by_other]),
+    ));
+    seen.push((
+        "the team's action, the shared key under the id no member has it stored with",
+        run_claims(&mut chain, &mut now, &mut nonce, asks_its_auth(TEAM), &[by_r1, by_other]),
+    ));
+
+    let meant = vec![
+        ("the team's action, one claim of the shared key", (Ok(()), no.clone())),
+        ("the team's action, the shared key's two claims", (Ok(()), no.clone())),
+        (
+            "the team's action, the shared key by one id and the other key",
+            (Ok(()), taken_as_multi()),
+        ),
+        (
+            "the team's action, the shared key by the other id and the other key",
+            (Ok(()), taken_as_multi()),
+        ),
+        ("the first member proposes", (Ok(()), Ok(psio::to_pssz(&1u64)))),
+        ("the second member approves, by the same key", (Ok(()), not_yet)),
+        (
+            "a member sends it",
+            (Ok(()), Err("proposal is not approved: 1 of 2 approvals".to_string())),
+        ),
+        ("the third member approves, by another key", (Ok(()), yes)),
+        ("a member sends it again", (Ok(()), Ok(Vec::new()))),
+        (
+            "a change of the record, the shared key's two claims",
+            (Ok(()), not_approved(TEAM, "auth-multi", "setRecord")),
+        ),
+        ("the change, with the other key too", (Ok(()), Ok(Vec::new()))),
+        (
+            "the team's action, the second member's claim listed after the other id's",
+            (Ok(()), taken_as_multi()),
+        ),
+        (
+            "the team's action, the shared key under the id no member has it stored with",
+            (Ok(()), no),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    assert_eq!(record_before, Some(three));
+    assert_eq!(multi_record(&chain, TEAM).map(|record| record.members), Some(fewer));
 }

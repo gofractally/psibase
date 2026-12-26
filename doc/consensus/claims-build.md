@@ -557,7 +557,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
-| `auth-multi`: `propose` and `approve` | which keys brought an approval (one number for each claim, `claim_number`), so that two members' approvals by one key count once; not who approved | none asked: the number is over the 8 bytes and the key ("one key, two ids", below) |
+| `auth-multi`: `propose` and `approve` | which keys brought an approval (one number for each claim, `claim_number`), so that two members' approvals by one key count once; not who approved | none asked, and none in the number: it is over the key's bytes alone ("one key is one approver", below) |
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
@@ -699,7 +699,7 @@ a key in an `auth-multi` record that this build of the service wrote (nothing ma
 before it is carried over: this set starts on a new chain), not of these two (nor of a
 key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 15 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 16 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -744,25 +744,31 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   answer `validate` refuses), and while the definer is named no claims meet it, also not
   those of its other members (`claims_meet`: the answer is no, not an abort, so an
   account that has this one as a member is still decided by its other members). The
-  approvals of a proposal are of members that are accounts and are counted as before.
-- A CLAIM A TRANSACTION CARRIES TWICE IS ONE CLAIM. FOUND while that mend was built, and
-  by reading there before this set (seen by a run against the module of that mend):
-  nothing refuses a transaction that lists one claim twice (the node checks each claim
-  with its proof, and the one proof serves both), and the service paired the claims
-  with the members as they were listed. So where two members that are accounts answer
-  to one key (or one member is the key and another an account with that key), its one
-  holder listed the claim twice and was two approvals, for a send and for the control
-  rule. `claims_meet` now takes each claim once. (The same key under two ids is two
-  claims still: next.)
-- ONE KEY, TWO IDS, WHERE THE MEMBERS ARE ACCOUNTS: FOUND by reading while that mend was
-  built; NOT SETTLED, not built, shown by no test. The service counts each claim for one
-  member, and counts two members' approvals of a proposal once where one key brought
-  both (`claim_number`); both tell claims apart by the 8 bytes and the key together. Two
-  member ACCOUNTS whose own auth service stores the same key under two ids (one settled
-  before the checker's account was given other code, one after) are therefore two
-  approvals by that key's one holder: in a transaction of the account that carries both
-  claims, and as two approvals of a proposal. Told apart by the key's bytes alone they
-  would count once (fewer approvals, never more).
+  approvals of a proposal are of members that are accounts: next.
+- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER. A member is met only by its
+  own whole claim, the id and the key; what is COUNTED is keys, told apart by their
+  bytes alone (two keys taken for one would be fewer approvals, never more).
+  - In a transaction of the account the claims are taken key by key (`claims_meet`): the
+    claims with the same key bytes are one thing a member is paired with, and a member
+    is met by a key where one of that key's claims is the member's. So no claim that is
+    rightly there is dropped, wherever in the list it stands.
+  - The approvals of a proposal are counted over the keys that brought them: each claim
+    of the transaction that brought an approval is kept as a number over its key's bytes
+    alone (`claim_number`), and two members' approvals by one key count once.
+
+  It closes two faults, both FOUND while the mend above was built:
+  - A CLAIM A TRANSACTION LISTS TWICE. Nothing refuses such a transaction (the node
+    checks each claim with its proof, and the one proof serves both), and the service
+    paired the claims with the members as they were listed. Where two members that are
+    accounts answer to one key (or one member is the key and another an account with
+    that key), its one holder listed the claim twice and was two approvals, for a send
+    and for the control rule. By reading this was there before this set. Test 15.
+  - ONE KEY UNDER TWO IDS. Two members that are accounts, whose own auth service has the
+    same key stored under two ids (of two checkers of its type; or one settled before
+    the checker's account was given other code and one after), were two approvals by
+    that key's one holder: in a transaction of the account that lists both claims, and
+    as two approvals of a proposal. Both told claims apart by the 8 bytes and the key
+    together. Test 16.
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -893,7 +899,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 15), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 16), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -956,6 +962,18 @@ one set of members to every `authSet`).
     same key. That key's claim is one approval, also where the transaction lists it
     twice (the node takes both proofs), for an ordinary action and for a change of the
     record. With the third member's key it is two, also where it is listed twice.
+16. `auth_multi_counts_one_key_as_one_approver_whatever_ids_it_is_claimed_under`. On a
+    chain where a P-256 key has two checkers (as in 14), three accounts under the
+    service are the members of a team that needs two of them. The first two have the
+    same key, one stored under each checker's id; each is met by its own claim and not
+    by the other's. In a transaction of the team that key's two claims (the node takes
+    both proofs) are one approval, for an ordinary action and for a change of the
+    record; with the third member's key they are two. As approvals of a proposal: the
+    first member proposes, the second approves by the same key, and a member's send is
+    refused with `proposal is not approved: 1 of 2 approvals`; the third approves by
+    another key and it is sent. Then the first member leaves the record: the second's
+    claim, listed after the claim of the same key under the other id, is still met; and
+    the key under the id no member has it stored with is nobody's.
 
 How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
 against the module built from the service as
@@ -975,7 +993,13 @@ stored key was taken a second time under the id of the code held now. The fourth
 12 did NOT fail there: the id was asked for the key's own type from the start. It fails
 where a fault is put into the service that asks whether the id is that of ANY checker's
 code, of whatever type of key. 15 was run against the module before its mend (the one of
-14): the claim listed twice approved as two members.
+14): the claim listed twice approved as two members. 16 was run against the module of
+15: the key's two claims approved the team's action and its change of the record, and
+the second member's approval by the same key made the proposal's approvals two, so that
+a member's send of it went through. Its last case but one, a member's claim listed
+after the claim of the same key under another id, did NOT fail there (claims were paired
+one by one): it fails, alone, where a fault is put into the service that lets the first
+claim of a key stand for the key.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1037,7 +1061,7 @@ machine that built it. With `auth-multi`'s part: `auth-multi` 305,811 bytes (299
 built from the service as it was), new among the stored modules
 (`packages/system/MultiAuth/service/build.sh`); no folder path either. With the second
 reading's mend of it (one key, one member): 306,074. With a claim listed twice taken
-once: 306,327.
+once: 306,327. With one key counted as one approver: 306,513.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
