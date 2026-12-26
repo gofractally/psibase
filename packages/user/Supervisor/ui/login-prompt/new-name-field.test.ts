@@ -33,6 +33,8 @@ vi.mock("../../../Host/LoginPrompt/ui/src/hooks/use-create-account", () => ({
     useCreateAccount: () => ({ mutateAsync: async (name: string) => (asked.made.push(name), "a key") }),
 }));
 vi.mock("../../../Host/LoginPrompt/ui/src/hooks/use-connect-account", () => ({ useConnectAccount: () => ({ mutateAsync: async () => {} }) }));
+// (The prompt's sign-in asks for the invite's acceptance as a call of its own: hooks/use-sign-in.ts.)
+vi.mock("../../../Host/LoginPrompt/ui/src/hooks/use-accept-invite", () => ({ useAcceptInvite: () => ({ mutateAsync: async () => {}, isPending: false }) }));
 // (The steps after the form, and the card around it, are not what is tested: each is a plain box.)
 vi.mock("@shared/components/account-key/save-key-step", async () => {
     const { createElement } = await import("react");

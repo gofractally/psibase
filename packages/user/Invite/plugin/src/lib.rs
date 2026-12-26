@@ -16,7 +16,9 @@ use types::*;
 mod db;
 use db::*;
 
+mod active;
 mod read;
+mod token;
 
 use bindings::exports::{
     invite::{self},
@@ -150,14 +152,85 @@ fn prepare_new_invite_impl(
     })
 }
 
-/// A READ OF THE INVITE THAT FAILED, IN AN EXPORT THAT HAS NO WAY TO ANSWER
-/// A FAILURE (its interface gives a `bool`, an `option`, a `string` or
-/// nothing; `import-invite-token` has a `result` and answers the error).
-/// Such an export stops, with the plugin's own words for the failure. It
-/// does not go on with "no invite" or "cannot create an account": that is an
-/// answer about an invite, and none was read.
-fn or_stop<T>(read: Result<T, Error>) -> T {
-    read.unwrap_or_else(|error| panic!("{}", error.message))
+/// WHAT THE EXPORTS THAT ASK ABOUT THE ACTIVE INVITE, OR ACT ON IT, ASK OF
+/// THIS PLUGIN (active.rs has what they answer and the order they act in):
+/// this device's token table, the host's keys and the transaction being
+/// made. A failure here is the plugin's error, handed up: nothing stops.
+struct Live;
+
+impl From<active::Refused> for Error {
+    fn from(refused: active::Refused) -> Self {
+        match refused {
+            active::Refused::NoActiveInvite => NoActiveInvite.into(),
+            active::Refused::CannotCreateAccount => CannotCreateAccount.into(),
+            active::Refused::InvalidAccountName => InvalidAccountName.into(),
+        }
+    }
+}
+
+/// What a link's text, or the invite it names, can bring about (token.rs):
+/// the plugin's error, and no stop.
+impl From<token::Refused> for Error {
+    fn from(refused: token::Refused) -> Self {
+        match refused {
+            token::Refused::TokenNotRead => TokenNotRead.into(),
+            token::Refused::TokenDoesNotOpen => TokenDoesNotOpen.into(),
+            token::Refused::InviteNotRead(why) => QueryError(why).into(),
+            token::Refused::NoActiveInvite => NoActiveInvite.into(),
+        }
+    }
+}
+
+impl active::Invites for Live {
+    type Failed = Error;
+
+    fn active_id(&mut self) -> Result<Option<u32>, Error> {
+        InviteTokensTable::active_invite_id()
+    }
+
+    fn can_create(&mut self) -> Result<bool, Error> {
+        InviteTokensTable::active_can_create_account()
+    }
+
+    fn is_account_name(&self, account: &str) -> bool {
+        psibase::is_account_name(account) && AccountNumber::from_exact(account).is_ok()
+    }
+
+    fn use_credential(&mut self) -> Result<(), Error> {
+        // (The key is read first: a read that failed has hooked nothing.)
+        let credential_key = InviteTokensTable::active_credential_key()?;
+        hook_actions_sender();
+        credentials::api::use_p256_credential(&credential_key);
+        Ok(())
+    }
+
+    fn add_creation(&mut self, account: &str) -> Result<String, Error> {
+        let new_account_keys = host::crypto::generate_unmanaged_keypair()?;
+        let new_acc_pubkey = host::crypto::import_key(&new_account_keys.private_key)?;
+        let key = host::crypto::to_der(&new_acc_pubkey)?.into();
+
+        let id = AccountNumber::from_exact(account).map_err(|_| InvalidAccountName)?;
+        if id.is_hashed() {
+            let spec = psibase::services::auth_sig::KeySpec::of(key);
+            Invite::Wrapper::add_to_tx().newNamed(account.to_string(), spec.clone(), spec);
+        } else {
+            Invite::Wrapper::add_to_tx().createAccount(id, key);
+        }
+
+        Ok(new_account_keys.private_key)
+    }
+
+    fn note_created(&mut self) -> Result<(), Error> {
+        InviteTokensTable::account_created()
+    }
+
+    fn add_acceptance(&mut self, id: u32) {
+        Invite::Wrapper::add_to_tx().accept(id);
+    }
+
+    fn note_accepted(&mut self) -> Result<(), Error> {
+        InviteTokensTable::accepted()
+    }
 }
 
 impl Invitee for InvitePlugin {
@@ -165,7 +238,7 @@ impl Invitee for InvitePlugin {
     fn import_invite_token(token: String) -> Result<u32, Error> {
         // (An invite that could not be read is that failure, and is not
         // "no longer valid or expired".)
-        match InviteTokensTable::import(token)? {
+        match InviteTokensTable::import(&token)? {
             Some(invite_id) => Ok(invite_id),
             None => Err(InviteNotValid.into()),
         }
@@ -174,85 +247,45 @@ impl Invitee for InvitePlugin {
     /// Returns whether or not an invite from someone is active for the caller
     /// application
     #[psibase_plugin::authorized(None)]
-    fn is_active_invite() -> bool {
-        or_stop(InviteTokensTable::active_invite_id()).is_some()
+    fn is_active_invite() -> Result<bool, Error> {
+        active::is_active(&mut Live)
     }
 
-    /// If there is an active invite, reject it
-    fn reject_active_invite() {
+    /// If there is an active invite, reject it. (A caller that is not allowed
+    /// to, and a read of the invite that failed, are each the error: nothing
+    /// is rejected.)
+    fn reject_active_invite() -> Result<(), Error> {
         let app = host::client::get_active_app();
         let auth = trust::authorized_with_whitelist::<Self>(
             TrustLevel::Low,
             "reject_active_invite",
             &[app.as_str()],
-        )
-        .unwrap();
+        )?;
         if !auth {
-            panic!("{}", trust::unauthorized_error("reject_active_invite"));
+            return Err(trust::unauthorized_error("reject_active_invite"));
         }
 
-        or_stop(InviteTokensTable::reject_active());
+        InviteTokensTable::reject_active()
     }
-}
-
-fn use_active_invite() {
-    hook_actions_sender();
-
-    credentials::api::use_p256_credential(
-        &or_stop(InviteTokensTable::active_credential_key()).unwrap(),
-    );
 }
 
 impl Redemption for InvitePlugin {
-    fn get_active_invite() -> Option<bool> {
+    fn get_active_invite() -> Result<Option<bool>, Error> {
         assert!(host::client::get_sender() == "host");
 
-        or_stop(InviteTokensTable::active_invite_id())?;
-
-        Some(or_stop(InviteTokensTable::active_can_create_account()))
+        active::active_invite(&mut Live)
     }
 
-    fn create_new_account(account: String) -> String {
+    fn create_new_account(account: String) -> Result<String, Error> {
         assert!(host::client::get_sender() == "host");
 
-        assert!(
-            or_stop(InviteTokensTable::active_can_create_account()),
-            "Active invite token cannot be used to create an account"
-        );
-
-        use_active_invite();
-
-        let new_account_keys = host::crypto::generate_unmanaged_keypair().unwrap();
-        let new_acc_pubkey = host::crypto::import_key(&new_account_keys.private_key).unwrap();
-
-        assert!(psibase::is_account_name(&account), "Invalid account name");
-        let id = AccountNumber::from_exact(&account).unwrap();
-        let key = host::crypto::to_der(&new_acc_pubkey).unwrap().into();
-        if id.is_hashed() {
-            let spec = psibase::services::auth_sig::KeySpec::of(key);
-            Invite::Wrapper::add_to_tx().newNamed(account, spec.clone(), spec);
-        } else {
-            Invite::Wrapper::add_to_tx().createAccount(id, key);
-        }
-
-        or_stop(InviteTokensTable::account_created());
-
-        new_account_keys.private_key
+        active::create_new_account(&mut Live, &account)
     }
 
-    fn accept() {
+    fn accept() -> Result<(), Error> {
         assert!(host::client::get_sender() == "host");
 
-        use_active_invite();
-
-        let Some(inviteId) = or_stop(InviteTokensTable::active_invite_id()) else {
-            println!("No active invite token");
-            return;
-        };
-
-        Invite::Wrapper::add_to_tx().accept(inviteId);
-
-        or_stop(InviteTokensTable::accepted());
+        active::accept(&mut Live)
     }
 }
 
@@ -299,8 +332,8 @@ impl Inviter for InvitePlugin {
 
     #[psibase_plugin::authorized(Low)]
     fn delete_invite(token: String) -> Result<(), Error> {
-        let decoded = InviteTokensTable::decode_invite_token(token)?;
-        Invite::Wrapper::add_to_tx().delInvite(decoded.0);
+        let invite_id = InviteTokensTable::invite_id_of(&token)?;
+        Invite::Wrapper::add_to_tx().delInvite(invite_id);
 
         Ok(())
     }

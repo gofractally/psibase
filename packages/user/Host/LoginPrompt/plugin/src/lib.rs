@@ -4,6 +4,7 @@ use psibase_plugin_workspace_hack as _;
 mod bindings;
 mod errors;
 mod interfaces;
+mod invited;
 mod plugin;
 
 pub(crate) const HOST_APP: &str = "host";

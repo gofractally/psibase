@@ -2,17 +2,16 @@ import { CircleUserRound } from "lucide-react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { prompt } from "@psibase/common-lib";
-
 import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
 import { ErrorCard } from "@shared/components/error-card";
 import { CardContent, CardTitle } from "@shared/shadcn/ui/card";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { AccountListItem } from "./components/account-list-item";
-import { useConnectAccount } from "./hooks/use-connect-account";
+import { SignInNote } from "./components/sign-in-note";
 import { useGetAllAccounts } from "./hooks/use-get-all-accounts";
 import { useRemoveAccount } from "./hooks/use-remove-account";
+import { useSignIn } from "./hooks/use-sign-in";
 
 export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
     const navigate = useNavigate();
@@ -21,7 +20,7 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
     const { data: accounts, isPending, isSuccess, error } = useGetAllAccounts();
 
     // mutations
-    const connectAccountMutation = useConnectAccount();
+    const signIn = useSignIn();
     const removeAccountMutation = useRemoveAccount();
 
     const accountsList = Array.isArray(accounts) ? accounts : [];
@@ -34,13 +33,8 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
 
     const handleLogin = async (accountName: string) => {
         if (!isPrompt) return;
-        try {
-            await connectAccountMutation.mutateAsync(accountName);
-            prompt.finished();
-        } catch (e) {
-            console.error("Login failed");
-            console.error(e);
-        }
+        // (What it has to say is said in the card, over the accounts, which stay: hooks/use-sign-in.ts.)
+        await signIn.signIn(accountName);
     };
 
     const handleRemoveAccount = async (accountName: string) => {
@@ -57,18 +51,6 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                 error={
                     new Error(
                         "There was an error loading your accounts. Refresh the page to try again.",
-                    )
-                }
-            />
-        );
-    }
-
-    if (connectAccountMutation.error) {
-        return (
-            <ErrorCard
-                error={
-                    new Error(
-                        "There was an error logging in. Please try again.",
                     )
                 }
             />
@@ -95,6 +77,7 @@ export const ConnectPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                 <CardTitle className="mb-6 text-3xl font-normal">
                     {isPrompt ? "Choose an account" : "Your accounts"}
                 </CardTitle>
+                <SignInNote signIn={signIn} />
                 <div className="space-y-3">
                     <ul>
                         {accountsList.map((name) => {
