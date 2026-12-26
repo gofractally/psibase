@@ -261,7 +261,11 @@ export const makeCertificate = (dir, host, ca) => {
     const csr = path.join(dir, "tls.csr");
     execFileSync("openssl", ["req", "-new", "-key", key, "-config", cnf, "-out", csr], { stdio: "ignore" });
     const leaf = path.join(dir, "tls.leaf.pem");
-    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
+    // SIGNED WITH SHA-256, BY NAME. Which `openssl` this is depends on the PATH of whoever runs the walk, and with
+    // no digest named the answer differs: LibreSSL 3.3 signs with an EC key as ecdsa-with-SHA1, and a client of
+    // today refuses such a leaf ("CA signature digest algorithm too weak"), which looks like a node that never
+    // answered.
+    execFileSync("openssl", ["x509", "-req", "-sha256", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
     // What the node presents is its certificate AND the CA's after it: the
     // walk's browser trusts the CA by its key, which it finds in what the
     // node sends (`trustOnly`); every other client is given the CA's
@@ -313,16 +317,19 @@ const startNode = async () => {
         await pause(500);
     }
     expect(fs.existsSync(W.socket), `the node made no socket in 60 s: see ${W.chainDir}/node.log`);
-    // (The https listener is up with the socket; one answer shows it.)
+    // (The https listener is up with the socket; one answer shows it. WHAT THE LAST TRY FAILED WITH IS SAID: a
+    // certificate this client refuses is not a node that is silent, and the two read the same without it.)
+    let last;
     for (let i = 0; i < 40; i += 1) {
         try {
             await ask(`x-admin.${W.host}`, "/admin-login/state");
             return;
-        } catch {
+        } catch (e) {
+            last = e;
             await pause(500);
         }
     }
-    throw new Error("the node's https port did not answer");
+    throw new Error(`the node's https port did not answer (${String(last?.message ?? last).split("\n")[0].slice(0, 200)})`);
 };
 
 const stopNode = async () => {
