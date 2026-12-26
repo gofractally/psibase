@@ -355,7 +355,9 @@ await step(a, `change recovery partner: the name typed is carried through the va
     await security(page);
     a.log.length = 0;
     a.visited.length = 0;
-    await page.fill('#view-manage input[placeholder="new partner\'s account"]', B);
+    // (The field is found by what it is called, "New recovery partner": the page gives it that as its accessible name
+    // (sign-in/name-fields.ts, set by common-lib's quiet-field as `aria-label`). Never by the example drawn in it.)
+    await page.locator("#view-manage").getByRole("textbox", { name: "New recovery partner", exact: true }).fill(B);
     await page.click('#view-manage button:has-text("Change recovery partner")');
     const said = await mgNotice(page, "Requested.");
     const did = hopped(a);
