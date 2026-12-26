@@ -1,0 +1,324 @@
+//! # The price adjuster
+//!
+//! A value that follows use: it rises while the use counted in a window
+//! is over a target and falls while it is under one. Three figures of
+//! this service are such a value (gofractally/psibase#2599): the price
+//! of a unit of network bandwidth and the price of a unit of CPU (the
+//! rows of `RateLimitPricing`), and the surge multiplier of disk
+//! (`DiskSurge`, in the row of `CapacityPricing`). The record is kept IN
+//! THE ROW THAT IS PRICED BY IT, so that a price is read with the row
+//! every charge reads anyway and written with the row a block's start
+//! writes anyway: no row, no read and no write is the adjuster's own.
+//!
+//! THE ARITHMETIC IS THE `diff-adj` SERVICE'S, LINE FOR LINE
+//! (`packages/user/DiffAdjust/service/src/lib.rs`), where these records
+//! were kept and from where this service called for every price: the
+//! same operations on the same types in the same order, 64-bit floats
+//! among them, so that every value is the one that service gave. Its
+//! tests are this file's (`tests/adjuster.rs`), with their figures.
+//! What is not here is what a record of another service needed and a
+//! record of one's own does not: the record's number, the account that
+//! may report use, the NFT that may change the settings. What changed:
+//!
+//! * THE TIME IS HANDED IN. That service asked `transact` for the block
+//!   being built at every operation, by a call. Here every operation
+//!   takes `now`: the time of the block being built, in seconds, which
+//!   this service reads from the node's status row (`db::block_time`),
+//!   the row `transact` answers from.
+//! * NOTHING IS WRITTEN HERE. An operation changes the record it is
+//!   given; whoever holds the row writes it. (That service wrote its
+//!   record only when an operation had changed it; the rows these
+//!   records are in are written by their holders whether or not.)
+//! * A SETTING THAT IS REFUSED IS AN ERROR TO THE CALLER, in the words
+//!   that service aborted with, so that the refusals are tested as the
+//!   arithmetic is. The callers in this service abort with them.
+//!
+//! The value is called a difficulty and its parts keep the names that
+//! service gave them, so that the two can be read side by side.
+
+use psibase::TimePointSec;
+
+const ONE_MILLION: u32 = 1_000_000;
+
+/// An adjuster's record. A record with a window of 0 seconds (the
+/// default record among them) is no adjuster: `new` makes one, and an
+/// operation on such a record divides by its window and fails.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Adjuster {
+    /// The length of a window, in seconds: the value is lowered once for
+    /// each window that ran out with the use counted in it under
+    /// `target_min`
+    pub window_seconds: u32,
+    /// The use counted since the window began, less what increases have
+    /// taken out of it
+    pub activity_count: u32,
+    /// Under this much use in a window the value falls
+    pub target_min: u32,
+    /// Over this much use the value rises: once for every
+    /// `target_max + 1` of use
+    pub target_max: u32,
+    /// The value is never under this
+    pub floor_difficulty: u64,
+    /// The value
+    pub active_difficulty: u64,
+    /// When the window began. One second after the time of the block
+    /// for a record just made and after an increase (see
+    /// `check_difficulty_increase`)
+    pub last_update: TimePointSec,
+    /// By how much one increase raises the value, in parts per million
+    /// of it (50000: 5%)
+    pub increase_ppm: u32,
+    /// By how much one decrease lowers the value, in parts per million
+    /// of it; at most 1000000
+    pub decrease_ppm: u32,
+}
+
+impl Adjuster {
+    fn check_targets(target_min: u32, target_max: u32) -> Result<(), &'static str> {
+        if target_min <= target_max {
+            Ok(())
+        } else {
+            Err("target_min must not exceed target_max")
+        }
+    }
+
+    fn check_window_seconds(seconds: u32) -> Result<(), &'static str> {
+        if seconds > 0 {
+            Ok(())
+        } else {
+            Err("window seconds must be above 0")
+        }
+    }
+
+    fn check_decrease_ppm(decrease_ppm: u32) -> Result<(), &'static str> {
+        if decrease_ppm <= ONE_MILLION {
+            Ok(())
+        } else {
+            Err("decrease_ppm must not exceed 1_000_000")
+        }
+    }
+
+    /// A new record (that service's `create`): the value at
+    /// `initial_difficulty`, no use counted, and the window beginning
+    /// one second after `now`.
+    pub fn new(
+        initial_difficulty: u64,
+        window_seconds: u32,
+        target_min: u32,
+        target_max: u32,
+        floor_difficulty: u64,
+        increase_ppm: u32,
+        decrease_ppm: u32,
+        now: TimePointSec,
+    ) -> Result<Self, &'static str> {
+        Self::check_targets(target_min, target_max)?;
+        Self::check_window_seconds(window_seconds)?;
+        Self::check_decrease_ppm(decrease_ppm)?;
+
+        let last_updated = now + psibase::Seconds::from_ticks(1); // See comment in check_difficulty_increase
+
+        Ok(Self {
+            active_difficulty: initial_difficulty,
+            activity_count: 0,
+            floor_difficulty,
+            target_min,
+            target_max,
+            window_seconds,
+            last_update: last_updated,
+            increase_ppm,
+            decrease_ppm,
+        })
+    }
+
+    fn ratio_increase(&self) -> f64 {
+        self.increase_ppm as f64 / ONE_MILLION as f64
+    }
+
+    fn ratio_decrease(&self) -> f64 {
+        self.decrease_ppm as f64 / ONE_MILLION as f64
+    }
+
+    fn apply_increase(difficulty: u64, factor: f64, times: u32) -> u64 {
+        if times == 0 || difficulty == u64::MAX || factor <= 1.0 {
+            return difficulty;
+        }
+        // `powi` takes i32, so `times` beyond i32::MAX can't be cast; saturate to infinity.
+        let powered = if times > i32::MAX as u32 {
+            f64::INFINITY
+        } else {
+            factor.powi(times as i32)
+        };
+        // Large exponents can overflow to inf or NaN on wasm; increases saturate, never collapse to zero.
+        if !powered.is_finite() || powered >= u64::MAX as f64 {
+            return u64::MAX;
+        }
+        let diff_as_f64 = difficulty as f64 * powered;
+        assert!(
+            !diff_as_f64.is_nan(),
+            "diffadjust increase computation resulted in NaN",
+        );
+        let next = diff_as_f64 as u64;
+        // Integer truncation can erase a small increase; always move by at least 1.
+        next.max(difficulty.saturating_add(1))
+    }
+
+    fn apply_decrease(mut difficulty: u64, factor: f64, times: u32, floor: u64) -> u64 {
+        if times == 0 {
+            return difficulty;
+        }
+        let factor = factor.max(0.0);
+        if factor == 0.0 {
+            return floor;
+        }
+        if factor == 1.0 {
+            return difficulty;
+        }
+        // Per-window truncate + floor so batching N windows matches N single-window steps.
+        for _ in 0..times {
+            let diff_as_f64 = difficulty as f64 * factor;
+            assert!(
+                !diff_as_f64.is_nan(),
+                "diffadjust decrease computation resulted in NaN",
+            );
+            difficulty = diff_as_f64 as u64;
+            if difficulty <= floor {
+                return floor;
+            }
+        }
+        difficulty
+    }
+
+    /// The windows that ran out by `now` are taken in: the count of use
+    /// starts again, and the value falls once for each of them if the
+    /// use counted was under `target_min`. Returns the value.
+    ///
+    /// (The seconds run out are narrowed to 32 bits as that service
+    /// narrowed them, and nothing is dropped by it in this service: `now`
+    /// is a block's time, 32 bits of seconds widened, and `last_update`
+    /// is only ever a `now` of before, one second more, or a `now` less
+    /// part of a window, so the difference is under 2^32.)
+    fn check_difficulty_decrease(&mut self, now: TimePointSec) -> u64 {
+        let seconds_elapsed = (now.ticks() - self.last_update.ticks()).max(0) as u32;
+        let windows_elapsed = seconds_elapsed / self.window_seconds;
+        if windows_elapsed > 0 {
+            let below_target = self.activity_count < self.target_min;
+            let seconds_remainder = seconds_elapsed % self.window_seconds;
+            self.activity_count = 0;
+            self.last_update = TimePointSec::from_ticks(now.ticks() - seconds_remainder as i64);
+            if below_target {
+                let factor = 1.0 - self.ratio_decrease();
+                self.active_difficulty = Self::apply_decrease(
+                    self.active_difficulty,
+                    factor,
+                    windows_elapsed,
+                    self.floor_difficulty,
+                );
+            }
+        }
+        self.active_difficulty = self.active_difficulty.max(self.floor_difficulty);
+        self.active_difficulty
+    }
+
+    fn check_difficulty_increase(&mut self, clamp_increase: bool, now: TimePointSec) -> u64 {
+        if self.activity_count > self.target_max {
+            let factor = 1.0 + self.ratio_increase();
+            // `target_max` activity accumulates with no adjustment; the next unit triggers
+            //   one. So one adjustment is applied per `target_max + 1` activity, and the
+            //   cumulative adjustments for `activity_count` in a window is
+            //   floor(activity_count / (target_max + 1)).
+            // The remainder is carried in `activity_count` so a batched
+            //   increment produces the same result as the equivalent single increments.
+            // (u64 math avoids overflow when target_max == u32::MAX.)
+            let activity_per_adjustment = self.target_max as u64 + 1;
+            let mut adjustments = (self.activity_count as u64 / activity_per_adjustment) as u32;
+            if clamp_increase {
+                adjustments = adjustments.min(1);
+            }
+            self.active_difficulty =
+                Self::apply_increase(self.active_difficulty, factor, adjustments);
+            self.activity_count = if clamp_increase {
+                0
+            } else {
+                (self.activity_count as u64 % activity_per_adjustment) as u32
+            };
+            // The update is happening "mid block", so we round up to the next second. In other words,
+            // updates happens at the "end" of the block. Without this, a one-second block window would
+            // cause a decrease every block, because an increase zeroes out the activity_count, so each block
+            // would consider a window to have elapsed.
+            self.last_update = now + psibase::Seconds::from_ticks(1);
+        }
+        self.active_difficulty
+    }
+
+    /// `activity` more use is counted (that service's `increment`), and
+    /// the value rises once for every `target_max + 1` of use counted;
+    /// what is left of the count is carried.
+    ///
+    /// Returns THE VALUE BEFORE ANY INCREASE THIS USE MAKES: with the
+    /// windows that ran out by `now` taken in, and nothing more.
+    pub fn increment(&mut self, activity: u32, now: TimePointSec) -> u64 {
+        let difficulty = self.check_difficulty_decrease(now);
+        self.activity_count = self.activity_count.saturating_add(activity);
+        self.check_difficulty_increase(false, now);
+        difficulty
+    }
+
+    /// The targets are set (that service's `set_targets`). The windows
+    /// that ran out by `now` are taken in first, at the targets as they
+    /// were; and if the use already counted is over the new `target_max`
+    /// the value rises ONCE, however far over it is, and the count
+    /// starts again.
+    pub fn set_targets(
+        &mut self,
+        target_min: u32,
+        target_max: u32,
+        now: TimePointSec,
+    ) -> Result<(), &'static str> {
+        Self::check_targets(target_min, target_max)?;
+        self.check_difficulty_decrease(now);
+        self.target_min = target_min;
+        self.target_max = target_max;
+        self.check_difficulty_increase(true, now);
+        Ok(())
+    }
+
+    /// The two rates are set (that service's `set_ppm`). The windows
+    /// that ran out by `now` are taken in first, at the rate as it was.
+    pub fn set_ppm(
+        &mut self,
+        increase_ppm: u32,
+        decrease_ppm: u32,
+        now: TimePointSec,
+    ) -> Result<(), &'static str> {
+        Self::check_decrease_ppm(decrease_ppm)?;
+        self.check_difficulty_decrease(now);
+        self.increase_ppm = increase_ppm;
+        self.decrease_ppm = decrease_ppm;
+        Ok(())
+    }
+
+    /// The value at `now` (that service's `get_diff`): with the windows
+    /// that ran out by then taken in. THE RECORD IS NOT CHANGED: the
+    /// windows are taken in again, from the record as it is kept, by the
+    /// next operation that changes it.
+    pub fn value(&self, now: TimePointSec) -> u64 {
+        self.clone().check_difficulty_decrease(now)
+    }
+
+    /// `(target_min, target_max)` (that service's `get_targets`).
+    pub fn targets(&self) -> (u32, u32) {
+        (self.target_min, self.target_max)
+    }
+}

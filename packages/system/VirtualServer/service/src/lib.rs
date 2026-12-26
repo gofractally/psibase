@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+pub mod adjuster;
 pub mod resource_type;
 pub mod rpc;
 pub mod tables;
