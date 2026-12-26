@@ -575,11 +575,170 @@ struct Line<'a> {
     pinned: [u64; 3],
 }
 
+const SIGNATURE_TAG: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+const POSSESSION_TAG: &[u8] = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+
+/// The 32 bytes the key made from `seed` signs in the inputs.
+fn other_hash(seed: u8) -> [u8; 32] {
+    std::array::from_fn(|i| {
+        seed.wrapping_mul(31)
+            .wrapping_add((i as u8).wrapping_mul(7))
+    })
+}
+
+/// K1: 32 keys, each over its own 32 bytes.
+fn k1_signed() -> Vec<Signed> {
+    (1..=32u8)
+        .map(|seed| {
+            use k256::ecdsa::signature::hazmat::PrehashSigner;
+            use k256::ecdsa::{Signature, SigningKey};
+            let hash = other_hash(seed);
+            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
+            let signature: Signature = key.sign_prehash(&hash).unwrap();
+            let signature = signature.normalize_s().unwrap_or(signature);
+            let form = |compress: bool| {
+                let point = key.verifying_key().to_encoded_point(compress);
+                spki(K1_ALGORITHM, point.as_bytes())
+            };
+            Signed {
+                hash,
+                compressed: form(true),
+                uncompressed: form(false),
+                proof: signature.to_bytes().to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// R1: 32 keys, each over its own 32 bytes.
+fn r1_signed() -> Vec<Signed> {
+    (1..=32u8)
+        .map(|seed| {
+            use p256::ecdsa::signature::hazmat::PrehashSigner;
+            use p256::ecdsa::{Signature, SigningKey};
+            let hash = other_hash(seed);
+            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
+            let signature: Signature = key.sign_prehash(&hash).unwrap();
+            let signature = signature.normalize_s().unwrap_or(signature);
+            let form = |compress: bool| {
+                let point = key.verifying_key().to_encoded_point(compress);
+                spki(R1_ALGORITHM, point.as_bytes())
+            };
+            Signed {
+                hash,
+                compressed: form(true),
+                uncompressed: form(false),
+                proof: signature.to_bytes().to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// P-384: the eight signatures of the vector file, each by its own key
+/// over its own 32 bytes.
+fn p384_signed() -> Vec<Signed> {
+    p384_signatures()
+        .iter()
+        .map(|(hash, key, proof)| Signed {
+            hash: *hash,
+            compressed: key.clone(),
+            uncompressed: p384_uncompressed(key),
+            proof: proof.clone(),
+        })
+        .collect()
+}
+
+/// The inputs of the BLS checker, from signatures by eight keys. A key has
+/// one form (48 bytes); the other is refused as no key.
+fn bls_inputs() -> Vec<Input> {
+    use blst::min_pk::{PublicKey, SecretKey, Signature};
+    let signed: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = (1..=8u8)
+        .map(|seed| {
+            let hash = other_hash(seed);
+            let secret = SecretKey::key_gen(&[seed; 32], &[]).unwrap();
+            (
+                hash,
+                secret.sk_to_pk().compress().to_vec(),
+                secret.sign(&hash, SIGNATURE_TAG, &[]).compress().to_vec(),
+            )
+        })
+        .collect();
+    let mut inputs = Vec::new();
+    let mut add = |kind, hash: &[u8; 32], key: &[u8], proof: &[u8], refused| {
+        inputs.push(Input {
+            kind,
+            hash: *hash,
+            key: key.to_vec(),
+            proof: proof.to_vec(),
+            refused,
+        })
+    };
+    for (i, (hash, key, proof)) in signed.iter().enumerate() {
+        let other = &signed[(i + 1) % signed.len()];
+        add("accepted", hash, key, proof, None);
+        add("refused: another hash", &other.0, key, proof, Some(INVALID));
+        add("refused: another key", hash, &other.1, proof, Some(INVALID));
+    }
+    let (hash, key, proof) = &signed[0];
+    let uncompressed = SecretKey::key_gen(&[1u8; 32], &[])
+        .unwrap()
+        .sk_to_pk()
+        .serialize();
+    add(
+        "refused: the key uncompressed",
+        hash,
+        &uncompressed,
+        proof,
+        Some(NO_KEY),
+    );
+    add(
+        "refused: a proof one byte short",
+        hash,
+        key,
+        &proof[..95],
+        Some(INVALID),
+    );
+    // A point of the curve that is outside the group of prime order: the
+    // first small x that is of a point (about one in two is), and almost
+    // no point of the curve is in the group.
+    let outside = |size: usize, in_group: &dyn Fn(&[u8]) -> Option<bool>| {
+        (1..=255u8)
+            .find_map(|x| {
+                let mut point = vec![0u8; size];
+                point[0] = 0x80;
+                point[size - 1] = x;
+                (in_group(&point) == Some(false)).then_some(point)
+            })
+            .expect("a point outside the group")
+    };
+    let no_proof = outside(96, &|bytes| {
+        let point = Signature::uncompress(bytes).ok()?;
+        Some(point.validate(true).is_ok())
+    });
+    add(
+        "refused: a proof outside the group",
+        hash,
+        key,
+        &no_proof,
+        Some(INVALID),
+    );
+    let no_key = outside(48, &|bytes| {
+        let point = PublicKey::uncompress(bytes).ok()?;
+        Some(point.validate().is_ok())
+    });
+    add(
+        "refused: a key outside the group",
+        hash,
+        &no_key,
+        proof,
+        Some(NO_KEY),
+    );
+    inputs
+}
+
 #[test]
 fn what_the_stored_checkers_use() {
     use blst::min_pk::SecretKey;
-    const SIGNATURE_TAG: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-    const POSSESSION_TAG: &[u8] = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 
     let (k1_key, k1_proof) = {
         use k256::ecdsa::signature::hazmat::PrehashSigner;
@@ -629,11 +788,11 @@ fn what_the_stored_checkers_use() {
         rawData: psio::to_pssz(&(who, bls_key.clone(), possession.clone())).into(),
     };
 
-    let p384_signed = p384_signatures();
-    assert_eq!(p384_signed.len(), 8);
-    let (p384_hash, p384_key, p384_proof) = p384_signed[0].clone();
+    let p384_vectors = p384_signatures();
+    assert_eq!(p384_vectors.len(), 8);
+    let (p384_hash, p384_key, p384_proof) = p384_vectors[0].clone();
     // (what the second vector's key signed: no signature of the first's)
-    let p384_other_hash = p384_signed[1].0;
+    let p384_other_hash = p384_vectors[1].0;
 
     let k1_module = module("CLAIM_GAS_VERIFY_K1", Some(VERIFY_K1_WASM)).unwrap();
     let r1_module = module("CLAIM_GAS_VERIFY_R1", Some(VERIFY_R1_WASM)).unwrap();
@@ -800,52 +959,8 @@ fn what_the_stored_checkers_use() {
     // before it (the high s, an s out of range, a proof of another length,
     // a key that is no point). What a signer states for a check is made
     // from the largest of them all, not from the one check of the table.
-    let other_hash = |seed: u8| -> [u8; 32] {
-        std::array::from_fn(|i| {
-            seed.wrapping_mul(31)
-                .wrapping_add((i as u8).wrapping_mul(7))
-        })
-    };
-    let signed_k1: Vec<Signed> = (1..=32u8)
-        .map(|seed| {
-            use k256::ecdsa::signature::hazmat::PrehashSigner;
-            use k256::ecdsa::{Signature, SigningKey};
-            let hash = other_hash(seed);
-            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-            let signature: Signature = key.sign_prehash(&hash).unwrap();
-            let signature = signature.normalize_s().unwrap_or(signature);
-            let form = |compress: bool| {
-                let point = key.verifying_key().to_encoded_point(compress);
-                spki(K1_ALGORITHM, point.as_bytes())
-            };
-            Signed {
-                hash,
-                compressed: form(true),
-                uncompressed: form(false),
-                proof: signature.to_bytes().to_vec(),
-            }
-        })
-        .collect();
-    let signed_r1: Vec<Signed> = (1..=32u8)
-        .map(|seed| {
-            use p256::ecdsa::signature::hazmat::PrehashSigner;
-            use p256::ecdsa::{Signature, SigningKey};
-            let hash = other_hash(seed);
-            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-            let signature: Signature = key.sign_prehash(&hash).unwrap();
-            let signature = signature.normalize_s().unwrap_or(signature);
-            let form = |compress: bool| {
-                let point = key.verifying_key().to_encoded_point(compress);
-                spki(R1_ALGORITHM, point.as_bytes())
-            };
-            Signed {
-                hash,
-                compressed: form(true),
-                uncompressed: form(false),
-                proof: signature.to_bytes().to_vec(),
-            }
-        })
-        .collect();
+    let signed_k1 = k1_signed();
+    let signed_r1 = r1_signed();
     // (the high s these orders make is the other s of the signature: the
     // curve's library turns it back into the low one)
     {
@@ -864,103 +979,8 @@ fn what_the_stored_checkers_use() {
             signed_r1[0].proof
         );
     }
-    // P-384: the eight signatures of the vector file, each by its own key
-    // over its own 32 bytes.
-    let signed_p384: Vec<Signed> = p384_signed
-        .iter()
-        .map(|(hash, key, proof)| Signed {
-            hash: *hash,
-            compressed: key.clone(),
-            uncompressed: p384_uncompressed(key),
-            proof: proof.clone(),
-        })
-        .collect();
-    // BLS: a key has one form (48 bytes); the other is refused as no key.
-    let bls_inputs = {
-        use blst::min_pk::{PublicKey, Signature};
-        let signed: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = (1..=8u8)
-            .map(|seed| {
-                let hash = other_hash(seed);
-                let secret = SecretKey::key_gen(&[seed; 32], &[]).unwrap();
-                (
-                    hash,
-                    secret.sk_to_pk().compress().to_vec(),
-                    secret.sign(&hash, SIGNATURE_TAG, &[]).compress().to_vec(),
-                )
-            })
-            .collect();
-        let mut inputs = Vec::new();
-        let mut add = |kind, hash: &[u8; 32], key: &[u8], proof: &[u8], refused| {
-            inputs.push(Input {
-                kind,
-                hash: *hash,
-                key: key.to_vec(),
-                proof: proof.to_vec(),
-                refused,
-            })
-        };
-        for (i, (hash, key, proof)) in signed.iter().enumerate() {
-            let other = &signed[(i + 1) % signed.len()];
-            add("accepted", hash, key, proof, None);
-            add("refused: another hash", &other.0, key, proof, Some(INVALID));
-            add("refused: another key", hash, &other.1, proof, Some(INVALID));
-        }
-        let (hash, key, proof) = &signed[0];
-        let uncompressed = SecretKey::key_gen(&[1u8; 32], &[])
-            .unwrap()
-            .sk_to_pk()
-            .serialize();
-        add(
-            "refused: the key uncompressed",
-            hash,
-            &uncompressed,
-            proof,
-            Some(NO_KEY),
-        );
-        add(
-            "refused: a proof one byte short",
-            hash,
-            key,
-            &proof[..95],
-            Some(INVALID),
-        );
-        // A point of the curve that is outside the group of prime order:
-        // the first small x that is of a point (about one in two is), and
-        // almost no point of the curve is in the group.
-        let outside = |size: usize, in_group: &dyn Fn(&[u8]) -> Option<bool>| {
-            (1..=255u8)
-                .find_map(|x| {
-                    let mut point = vec![0u8; size];
-                    point[0] = 0x80;
-                    point[size - 1] = x;
-                    (in_group(&point) == Some(false)).then_some(point)
-                })
-                .expect("a point outside the group")
-        };
-        let no_proof = outside(96, &|bytes| {
-            let point = Signature::uncompress(bytes).ok()?;
-            Some(point.validate(true).is_ok())
-        });
-        add(
-            "refused: a proof outside the group",
-            hash,
-            key,
-            &no_proof,
-            Some(INVALID),
-        );
-        let no_key = outside(48, &|bytes| {
-            let point = PublicKey::uncompress(bytes).ok()?;
-            Some(point.validate().is_ok())
-        });
-        add(
-            "refused: a key outside the group",
-            hash,
-            &no_key,
-            proof,
-            Some(NO_KEY),
-        );
-        inputs
-    };
+    let signed_p384 = p384_signed();
+    let bls_inputs = bls_inputs();
 
     let mut sets = vec![
         (
@@ -1104,6 +1124,316 @@ fn what_the_stored_checkers_use() {
         println!(
             "{name}: a signer states {stated}, {:.0}% above the most drawn for a check, {largest}; by the rule {by_the_rule}",
             (stated - largest) as f64 * 100.0 / *largest as f64,
+        );
+    }
+}
+
+/// The global section of `module` (where it lies in the module, from its
+/// id to its end) and what its one global starts as.
+///
+/// A Rust build of a checker has ONE global, its stack pointer: a mutable
+/// i32 that starts at the top of the stack, as a constant, and goes down.
+/// The stack is first in the memory, the data after it: the stack's top is
+/// also its size. Anything else stops here.
+fn stack_pointer(module: &[u8]) -> (std::ops::Range<usize>, u32) {
+    fn leb(bytes: &[u8], at: &mut usize) -> u64 {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    }
+    assert_eq!(module[..8], *b"\0asm\x01\0\0\0");
+    let mut at = 8;
+    while at < module.len() {
+        let begins = at;
+        let id = module[at];
+        at += 1;
+        let size = leb(module, &mut at) as usize;
+        let ends = at + size;
+        if id == 6 {
+            // one global; i32; mutable; `i32.const`
+            assert_eq!(
+                module[at..at + 4],
+                [1, 0x7f, 1, 0x41],
+                "one global, a mutable i32 that starts as a constant"
+            );
+            at += 4;
+            let top = leb(module, &mut at);
+            // (`end`, and the section ends; and the constant is not
+            // negative: its last byte has no sign bit)
+            assert_eq!((module[at], at + 1), (0x0b, ends));
+            assert_eq!(module[at - 1] & 0x40, 0);
+            return (begins..ends, u32::try_from(top).unwrap());
+        }
+        at = ends;
+    }
+    panic!("the module has no global");
+}
+
+/// `module` with its stack pointer starting at `top`: the same code with a
+/// stack of that many bytes. What the stack had above `top` is not used.
+fn with_stack(module: &[u8], top: u32) -> Vec<u8> {
+    let (section, _) = stack_pointer(module);
+    let mut content = vec![1, 0x7f, 1, 0x41];
+    let mut rest = top;
+    loop {
+        let byte = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if rest == 0 && byte & 0x40 == 0 {
+            content.push(byte);
+            break;
+        }
+        content.push(byte | 0x80);
+    }
+    content.push(0x0b);
+    let mut patched = module[..section.start].to_vec();
+    patched.extend_from_slice(&[6, content.len() as u8]);
+    patched.extend_from_slice(&content);
+    patched.extend_from_slice(&module[section.end..]);
+    assert_eq!(stack_pointer(&patched).1, top);
+    patched
+}
+
+/// The cases a file holds for a checker that has no signer here: a JSON
+/// array, of each case its `kind`, the `hash` that was signed, the `key`
+/// and the `proof` in hexadecimal, and `refused`, the text it is refused
+/// with or null. (The packages of verify-fn5 and verify-mld write theirs:
+/// `core/tests/claim_cases.rs` of each.)
+fn cases_of(file: &std::path::Path) -> Vec<Input> {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let cases: serde_json::Value = serde_json::from_str(&text).unwrap();
+    cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| {
+            let text = |member: &str| case[member].as_str().unwrap();
+            Input {
+                kind: text("kind").to_string().leak(),
+                hash: hex(text("hash")).try_into().unwrap(),
+                key: hex(text("key")),
+                proof: hex(text("proof")),
+                refused: case["refused"]
+                    .as_str()
+                    .map(|text| &*text.to_string().leak()),
+            }
+        })
+        .collect()
+}
+
+/// What [`stack_depth`] found of one checker.
+struct Depth {
+    /// The 64 KiB pages its instance held, the same for every input.
+    pages: u64,
+    /// The bytes its stack has as it is built.
+    built: u32,
+    /// How deep its stack goes over the inputs: the smallest stack, in
+    /// steps of 16 bytes, with which every input is answered as it is with
+    /// the stack it is built with.
+    deep: u32,
+    /// With 16 bytes less: the kind of the first input that is answered
+    /// otherwise, and the answer.
+    out: (&'static str, String),
+    /// The kinds of input in the order they are given: of each, how many
+    /// inputs, and the least and the most one counted.
+    counted: Vec<(&'static str, usize, u64, u64)>,
+}
+
+/// HOW DEEP THE STACK OF A CHECKER GOES over `inputs`, found with copies
+/// of `module` that differ in where the stack pointer starts and in
+/// nothing else ([`with_stack`]).
+///
+/// The stack is first in the memory and goes down: a run that needs more
+/// than it has takes its stack pointer below 0, which is an address above
+/// the memory, and the first frame it reads or writes there is a trap.
+/// (Nothing can be written over instead: there is nothing under the
+/// stack.) So a stack is deep enough for an input where the run answers
+/// as it does with the stack the module is built with and counts the
+/// same, and the depth is the smallest such stack: a search between none
+/// and the stack as built. A step is 16 bytes, what the Rust builds keep
+/// their stack pointer a multiple of.
+fn stack_depth(name: &str, module: &[u8], inputs: &[Input]) -> Depth {
+    // What each input is answered and counts with a stack of `top` bytes.
+    let answers = |top: Option<u32>, until: &dyn Fn(usize, &Check) -> bool| {
+        let module = match top {
+            Some(top) => with_stack(module, top),
+            None => module.to_vec(),
+        };
+        let chain = Chain::new("claim-gas-stack", &[("verify", &module[..])]);
+        let named = checker(&module);
+        let mut checks = Vec::new();
+        for (i, input) in inputs.iter().enumerate() {
+            let action = verify_sys(named, &input.hash, &input.key, &input.proof);
+            let check = chain.check(DbMode::verify(), action);
+            let stop = until(i, &check);
+            checks.push(check);
+            if stop {
+                break;
+            }
+        }
+        checks
+    };
+    let (_, built) = stack_pointer(module);
+    assert_eq!(built % 16, 0);
+    let as_built = answers(None, &|_, _| false);
+    let mut counted: Vec<(&'static str, usize, u64, u64)> = Vec::new();
+    for (input, check) in inputs.iter().zip(&as_built) {
+        let expected = match input.refused {
+            None => Ok(vec![1]),
+            Some(text) => Err(text.to_string()),
+        };
+        assert_eq!(check.answer, expected, "{name}, {}", input.kind);
+        assert_eq!(check.pages, as_built[0].pages, "{name}, {}", input.kind);
+        match counted.iter_mut().find(|kind| kind.0 == input.kind) {
+            Some(kind) => {
+                kind.1 += 1;
+                kind.2 = kind.2.min(check.gas);
+                kind.3 = kind.3.max(check.gas);
+            }
+            None => counted.push((input.kind, 1, check.gas, check.gas)),
+        }
+    }
+    // The first input that a stack of `top` bytes answers otherwise.
+    let out = |top: u32| -> Option<(&'static str, String)> {
+        let differs = |i: usize, check: &Check| {
+            (&check.answer, check.gas) != (&as_built[i].answer, as_built[i].gas)
+        };
+        let checks = answers(Some(top), &differs);
+        let last = checks.len() - 1;
+        differs(last, &checks[last]).then(|| {
+            let answer = match &checks[last].answer {
+                Ok(returned) => format!("returned {returned:?}"),
+                Err(text) => text.clone(),
+            };
+            (inputs[last].kind, answer)
+        })
+    };
+    // (in steps of 16 bytes) `shallow` is not enough, `deep` is
+    let (mut shallow, mut deep) = (0, built / 16);
+    let mut ran_out = out(0).expect("no stack at all is not enough");
+    assert_eq!(out(built), None, "{name}: the stack it is built with");
+    while deep - shallow > 1 {
+        let middle = shallow + (deep - shallow) / 2;
+        match out(16 * middle) {
+            Some(found) => {
+                shallow = middle;
+                ran_out = found;
+            }
+            None => deep = middle,
+        }
+    }
+    Depth {
+        pages: as_built[0].pages,
+        built,
+        deep: 16 * deep,
+        out: ran_out,
+        counted,
+    }
+}
+
+/// HOW DEEP THE STACK OF EACH CHECKER GOES, AND WHAT RUNNING OUT OF IT
+/// DOES ([`stack_depth`]): for each of the stored modules over the inputs
+/// of `what_the_stored_checkers_use`, and for each other checker the
+/// environment names. What a checker is built with is then chosen from
+/// the depth: a stack of at least twice what its cases reach.
+///
+/// A MEASURING TEST: it holds no rule and pins nothing; not in the set.
+/// The depths are of the modules, the same on every host.
+/// `cargo test -p psinode-native --test claim_gas_checkers measure_how_deep_each_checkers_stack_goes -- --ignored --nocapture`
+///
+/// The environment names a module in place of a stored one as for
+/// `what_the_stored_checkers_use` (`CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS`,
+/// `_384`), and the checkers that have no stored module and no signer
+/// here by a module and a file of cases ([`cases_of`]):
+/// `CLAIM_GAS_VERIFY_FN5` with `CLAIM_GAS_VERIFY_FN5_CASES`, and
+/// `CLAIM_GAS_VERIFY_MLD` with `CLAIM_GAS_VERIFY_MLD_CASES`.
+#[test]
+#[ignore]
+fn measure_how_deep_each_checkers_stack_goes() {
+    let stored = |variable: &str, stored: &'static [u8]| module(variable, Some(stored)).unwrap();
+    let mut sets = vec![
+        (
+            "K1",
+            stored("CLAIM_GAS_VERIFY_K1", VERIFY_K1_WASM),
+            ecdsa_inputs(&k1_signed(), &hex(K1_ORDER)),
+        ),
+        (
+            "R1",
+            stored("CLAIM_GAS_VERIFY_R1", VERIFY_R1_WASM),
+            ecdsa_inputs(&r1_signed(), &hex(R1_ORDER)),
+        ),
+        (
+            "BLS",
+            stored("CLAIM_GAS_VERIFY_BLS", VERIFY_BLS_WASM),
+            bls_inputs(),
+        ),
+        (
+            "P-384",
+            stored("CLAIM_GAS_VERIFY_384", VERIFY_384_WASM),
+            ecdsa_inputs(&p384_signed(), &hex(P384_ORDER)),
+        ),
+    ];
+    for (name, variable) in [
+        ("FN-DSA-512", "CLAIM_GAS_VERIFY_FN5"),
+        ("ML-DSA", "CLAIM_GAS_VERIFY_MLD"),
+    ] {
+        let Some(named) = module(variable, None) else {
+            println!("{name}: no module named ({variable}), not measured");
+            continue;
+        };
+        let cases = format!("{variable}_CASES");
+        let file = std::env::var_os(&cases).unwrap_or_else(|| panic!("{cases} names its cases"));
+        sets.push((name, named, cases_of(std::path::Path::new(&file))));
+    }
+    println!(
+        "{:<11} {:>7} {:>6} {:>6} {:>10} {:>10} {:>10} {:>9}   with 16 bytes less",
+        "checker", "module", "inputs", "pages", "stack", "deep", "twice", "of KiB"
+    );
+    let mut counted = Vec::new();
+    for (name, module, inputs) in &sets {
+        let depth = stack_depth(name, &module.bytes, inputs);
+        // The smallest of the sizes a checker is built with that leaves
+        // twice the depth.
+        let twice = 2 * u64::from(depth.deep);
+        let of = [16u64, 32, 64, 128, 256, 512, 1024]
+            .into_iter()
+            .find(|size| size * 1024 >= twice)
+            .expect("a stack of at most 1 MiB");
+        println!(
+            "{name:<11} {:>7} {:>6} {:>6} {:>10} {:>10} {twice:>10} {of:>9}   {:?}: {}",
+            module.bytes.len(),
+            inputs.len(),
+            depth.pages,
+            depth.built,
+            depth.deep,
+            depth.out.0,
+            depth.out.1,
+        );
+        counted.push((name, depth.pages, depth.counted));
+    }
+    // What each kind of input counted with the stack the module is built
+    // with (for a stored module, what `what_the_stored_checkers_use` pins),
+    // and the most the node drew for one check, the count and the pages.
+    for (name, pages, counted) in &counted {
+        println!("{name}:");
+        for (kind, inputs, least, most) in counted {
+            println!(
+                "    (\"{kind}\", {}, {}), // {inputs}",
+                grouped(*least),
+                grouped(*most)
+            );
+        }
+        let most = counted.iter().max_by_key(|kind| kind.3).unwrap();
+        println!(
+            "    {pages} pages; the most drawn for a check, the count and the pages: {} ({})",
+            most.3 + pages * PAGE,
+            most.0
         );
     }
 }
