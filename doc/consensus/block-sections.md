@@ -414,13 +414,19 @@ Such a node:
   any node does.) It LOADS no code of a claim and RUNS none. Every rule
   that reads only the transaction and the chain's rows it asks of every
   block it executes, as any node does: the budget a transaction states,
-  the block it names, the stack setting of the chain's limits for proofs,
-  that each of its claims names code the chain holds, and what is asked
-  without a run of a transaction that changes the claim gas pair. What
-  loading a claim's code says (whether the code is admitted, the pages it
-  is made with against the budget) and what a run of it says stay the
-  producers' word (`claims-build.md`, 4.3, "A node that runs no code of a
-  claim");
+  the block it names, what the chain's limits for proofs say by themselves
+  (a stack the engine allows, room for one running code, no more pages
+  than a memory has, the stack the entry of a claim's code costs at the
+  least), that each of its claims names code the chain holds, and what is
+  asked without a run of a transaction that changes the claim gas pair.
+  What loading a claim's code says (whether the code is admitted, the
+  pages it is made with against the budget) and what a run of it says stay
+  the producers' word (`claims-build.md`, 4.3, "A node that runs no code
+  of a claim"). ONE THING IS OPEN THERE: under some limits for proofs that
+  a block may write, loading refuses every code a claim can name, so such
+  a node executes blocks that a node which verifies the proofs refuses, on
+  a state that blocks made (the same section, "Limits a block may write
+  under which no claim is accepted");
 - does not check a block against `maxBlockSize` beyond what it has: the
   limit counts the bytes of the packed transactions and of the proofs, and
   it counts the transactions only. A block the limit forbids is refused by

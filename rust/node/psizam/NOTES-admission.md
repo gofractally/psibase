@@ -425,11 +425,13 @@ over every corpus and the 209,860 mutations.
   unique, so there is one.
 - Atomic instructions are admitted on an unshared memory, as the policy says.
 - The ceilings are held where a configuration row is written
-  (`VmOptions::check_ceilings`). Where code is loaded only two members are
-  asked again, `max_pages` and `max_stack_bytes` (section 3.1, and the
-  engine's native stack): a configuration that came into a state without the
-  write's check, with any other member above its ceiling, is refused by
-  nothing, on every kind of node alike.
+  (`VmOptions::check_ceilings`), and the node asks the same check wherever
+  limits come into a state it holds (`doc/consensus/claims-build.md`, 4.3,
+  "Where limits are held"). Where code is loaded only two members are asked
+  again, `max_pages` and `max_stack_bytes` (section 3.1, and the engine's
+  native stack). A configuration with any other member above its ceiling,
+  were one in a state all the same, is refused by no node where code is
+  loaded. The kinds of node are alike there only in that none asks.
 - A module with a `psizam.execution` section (memory16) is admitted by the
   chain rule if its memory is 1 page fixed. Whether the node's wasmtime
   configuration is meant to run such modules I did not check.
