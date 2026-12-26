@@ -710,6 +710,35 @@ pub(crate) struct Shared {
     sessions: Arc<parking::Sessions>,
 }
 
+#[cfg(test)]
+impl Shared {
+    /// What one connection needs when a test runs it by itself
+    /// ([`websocket_session`] on a stream the test made): no listener, no
+    /// service thread, no TLS. `executor` is given what the connection
+    /// tells the node thread. The second value is the node's stop signal:
+    /// the connection closes when it is dropped.
+    pub(crate) fn for_test(executor: Arc<dyn Executor>) -> (Arc<Shared>, watch::Sender<u8>) {
+        let (stop, stop_rx) = watch::channel(RUNNING);
+        let shared = Arc::new(Shared {
+            limits: Arc::new(Limits {
+                max_request_size: 0,
+                idle_timeout_us: std::sync::atomic::AtomicI64::new(-1),
+                shutdown: AtomicBool::new(false),
+            }),
+            tls: None,
+            executor,
+            clients_open: Arc::new(AtomicU64::new(0)),
+            stop: stop_rx,
+            stop_flag: AtomicU8::new(RUNNING),
+            threads: Vec::new(),
+            config: ThreadsConfig::default(),
+            accept_dropped: AtomicU64::new(0),
+            sessions: Arc::new(parking::Sessions::default()),
+        });
+        (shared, stop)
+    }
+}
+
 async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
     loop {
         if *stop.borrow() >= at_least {
