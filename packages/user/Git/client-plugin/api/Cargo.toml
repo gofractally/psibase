@@ -1,0 +1,11 @@
+[package]
+name = "git-client-api"
+description = "Account-scoped Git repositories and standard signed commits"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

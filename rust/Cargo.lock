@@ -840,6 +840,7 @@ name = "clpsi"
 version = "0.29.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "crossterm",
@@ -4009,6 +4010,7 @@ name = "psibase_vault"
 version = "0.29.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "hmac",
  "k256",
  "p256",

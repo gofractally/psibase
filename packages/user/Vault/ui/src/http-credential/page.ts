@@ -78,7 +78,7 @@ const keyLabels: Record<string, string> = {
 function render(r: Review) {
     review = r;
     const { account, app, name, policy, replace } = r;
-    const github = app === "pside" && name.startsWith("github-") && policy.origin === "https://api.github.com";
+    const github = (app === "pside" || app === "github") && name.startsWith("github-") && policy.origin === "https://api.github.com";
     const label = github ? "GitHub fine-grained token" : (keyLabels[policy.origin] ?? "API key");
     const keyless = policy.auth === "none";
     text("account", "@" + account);

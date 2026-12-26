@@ -7,6 +7,14 @@ const json = async (path) =>
   JSON.parse(await readFile(new URL("../" + path, import.meta.url), "utf8"));
 const pins = await json("prepare-client-api.lock.json");
 const { format, accounts } = await json("sdk/client-api.json");
+if (process.env.PSIDE_GIT_CLIENTS || accounts.git) {
+  const release = process.env.PSIDE_GIT_CLIENTS
+    ? JSON.parse(await readFile(process.env.PSIDE_GIT_CLIENTS, "utf8"))
+    : await json("git-clients.lock.json");
+  for (const [key, name] of [["git","Git"], ["github","Github"], ["pside","PsiDE"]]) {
+    pins[key]=[name,release[key].sha256];
+  }
+}
 
 test("client API reference is tied to reviewed plugins and only exposes reachable types", () => {
   assert.equal(format, 1);
@@ -82,8 +90,28 @@ test("AI contracts distinguish client calls, scoped jobs and the provider's own 
   for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "decide_tokens", "usage", "list_models", "add_models", "remove_model", "share", "decide_share", "forget_provider", "grants", "revoke"])
     assert.match(ai.get(name).description, /AI view only/);
   assert.equal(ai.has("next") || ai.has("complete"), false);
-  assert.match(
-    accounts.pside.methods.find((m) => m.name === "github_http").description,
-    /repository-scoped Vault/,
-  );
+});
+
+test("GitHub permissions match the selected SDK generation",()=>{
+  const ide=new Map(accounts.pside.methods.map(m=>[m.name,m]));
+  if(!accounts.github) {
+    assert.match(ide.get("github_http").description,/repository-scoped Vault/);
+    return;
+  }
+  assert(!ide.has("github_http"));
+  const gh=new Map(accounts.github.methods.map(m=>[m.name,m]));
+  for(const method of ["status","authorize","poll","execute","cancel","release"]) {
+    const proxy=ide.get("github_"+method);
+    assert.deepEqual(gh.get(method).args,proxy.args);
+    assert.equal(gh.get(method).result,proxy.result);
+    assert.match(proxy.description,/PsiDE view only/);
+    assert.match(gh.get(method).description,/client plugin/);
+  }
+  for(const method of ["request","settings","connect","disconnect","revoke","decide","branches"])
+    assert.match(gh.get(method).description,/GitHub view only/);
+  for(const [name,proxy] of [["public_key","git_key"],["sign_commit","git_sign"],["repository","git_repo"]]) {
+    const method=accounts.git.methods.find(m=>m.name===name);
+    assert.deepEqual(method.args,ide.get(proxy).args);
+    assert.equal(method.result,ide.get(proxy).result);
+  }
 });

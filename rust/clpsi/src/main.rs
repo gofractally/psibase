@@ -25,6 +25,9 @@ mod driver;
 mod events;
 mod files;
 mod floor_record;
+mod git;
+mod git_sync;
+mod gitsign;
 mod handoff;
 mod keep;
 mod lock;
@@ -1205,7 +1208,22 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Open(args) => open(&cli.node, args).await,
-        Command::App(words) => {
+        Command::App(mut words) => {
+            if words == ["git"] {
+                words.push("help".into());
+            }
+            if let [app, verb, args @ ..] = &words[..] {
+                if app == "git" && matches!(verb.as_str(), "save" | "fetch") {
+                    let mut context = context(&cli.node)?;
+                    let mut driver = driver(&mut context).await?;
+                    let result = git_sync::run(&mut driver, verb, args).await;
+                    driver.run_ended();
+                    return result;
+                }
+                if app == "git" && git::local(verb, args)? {
+                    return Ok(());
+                }
+            }
             // The operator chooses a trusted local SDK for these commands.
             // They never dispatch through a downloaded app plugin.
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "deps") {
@@ -2372,6 +2390,22 @@ mod tests {
 }
 
 fn main() {
+    // A per-repo gpg.ssh.program may point at a clpsi-git-sign symlink.
+    // Handle Git's ssh-keygen arguments before global command-line parsing.
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        == Some(std::ffi::OsStr::new("clpsi-git-sign"))
+    {
+        if let Err(e) = Home::locate()
+            .and_then(|home| gitsign::helper(&home, &std::env::args().skip(1).collect::<Vec<_>>()))
+        {
+            eprintln!("clpsi-git-sign: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let cli = Cli::parse();
     if cli.node.no_browser {
         std::env::set_var("CLPSI_NO_BROWSER", "1");

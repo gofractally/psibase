@@ -213,6 +213,7 @@ export async function integrate(
     label,
     author = "PsiDE User",
     epoch,
+    sign,
     resolutions = new Map(),
   } = {},
 ) {
@@ -313,6 +314,7 @@ export async function integrate(
       : "Merge " + label + " into " + repo.branch;
     next = await commit(merged.files, next, message, author, epoch, {
       ...metadata,
+      sign,
       allowEmpty: true,
       full: true,
       modes: merged.modes,

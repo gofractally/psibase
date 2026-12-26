@@ -2480,3 +2480,11 @@ p.debug-hint {margin:8px 0 0}
   .debug-controls button svg {width:14px;height:14px}
 }
 @media (max-width:365px) {.debug-controls button svg{display:none}}
+
+#git-account{margin:12px 0;padding:12px;border:1px solid #364858;border-radius:9px;font-size:13px;color:#bed0df}
+#git-account summary{cursor:pointer;font-weight:600}
+#git-account .actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+#git-account select{max-width:100%;min-width:9rem;flex:1}
+#git-account label{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;margin:0}
+#git-account input{width:auto;vertical-align:middle;margin:0;accent-color:#63d7ab}
+#git-account p{margin:8px 0 0}

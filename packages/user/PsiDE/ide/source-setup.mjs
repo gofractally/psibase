@@ -24,6 +24,7 @@ const manifest = join(root, "source-setup.json");
 const releases = ["cli/cli.wasm", "client/client-plugin.wasm"];
 const fixture = "test/native-ticket-reference/release/";
 const native = "bin/clpsi";
+const vault = "bin/vault.wasm";
 const profiles = ["web", "rust", "cpp", "cargo"];
 const help = `From a Git checkout of PsiDE with Node 22.13+:
   node source-setup.mjs --from PREPARED_PSIDE_DIRECTORY [--sdk rust|cpp|both] [--with-clpsi]
@@ -80,7 +81,7 @@ function validPath(path) {
     (path.startsWith("sdk/") ||
       releases.includes(path) ||
       releases.some((file) => path === fixture + file) ||
-      path === native)
+      path === native || path === vault)
   );
 }
 async function stat(file) {
@@ -217,7 +218,7 @@ async function checkProfiles(files, staged) {
 }
 async function printManifest() {
   const paths = await inventory("sdk");
-  paths.push(...releases, ...releases.map((p) => fixture + p), native);
+  paths.push(...releases, ...releases.map((p) => fixture + p), native, vault);
   const data = { format: 1, algorithm: "sha256", files: {} };
   for (const path of paths.sort()) {
     const file = await local(root, path);
@@ -320,8 +321,10 @@ async function setup() {
   );
   const files = validate(JSON.parse(await readFile(manifest, "utf8")));
   if (runtime) for (const path of releases) files.delete(fixture + path);
-  if (!cli) files.delete(native);
-  else assert(files.has(native), "No pinned native clpsi in this manifest.");
+  if (!cli) {
+    files.delete(native);
+    files.delete(vault);
+  } else assert(files.has(native) && files.has(vault), "The CLI needs its matching Vault module.");
   for (const dir of ["sdk", "client", "cli"]) {
     for (const path of await inventory(dir))
       assert(files.has(path), "Unexpected prepared file " + path);

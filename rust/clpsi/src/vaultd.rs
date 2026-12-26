@@ -147,6 +147,9 @@ pub(crate) const OPS: &[&str] = &[
     "has_roots",
     "app_decap",
     "app_sign",
+    "git_public_key",
+    "git_sign_commit",
+    "git_sign_tag",
     "app_pub",
     "app_seal",
     "app_open",
@@ -192,7 +195,7 @@ fn read_frame(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
-    if len > 1 << 20 {
+    if len > psibase_vault::git::MAX_PAYLOAD + 4096 {
         return Err(std::io::Error::other("a frame too large"));
     }
     let mut bytes = vec![0u8; len];
@@ -718,7 +721,11 @@ impl Server {
             self.must_be_open()?;
         }
         // A KEY GOES OUT IN CLEAR ONLY WITH THE VAULT'S PASSWORD, GIVEN NOW: that the vault is unlocked is not enough.
-        if ask.op == "export" {
+        // A Git signature needs a fresh approval even on an unlocked socket.
+        if matches!(
+            ask.op.as_str(),
+            "export" | "git_sign_commit" | "git_sign_tag"
+        ) {
             self.password(&ask.password, now)?;
         }
         let answer = match ask.op.as_str() {
@@ -822,6 +829,22 @@ impl Server {
                 flag: self.module(request(method::ROOTS_HELD))?.flag,
                 ..Answer::default()
             },
+            "git_public_key" | "git_sign_commit" | "git_sign_tag" => {
+                let op = match ask.op.as_str() {
+                    "git_sign_commit" => method::GIT_SIGN_COMMIT,
+                    "git_sign_tag" => method::GIT_SIGN_TAG,
+                    _ => method::GIT_PUBLIC_KEY,
+                };
+                Answer {
+                    text: self
+                        .module(Request {
+                            bytes: ask.bytes.clone(),
+                            ..request(op)
+                        })?
+                        .text,
+                    ..Answer::default()
+                }
+            }
             "app_decap" | "app_sign" | "app_pub" => {
                 let method = match ask.op.as_str() {
                     "app_sign" => method::APP_SIGN,
@@ -1730,6 +1753,29 @@ impl VaultClient {
             })?
             .bytes)
     }
+    /// Git accepts only whole, typed objects. There is no Git digest operation.
+    pub(crate) fn git(
+        &self,
+        name: &str,
+        method: &str,
+        input: &psibase_vault::git::Input,
+        password: String,
+    ) -> Result<String> {
+        let op = match method {
+            method::GIT_PUBLIC_KEY => "git_public_key",
+            method::GIT_SIGN_COMMIT => "git_sign_commit",
+            method::GIT_SIGN_TAG => "git_sign_tag",
+            _ => bail!("Invalid Git operation."),
+        };
+        Ok(self
+            .ask(Ask {
+                bytes: psio::to_pssz(input),
+                password,
+                ..Self::named(op, name)
+            })?
+            .text)
+    }
+
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)
     }
@@ -2275,6 +2321,30 @@ mod tests {
             ),
             (named("has_roots"), true),
             (named("names"), true),
+            (
+                Ask {
+                    bytes: psio::to_pssz(&psibase_vault::git::Input {
+                        chain: [0xc4; 32],
+                        ..Default::default()
+                    }),
+                    ..named("git_public_key")
+                },
+                true,
+            ),
+            (
+                Ask {
+                    password: PASSWORD.into(),
+                    ..named("git_sign_commit")
+                },
+                false,
+            ),
+            (
+                Ask {
+                    password: PASSWORD.into(),
+                    ..named("git_sign_tag")
+                },
+                false,
+            ),
             (
                 Ask {
                     bytes: with_key(key::ROOT, "", 0, &eph),
@@ -3227,7 +3297,10 @@ mod tests {
             "lock_now",
             "stop",
         ];
-        const REFUSED: [&str; 20] = [
+        const REFUSED: [&str; 23] = [
+            "git_public_key",
+            "git_sign_commit",
+            "git_sign_tag",
             "names",
             "generate",
             "import",

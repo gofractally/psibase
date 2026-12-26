@@ -10,6 +10,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
 clap = { workspace = true, features = ["env"] }
 psibase.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }

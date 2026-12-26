@@ -40,7 +40,7 @@ import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, gitFor, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -384,6 +384,7 @@ export type KeyStoreOp =
      * another (a second passkey), `expected-public-key-mismatch`. At most 256 items a call.
      */
     | { op: "ks/roots"; account: string }
+    | { op: "ks/git-public-key"; account: string; chain: string }
     | { op: "ks/app-public"; account: string; app: string; roots: { enc: string; sig: string } | null }
     | { op: "ks/app-decap"; account: string; app: string; expected?: string; key?: KeyRefSaid; items: { eph: string; context: string }[] }
     /**
@@ -577,6 +578,17 @@ export const credentialDecision = async (request: Decision, epochs: Epochs) => {
     return decide(request, (account, app) => appKey(account, app, direct, epochs));
 };
 
+// Called exclusively from the Git sheet's private worker. There is deliberately
+// no signing command in KeyStoreOp or in the Supervisor-facing Vault frame.
+export const gitDecision = async (request: import("./git-sign/ssh").GitReview, epochs: Epochs) => {
+    const direct = await store.seesOwnPage();
+    if (!direct) await dropFallen(epochs);
+    const v = await vaultForRoots(request.account, direct, epochs);
+    const signature = await gitFor(request.account, v, request.chain, request).finally(() => v.fill(0));
+    if (!signature) throw noPortable(request.account);
+    return signature;
+};
+
 export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
     // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
     const direct = await store.seesOwnPage();
@@ -647,6 +659,13 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             } finally {
                 key.fill(0);
             }
+        }
+        case "ks/git-public-key": {
+            const account = String(request.account);
+            const v = await vaultForRoots(account, direct, epochs);
+            const key = await gitFor(account, v, request.chain).finally(() => v.fill(0));
+            if (!key) throw noPortable(account);
+            return key;
         }
         case "ks/roots": {
             const account = String(request.account);

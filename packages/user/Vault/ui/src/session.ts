@@ -9,6 +9,7 @@ import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, ope
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import * as store from "./store";
+import { gitAnswer, type GitReview } from "./git-sign/ssh";
 
 /** The host of the network: this page's host without its first label. */
 export const rootHost = () => location.host.slice(location.host.indexOf(".") + 1);
@@ -257,6 +258,20 @@ const portableGiven = async (account: string, v: Uint8Array, chain: Uint8Array):
 
 /** P of `account`'s vault, for the dock's grant and nothing else (enter/make-grant.ts). `v`: the caller's. The caller wipes what it gets. */
 export const portableForDockGrant = async (account: string, v: Uint8Array): Promise<Uint8Array | undefined> => portableGiven(account, v, await chainId());
+
+/** The portable secret stays in Vault. Git uses its own account- and chain-specific key. */
+export const gitFor = async (account: string, v: Uint8Array, chainHex: string, review?: GitReview) => {
+    const chain = await chainId();
+    if (bytesToHex(chain) !== chainHex || (review && (review.account !== account || review.chain !== chainHex)))
+        throw new VaultError("invalid-input", "Git signing context changed");
+    const p = await portableGiven(account, v, chain);
+    if (!p) return undefined;
+    try {
+        return gitAnswer(p,chain,accountNumber(account),review);
+    } finally {
+        p.fill(0);
+    }
+};
 
 const withRoot = async <T>(account: string, v: Uint8Array, kind: RootKind, run: (root: Xprv) => T): Promise<T | undefined> => {
     const chain = await chainId();

@@ -2311,6 +2311,61 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
+name = "git"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "p256",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "git-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "git-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "git-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+ "sha1",
+]
+
+[[package]]
+name = "github-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "github-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "github-client-api",
+ "ipfs-core",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "graphql-introspection-query"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4725,6 +4780,8 @@ version = "0.29.0"
 dependencies = [
  "ai-client-api",
  "appstore-client-api",
+ "git-client-api",
+ "github-client-api",
  "ipfs-client-api",
  "ipfs-core",
  "psibase",
@@ -5020,6 +5077,19 @@ version = "0.29.0"
 dependencies = [
  "forum",
  "forum-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-git"
+version = "0.29.0"
+dependencies = [
+ "git",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

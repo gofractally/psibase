@@ -9,7 +9,6 @@ use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::{envelope, host, interface, kind, table, Error, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-mod github;
 mod templates;
 mod testing;
 
@@ -30,8 +29,16 @@ mod commands {
             fn ai_submit(request: String) -> String;
             fn ai_poll(id: String) -> String;
             fn ai_cancel(id: String);
-            /// Contact GitHub through the user's repository-bound Vault credential.
-            fn github_http(request: String) -> String;
+            fn git_key() -> String;
+            fn git_sign(repository: String, expected: String, payload: Vec<u8>) -> String;
+            fn git_repo(request: String) -> String;
+            /// Ask @github for scoped repository access. PsiDE has no credential.
+            fn github_status(repo: String) -> String;
+            fn github_authorize(repo: String, write: bool) -> String;
+            fn github_poll(id: String) -> String;
+            fn github_release(repo: String);
+            fn github_execute(repo: String, grant: String, job: String, operation: String) -> String;
+            fn github_cancel(repo: String, job: String);
             /// List templates available without a network request.
             fn cmd_templates() -> Progress;
             /// Generate the source folder as one ZIP in a user-selected location.
@@ -231,9 +238,68 @@ impl ApiHandler for PsiDE {
         ai_client_api::provider().cancel(id).await
     }
 
-    async fn github_http(&self, request: String) -> Result<String> {
+    async fn git_key(&self) -> Result<String> {
         own_view()?;
-        host::http_credential(github::operation(request)?).await
+        git_client_api::api::Proxy(Remote::new("git"))
+            .public_key()
+            .await
+    }
+
+    async fn git_sign(
+        &self,
+        repository: String,
+        expected: String,
+        payload: Vec<u8>,
+    ) -> Result<String> {
+        own_view()?;
+        git_client_api::api::Proxy(Remote::new("git"))
+            .sign_commit(repository, expected, payload)
+            .await
+    }
+
+    async fn git_repo(&self, request: String) -> Result<String> {
+        own_view()?;
+        git_client_api::api::Proxy(Remote::new("git"))
+            .repository(request)
+            .await
+    }
+
+    async fn github_status(&self, repo: String) -> Result<String> {
+        own_view()?;
+        github_client_api::provider().status(repo).await
+    }
+
+    async fn github_authorize(&self, repo: String, write: bool) -> Result<String> {
+        own_view()?;
+        github_client_api::provider().authorize(repo, write).await
+    }
+
+    async fn github_poll(&self, id: String) -> Result<String> {
+        own_view()?;
+        github_client_api::provider().poll(id).await
+    }
+
+    async fn github_release(&self, repo: String) -> Result<()> {
+        own_view()?;
+        github_client_api::provider().release(repo).await
+    }
+
+    async fn github_execute(
+        &self,
+        repo: String,
+        grant: String,
+        job: String,
+        operation: String,
+    ) -> Result<String> {
+        own_view()?;
+        github_client_api::provider()
+            .execute(repo, grant, job, operation)
+            .await
+    }
+
+    async fn github_cancel(&self, repo: String, job: String) -> Result<()> {
+        own_view()?;
+        github_client_api::provider().cancel(repo, job).await
     }
 
     async fn cmd_templates(&self) -> Result<Progress> {

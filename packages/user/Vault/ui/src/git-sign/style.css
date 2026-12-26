@@ -1,0 +1,76 @@
+:root {
+    color-scheme: light dark;
+    font:
+        15px/1.45 system-ui,
+        sans-serif;
+}
+body {
+    margin: 0;
+    padding: 1.4rem 1.5rem 0;
+    color: light-dark(#18233c, #e0e8fc);
+}
+header,
+footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+header {
+    font-weight: 600;
+    color: light-dark(#2451a1, #8ebdff);
+}
+h1 {
+    font-size: 1.6rem;
+    margin: 1rem 0 0.7rem;
+}
+h2 {
+    font-size: 0.9rem;
+    margin: 0.7rem 0 0.2rem;
+}
+summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+pre,
+code,
+p {
+    overflow-wrap: anywhere;
+}
+pre,
+code {
+    font-size: 0.86rem;
+}
+pre {
+    padding: 0.9rem;
+    background: light-dark(#f1f5fb, #192438);
+    border-radius: 0.6rem;
+    max-height: 40vh;
+    overflow: auto;
+    white-space: pre-wrap;
+}
+footer {
+    position: sticky;
+    bottom: 0;
+    background: Canvas;
+    padding: 1rem 0 1.25rem;
+}
+button {
+    font: inherit;
+    font-weight: 600;
+    border-radius: 0.55rem;
+    padding: 0.68rem 1.15rem;
+    color: inherit;
+    border: 1px solid #899aba;
+    background: transparent;
+    cursor: pointer;
+}
+#approve {
+    color: white;
+    background: #2358c6;
+    border-color: #2358c6;
+}
+button:disabled {
+    cursor: default;
+    opacity: 0.55;
+}

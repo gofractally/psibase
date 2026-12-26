@@ -1,8 +1,7 @@
-// Multi-branch Git for a PsiDE workspace. Like the Psibase Git prototype
-// (mm/git-on-chain, packages/user/Git/ui/gitobj.mjs), use SHA-1 Git object
-// IDs for interoperability. A release is separately identified by Files.
-// Store uncompressed Git objects in a structured-cloneable Map so IndexedDB
-// can save the ref and all objects together in one transaction.
+// Shared browser and CLI Git object engine. SHA-1 object IDs interoperate
+// with Git. App Store releases are separately identified by Files.
+// The in-memory object map is append-only. Storage adapters publish new
+// bytes and refs together without rewriting already stored objects.
 import { safePath } from "./files.mjs";
 
 const utf8 = new TextEncoder();
@@ -27,7 +26,11 @@ async function objectId(kind, bytes) {
 
 async function put(objects, kind, bytes) {
   const id = await objectId(kind, bytes);
-  objects.set(hex(id), { kind, bytes });
+  const key = hex(id), existing = objects.get(key);
+  if (existing) {
+    if (existing.kind !== kind || compareBytes(existing.bytes, bytes))
+      throw Error("Conflicting Git objects.");
+  } else objects.set(key, { kind, bytes });
   return id;
 }
 
@@ -513,7 +516,9 @@ export async function importGit(previous, incoming) {
   };
   const added = new Map();
   let total = 0;
-  if (commits.size > 512 || objects.size > 12000)
+  // The remote provider enforces its own transfer budget. Local Git history
+  // is bounded by incoming bytes and object count, not an arbitrary DAG depth.
+  if (objects.size > 30000 || commits.size > 30000)
     throw Error("Git history exceeds import limits.");
   for (const [oid, record] of objects) {
     if (
@@ -528,8 +533,10 @@ export async function importGit(previous, incoming) {
     const old = merged.objects.get(oid);
     if (old && (old.kind !== object.kind || compareBytes(old.bytes, object.bytes)))
       throw Error("Conflicting Git objects.");
-    added.set(validOid(oid), object);
-    merged.objects.set(oid, object);
+    if (!old) {
+      added.set(validOid(oid), object);
+      merged.objects.set(oid, object);
+    }
   }
   for (const [id, entry] of commits) {
     const old = merged.commits.get(id);
@@ -592,6 +599,24 @@ export async function workingTreeId(repo, files) {
   return writeWorking(normalizeRepo(repo), files, new Map(), repo?.head, {});
 }
 
+// The signer sees precisely the unsigned Git commit contents, including the
+// final LF, without the loose-object prefix. Never let it mutate the payload.
+// Fold every continuation line (even a blank one) as Git's gpgsig header.
+async function signedCommit(lines, sign) {
+  const payload = utf8.encode(lines.join("\n"));
+  if (sign === undefined) return payload;
+  if (typeof sign !== "function") throw Error("Expected a Git signing callback.");
+  const result = await sign(payload.slice());
+  if (typeof result !== "string" || result.length > 65536)
+    throw Error("Invalid Git signature.");
+  const signature = result.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  const armor = /^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----\n([\x20-\x7e\n]+)\n-----END \1-----$/.exec(signature);
+  if (!armor || !armor[2].trim() || /-----(?:BEGIN|END) /.test(armor[2]))
+    throw Error("Invalid Git signature.");
+  lines.splice(lines.indexOf(""), 0, "gpgsig " + signature.replaceAll("\n", "\n "));
+  return utf8.encode(lines.join("\n"));
+}
+
 export async function commit(
   files,
   previous,
@@ -642,7 +667,8 @@ export async function commit(
     message,
     "",
   ];
-  const head = hex(await put(repo.objects, "commit", utf8.encode(lines.join("\n"))));
+  const bytes = await signedCommit(lines, options.sign);
+  const head = hex(await put(repo.objects, "commit", bytes));
   const entry = {
     oid: head,
     tree,

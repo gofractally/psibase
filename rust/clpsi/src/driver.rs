@@ -3683,6 +3683,10 @@ impl Driver {
             // (`app_pub`, `app_xpub`: the PUBLIC key of one of the app's own keys, from the master the vault
             // process was handed with the roots.)
             // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
+            "git_public_key" | "git_sign_commit" | "git_sign_tag" => {
+                let answer = crate::gitsign::plugin(&self.vault, &self.chain, &self.user, &call)?;
+                self.broker.host_reply(id, OK, psio::to_pssz(&answer));
+            }
             "app_publish" => {
                 self.broker.host_reply(
                     id,

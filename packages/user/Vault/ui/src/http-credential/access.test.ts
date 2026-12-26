@@ -175,11 +175,21 @@ describe("Vault HTTP credentials", () => {
         await expect(approve(nonce, "private\r\nother")).rejects.toThrow();
         await expect(approve(nonce, "abc ".repeat(2000))).rejects.toThrow();
     });
-    it("requires a fine-grained token for PsiDE GitHub access", async () => {
-        await send({ ...setup, name: "github-project", policy: { ...policy, origin: "https://api.github.com" } }, "pside", "alice", "pside");
+    it.each(["pside", "github"])("requires a fine-grained GitHub token for %s", async (app) => {
+        await send({ ...setup, name: "github-project", policy: { ...policy, origin: "https://api.github.com" } }, app, "alice", app);
         const nonce = await show(ticket);
         await expect(approve(nonce)).rejects.toThrow(/fine-grained/);
+        await expect(approve(nonce, "ghp_SyntheticClassicToken")).rejects.toThrow(/fine-grained/);
+        await expect(approve(nonce, "github_pat_")).rejects.toThrow(/fine-grained/);
         expect(await approve(nonce, "github_pat_TestOnly123")).toEqual({ done: true });
+    });
+    it.each([
+        ["github", "github-project", "https://example.org"],
+        ["github", "other", "https://api.github.com"],
+        ["other", "github-project", "https://api.github.com"],
+    ])("keeps the GitHub token rule scoped to app, credential and origin (%s, %s, %s)", async (app, name, origin) => {
+        await send({ ...setup, name, policy: { ...policy, origin } }, app, "alice", app);
+        expect(await approve(await show(ticket))).toEqual({ done: true });
     });
     it("accepts a keyless localhost service with explicit approval", async () => {
         await send({ ...setup, policy: { ...policy, origin: "http://localhost:11765", auth: "none" } });

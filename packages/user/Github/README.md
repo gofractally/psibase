@@ -1,0 +1,76 @@
+# GitHub for Home
+
+The `github` app owns GitHub.com credentials. Its view lets you connect repositories in Vault, inspect branches and manage access. Its client plugin implements a closed set of Git operations usable from other installed applications even when the GitHub page is closed. No service, companion process or local token file is required.
+
+## Connect a repository
+
+In Home, open **GitHub**, enter `owner/repository`, choose fetch or fetch and push, then select **Connect in Vault**. Create a fine-grained token on GitHub restricted to this repository, with the matching Contents permission. Enter it only in Vault. Use **Branches** to check it. Only the owner view can create, replace or disconnect a credential.
+
+When an app requests access, Home opens GitHub. Verify the requesting account, repository and scope before granting access. Choose **Return** to continue. Later use **Revoke** for one app or **Disconnect** for everyone on this device. Previously transmitted requests may still complete. Revoke the original token on GitHub to invalidate it everywhere.
+
+Existing PsiDE-owned credentials cannot transfer between owners. Issue a separate repository token for this app and revoke the old token on GitHub when no longer needed. Public GitHub access and temporary credentials in the standalone local editor are unaffected.
+
+## Integration
+
+Declare `github` as a dependency and import [github-client-api](client-plugin/api/src/lib.rs) from your own client plugin. Guard methods called from the page to accept only your own view. The broker must identify the immediate sender and initiating app as the same installed application. Forward typed calls, never credentials.
+
+1. `provider().status(repo)` is silent. An unshared repository returns the same missing response as an unknown one.
+2. On an explicit user action, call `authorize(repo, write)`. The result is a random 32-hex-digit request id. Open `dock.open("github", "/?request=" + id)` from the caller. The GitHub plugin resolves the id to the authenticated caller, repository and scope. No account, scope or key is taken from the URL. Vault configuration requires GitHub to be the foreground app.
+3. `poll(id)` returns a JSON string containing `pending: true`, a denial, or a ready grant. Requests expire after ten minutes and are discarded at sign-in. The caller may also refresh via `status`. A ready reply includes `write` and an opaque app grant. Each grant is specific to this Home user, device, app, repository and Vault version. Replacing the credential invalidates all grants for it.
+4. `execute(repo, grant, job, operation)` takes a fresh 32-digit lowercase hexadecimal job id and a JSON-encoded operation. The result contains HTTP status, selected pagination headers and the successful response body as a string. Non-success response bodies are withheld. `cancel(repo, job)` targets only this caller’s pending job. `release(repo)` removes only its own grant.
+
+### Operations
+
+The [decoder](client-plugin/src/operation.rs) rejects unknown operations and fields. Each operation carries an `op` string, for example `{"op":"branches","page":1}`. Object identifiers are 40 lowercase hexadecimal digits. Pages start at 1.
+
+| Operation | Additional fields |
+| --- | --- |
+| `repository` | None |
+| `branches` | `page` (100 per page) |
+| `branch`, `ref` | `branch` |
+| `history` | `sha`, `page` (30 per page) |
+| `compare` | `base`, `head` |
+| `commit`, `blob` | `sha` |
+| `tree` | `sha`, `recursive` |
+| `putBlob` | Base64 `content` |
+| `putTree` | `tree` entries with path, type, mode and SHA. Optional `base_tree` for changes |
+| `putCommit` | `tree`, `parents`, `message` and optional `author`, `committer`, `signature` |
+| `createBranch`, `advanceBranch` | `branch`, `sha` |
+
+The last five operations require push access. Branch updates always set `force` to false. GitHub may reject signatures or generate a different ID from a commit submitted via REST. Verify every returned object ID against the original Git bytes before any branch change. See [PsiDE sync](../PsiDE/ide/GITHUB.md) and its [typed adapter](../PsiDE/ide/github-vault.mjs). Repository access covers all branches. Fetch permits copying private history. Pushes may trigger workflows.
+
+## Limits and deployment
+
+- Install and list the GitHub app before using the connection button in PsiDE. A plugin alone cannot open the GitHub permission page. The user must have both applications installed in the same Home network. On a network without this listing, Home reports that GitHub is unavailable.
+- Vault-backed GitHub grants work in an authenticated, personal Home session. The CLI has no delegated GitHub credential bridge yet. Native Git or CLI workflows must authenticate separately. Local Git storage and Git signing belong to the separate Git app.
+- This connector targets the GitHub.com REST Git data API. It does not implement Git smart HTTP, force pushes, branch deletion, issues or pull requests. Existing organization approvals, protected branches, workflow restrictions, provider rate limits and Vault budgets still apply.
+- Supervisor limits HTTP bodies and replies to 12 MiB. PsiDE applies additional history, file and object limits. REST can omit historical commit bytes, so some imported objects remain GitHub-only references. An exact signed commit can also fail to round-trip. In that case PsiDE aborts before moving the branch. Already uploaded objects may remain on GitHub.
+- App permissions persist across sessions on this device. The browser page must stay open until the Vault setup result has been recorded. If interrupted, reconnect in the GitHub app. Revoking access cannot stop a GitHub request that already left the browser.
+
+## Build and test
+
+From the user package workspace with the matching Psibase toolchain, run the following commands.
+
+```sh
+cargo test --locked --target "$(rustc -vV | awk '/^host:/{print $2}')" -p github-client-plugin
+cargo build --locked --release --target wasm32-wasip1 -p github-client-plugin -p pside-client-plugin
+node Github/assemble.mjs "$CARGO_TARGET_DIR/wasm32-wasip1/release/github_client_plugin.wasm" /path/to/empty-release
+node --test PsiDE/ide/test/github*.test.mjs
+node Github/test/browser.mjs
+node PsiDE/ide/test/github-vault-browser.mjs
+```
+
+Use the workspace target path when `CARGO_TARGET_DIR` is unset. Browser tests use Playwright Core with Chromium and WebKit. The installed [Home test](../Ai/test/home.mjs) accepts `--github` on a disposable test network with AI, GitHub and PsiDE installed. It intercepts provider requests with generated test values.
+
+### SDK release catalog
+
+The historical SDK remains unchanged unless a maintainer explicitly sets `PSIDE_GIT_CLIENTS`. In a separate SDK preparation copy, use a JSON manifest containing exactly the inputs `base`, `git`, `github` and `pside`. Each entry supplies `file` (relative to that manifest or absolute) and an independently reviewed `sha256`. The three plugin entries also supply their release `version`. Use the original pinned `sdk/client-api.json` as the base and the actual release Wasm files as plugin inputs. Keep the base in a separate file from the output.
+
+```sh
+cd PsiDE/ide
+export PSIDE_GIT_CLIENTS=/path/to/reviewed-inputs.json
+node prepare-client-api.mjs /path/to/psibase
+node --test test/client-api.test.mjs
+```
+
+This updates the generated client reference in the preparation copy. Regenerate and pin the SDK release using its [maintenance procedure](../PsiDE/ide/SOURCE.md) before distribution.

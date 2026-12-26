@@ -1,18 +1,29 @@
 // Create a plain Files app folder. Run only with a new output directory.
 import { mkdir, cp, readFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { prepareOffline } from "./offline-prepare.mjs";
 import { resolve, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 const src = fileURLToPath(new URL(".", import.meta.url));
 if (!process.argv[2] || process.argv[2].startsWith("-"))
-  throw Error("node assemble.mjs NEW_FOLDER [--with-tools]");
+  throw Error("node assemble.mjs NEW_FOLDER [--with-tools | --release]");
+const release = process.argv.includes("--release");
+if (release) {
+  if (process.argv.length !== 4)
+    throw Error("--release includes both SDKs. Supply only an output folder and --release.");
+  execFileSync(
+    process.execPath,
+    [join(src, "source-setup.mjs"), "--check", "--runtime-only"],
+    { stdio: "inherit" },
+  );
+}
 const out = resolve(process.argv[2]),
   rust =
     process.argv.includes("--with-rust") ||
-    process.argv.includes("--with-tools"),
+    release || process.argv.includes("--with-tools"),
   cpp =
     process.argv.includes("--with-cpp") ||
-    process.argv.includes("--with-tools");
+    release || process.argv.includes("--with-tools");
 await mkdir(out);
 async function put(file, text) {
   const d = join(out, file);
@@ -43,6 +54,9 @@ for (const file of [
   "github-full.mjs",
   "git-sync.mjs",
   "git-panel.mjs",
+  "git-store.mjs",
+  "git-app.mjs",
+  "git-exchange.mjs",
   "git-integrate.mjs",
   "git-diff.mjs",
   "pinned.mjs",
@@ -155,6 +169,8 @@ await put("psibase.json", {
   account: "pside",
   site: { "single-page": false, "content-policy": policy },
   dependencies: {
+    git: { reason: "Share selected repositories and sign Git commits with your Vault." },
+    github: { reason: "Connect to the GitHub repositories you approve." },
     ai: { reason: "Use a model you connect in AI for approved assistant requests." },
     ipfs: { reason: "Store the reviewed release in your Files." },
     appstore: { reason: "Approve the exact release before making it live." },
@@ -165,3 +181,8 @@ await put(
   "Projects are saved in this browser. Export source to keep a backup. Publishing uploads public files and can replace your live site. Review the complete release and keep keys and private data outside your project.\n",
 );
 await prepareOffline(join(out, "site"));
+if (release) {
+  const { packHostedSDK } = await import("./hosted-release.mjs");
+  const { files } = JSON.parse(await readFile(join(src, "source-setup.json"), "utf8"));
+  await packHostedSDK(join(out, "site"), files);
+}

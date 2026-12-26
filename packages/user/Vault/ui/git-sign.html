@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Vault · Sign with Git</title>
+        <link rel="stylesheet" href="./src/git-sign/style.css" />
+    </head>
+    <body>
+        <header><span>Psibase Vault</span><strong id="user"></strong></header>
+        <h1 id="title">Git signature</h1>
+        <p id="status" role="status">Open this request from Home.</p>
+        <main hidden>
+            <p id="context"></p>
+            <pre
+                id="object"
+                aria-label="Exact unsigned Git object"
+                tabindex="0"
+            ></pre>
+            <details>
+                <summary>Key and object details</summary>
+                <h2>Public signing key</h2>
+                <code id="key"></code>
+                <h2>Chain ID</h2>
+                <code id="chain"></code>
+                <h2>Unsigned bytes · SHA-256</h2>
+                <code id="digest"></code>
+            </details>
+            <p>
+                Approval signs exactly this object once. The repository name is
+                a label outside the signature. The object can be shared with any
+                repository.
+            </p>
+        </main>
+        <footer>
+            <button id="decline">Cancel</button
+            ><button id="approve" disabled>Sign</button>
+        </footer>
+        <script type="module" src="./src/git-sign/page.ts"></script>
+    </body>
+</html>

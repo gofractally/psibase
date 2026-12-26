@@ -116,7 +116,7 @@ export type FromHost =
      */
     | { t: "outside"; n: number; ch: string; via: string; request: OutsideRequest }
     /** The user's key in an app is to be used by the vault's frame beside this one (app-keys.ts): for the frame's own user, and the app the host names. */
-    | { t: "app-keys"; n: number; request: AppKeyRequest }
+    | { t: "app-keys"; n: number; request: AppKeyRequest; ch?: string }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
@@ -292,7 +292,8 @@ export const serveHost = (
             if (!frame) return resolve({ ok: false, code: "unavailable" });
             const n = ++lastSubmit;
             waitingKeys.set(n, { resolve, frame });
-            frame.port.post({ t: "app-keys", n, request });
+            const ch = request.op === "git-review" && page ? [...frame.channels].find(([, channel]) => channel === page)?.[0] : undefined;
+            frame.port.post({ t: "app-keys", n, request, ...(ch ? {ch} : {}) });
         });
 
     const needToken = () => !!first && first.user !== "" && token === undefined;
@@ -738,13 +739,20 @@ export const remoteHost = (
                 (token) => port.post({ t: "token", token }),
                 () => port.post({ t: "token", token: undefined }),
             );
-        else if (message.t === "app-keys")
+        else if (message.t === "app-keys") {
+            const signal = message.ch ? sessions.get(message.ch)?.signal : undefined;
+            if (message.request.op === "git-review" || message.request.op === "ks/git-public-key") {
+                const page = message.ch ? channels.get(message.ch) : undefined;
+                if (!hello.user || hello.told || message.request.chain !== hello.chain.toLowerCase() ||
+                    (message.request.op === "git-review" && (!page?.page || page.app !== message.request.app || !signal || signal.aborted)))
+                    return port.post({t:"app-keys-answer",n:message.n,said:{ok:false,code:"unavailable"}});
+            }
             // For THIS frame's user: the account is not the host's to say.
-            appKeys(hello.user, message.request).then(
+            appKeys(hello.user, message.request, signal).then(
                 (said) => port.post({ t: "app-keys-answer", n: message.n, said }),
                 () => port.post({ t: "app-keys-answer", n: message.n, said: { ok: false, code: "unavailable" } }),
             );
-        else if (message.t === "credential") {
+        } else if (message.t === "credential") {
             const page = channels.get(message.ch);
             const signal = sessions.get(message.ch)?.signal;
             if (!page?.page || !signal || !credential || hello.told || !hello.user)

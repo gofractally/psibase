@@ -7,7 +7,7 @@
 // openai). --loopback instead runs the keyless local Chat Completions fixture.
 // --fallback denies model listing and tests manual entry. --catalog tests
 // multi-select. With --switch it uses models from different providers.
-// Add --github to also exercise a separate repository credential in PsiDE.
+// Add --github to exercise @github sharing a repository with PsiDE. Install both on the test account first.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
@@ -1072,6 +1072,11 @@ async function testPsiDE(vault) {
     await ide.locator("#gh-branch").fill("main");
     await ide.locator("#gh-write").check();
     await ide.locator("#gh-connect:enabled").click();
+    const githubView = page.frameLocator('iframe[data-app="github"]');
+    await githubView.locator("#question").filter({hasText:"@pside"}).waitFor();
+    assert.equal(await githubView.locator("#repo").inputValue(),"sample/demo");
+    assert(await githubView.locator("#allow").isDisabled());
+    await githubView.locator("#connect:enabled").click();
     await vault.locator("#credential").waitFor();
     assert.equal(
       await vault.locator("#origin").textContent(),
@@ -1079,6 +1084,8 @@ async function testPsiDE(vault) {
     );
     await vault.locator("#credential").fill(gitSecret);
     await vault.locator("#save:enabled").click();
+    await githubView.locator("#allow:enabled").click();
+    await githubView.locator("#back").click();
     await ide
       .locator("#gh-vault-note")
       .filter({ hasText: "fetch and push" })
@@ -1091,7 +1098,7 @@ async function testPsiDE(vault) {
     await ide.locator("#gh-forget").click();
     await ide.locator("#gh-confirm").click();
     await ide.locator("#gh-forget").waitFor({ state: "hidden" });
-    console.log("GitHub fetch + forget PASS");
+    console.log("GitHub approval + fetch + release PASS");
   }
   await ide.locator("body").evaluate(async () => {
     const { dock } = await import("./sdk/deps/common-lib.js");
