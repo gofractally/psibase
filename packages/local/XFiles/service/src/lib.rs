@@ -658,6 +658,58 @@ mod files {
         (n >= 0).then_some(n as u64)
     }
 
+    /// A file being written, under its pending name. When this is dropped
+    /// the file is removed from the node's store, unless it was committed
+    /// under its final name: whichever way a store ends, it leaves no
+    /// pending file behind (gofractally/psibase#3346).
+    struct Pending {
+        name: String,
+        committed: bool,
+    }
+
+    impl Pending {
+        /// What an interrupted attempt left under the name is not continued.
+        fn new(name: String) -> Pending {
+            unsafe { fileRemove(name.as_ptr(), name.len() as u32, 1) };
+            Pending {
+                name,
+                committed: false,
+            }
+        }
+
+        fn append(&mut self, data: &[u8]) -> bool {
+            unsafe {
+                fileAppend(
+                    self.name.as_ptr(),
+                    self.name.len() as u32,
+                    data.as_ptr(),
+                    data.len() as u32,
+                ) == 0
+            }
+        }
+
+        /// The file gets its final name. Refused, it is removed.
+        fn commit(mut self, final_name: &str) -> bool {
+            self.committed = unsafe {
+                fileCommit(
+                    self.name.as_ptr(),
+                    self.name.len() as u32,
+                    final_name.as_ptr(),
+                    final_name.len() as u32,
+                ) == 0
+            };
+            self.committed
+        }
+    }
+
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            if !self.committed {
+                unsafe { fileRemove(self.name.as_ptr(), self.name.len() as u32, 1) };
+            }
+        }
+    }
+
     /// Writes a whole block under its name, if it is not there yet (ONE
     /// COPY, however many accounts keep it; the owner: "the client should
     /// *think* it uploaded twice, but the server should still dedup").
@@ -666,23 +718,8 @@ mod files {
         if size(&final_name).is_some() {
             return true;
         }
-        let pending = name('p', digest);
-        unsafe {
-            // What an interrupted attempt left is not continued.
-            fileRemove(pending.as_ptr(), pending.len() as u32, 1);
-            fileAppend(
-                pending.as_ptr(),
-                pending.len() as u32,
-                data.as_ptr(),
-                data.len() as u32,
-            ) == 0
-                && fileCommit(
-                    pending.as_ptr(),
-                    pending.len() as u32,
-                    final_name.as_ptr(),
-                    final_name.len() as u32,
-                ) == 0
-        }
+        let mut pending = Pending::new(name('p', digest));
+        pending.append(data) && pending.commit(&final_name)
     }
 
     pub fn remove(digest: &[u8; 32]) {
