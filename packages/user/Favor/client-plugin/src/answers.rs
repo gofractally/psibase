@@ -84,7 +84,12 @@ pub fn newest_first<T>(mut page: Connection<T>) -> Connection<T> {
     page
 }
 
-pub const TIE: &str = "peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
+pub const TIE: &str = "peer unit shownToYou shownByYou youExtend theyExtend youAccept theyAccept canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
+/// The three lists of what was extended to the account and is not its own
+/// tie, by the names of their fields: each is asked and read as `people` is.
+pub const OFFERS: &str = "offers";
+pub const OFFERS_FROM_OTHERS: &str = "offersFromOthers";
+pub const PUT_ASIDE: &str = "putAside";
 pub const ENTRY: &str = "id kind unit peer amount from to received sent earned memo time";
 pub const REQUEST: &str = "hash unit amount expiresAt from";
 pub const SETTINGS: &str = "requestOnly routingReady serverTime";
@@ -111,6 +116,12 @@ pub fn paged(name: &str, page: &Page, row: &str) -> String {
 
 pub fn people(page: &Page) -> String {
     paged("people", page, TIE)
+}
+
+/// One of the lists of ties (`people`, [`OFFERS`], [`OFFERS_FROM_OTHERS`],
+/// [`PUT_ASIDE`]), a page of it.
+pub fn ties(list: &str, page: &Page) -> String {
+    paged(list, page, TIE)
 }
 
 pub fn tie(peer: &str, unit: u16) -> String {
@@ -266,6 +277,8 @@ pub struct TieRow {
     shown_by_you: u64,
     you_extend: u64,
     they_extend: u64,
+    you_accept: u64,
+    they_accept: u64,
     can_flow_to_you: u64,
     can_flow_to_them: u64,
     your_fee_ppm: u32,
@@ -282,6 +295,8 @@ pub fn tie_of(row: TieRow) -> api::Tie {
         shown_by_you: row.shown_by_you,
         you_extend: row.you_extend,
         they_extend: row.they_extend,
+        you_accept: row.you_accept,
+        they_accept: row.they_accept,
         can_flow_to_you: row.can_flow_to_you,
         can_flow_to_them: row.can_flow_to_them,
         your_fee_ppm: row.your_fee_ppm,
@@ -410,6 +425,11 @@ pub fn people_of(data: &Value, block: u32) -> Result<Connection<api::Tie>> {
     page(data, "people", block, tie_of)
 }
 
+/// A page of one of the lists of ties, by its field's name.
+pub fn ties_of(data: &Value, list: &str, block: u32) -> Result<Connection<api::Tie>> {
+    page(data, list, block, tie_of)
+}
+
 pub fn the_tie(data: &Value) -> Result<Option<api::Tie>> {
     Ok(field::<Option<TieRow>>(data, "tie")?.map(tie_of))
 }
@@ -449,6 +469,17 @@ mod tests {
             tie("bob", 1002),
             format!("tie(peer: \"bob\", unit: 1002) {{ {TIE} }}")
         );
+        // The lists of what was extended are asked as the people are,
+        // each by its own field.
+        assert_eq!(
+            ties(OFFERS, &Page::default()),
+            format!("offers {}", connection(TIE))
+        );
+        assert!(ties(OFFERS_FROM_OTHERS, &Page::after(5, "0a"))
+            .starts_with("offersFromOthers(first: 5, after: \"0a\") {"));
+        assert!(ties(PUT_ASIDE, &Page::before(3, "00"))
+            .starts_with("putAside(last: 3, before: \"00\") {"));
+        assert!(TIE.contains("youAccept theyAccept"));
         // A unit and an amount are numbers in the text, never quoted; the
         // reference is its 16 bytes, in psio's text form of bytes.
         let reference: [u8; 16] = std::array::from_fn(|at| at as u8 * 17);
@@ -555,7 +586,7 @@ mod tests {
     fn a_number_of_an_answer_is_read_as_a_number_and_as_nothing_else() {
         let tie = |figures: &str| {
             format!(
-                r#"{{"data":{{"tie":{{"peer":"bob","unit":840,{figures},"yourFeePpm":0,"theirFeePpm":250,"yourForwarding":true,"theirForwarding":false}}}}}}"#
+                r#"{{"data":{{"tie":{{"peer":"bob","unit":840,{figures},"youAccept":9000000000000000,"theyAccept":25,"yourFeePpm":0,"theirFeePpm":250,"yourForwarding":true,"theirForwarding":false}}}}}}"#
             )
         };
         // As numbers: the one form the hosts write a 64-bit number of this
@@ -577,6 +608,8 @@ mod tests {
                 shown_by_you: 0,
                 you_extend: 0,
                 they_extend: 9_000_000_000_000_000,
+                you_accept: api::ACCEPT_ALL,
+                they_accept: 25,
                 can_flow_to_you: 18_000_000_000_000_000,
                 can_flow_to_them: u64::MAX,
                 your_fee_ppm: 0,
@@ -592,6 +625,8 @@ mod tests {
             ("shownByYou", "0"),
             ("youExtend", "0"),
             ("theyExtend", "9000000000000000"),
+            ("youAccept", "9000000000000000"),
+            ("theyAccept", "25"),
             ("canFlowToYou", "18000000000000000"),
             ("canFlowToThem", "18446744073709551615"),
         ] {

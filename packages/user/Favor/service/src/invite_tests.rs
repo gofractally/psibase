@@ -634,7 +634,14 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
                 tokens::TransferFlags::NONE,
                 tokens::Terms::NONE,
             ),
-            Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true),
+            Wrapper::pack_from(newcomer).set_line(
+                INVITER,
+                INVITE_UNIT,
+                FAVOR_200,
+                routing::MAX_AMOUNT,
+                0,
+                true,
+            ),
         ],
         &[&active],
     );
@@ -1882,18 +1889,25 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         w.line(INVITER, newcomer).map(|line| line.unit),
         Some(Unit(1002))
     );
-    // `passing`: whether you pass favors on toward them, and they toward you.
-    let tie_passing = |peer: &str, figures: [u64; 6], passing: [bool; 2]| {
+    // `accepts`: what you accept of what they extend, and what they accept
+    // of what you extend, in PSI's smallest steps (`ALL`: whatever is
+    // extended). `passing`: whether you pass favors on toward them, and
+    // they toward you.
+    const ALL: u64 = routing::MAX_AMOUNT;
+    let tie_passing = |peer: &str, figures: [u64; 6], accepts: [u64; 2], passing: [bool; 2]| {
         let figures = figures.map(|psi| psi * P);
         json!({
             "peer": peer, "unit": 1002,
             "shownToYou": figures[0], "shownByYou": figures[1], "youExtend": figures[2], "theyExtend": figures[3],
+            "youAccept": accepts[0], "theyAccept": accepts[1],
             "canFlowToYou": figures[4], "canFlowToThem": figures[5],
             "yourFeePpm": 0, "theirFeePpm": 0, "yourForwarding": passing[0], "theirForwarding": passing[1],
         })
     };
     // Once both have set their own side.
-    let tie = |peer: &str, figures: [u64; 6]| tie_passing(peer, figures, [true, true]);
+    let tie = |peer: &str, figures: [u64; 6], accepts: [u64; 2]| {
+        tie_passing(peer, figures, accepts, [true, true])
+    };
 
     // (a) BOTH list the other with the five figures, and both histories
     // show the invite's entry, as an invite's.
@@ -1904,6 +1918,8 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         json!([tie_passing(
             "dantheman",
             [200, 0, 0, 200, 0, 200],
+            // (Taking the invite accepted what the inviter extends.)
+            [FAVOR_200, 0],
             [false, true]
         )])
     );
@@ -1912,6 +1928,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         json!([tie_passing(
             "newcomer",
             [0, 200, 200, 0, 200, 0],
+            [0, FAVOR_200],
             [true, false]
         )])
     );
@@ -1938,19 +1955,58 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
 
     // (b) The newcomer extends the same good will back, with its own key
-    // and its own fuel: both see it at once, and twice as much can flow back.
+    // and its own fuel: both see it at once. It is an offer until the
+    // inviter accepts it: no more can flow back than before. (Before a
+    // tie's side was an offer and an acceptance, twice as much could at
+    // once: what one extended counted without the other's word.)
     let trace = w.push(
-        vec![Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true)],
+        vec![Wrapper::pack_from(newcomer).set_line(
+            INVITER,
+            INVITE_UNIT,
+            FAVOR_200,
+            routing::MAX_AMOUNT,
+            0,
+            true,
+        )],
         &[&active],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", [200, 0, 200, 200, 0, 400])])
+        json!([tie("dantheman", [200, 0, 200, 200, 0, 200], [ALL, 0])])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", [0, 200, 200, 200, 400, 0])])
+        json!([tie("newcomer", [0, 200, 200, 200, 200, 0], [0, ALL])])
+    );
+    assert_eq!(
+        ask(
+            &as_inviter,
+            "{ tie(peer: \"newcomer\", unit: 1002) { theyExtend youAccept theyAccept } }"
+        )["tie"],
+        json!({"theyExtend": FAVOR_200, "youAccept": 0, "theyAccept": routing::MAX_AMOUNT})
+    );
+    // The inviter accepts it (its own side as it was, with whatever the
+    // newcomer extends accepted): twice as much can flow back.
+    let trace = w.push(
+        vec![Wrapper::pack_from(INVITER).set_line(
+            newcomer,
+            INVITE_UNIT,
+            FAVOR_200,
+            routing::MAX_AMOUNT,
+            0,
+            true,
+        )],
+        &[],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    assert_eq!(
+        ask(&as_newcomer, &people)["people"]["nodes"],
+        json!([tie("dantheman", [200, 0, 200, 200, 0, 400], [ALL, ALL])])
+    );
+    assert_eq!(
+        ask(&as_inviter, &people)["people"]["nodes"],
+        json!([tie("newcomer", [0, 200, 200, 200, 400, 0], [ALL, ALL])])
     );
     assert_eq!(
         ask(
@@ -2003,11 +2059,11 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", [200, 0, 200, 200, 0, 400])])
+        json!([tie("newcomer", [200, 0, 200, 200, 0, 400], [ALL, ALL])])
     );
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", [0, 200, 200, 200, 400, 0])])
+        json!([tie("dantheman", [0, 200, 200, 200, 400, 0], [ALL, ALL])])
     );
     // Both histories: the invite's entry, then the favor that flowed back.
     // (A kind is its number: 6 and 7 the invite's two, 1 and 2 a favor's.)

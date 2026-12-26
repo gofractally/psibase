@@ -16,6 +16,19 @@
 //! person types is turned into a unit and an amount by the view they type
 //! it in, before any call.
 //!
+//! GOOD WILL IS AN OFFER AND AN ACCEPTANCE. What one of two extends the
+//! other ([`Tie::you_extend`], [`Tie::they_extend`]) counts as far as the
+//! other accepts it ([`Tie::they_accept`], [`Tie::you_accept`]): the
+//! smaller of the two is in effect, and it is what the two `can_flow`
+//! figures are worked out from. Anybody may extend anybody any amount; it
+//! moves nothing and makes nobody a way for others until it is accepted.
+//! So an account's ties are in FOUR lists, each tie in exactly one: its
+//! people ([`Api::people`]: the ties whose side it set), and three of what
+//! was extended to it and it has not made its own: by somebody it has a
+//! tie with ([`Api::offers`]), by anybody else
+//! ([`Api::offers_from_others`]), and what it put aside
+//! ([`Api::put_aside`]).
+//!
 //! WHAT IS BYTES IS BYTES, and a kind is a number: a request's name and its
 //! secret are 32 bytes ([`Request::hash`], [`Made::secret`]), a reference
 //! 16 bytes that the plugin makes from its host's randomness
@@ -58,6 +71,11 @@ pub const INVITE_UNIT: u16 = favor_core::PSI.0;
 /// smallest steps: the same for every unit, and below 2^53.
 pub const MAX_AMOUNT: u64 = 9_000_000_000_000_000;
 
+/// What is accepted by one who takes WHATEVER the other extends, now and
+/// later ([`Api::extend`]'s `accept`, [`Tie::you_accept`]): the most an
+/// amount may be. A view says it in a word ("all"), not as a figure.
+pub const ACCEPT_ALL: u64 = MAX_AMOUNT;
+
 /// How an amount is written for a person, and the most places a unit
 /// has: `favor_core`'s, which is where a unit's places are.
 pub use favor_core::{shown, MAX_PLACES};
@@ -97,8 +115,18 @@ pub struct Tie {
     pub you_extend: u64,
     /// "Good will they extend": theirs alone to set.
     pub they_extend: u64,
+    /// How much of the good will they extend you accept: yours alone to
+    /// set (`extend`). [`ACCEPT_ALL`]: whatever they extend. What is in
+    /// effect of their good will is the smaller of this and `they_extend`;
+    /// 0 where you have not answered what they extend, or put it aside.
+    pub you_accept: u64,
+    /// How much of the good will you extend they accept: theirs alone to
+    /// set. 0 where they have not answered (which is all that is known:
+    /// whether they have seen it, left it or put it aside is not told).
+    pub they_accept: u64,
     /// How much more favor they can show you now (what `record_favor` has
-    /// room for with them directly).
+    /// room for with them directly): what is in effect of their good
+    /// will, with what stands in your favor.
     pub can_flow_to_you: u64,
     /// "Can flow back to @peer": how much favor you can show them now.
     pub can_flow_to_them: u64,
@@ -302,9 +330,24 @@ interface! {
         fn units() -> Vec<Unit>;
 
         // ---- what is now ----
-        /// The people you have a tie with, by unit (its code) and then by account.
+        /// The people you have a tie with, by unit (its code) and then by
+        /// account: the ties whose side you set yourself (or made by an
+        /// invite you gave or took).
         fn people(page: Page) -> Connection<Tie>;
-        /// Your tie with `peer` in `unit` (its code); none if there is none.
+        /// Good will extended to you, in a unit you have not answered in,
+        /// by somebody you have a tie of your own with in another unit.
+        /// Nothing of it is in effect until you accept it (`extend`); it
+        /// leaves this list when you do, or when you put it aside. In the
+        /// order of `people`.
+        fn offers(page: Page) -> Connection<Tie>;
+        /// Good will extended to you by anybody else: somebody you have
+        /// no tie of your own with. Anybody may extend it, so it is kept
+        /// off the other lists and read only when a view asks for it.
+        fn offers_from_others(page: Page) -> Connection<Tie>;
+        /// What was extended to you and you put aside (`set_aside`).
+        fn put_aside(page: Page) -> Connection<Tie>;
+        /// Your tie with `peer` in `unit` (its code), whichever of the four
+        /// lists it is in; none if there is none.
         fn tie(peer: String, unit: u16) -> Option<Tie>;
         fn settings() -> Settings;
         /// What Profiles says of these accounts (a display name, a
@@ -343,14 +386,35 @@ interface! {
         fn record_favor(quote: Quote, memo: String) -> Done;
 
         // ---- the other commands: one transaction each ----
-        /// Extends `peer` good will of `amount` in `unit` (sets it:
-        /// 0 ends your good will; what stands on record stays), with
-        /// what you keep of a favor you pass on to them (`fee_ppm`,
-        /// millionths, at most 1000000) and whether favors between others
-        /// may go by way of you toward them. It sets YOUR side of the tie
-        /// and nothing of theirs: a tie you make leaves their side not
-        /// yet set, passing nothing on, until they extend you something.
-        fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
+        /// Sets YOUR WHOLE SIDE of your tie with `peer` in `unit`, and
+        /// nothing of theirs: the good will you extend them (`amount`: 0
+        /// ends it; what stands on record stays), how much of the good
+        /// will they extend you accept (`accept`: an amount,
+        /// [`ACCEPT_ALL`] for whatever they extend, 0 for none), what you
+        /// keep of a favor you pass on to them (`fee_ppm`, millionths, at
+        /// most 1000000) and whether favors between others may go by way
+        /// of you toward them.
+        ///
+        /// `accept` is always said: there is no acceptance that is
+        /// assumed, and none for all your ties at once. What you extend
+        /// is an offer until they accept it, and what they extend counts
+        /// as far as you accept it: of each, the smaller is in effect.
+        /// A tie you make leaves their side not yet set (extending
+        /// nothing, accepting nothing, passing nothing on) until they set
+        /// it; a tie you answer with this becomes one of your people.
+        /// Where, after this, neither of you extends anything and nothing
+        /// stands, there is no tie any more.
+        fn extend(peer: String, unit: u16, amount: u64, accept: u64, fee_ppm: u32, forwarding: bool) -> Done;
+        /// Puts what `peer` extends you in `unit` aside: it leaves your
+        /// people and your offers and is listed by `put_aside` alone,
+        /// and nothing of it is in effect. Only where you extend nothing
+        /// on the tie and nothing stands on it. `peer` is told nothing by
+        /// it: what they read of the tie is what they read of good will
+        /// nobody answered. It STAYS aside until you take it up again
+        /// with `extend`: also where `peer` ends what it extends and
+        /// extends it again, in this unit. (What `peer` extends in another
+        /// unit is another tie.)
+        fn set_aside(peer: String, unit: u16) -> Done;
         /// A reference for ONE thing a person means to record: 16 bytes of
         /// the host's randomness (never a counter, never the clock). A
         /// view asks for one when the person begins, and hands it back
