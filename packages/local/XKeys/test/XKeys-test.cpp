@@ -173,21 +173,43 @@ TEST_CASE("x-keys asks as an account only for a service that proves it holds the
    CHECK(ask(bob).status != HttpStatus::ok);
 }
 
-// THE KEY'S CHECKER HAS TO ANSWER `true` (doc/consensus/claims-build.md,
-// 3.3, "A caller by account takes `true` and nothing else"). x-keys has the
-// account the table of verifiers names for the key's type check the
-// caller's signature, before it asks the account's auth service anything.
-// Here the code AT that account is replaced by code that answers every
-// signature `false` and does not abort (CheckerStub, packages/
-// psibase_tests). The signature is the vault's both times. The fault this
-// fails on: a question that goes on past the checker because the checker
-// "did not abort".
+namespace
+{
+   // The id of the code `account` holds: what a claim names to have that
+   // code check it.
+   CodeId idOfCode(TestChain& t, AccountNumber account)
+   {
+      auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(account));
+      REQUIRE(row.has_value());
+      REQUIRE(row->codeHash != Checksum256{});
+      return codeId(row->codeHash);
+   }
+
+   constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
+   // x-keys' words for a claim whose 8 bytes are not the id of code that a
+   // verifier allowed for the key holds now (the words of the Rust
+   // services for the same refusal)
+   constexpr std::string_view notCurrent = "Claim must name a verifier allowed for its key";
+}  // namespace
+
+// THE KEY'S CHECKER IS ASKED BY THE ID OF ITS CODE, READ NOW
+// (doc/consensus/claims-build.md, 3.5, "Who moves to it"). x-keys has the
+// caller's signature checked by the code the claim's 8 bytes name
+// (`psibase::checkerAccepts`), and goes on only where that code answers
+// `true`. The caller forms its claim with the id of the code the key
+// type's checker account holds when it asks (VaultSign::claim). Here that
+// account is given other code, which answers every signature `false` and
+// does not abort (CheckerStub, packages/psibase_tests): the next question
+// names that code and is refused in x-keys' words. The signature is the
+// vault's both times. (The faults: a question that goes on because the
+// code "did not abort"; an id kept from before the account's code changed.)
 //
-// What is held here is the checker's part alone. Whether the question is
-// then asked is the auth service's to say, of a claim that names the
-// checker by its account: that is the case above, and it moves with 3.5
-// ("Who moves to it").
-TEST_CASE("x-keys goes on past a key's checker only where the checker answers true")
+// WRITTEN, NOT BUILT OR RUN: the first whole build runs it. It passes only
+// on the Rust tester: the node program written in C++ refuses the value 3
+// of `call`'s flags until its half of 3.5 is built
+// (gofractally/psibase#3275; rust/node/psitest/compare.py, RUST_ONLY).
+TEST_CASE("x-keys asks the code the key's checker holds now, and goes on only where it answers "
+          "true")
 {
    DefaultTestChain t;
    auto             alice = AccountNumber{"alice123"};
@@ -198,21 +220,18 @@ TEST_CASE("x-keys goes on past a key's checker only where the checker answers tr
                .succeeded());
    t.startBlock();
 
-   const std::string_view notAccepted = "the claim's code did not accept the proof";
-   auto                   ask         = [&]
+   auto ask = [&]
    {
       const Action nop{.sender = alice, .service = Nop::service, .method = MethodNumber{"nop"}};
       auto         reply = t.post<HttpReply>(XKeysCaller::service, "/ask", JsonBody{nop});
       return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
    };
-   // The chain's own checker answers `true` for the vault's signature: the
-   // checker is not what the question stops at, if it stops.
+   // The chain's own checker answers `true` for the vault's signature, and
+   // the account's auth service has the key with that code's id: asked.
    {
       auto [status, text] = ask();
       INFO(text);
-      CHECK(text.find(notAccepted) == std::string::npos);
-      CHECK(text.find("was not serialized as expected") == std::string::npos);
-      CHECK(text.find("signature invalid") == std::string::npos);
+      CHECK(status == HttpStatus::ok);
    }
 
    // The same account with code that answers `false`
@@ -229,4 +248,93 @@ TEST_CASE("x-keys goes on past a key's checker only where the checker answers tr
    INFO(text);
    CHECK(status == HttpStatus::internalServerError);
    CHECK(text.find(notAccepted) != std::string::npos);
+}
+
+// THE CLAIM'S 8 BYTES ARE AN ID, AND NOT ANY ID: the id of the code that a
+// verifier the table allows for the key's type holds NOW
+// (`psibase::isCurrentChecker`). The key is one no rule of the chain ties
+// to an id until the account's auth service is asked, and the node runs
+// whatever stored code an id names: so x-keys refuses every other id
+// before any code is asked, in the words of the Rust services. Then the
+// account's auth service is asked with the claim AS IT IS: a current
+// checker's id that is not the one stored beside the account's key is no
+// claim of the account's.
+//
+// The caller here names the 8 bytes the test gives (POST /ask-named of
+// XKeysCaller); the signature is the vault's, of this very question, each
+// time. The faults, by the words of the refusal: without the test of the
+// id, the stored code that is no checker is asked and answers the vault's
+// signature `false` (`the claim's code did not accept the proof`), and the
+// number of the checker's account reaches the node (`the claim names code
+// this chain does not hold`); with a claim formed anew for the auth
+// service, the question under the second checker's id is asked.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester, as the
+// case above (gofractally/psibase#3275).
+TEST_CASE("x-keys asks only under a claim that names the code a checker of the key's type "
+          "holds now")
+{
+   DefaultTestChain t;
+   auto             alice = AccountNumber{"alice123"};
+   installCaller(t);
+   auto key = keyOf(t);
+   REQUIRE(t.to<AuthSig>()
+               .newAccount(alice, KeySpec::of(key), KeySpec::of(key), std::nullopt)
+               .succeeded());
+   // Stored code that is nobody's checker (CheckerStub: no flag, no place
+   // in the table of verifiers)
+   const auto stubAccount = t.addService(AccountNumber{"checkerstub"}, "CheckerStub.wasm");
+   t.startBlock();
+
+   const AccountNumber checker = requireVerifierFor(key.data);
+   const CodeId        real    = idOfCode(t, checker);
+   const CodeId        stub    = idOfCode(t, stubAccount);
+   REQUIRE(real != stub);
+   auto askNamed = [&](const CodeId& id)
+   {
+      const Action nop{.sender = alice, .service = Nop::service, .method = MethodNumber{"nop"}};
+      auto         reply =
+          t.post<HttpReply>(XKeysCaller::service, "/ask-named", PsszBody{AskNamed{nop, id}});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto refusedWith = [&](const CodeId& id, std::string_view words)
+   {
+      auto [status, text] = askNamed(id);
+      INFO(text);
+      CHECK(status == HttpStatus::internalServerError);
+      CHECK(text.find(words) != std::string::npos);
+   };
+
+   // The id of the code the key's checker holds now: asked
+   {
+      auto [status, text] = askNamed(real);
+      INFO(text);
+      CHECK(status == HttpStatus::ok);
+   }
+   // Stored code that is no checker, by its id
+   refusedWith(stub, notCurrent);
+   // The old form: the number of the checker's account, as 8 bytes
+   {
+      CodeId old{};
+      for (std::size_t i = 0; i < old.size(); ++i)
+         old[i] = static_cast<std::uint8_t>(checker.value >> (8 * i));
+      refusedWith(old, notCurrent);
+   }
+   // An id no code has, and the id of 8 zero bytes
+   refusedWith(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, notCurrent);
+   refusedWith(CodeId{}, notCurrent);
+
+   // THE AUTH SERVICE IS ASKED WITH THE CLAIM AS IT IS. The second account
+   // the table allows for this type of key holds other code, which takes
+   // the vault's signature as well: a current checker's id, and not the
+   // one stored beside alice's key.
+   {
+      const AccountNumber second = verifier::br1;
+      REQUIRE(isAllowedVerifier(second, key.data));
+      const CodeId other = idOfCode(t, second);
+      REQUIRE(other != real);
+      refusedWith(other, "the caller does not hold the keys of " + alice.str());
+   }
+   // (and the refusals left x-keys as it was)
+   CHECK(askNamed(real).first == HttpStatus::ok);
 }

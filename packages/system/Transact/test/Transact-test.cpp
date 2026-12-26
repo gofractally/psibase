@@ -66,33 +66,6 @@ namespace
    const char*         verifierWasm =
        verifysig == VerifyK1::service ? "VerifyK1.wasm" : "VerifyR1.wasm";
 
-   struct KeyWithAccount
-   {
-      AccountNumber service;
-      KeyPair       key;
-   };
-
-   // (each key signs what a key signs on the chain: TestChain::hashToSign)
-   SignedTransaction signTransaction(TestChain&                         t,
-                                     Transaction                        trx,
-                                     const std::vector<KeyWithAccount>& keys)
-   {
-      for (auto& [account, key] : keys)
-         trx.claims.push_back({
-             .service = account,
-             .rawData = {key.first.data.begin(), key.first.data.end()},
-         });
-      SignedTransaction signedTrx;
-      signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
-      auto hash             = t.hashToSign(signedTrx);
-      for (auto& [account, key] : keys)
-      {
-         auto proof = sign(key.second, hash);
-         signedTrx.proofs.push_back({proof.begin(), proof.end()});
-      }
-      return signedTrx;
-   }
-
 }  // namespace
 
 namespace
@@ -190,6 +163,30 @@ namespace
       std::string       contentType() const { return type; }
       std::vector<char> body() const { return bytes; }
    };
+
+   // What a door says of a proof the claim's code did not answer `true` for
+   constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
+
+   // Starts blocks until no change of consensus is pending. A change of
+   // the verify services (the flag `isVerify` given or taken, code of an
+   // account that carries it replaced or removed) is a change of the
+   // chain's consensus, and `setcode` takes no further one in a LATER
+   // block until the first has become the chain's own: "Cannot update
+   // verify services while a consensus update is pending". A request to
+   // a server ends the block a test is in, so a case that changes the
+   // verify services twice with a request in between waits here.
+   void settle(TestChain& t)
+   {
+      for (int i = 0; i < 20; ++i)
+      {
+         t.startBlock();
+         auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+         REQUIRE(status.has_value());
+         if (!status->consensus.next)
+            return;
+      }
+      FAIL("a change of consensus did not end in 20 blocks");
+   }
 }  // namespace
 
 TEST_CASE("Test login")
@@ -327,7 +324,15 @@ TEST_CASE("Test login")
       const auto proof = sign(aliceKeys.second, signedHash(row->blockId, id));
       strx.proofs[0]   = {proof.begin(), proof.end()};
       auto reply       = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
-      CHECK(static_cast<int>(reply.status) >= 400);
+      // It is refused WHERE THE PROOF IS CHECKED, and for nothing before
+      // that: the claim is alice's own (auth-sig passes it), and the code
+      // it names did not accept the signature. (A sign-in refused at the
+      // auth service is 400, `Login failed`: with a claim auth-sig does
+      // not take, this would pass whatever was signed.)
+      const std::string body{reply.body.begin(), reply.body.end()};
+      INFO(body);
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(body.find(notAccepted) != std::string::npos);
    }
    // A sign-in whose header has another index than 0 is refused, though
    // its signature is right (the index is not part of what is signed for
@@ -361,13 +366,24 @@ TEST_CASE("Test login")
       const auto proof = sign(aliceKeys.second, id);
       strx.proofs[0]   = {proof.begin(), proof.end()};
       auto reply       = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
-      CHECK(static_cast<int>(reply.status) >= 400);
+      // (refused where the proof is checked, as above)
+      const std::string body{reply.body.begin(), reply.body.end()};
+      INFO(body);
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(body.find(notAccepted) != std::string::npos);
    }
    // Correct signature: the hash with 32 zero bytes in the block's place
    {
       Transaction second = trx;
       second.actions     = {login.loginSys("psibase.io", 4)};
       SignedTransaction strx{t.signLogin(second, {aliceKeys})};
+      // The claim the tester formed names the checker's CODE, by its id,
+      // and not the checker's account: under the account's number auth-sig
+      // answers `Login failed` (the old form, in a case further down).
+      REQUIRE(strx.transaction->claims().size() == 1);
+      CHECK(strx.transaction->claims()[0].unpack().service != verifysig);
+      CHECK(strx.transaction->claims()[0].unpack().service ==
+            t.keyClaim(aliceKeys.first.data).service);
 
       auto token = t.post<LoginReply>(Transact::service, "/login", PsszBody{std::move(strx)})
                        .access_token;
@@ -387,138 +403,671 @@ namespace
       std::vector<char> sig;
       PSIO_REFLECT(GuestSignIn, key, exp, sig)
    };
+   // The same, naming the account of the table of verifiers whose code is
+   // to check the signature
+   struct GuestSignInBy
+   {
+      std::vector<char> key;
+      std::int64_t      exp;
+      std::vector<char> sig;
+      AccountNumber     verifier;
+      PSIO_REFLECT(GuestSignInBy, key, exp, sig, verifier)
+   };
 
    std::string replyText(const HttpReply& reply)
    {
       return std::string{reply.body.begin(), reply.body.end()};
    }
 
-   // What a caller says of an answer it cannot read as a `bool`
-   constexpr std::string_view noBool =
-       "value returned from verifysys was not serialized as expected";
-   // and of the answer `false`
-   constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
+   // The id of the code `account` holds: what a claim names to have that
+   // code check it (the first 8 bytes of the hash of the stored code).
+   CodeId idOfCode(TestChain& t, AccountNumber account)
+   {
+      auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(account));
+      REQUIRE(row.has_value());
+      REQUIRE(row->codeHash != Checksum256{});
+      return codeId(row->codeHash);
+   }
+
+   // The claim of `key` that names the code of `id`: the id's 8 bytes
+   // where an account's number was, the first the lowest.
+   Claim claimBy(const CodeId& id, const std::vector<char>& key)
+   {
+      std::uint64_t number = 0;
+      for (std::size_t i = 0; i < id.size(); ++i)
+         number |= std::uint64_t{id[i]} << (8 * i);
+      return Claim{AccountNumber{number}, key};
+   }
+
+   // A sign-in of `claims` as a signer makes it, without its proofs: the
+   // header states the budget for one check of a signature for each claim
+   // (psibase/claims.hpp, claim_gas; a sign-in is held to the pair in force
+   // now, which is the default pair).
+   SignedTransaction signInWith(const Tapos& tapos, Action action, std::vector<Claim> claims)
+   {
+      Transaction trx{.tapos = tapos, .actions = {std::move(action)}, .claims = std::move(claims)};
+      if (!trx.claims.empty())
+      {
+         const std::vector<std::uint64_t> needs(trx.claims.size(), claim_gas::signatureCheck);
+         const auto budget = claim_gas::budget(claim_gas::defaultPair, needs);
+         REQUIRE(budget.has_value());
+         trx.tapos.claimBudget = *budget;
+      }
+      return SignedTransaction{psio::shared_pssz<Transaction>{trx}};
+   }
+
+   // What a key signs for a sign-in: the hash with 32 zero bytes in the
+   // block's place
+   Checksum256 signedFor(const SignedTransaction& strx)
+   {
+      return signedHash(noBlockId, sha256(strx.transaction.data(), strx.transaction.size()));
+   }
+
+   // A proof of one byte: what the stand-in code is asked to answer
+   std::vector<char> asking(CheckerStub::Answer answer)
+   {
+      return std::vector<char>(1, static_cast<char>(answer));
+   }
+
+   // The trace of `verifySys` of `service`, wherever it is in the trace
+   const ActionTrace* verifyTraceOf(const ActionTrace& action, AccountNumber service)
+   {
+      if (action.action.service == service && action.action.method == MethodNumber{"verifySys"})
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = verifyTraceOf(*below, service))
+               return found;
+      return nullptr;
+   }
+
+   // A chain with one account that signs in by key, and a service that
+   // says whom a token is for. alice's key is with auth-sig, which stores
+   // it beside the id of the code that the key type's checker account
+   // holds.
+   struct KeySignIn
+   {
+      DefaultTestChain  t;
+      AccountNumber     alice   = t.addAccount("alice"_a);
+      AccountNumber     getUser = t.addService("get-user", "GetUser.wasm");
+      std::vector<char> key{aliceKeys.first.data.begin(), aliceKeys.first.data.end()};
+      AccountNumber     checker = requireVerifierFor(aliceKeys.first.data);
+      // The id of the code the checker's account holds: what `checkerId`
+      // of that account gives a signer
+      CodeId        checkerCode = {};
+      std::uint32_t number      = 0;
+
+      KeySignIn()
+      {
+         t.from(getUser).to<HttpServer>().registerServer(getUser);
+         t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+         checkerCode = idOfCode(t, checker);
+      }
+
+      // A sign-in as alice under the claim every signer of this tree forms
+      // for her key: the id of the checker's code, and the key. Without
+      // its proof. (Another sign-in each time: one is exchanged once.)
+      SignedTransaction signIn()
+      {
+         const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                             std::chrono::system_clock::now()) +
+                                         std::chrono::seconds(10),
+                           .flags = Tapos::do_not_broadcast_flag};
+         transactor<LoginInterface> login{alice, getUser};
+         return signInWith(tapos, login.loginSys("psibase.io", ++number),
+                           {claimBy(checkerCode, key)});
+      }
+      // The signature of alice's key for it
+      std::vector<char> signatureOf(const SignedTransaction& strx)
+      {
+         const auto proof = sign(aliceKeys.second, signedFor(strx));
+         return std::vector<char>(proof.begin(), proof.end());
+      }
+      HttpReply post(const SignedTransaction& strx)
+      {
+         return t.post(Transact::service, "/login",
+                       RawBody{"application/octet-stream", psio::to_pssz(strx)});
+      }
+      // Whom the token of a sign-in that was taken is for
+      std::optional<AccountNumber> signedInAs(const HttpReply& reply)
+      {
+         auto token  = psio::from_json<LoginReply>(replyText(reply)).access_token;
+         auto client = t.http(getUser).auth_bearer(token);
+         return client.get<std::optional<AccountNumber>>("/");
+      }
+   };
 }  // namespace
 
-// A SIGN-IN IS TAKEN ONLY WHERE ITS CLAIM'S CHECKER ANSWERS `true`
-// (doc/consensus/claims-build.md, 3.3, "A caller by account takes `true`
-// and nothing else"). r-transact has the account a sign-in's claim names
-// check the proof. Here that account runs code that answers what the proof
-// asks for (CheckerStub), and the account that signs in asks for no key
-// (auth-any takes every claim), so the checker's answer alone decides.
-// The faults this fails on: a sign-in that goes on wherever the checker
-// "did not abort" gets a token for `false`, `02`, `01 00` and for no
-// answer at all; one that reads the answer and does not look at its value
-// gets one for `false`.
-TEST_CASE("A sign-in is taken only where its claim's checker answers true")
+// THE TWO CASES BELOW ARE THAT A SIGN-IN CANNOT BE HAD WITHOUT THE KEY, and
+// can be had with it. They were written AFTER the door (r-transact,
+// POST /login) was changed to ask a claim's code by its id, and committed
+// on the tree as it was BEFORE that change (their commit's parent holds no
+// change of the door), so that they can be run there. On that tree the
+// door called the ACCOUNT whose number a claim's 8 bytes are, while the
+// account's auth service (auth-sig) took those 8 bytes for the id of code.
+// Each says what it does on that tree, by reading: neither was run there.
+//
+// WRITTEN, NOT BUILT OR RUN. With the door asking by id they pass only on
+// the Rust tester (`Invalid call flags: 3` on the other, as the cases
+// further down: gofractally/psibase#3275).
+
+// (a) AN HONEST SIGN-IN BY KEY. alice's key is stored with auth-sig; the
+// sign-in's claim is the id of the checker's code and the key, as every
+// signer forms it; the proof is the key's signature. Signed in, as alice.
+//
+// On the tree whose door called the account of that number: it fails. No
+// account has that number, the node ends the request (`unknown service
+// account`), and the status is 500 where 200 is required: nobody signed in
+// by key through this door.
+TEST_CASE("A sign-in by key: the claim names the checker's code by its id, and the key's "
+          "signature signs in")
+{
+   KeySignIn f;
+   auto      strx = f.signIn();
+   strx.proofs.push_back(f.signatureOf(strx));
+   auto reply = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(f.signedInAs(reply) == std::optional{f.alice});
+}
+
+// (b) NO SIGN-IN WITHOUT THE KEY, ALSO WHERE AN ACCOUNT HAS THE NUMBER
+// THAT THE ID OF THE CHECKER'S CODE IS. A claim's 8 bytes are the id of
+// code. Read as an account's number, they name whatever account has that
+// number. This case makes that state, and holds the door to its rule: a
+// proof is put to the code the id names (the checker's), and to no account.
+//
+// THE TEST PUTS THE STATE THERE. The accounts service is asked for the
+// account first, as it is asked for any; where it refuses the number, the
+// test writes the account's row with the tester's own access to the
+// chain's state. The row of its code is written the same way: the code of
+// the stand-in (CheckerStub), which answers `true` to a proof of the one
+// byte that asks it to. Whether somebody could REGISTER an account of such
+// a number is a question of the coding of names and none of this case's
+// (rust/psibase/tests/id_as_account.rs).
+//
+// Then a sign-in as alice under her own claim (the id and her stored key)
+// with a proof that is no signature. It must be refused; and after it,
+// the key's signature of the same sign-in is taken.
+//
+// On the tree whose door called the account of that number: it fails. The
+// account's code answered `true`, auth-sig found the claim to be alice's,
+// and the request was signed in as alice: the status is 200 and the token
+// is hers. With the door asking by id: refused, 500, in the door's words
+// (the checker's code aborts on a proof that is no signature, and an
+// abort's own words do not come through `checkerAccepts`).
+TEST_CASE("No sign-in without the key: an account whose number is the id of the checker's code "
+          "answers for no claim")
+{
+   KeySignIn f;
+   auto&     t   = f.t;
+   auto      bob = t.addAccount("bob"_a);
+   t.addService(CheckerStub::service, "CheckerStub.wasm");
+   const Claim         claim    = claimBy(f.checkerCode, f.key);
+   const AccountNumber numbered = claim.service;
+   REQUIRE(!t.kvGet<CodeRow>(CodeRow::db, codeKey(numbered)).has_value());
+
+   // THE STATE. The account: asked of the accounts service, by an account
+   // like any other; and written by the test where that service refuses.
+   transactor<Accounts> accounts{bob, Accounts::service};
+   const bool           registered =
+       !t.pushTransaction(t.makeTransaction({accounts.newAccount(
+                              numbered, AuthAny::service, NewAccountMode::requireNew)}))
+            .error;
+   // (the tester writes the chain's state between blocks only)
+   t.finishBlock();
+   if (!registered)
+      Accounts::Tables{Accounts::service, KvMode::readWrite}
+          .open<SystemService::AccountTable>()
+          .put(SystemService::Account{
+              .accountNum = numbered, .authService = AuthAny::service, .authSequence = 0});
+   // Its code: the row of the stand-in's code, under that number
+   {
+      auto code = t.kvGet<CodeRow>(CodeRow::db, codeKey(CheckerStub::service));
+      REQUIRE(code.has_value());
+      code->codeNum = numbered;
+      code->flags   = 0;
+      t.kvPut(CodeRow::db, codeKey(numbered), *code);
+   }
+   tester::raw::commitState(t.nativeHandle());
+
+   // (the state is as said: called by ACCOUNT, the code under that number
+   // answers `true` to a proof that is no signature)
+   const auto noSignature = asking(CheckerStub::answersTrue);
+   {
+      transactor<CheckerStub> there{bob, numbered};
+      auto                    trace = t.pushTransaction(
+          t.makeTransaction({there.verifySys(Checksum256{}, claim, noSignature)}));
+      INFO("the state the case needs is not there: " << trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      const ActionTrace* answered = nullptr;
+      for (const auto& action : trace.actionTraces)
+         if (!answered)
+            answered = verifyTraceOf(action, numbered);
+      REQUIRE(answered != nullptr);
+      REQUIRE(answered->rawRetval == std::vector<char>{1});
+   }
+
+   // THE SIGN-IN: as alice, under her claim, with a proof that is no
+   // signature. Refused.
+   auto strx = f.signIn();
+   REQUIRE(strx.transaction->claims()[0].unpack() == claim);
+   strx.proofs.push_back(noSignature);
+   auto reply = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   if (static_cast<int>(reply.status) == 200)
+   {
+      const auto who = f.signedInAs(reply);
+      FAIL("SIGNED IN WITHOUT THE KEY, as " << (who ? who->str() : std::string{"nobody"}));
+   }
+   CHECK(static_cast<int>(reply.status) == 500);
+   CHECK(replyText(reply).find(notAccepted) != std::string::npos);
+
+   // (the refusal spent nothing, and the account of that number is in
+   // nobody's way: the key's own signature of the same sign-in is taken)
+   strx.proofs[0] = f.signatureOf(strx);
+   reply          = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(f.signedInAs(reply) == std::optional{f.alice});
+}
+
+// A SIGN-IN'S CLAIMS NAME CODE BY ITS ID (doc/consensus/claims-build.md,
+// 3.5, "Who moves to it"). r-transact asks the account's auth service
+// first, with the claims as they are: that service says, from its record
+// read now, whether these claims (the id AND the key) are the account's.
+// Only then is each claim's proof put to the code the claim's 8 bytes name,
+// by `psibase::checkerAccepts`, and taken only where that code answers
+// `true`.
+//
+// WRITTEN, NOT BUILT OR RUN: the first whole build runs it. It passes only
+// on the Rust tester: the node program written in C++ refuses the value 3
+// of `call`'s flags (`Invalid call flags: 3`) until its half of 3.5 is
+// built (gofractally/psibase#3275), so on the C++ tester the first sign-in
+// with a claim fails (rust/node/psitest/compare.py, RUST_ONLY).
+//
+// The stand-in code (CheckerStub) answers what a proof of one byte asks
+// for. It is stored under an account that is no verifier of the chain (no
+// flag, no place in the table of verifiers): stored code that anybody
+// could have uploaded.
+TEST_CASE("A sign-in's claims are the account's by its auth service, then accepted by the code "
+          "each names by id")
 {
    DefaultTestChain t;
 
    auto alice   = t.addAccount("alice"_a);
+   auto bob     = t.addAccount("bob"_a);
    auto getUser = t.addService("get-user", "GetUser.wasm");
    t.from(getUser).to<HttpServer>().registerServer(getUser);
    t.addService(CheckerStub::service, "CheckerStub.wasm");
+   // alice's key is with auth-sig, which stores it with the id of the code
+   // the key type's checker account holds. bob asks for no key: his auth
+   // service (auth-any) takes every claim.
+   t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+   const auto&             pub = aliceKeys.first.data;
+   const std::vector<char> key(pub.begin(), pub.end());
+   const AccountNumber     checker = requireVerifierFor(pub);
+   const CodeId            real    = idOfCode(t, checker);
+   const CodeId            stub    = idOfCode(t, CheckerStub::service);
+   REQUIRE(real != stub);
 
-   transactor<LoginInterface> login{alice, getUser};
    const Tapos   tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
                                          std::chrono::system_clock::now()) +
                                      std::chrono::seconds(10),
                        .flags = Tapos::do_not_broadcast_flag};
    std::uint32_t number = 0;
-   auto          signIn = [&](CheckerStub::Answer answer)
+   // (another sign-in each time: one is exchanged once)
+   auto signInOf = [&](AccountNumber who, std::vector<Claim> claims)
    {
-      // (another sign-in each time: one is exchanged once)
-      Transaction       trx{.tapos   = tapos,
-                            .actions = {login.loginSys("psibase.io", ++number)},
-                            .claims  = {Claim{CheckerStub::service, {'a', ' ', 'k', 'e', 'y'}}}};
-      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}, {{static_cast<char>(answer)}}};
-      return t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      transactor<LoginInterface> login{who, getUser};
+      return signInWith(tapos, login.loginSys("psibase.io", ++number), std::move(claims));
+   };
+   auto post = [&](const SignedTransaction& strx)
+   {
+      return t.post(Transact::service, "/login",
+                    RawBody{"application/octet-stream", psio::to_pssz(strx)});
+   };
+   auto signedBy = [&](const SignedTransaction& strx)
+   {
+      const auto proof = sign(aliceKeys.second, signedFor(strx));
+      return std::vector<char>(proof.begin(), proof.end());
+   };
+   auto refusedWith = [&](const HttpReply& reply, int status, std::string_view words)
+   {
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == status);
+      CHECK(replyText(reply).find(words) != std::string::npos);
    };
 
-   // `true`, the one byte 01: signed in, and the session is the account's
+   // (i) BY ID, WITH THE STORED KEY'S SIGNATURE: signed in, as alice. The
+   // id is the one auth-sig stored beside the key. (The faults: a door that
+   // still calls the ACCOUNT of that number, which is nobody's; a claim
+   // formed otherwise than the code of a transaction's claim is handed it.)
    {
-      auto reply = signIn(CheckerStub::answersTrue);
+      auto strx = signInOf(alice, {claimBy(real, key)});
+      strx.proofs.push_back(signedBy(strx));
+      auto reply = post(strx);
       INFO(replyText(reply));
       REQUIRE(static_cast<int>(reply.status) == 200);
       auto token  = psio::from_json<LoginReply>(replyText(reply)).access_token;
       auto client = t.http(getUser).auth_bearer(token);
       CHECK(client.get<std::optional<AccountNumber>>("/") == std::optional{alice});
+      // It is spent, and that is said after everything else was checked:
+      // the same bytes again pass the auth service and the code, and are
+      // refused as used.
+      refusedWith(post(strx), 400, "Login already used");
    }
-   // `false`: the checker did not abort, and did not accept
+
+   // (ii) THE OLD FORM: the claim's 8 bytes are the NUMBER of the checker's
+   // account. The signature is the key's own, over this very sign-in.
+   // auth-sig has no such claim for alice. THIS HOLDS AUTH-SIG'S RULE, NOT
+   // THE DOOR'S: a door that took the 8 bytes for an account's number would
+   // be told the same by auth-sig and answer the same 400.
    {
-      auto reply = signIn(CheckerStub::answersFalse);
+      auto strx = signInOf(alice, {Claim{checker, key}});
+      strx.proofs.push_back(signedBy(strx));
+      refusedWith(post(strx), 400, "Login failed");
+   }
+   // The same form where THE DOOR ALONE decides. bob's auth service takes
+   // every claim, so the 8 bytes reach the door's own question. They are
+   // the number of the checker's account, which is the id of no code: the
+   // node ends the request. (The fault: a door that takes the 8 bytes for
+   // an account's number calls the checker's account there, which accepts
+   // the key's signature of this sign-in, and signs in: 200.)
+   {
+      auto strx = signInOf(bob, {Claim{checker, key}});
+      strx.proofs.push_back(signedBy(strx));
+      refusedWith(post(strx), 500, "the claim names code this chain does not hold");
+   }
+
+   // (iii) STORED CODE THAT SAYS YES TO WHOEVER ASKS, named by its id for
+   // alice's key. The auth service refuses the claim, and the code is not
+   // asked: the refusal is the auth service's also where the proof is one
+   // the code would answer `false` or abort for. Two faults, and which
+   // proof shows which:
+   //
+   // - a door that goes by the word of whatever code a claim names signs
+   //   in for the FIRST proof (`true`). That proof says nothing of the
+   //   order: asked before or after the auth service, code that says yes
+   //   leaves the same refusal.
+   // - a door that has the code run BEFORE the auth service has said the
+   //   claim is the account's. The `false` proof and the abort proof BOTH
+   //   hold the order: either way the code's no is the door's refusal of
+   //   the proof (500, `the claim's code did not accept the proof`), and
+   //   not the auth service's (400, `Login failed`).
+   for (auto answer : {CheckerStub::answersTrue, CheckerStub::answersFalse,
+                       CheckerStub::abortsWithText})
+   {
+      INFO(int{answer});
+      auto strx = signInOf(alice, {claimBy(stub, key)});
+      strx.proofs.push_back(asking(answer));
+      refusedWith(post(strx), 400, "Login failed");
+   }
+
+   // (iv) THE RIGHT ID AND KEY, A WRONG PROOF: the signature with one bit
+   // changed. The checker aborts, which the door is answered `false` for,
+   // and the door refuses in its own words (an abort's words do not come
+   // through `checkerAccepts`). (The fault: a door that goes on whatever
+   // it was answered.)
+   {
+      auto strx  = signInOf(alice, {claimBy(real, key)});
+      auto proof = signedBy(strx);
+      proof[5] ^= 1;
+      strx.proofs.push_back(proof);
+      refusedWith(post(strx), 500, notAccepted);
+      // (the refusal did not spend it: with its own proof it is taken)
+      strx.proofs[0] = signedBy(strx);
+      CHECK(static_cast<int>(post(strx).status) == 200);
+   }
+   // EVERY claim's code is asked, not only the claims the auth service
+   // went by: alice's claim with its signature, and beside it a claim that
+   // the stored code answers `false` for. (The fault: a door that stops
+   // asking at the first claim that was accepted.)
+   {
+      auto strx = signInOf(alice, {claimBy(real, key), claimBy(stub, key)});
+      strx.proofs.push_back(signedBy(strx));
+      strx.proofs.push_back(asking(CheckerStub::answersFalse));
+      refusedWith(post(strx), 500, notAccepted);
+   }
+
+   // (v) AN ID NO CODE OF THIS CHAIN HAS. bob's auth service takes every
+   // claim, so the id reaches the node, which ends the request in its own
+   // words: nothing ran and nobody is signed in. The same for the id of 8
+   // zero bytes: the node's words for a claim that names no code (V1 of
+   // 3.2), as for a transaction's claim.
+   {
+      auto strx = signInOf(bob, {claimBy(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, key)});
+      strx.proofs.push_back(asking(CheckerStub::answersTrue));
+      refusedWith(post(strx), 500, "the claim names code this chain does not hold");
+      auto zero = signInOf(bob, {Claim{AccountNumber{}, key}});
+      zero.proofs.push_back(std::vector<char>{});
+      refusedWith(post(zero), 500, "a transaction's claim names no code");
+   }
+
+   // AN ACCOUNT WHOSE AUTH SERVICE TAKES EVERY CLAIM lets a request have
+   // any stored code asked, and whoever names code that says yes is signed
+   // in as it: that is what asking for no key means. The code's answer
+   // still decides, and only the one byte 01 is a yes: `false`, no value,
+   // another byte, `true` with a byte after it, and an abort (also one
+   // whose message is the byte 01) are each refused. (The fault: a door
+   // that takes "the code was asked and the request is still running" for
+   // a yes.)
+   {
+      auto signIn = [&](CheckerStub::Answer answer)
+      {
+         auto strx = signInOf(bob, {claimBy(stub, key)});
+         strx.proofs.push_back(asking(answer));
+         return post(strx);
+      };
+      {
+         auto reply = signIn(CheckerStub::answersTrue);
+         INFO(replyText(reply));
+         REQUIRE(static_cast<int>(reply.status) == 200);
+         auto token  = psio::from_json<LoginReply>(replyText(reply)).access_token;
+         auto client = t.http(getUser).auth_bearer(token);
+         CHECK(client.get<std::optional<AccountNumber>>("/") == std::optional{bob});
+      }
+      for (auto answer :
+           {CheckerStub::answersFalse, CheckerStub::answersNothing, CheckerStub::answersTwo,
+            CheckerStub::answersTrueAndMore, CheckerStub::abortsWithTrue,
+            CheckerStub::abortsWithText})
+      {
+         INFO(int{answer});
+         refusedWith(signIn(answer), 500, notAccepted);
+      }
+      // (and the refusals left the door as it was)
+      CHECK(static_cast<int>(signIn(CheckerStub::answersTrue).status) == 200);
+   }
+
+   // A SIGN-IN HOLDS AT MOST 16 CLAIMS: it is one request that nobody paid
+   // for, and the code of each claim is run for it. Sixteen claims that
+   // name code which says yes: signed in. Seventeen: refused in words,
+   // before the auth service or any code is asked. (The faults: no cap,
+   // where the seventeen sign bob in, 200; a cap that is looked at after
+   // the auth service, where alice's seventeen, none of which auth-sig
+   // takes, are answered `Login failed`.)
+   {
+      auto holding = [&](AccountNumber who, std::size_t n)
+      {
+         auto strx = signInOf(who, std::vector<Claim>(n, claimBy(stub, key)));
+         strx.proofs.assign(n, asking(CheckerStub::answersTrue));
+         return post(strx);
+      };
+      {
+         auto reply = holding(bob, 16);
+         INFO(replyText(reply));
+         CHECK(static_cast<int>(reply.status) == 200);
+      }
+      refusedWith(holding(bob, 17), 400, "a sign-in holds at most 16 claims");
+      refusedWith(holding(alice, 17), 400, "a sign-in holds at most 16 claims");
+   }
+
+   // BENEATH THAT CAP THE HEADER'S BUDGET BOUNDS THE CLAIMS, by the rule
+   // for a transaction's proofs (doc/consensus/claims.md, section 7): the
+   // setups of all the claims are within the gas the header states under
+   // the pair in force, or nothing is asked. alice's claim and signature
+   // under a header that states no budget. (The fault: a request whose
+   // claims are run whatever its header states.)
+   {
+      transactor<LoginInterface> login{alice, getUser};
+      Transaction trx{.tapos   = tapos,
+                      .actions = {login.loginSys("psibase.io", ++number)},
+                      .claims  = {claimBy(real, key)}};
+      REQUIRE(trx.tapos.claimBudget == 0);
+      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
+      strx.proofs.push_back(signedBy(strx));
+      refusedWith(post(strx), 400, "the budget is under the setup of its claims");
+   }
+}
+
+// A GUEST'S SIGN-IN: the signature of a key no service has stored. Its
+// checker is an ACCOUNT of the table of verifiers (the request's, or the
+// default for the key's type); what checks the signature is the code that
+// account holds when the request is answered, asked by its id
+// (`psibase::checkerId`, then `psibase::checkerAccepts`).
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester, as the
+// case above (gofractally/psibase#3275).
+TEST_CASE("A guest sign-in is taken only where the code its key's checker holds accepts the "
+          "signature")
+{
+   DefaultTestChain t;
+   const auto&             spki = aliceKeys.first.data;
+   const std::vector<char> key(spki.begin(), spki.end());
+   const auto              checker = requireVerifierFor(spki);
+   const auto              now     = std::chrono::duration_cast<std::chrono::seconds>(
+                                         std::chrono::system_clock::now().time_since_epoch())
+                                         .count();
+   // The tester's requests are for hosts under psibase.io
+   auto signatureFor = [&](std::int64_t exp)
+   {
+      const auto message = "psibase guest login\npsibase.io\n" + std::to_string(exp);
+      const auto proof   = sign(aliceKeys.second, sha256(message.data(), message.size()));
+      return std::vector<char>(proof.begin(), proof.end());
+   };
+   auto signIn = [&](std::int64_t exp, std::vector<char> proof)
+   {
+      return t.post(Transact::service, "/guest-login",
+                    JsonBody{GuestSignIn{key, exp, std::move(proof)}});
+   };
+
+   // The key's signature of this request: a session
+   {
+      auto reply = signIn(now + 60, signatureFor(now + 60));
+      INFO(replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+   }
+   // A signature that is not the key's of this request: one bit changed,
+   // and the key's signature of another request. The checker's no. (The
+   // fault: a door that goes on whatever it was answered.)
+   {
+      auto changed = signatureFor(now + 61);
+      changed[5]  ^= 1;
+      auto reply   = signIn(now + 61, changed);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 500);
+      CHECK(replyText(reply).find(notAccepted) != std::string::npos);
+      reply = signIn(now + 62, signatureFor(now + 63));
       INFO(replyText(reply));
       CHECK(static_cast<int>(reply.status) == 500);
       CHECK(replyText(reply).find(notAccepted) != std::string::npos);
    }
-   // No `bool`: nothing (a checker that only returns), another byte, and
-   // `true` with a byte after it. Refused where the answer is read.
-   for (auto answer : {CheckerStub::answersNothing, CheckerStub::answersTwo,
-                       CheckerStub::answersTrueAndMore})
-   {
-      auto reply = signIn(answer);
-      INFO(int{answer});
-      INFO(replyText(reply));
-      CHECK(static_cast<int>(reply.status) == 500);
-      CHECK(replyText(reply).find(noBool) != std::string::npos);
-   }
-   // The checker's own abort is the refusal, as before; and an abort is no
-   // answer, whatever its bytes are (here the one byte 01).
-   {
-      auto reply = signIn(CheckerStub::abortsWithText);
-      INFO(replyText(reply));
-      CHECK(static_cast<int>(reply.status) == 500);
-      CHECK(replyText(reply).find(CheckerStub::refusal) != std::string::npos);
-      reply = signIn(CheckerStub::abortsWithTrue);
-      INFO(replyText(reply));
-      CHECK(static_cast<int>(reply.status) == 500);
-   }
-   // (and the refusals left the door as it was: `true` again is taken)
-   CHECK(static_cast<int>(signIn(CheckerStub::answersTrue).status) == 200);
-}
 
-// THE SAME FOR A GUEST'S SIGN-IN. The checker of a guest's key is the
-// account the table of verifiers names for the key's type, so a request
-// cannot name the stand-in: here the code AT that account is replaced by
-// code that answers every signature `false` and does not abort
-// (CheckerStub). The signature is the key's both times. The fault this
-// fails on: a guest session given because the checker "did not abort".
-TEST_CASE("A guest sign-in is taken only where the key's checker answers true")
-{
-   DefaultTestChain t;
-   const auto&      spki    = aliceKeys.first.data;
-   const auto       checker = requireVerifierFor(spki);
-   const auto       now     = std::chrono::duration_cast<std::chrono::seconds>(
-                                  std::chrono::system_clock::now().time_since_epoch())
-                                  .count();
-   auto signIn = [&](std::int64_t exp)
+   // A VERIFIER ACCOUNT THAT HOLDS NO CODE: the request names the second
+   // account the table allows for the key's type, and that account has
+   // let go of its code. Refused in words, and nothing is asked. (The
+   // fault: a door that asks the id of an account without code, or falls
+   // back on another account.)
    {
-      // The tester's requests are for hosts under psibase.io
-      const auto message = "psibase guest login\npsibase.io\n" + std::to_string(exp);
-      const auto proof   = sign(aliceKeys.second, sha256(message.data(), message.size()));
-      return t.post(Transact::service, "/guest-login",
-                    JsonBody{GuestSignIn{{spki.begin(), spki.end()}, exp,
-                                         {proof.begin(), proof.end()}}});
-   };
-
-   // The chain's own checker answers `true` for the signature: a session
-   {
-      auto reply = signIn(now + 60);
+      const AccountNumber other = verifier::br1;
+      REQUIRE(isAllowedVerifier(other, spki));
+      REQUIRE(other != checker);
+      transactor<SetCode> setCode{other, SetCode::service};
+      expect(t.pushTransaction(
+          t.makeTransaction({setCode.setCode(other, 0, 0, 0, std::vector<char>{})})));
+      auto reply = t.post(Transact::service, "/guest-login",
+                          JsonBody{GuestSignInBy{key, now + 64, signatureFor(now + 64), other}});
       INFO(replyText(reply));
-      REQUIRE(static_cast<int>(reply.status) == 200);
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(replyText(reply).find("holds no code") != std::string::npos);
+      // (the default checker still answers for the key)
+      CHECK(static_cast<int>(signIn(now + 65, signatureFor(now + 65)).status) == 200);
    }
 
-   // The same account with code that answers `false`
+   // THE ID IS READ WHEN THE REQUEST IS ANSWERED: the default checker's
+   // account is given other code, which answers every signature `false`
+   // and does not abort (CheckerStub). The signature is the key's, and it
+   // is that code which is asked now. (The faults: an id kept from an
+   // earlier request; a door that takes "the code did not abort" for a
+   // yes.)
    {
+      // (the second change of a verify service of this case: the first
+      // must have become the chain's own)
+      settle(t);
       transactor<SetCode> setCode{checker, SetCode::service};
       const auto          stated = notCompressed(readWholeFile("CheckerStub.wasm"));
       expect(t.pushTransaction(t.makeTransaction(
           {setCode.setCode(checker, 0, 0, stated.inflatedSize, stated.code)})));
    }
-   auto reply = signIn(now + 61);
+   auto reply = signIn(now + 66, signatureFor(now + 66));
    INFO(replyText(reply));
    CHECK(static_cast<int>(reply.status) == 500);
    CHECK(replyText(reply).find(notAccepted) != std::string::npos);
+}
+
+// A VERIFIER OF THE CHAIN IS AN ACCOUNT OF THE TABLE THAT CARRIES THE FLAG
+// `isVerify`, which the chain's own authority alone gives
+// (psibase/checker.hpp, checkerCode): any sender can make an account of the
+// table that the chain does not have, and give it any code. The key type's
+// checker account keeps its code here, the real checker, which accepts the
+// very signature of the request, and loses the flag: no session.
+//
+// Fails where the door asks "does the account hold code" and no more: the
+// code accepts the signature, 200.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester (the first
+// sign-in has the checker's code asked): gofractally/psibase#3275.
+TEST_CASE("A guest sign-in is refused where the key's checker account holds code without the "
+          "verify flag")
+{
+   DefaultTestChain t;
+   const auto&             spki = aliceKeys.first.data;
+   const std::vector<char> key(spki.begin(), spki.end());
+   const auto              checker = requireVerifierFor(spki);
+   const auto              now     = std::chrono::duration_cast<std::chrono::seconds>(
+                                         std::chrono::system_clock::now().time_since_epoch())
+                                         .count();
+   auto signIn = [&](std::int64_t exp)
+   {
+      const auto message = "psibase guest login\npsibase.io\n" + std::to_string(exp);
+      const auto proof   = sign(aliceKeys.second, sha256(message.data(), message.size()));
+      return t.post(Transact::service, "/guest-login",
+                    JsonBody{GuestSignIn{key, exp, std::vector<char>(proof.begin(), proof.end())}});
+   };
+
+   // With the flag: a session
+   {
+      auto reply = signIn(now + 60);
+      INFO(replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+   }
+   // The chain's authority takes the flag; the account keeps its code
+   const auto before = t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(before.has_value());
+   REQUIRE((before->flags & CodeRow::isVerify) != 0);
+   REQUIRE(t.from(SetCode::service).to<SetCode>().setFlags(checker, 0).succeeded());
+   const auto after = t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(after.has_value());
+   REQUIRE((after->flags & CodeRow::isVerify) == 0);
+   REQUIRE(after->codeHash == before->codeHash);
+   REQUIRE(after->codeHash != Checksum256{});
+   {
+      auto reply = signIn(now + 61);
+      INFO(replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(replyText(reply).find("That service holds no code this chain runs to check a key") !=
+            std::string::npos);
+   }
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
@@ -580,8 +1129,8 @@ TEST_CASE("The head a signer reads names a block of the record, and what is sign
    REQUIRE(budget.has_value());
    trx.tapos.claimBudget = *budget;
    trx.actions           = {accounts.setAuthServ(AuthAny::service)};
-   trx.claims            = {{.service = verifysig,
-                             .rawData = {aliceKeys.first.data.begin(), aliceKeys.first.data.end()}}};
+   // (the claim names the checker's code by its id, read from the chain)
+   trx.claims = {t.keyClaim(aliceKeys.first.data)};
    SignedTransaction signedTrx;
    signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
    const auto  id        = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
@@ -620,6 +1169,46 @@ TEST_CASE("push_transaction: a sender whose authority is delegated to the produc
    CHECK(t.from("root"_a).to<Accounts>().getAuthOf("root"_a).returnVal() == AuthAny::service);
 }
 
+namespace
+{
+   // The node's words for a claim whose 8 bytes name no code the chain
+   // holds: an id that is bound to nothing, or code the chain has let go
+   // of (doc/consensus/claims-build.md, 3.2, V2 and V3)
+   constexpr std::string_view codeNotHeld = "the claim names code this chain does not hold";
+
+   // A key, and the code its claim names
+   struct KeyWithCode
+   {
+      CodeId  code;
+      KeyPair key;
+   };
+
+   // `trx` with one claim for each key that names the code given with it,
+   // by its id; the budget for its proofs as the tester states it; and
+   // each key's signature (a key signs what a key signs on the chain:
+   // TestChain::hashToSign)
+   SignedTransaction signNaming(TestChain& t, Transaction trx, const std::vector<KeyWithCode>& keys)
+   {
+      for (auto& [code, key] : keys)
+         trx.claims.push_back(
+             claimBy(code, std::vector<char>(key.first.data.begin(), key.first.data.end())));
+      // (handed no key, the tester adds no claim: it states the budget for
+      // the claims that are there)
+      auto signedTrx = t.signTransaction(std::move(trx));
+      auto hash      = t.hashToSign(signedTrx);
+      for (auto& [code, key] : keys)
+      {
+         auto proof = sign(key.second, hash);
+         signedTrx.proofs.push_back({proof.begin(), proof.end()});
+      }
+      return signedTrx;
+   }
+}  // namespace
+
+// WHAT A NODE DOES WITH A PUSHED TRANSACTION'S CLAIMS. A claim names CODE,
+// by its id (doc/consensus/claims-build.md, 3.2): every claim below is
+// formed from the id the chain holds, by the tester (`signTransaction`
+// with keys) or by `claimBy`. None names an account.
 TEST_CASE("Test push_transaction")
 {
    DefaultTestChain t;
@@ -761,45 +1350,200 @@ TEST_CASE("Test push_transaction")
       }
    }
 
-   SECTION("Not verify service")
+   // A CLAIM NAMES STORED CODE, AND THE NODE ASKS NOTHING ELSE OF IT. The
+   // rule this replaced: a claim named an ACCOUNT, and an account without
+   // the flag `isVerify` was refused (`service account ... cannot be used
+   // in verify mode`). No claim is refused so now: no flag of whoever
+   // holds the code is read, the code is run, and its answer is the
+   // claim's. What is refused is an id that names no code the chain holds.
+   SECTION("A claim names stored code by its id, whoever holds it")
    {
-      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
-      auto act      = accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{AccountNumber{"nop"}, aliceKeys}});
+      // Stored under an account that is no verifier of the chain (no flag,
+      // no place in the table of verifiers): code anybody could have
+      // uploaded. It answers what a proof of one byte asks for.
+      t.addService(CheckerStub::service, "CheckerStub.wasm");
+      {
+         auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(CheckerStub::service));
+         REQUIRE(row.has_value());
+         REQUIRE((row->flags & CodeRow::isVerify) == 0);
+      }
+      const CodeId            stub = idOfCode(t, CheckerStub::service);
+      const std::vector<char> key(aliceKeys.first.data.begin(), aliceKeys.first.data.end());
+      // A transaction that makes alice, with one claim nobody needs: every
+      // proof is checked whether or not it is needed.
+      auto pushed = [&](Claim claim, std::vector<char> proof)
+      {
+         auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+         auto trx      = t.makeTransaction(
+             {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 5);
+         trx.claims.push_back(std::move(claim));
+         auto strx = t.signTransaction(std::move(trx));
+         strx.proofs.push_back(std::move(proof));
+         return httpPush(strx);
+      };
+      auto made = [&]
+      { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
 
-      CHECK(httpPush(trx).failed("cannot be used in verify"));
-      CHECK(t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal() == false);
+      SECTION("it answers true: the claim is taken")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::answersTrue)).succeeded());
+         CHECK(made() == true);
+      }
+      SECTION("it answers false: refused, in the node's words")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::answersFalse)).failed(notAccepted));
+         CHECK(made() == false);
+      }
+      SECTION("it aborts: refused, in its own words")
+      {
+         CHECK(pushed(claimBy(stub, key), asking(CheckerStub::abortsWithText))
+                   .failed(CheckerStub::refusal));
+         CHECK(made() == false);
+      }
+      SECTION("an id that names no code of the chain: refused")
+      {
+         CHECK(pushed(claimBy(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, key),
+                      asking(CheckerStub::answersTrue))
+                   .failed(codeNotHeld));
+         CHECK(made() == false);
+      }
    }
 
-   SECTION("Change verify service")
+   // WHO HOLDS THE CODE A CLAIM NAMES. Stored code is the chain's while
+   // anybody holds it: an account that runs it, or a service that holds it
+   // without running it (`setcode.holdCode`). Whether an id names code the
+   // chain holds is asked in every check, whatever a node kept of an
+   // earlier one (3.2, V1 to V3). Two rules follow, and each section below
+   // says which of the two it holds:
+   //
+   // (a) 3.3: a key service holds the code of the checker it stored a key
+   //     with, and never lets go. So a STORED key goes on signing after
+   //     the checker's account has removed that code or been given other
+   //     code: the transaction SUCCEEDS.
+   // (b) Once the LAST holder has let go, the chain has the code no more,
+   //     and a claim that names it is REFUSED in the node's words, also
+   //     where the node's pre-check of the pushed transaction took it
+   //     before. While a claim named an account the words were `service
+   //     account has no code` (the account's code removed) and `service
+   //     code record is missing` (the stored code removed under it).
+   //
+   // Whether the chain still has the stored code that a code row names
+   auto storedStill = [&](const CodeRow& row)
    {
-      auto           alice    = t.addAccount("alice", aliceKeys.first);
-      auto           accounts = transactor<Accounts>{alice, Accounts::service};
-      auto           act      = accounts.setAuthServ(AuthAny::service);
-      auto           trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
+      return t
+          .kvGet<CodeByHashRow>(CodeByHashRow::db,
+                                codeByHashKey(row.codeHash, row.vmType, row.vmVersion))
+          .has_value();
+   };
+
+   // RULE (a). alice's key is stored with auth-sig, which holds the code
+   // its record names. After the node's pre-check the checker's account
+   // removes its code, or is given other code: the account has let go,
+   // the code is stored still, auth-sig takes the claim as before (the id
+   // and the key of its record), and the transaction SUCCEEDS. (The
+   // fault: a key service that holds nothing. An install of a checker's
+   // package then leaves every stored key unable to sign, also to replace
+   // itself; here the transaction would be refused with the node's words
+   // for code the chain does not hold.)
+   SECTION("A stored key goes on signing after its checker's account lets go of the code (3.3)")
+   {
+      auto       alice    = t.addAccount("alice", aliceKeys.first);
+      auto       accounts = transactor<Accounts>{alice, Accounts::service};
+      auto       act      = accounts.setAuthServ(AuthAny::service);
+      auto       trx  = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
+      const auto held = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
 
       t.setAutoRun(false);
       auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                PsszBody{std::move(trx)});
-      // Verify signatures
+      // The node's pre-check
       while (t.runQueueItem())
       {
       }
 
-      const char* expectMsg = "";
-      SECTION("Remove service")
+      SECTION("the account's code is removed")
+      {
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, 0, std::vector<char>())
+                     .succeeded());
+      }
+      // (The file is another build of the same checker than the one the
+      // chain's package carries: other bytes, and so another id.)
+      SECTION("the account is given other code")
+      {
+         const auto other = notCompressed(readWholeFile(verifierWasm));
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, other.inflatedSize, other.code)
+                     .succeeded());
+      }
+      t.startBlock();
+      // The account holds that code no more, and the chain has it still
+      {
+         const auto now = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig));
+         REQUIRE((!now || now->codeHash != held.codeHash));
+      }
+      REQUIRE(storedStill(held));
+
+      // Now push the transaction
+      t.runAll();
+
+      CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
+   }
+   // RULE (b). The sender's key is stored by no service (her auth service
+   // asks for none), so nothing holds the code her claim names but the
+   // checker's account; the claim is one nobody needs, and every proof is
+   // checked all the same. After the node's pre-check that account
+   // removes its code, or is given other code, or the stored code is
+   // removed under it: the chain has the code no more, and the
+   // transaction is REFUSED, in the same words whichever way the code
+   // went. (The fault: a node that goes by what its pre-check found, and
+   // takes the transaction.)
+   SECTION("The code a claim names is let go of by its last holder after the pre-check: refused")
+   {
+      auto   alice = t.addAccount("alice");
+      Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+      auto   trx = t.signTransaction(t.makeTransaction({nop}, 5), {aliceKeys});
+      const auto   held  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+      const CodeId named = idOfCode(t, verifysig);
+      // (the one claim is the tester's for the key: it names that code)
+      REQUIRE(trx.transaction->claims().size() == 1);
+      REQUIRE(trx.transaction->claims()[0].unpack().service == claimBy(named, {}).service);
+
+      t.setAutoRun(false);
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                               PsszBody{std::move(trx)});
+      // The node's pre-check
+      while (t.runQueueItem())
+      {
+      }
+
+      SECTION("its account's code is removed")
       {
          REQUIRE(t.from(verifysig)
                      .to<SetCode>()
                      .setCode(verifysig, 0, 0, 0, std::vector<char>())
                      .succeeded());
          t.startBlock();
-         expectMsg = "service account has no code";
       }
-      SECTION("Remove code")
+      // REPLACED CODE IS OTHER CODE: the account has another id, and the
+      // one the claim names is no longer held. (The file is another build
+      // of the same checker than the one the chain's package carries.)
+      SECTION("its account's code is replaced: the account has another id")
       {
-         auto row        = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+         const auto other = notCompressed(readWholeFile(verifierWasm));
+         REQUIRE(t.from(verifysig)
+                     .to<SetCode>()
+                     .setCode(verifysig, 0, 0, other.inflatedSize, other.code)
+                     .succeeded());
+         t.startBlock();
+         REQUIRE(idOfCode(t, verifysig) != named);
+      }
+      // (This one whoever holds the code: the row is taken from the chain
+      // and no holder is asked.)
+      SECTION("the stored code is removed under its account")
+      {
          auto removeCode = t.addService("rm-code", "RemoveCode.wasm");
          REQUIRE(t.from(SetCode::service)
                      .to<SetCode>()
@@ -807,32 +1551,52 @@ TEST_CASE("Test push_transaction")
                      .succeeded());
          REQUIRE(t.from(removeCode)
                      .to<RemoveCode>()
-                     .removeCode(row.codeHash, row.vmType, row.vmVersion)
+                     .removeCode(held.codeHash, held.vmType, held.vmVersion)
                      .succeeded());
          t.startBlock();
-         expectMsg = "service code record is missing";
       }
+      // Nothing holds it: the chain has the code no more
+      REQUIRE(!storedStill(held));
 
       // Now push the transaction
       t.runAll();
 
-      auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed(expectMsg));
+      CHECK(Result<void>(awaitTrace(t, reply)).failed(codeNotHeld));
    }
-   SECTION("Change verify service 2 keys")
+   // TWO CLAIMS THAT NAME TWO CODES, AND BOTH RULES IN ONE TRANSACTION.
+   // alice's key is stored with auth-sig and names the chain's checker
+   // code, which auth-sig therefore holds. bob's key is stored by no
+   // service; it is checked by a second code that takes the same
+   // signatures: another build of the checker (the chain's own is the
+   // build its package carries, the file is the build from the C++
+   // source), stored under an account that is no verifier and held by
+   // that account alone. One of the two accounts lets go of its code, at
+   // any point of the node's pre-check:
+   //
+   // - the checker's account, RULE (a): the code stays stored for alice's
+   //   key, and the transaction SUCCEEDS;
+   // - the second account, RULE (b): it was the last holder, and the
+   //   transaction is REFUSED in the node's words.
+   //
+   // (While a claim named an account this was two verify services, and
+   // either one removed refused the transaction: `service account has no
+   // code`.)
+   SECTION("Two claims that name two codes: the code a key service holds stays, the other goes")
    {
-      // make a second verify service
-      auto verify2 = t.addService("verify2", verifierWasm);
-      REQUIRE(t.from(SetCode::service)
-                  .to<SetCode>()
-                  .setFlags(verify2, CodeRow::isVerify)
-                  .succeeded());
+      auto         verify2   = t.addService("verify2", verifierWasm);
+      const auto   firstRow  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+      const auto   secondRow = t.kvGet<CodeRow>(CodeRow::db, codeKey(verify2)).value();
+      const CodeId first     = idOfCode(t, verifysig);
+      const CodeId second    = idOfCode(t, verify2);
+      // One code under two accounts would be one id (the section after
+      // the next): this section needs two.
+      REQUIRE(first != second);
 
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{verifysig, aliceKeys}, {verify2, bobKeys}});
+      auto trx      = signNaming(t, t.makeTransaction({std::move(act)}, 5),
+                                 {{first, aliceKeys}, {second, bobKeys}});
 
       t.startBlock();
 
@@ -866,26 +1630,50 @@ TEST_CASE("Test push_transaction")
 
       auto removedService = GENERATE_COPY(verifysig, verify2);
       INFO("removed: " << removedService.str());
-      // Remove the verify service
+      // Its account lets go of one of the two codes
       REQUIRE(t.from(removedService)
                   .to<SetCode>()
                   .setCode(removedService, 0, 0, 0, std::vector<char>())
                   .succeeded());
       t.startBlock();
 
+      // Which rule this pass holds: (a) where the account that let go is
+      // the checker's, whose code auth-sig holds for alice's stored key;
+      // (b) where it is the second account, the only holder of its code.
+      const bool ruleA = removedService == verifysig;
+      if (ruleA)
+      {
+         REQUIRE(storedStill(firstRow));
+      }
+      else
+      {
+         REQUIRE(!storedStill(secondRow));
+      }
+
       // Now push the transaction
       t.runAll();
 
       auto trace = awaitTrace(t, reply);
-      CHECK(Result<void>(std::move(trace)).failed("service account has no code"));
+      if (ruleA)
+      {
+         CHECK(Result<void>(std::move(trace)).succeeded());
+      }
+      else
+      {
+         CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
+      }
    }
+   // TWO KEYS, ONE CODE: both claims name the checker's code by its id, as
+   // both named its account before. The same transaction pushed again and
+   // again while its proofs are being checked: each push is told that it
+   // failed.
    SECTION("Duplicate push 2 keys error")
    {
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
-                                      {{verifysig, aliceKeys}, {verifysig, bobKeys}});
+      auto trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys, bobKeys});
+      REQUIRE(trx.transaction->claims().size() == 2);
 
       // make the signatures invalid
       for (auto& proof : trx.proofs)
@@ -911,46 +1699,117 @@ TEST_CASE("Test push_transaction")
          CHECK(answer->error.has_value());
       }
    }
-   SECTION("verify flags")
+   // ONE CODE UNDER TWO ACCOUNTS IS ONE ID. A second account that holds a
+   // checker's code is no second checker: a claim cannot tell the two
+   // apart, and it names code the chain holds for as long as either
+   // account holds it. (While a claim named an account, each account was a
+   // verify service of its own, and removing one refused the claims that
+   // named it.)
+   SECTION("One code under two accounts is one id: held until the last lets go of it")
    {
-      // TODO: Should we allow any flags in verify mode? A few
-      // would make sense, but we would need to add a flags
-      // field to BlockHeaderAuthAccount.
-      //
-      // - allowSudo
-      // - canSetTimeLimit
-      auto alice = t.addAccount("alice");
-      auto flags = GENERATE(values({CodeRow::isPrivileged}));
-      INFO("flags: " << std::hex << flags);
-      t.startBlock();
-      auto verifyFlags = t.addService(AccountNumber{"verify-flg"}, "VerifyFlagsService.wasm",
-                                      flags | CodeRow::isVerify);
-      t.startBlock();
-      static_assert(std::same_as<decltype(flags), std::uint64_t>);
+      auto         one  = t.addService("stub-one", "CheckerStub.wasm");
+      auto         two  = t.addService("stub-two", "CheckerStub.wasm");
+      const CodeId stub = idOfCode(t, one);
+      REQUIRE(idOfCode(t, two) == stub);
 
+      auto   alice = t.addAccount("alice");
       Action nop{.sender = alice, .service = AccountNumber{"nop"}};
       auto   trx = t.makeTransaction({nop}, 5);
-      trx.claims.push_back({.service = verifyFlags});
-      auto strx =
-          SignedTransaction{psio::shared_pssz<Transaction>{trx}, {psio::to_pssz(flags)}};
+      trx.claims.push_back(claimBy(
+          stub, std::vector<char>(aliceKeys.first.data.begin(), aliceKeys.first.data.end())));
+      auto strx = t.signTransaction(std::move(trx));
+      strx.proofs.push_back(asking(CheckerStub::answersTrue));
 
-      SECTION("run in transact mode")
+      t.setAutoRun(false);
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                               PsszBody{std::move(strx)});
+      // The node's pre-check
+      while (t.runQueueItem())
       {
-         // Sanity check to ensure that the action fails because
-         // it's forbidden in verify, not because of other errors.
-         auto act = makeVerify(strx, t.hashToSign(strx), 0);
-         // We need a valid sender when running in a transaction.
-         // The sender is irrelevant for this particular test, so
-         // just pick alice.
-         act.sender = alice;
+      }
+      auto letsGo = [&](AccountNumber account)
+      {
+         REQUIRE(t.from(account)
+                     .to<SetCode>()
+                     .setCode(account, 0, 0, 0, std::vector<char>())
+                     .succeeded());
+      };
+
+      SECTION("one account lets go of it: the claim is taken")
+      {
+         letsGo(one);
+         t.startBlock();
+         t.runAll();
+         CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
+      }
+      SECTION("both let go of it: refused")
+      {
+         letsGo(one);
+         letsGo(two);
+         t.startBlock();
+         t.runAll();
+         CHECK(Result<void>(awaitTrace(t, reply)).failed(codeNotHeld));
+      }
+   }
+   // THE CODE A CLAIM NAMES RUNS WITH NO FLAG OF WHOEVER HOLDS IT (3.2,
+   // "No account"): it is never privileged, and the flag `isVerify` is not
+   // asked. The rule this replaced: a claim named a verify service's
+   // account, whose other flags were masked for the run, and a change of
+   // its flags after the pre-check was looked for. There is no flag to
+   // keep or to cancel now.
+   SECTION("The code a claim names runs with no flag of its account")
+   {
+      auto alice = t.addAccount("alice");
+      t.startBlock();
+      // Privileged as a service, and no verify service
+      const std::uint64_t flags = CodeRow::isPrivileged;
+      auto verifyFlags =
+          t.addService(AccountNumber{"verify-flg"}, "VerifyFlagsService.wasm", flags);
+      t.startBlock();
+      const CodeId code = idOfCode(t, verifyFlags);
+
+      Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+      // A transaction with one claim that names the service's code. The
+      // proof says what the code is to try: with `isPrivileged` in it, a
+      // write that only a privileged service may make.
+      auto claimed = [&](std::uint64_t asked)
+      {
+         auto trx = t.makeTransaction({nop}, 5);
+         trx.claims.push_back(claimBy(code, {}));
+         auto strx = t.signTransaction(std::move(trx));
+         strx.proofs.push_back(psio::to_pssz(asked));
+         return strx;
+      };
+
+      SECTION("the account itself, in a transaction, may make the write")
+      {
+         // Sanity check to ensure that the claim below fails because
+         // the write is forbidden to a claim's code, not because of
+         // other errors.
+         auto strx = claimed(flags);
+         auto act  = makeVerify(strx, t.hashToSign(strx), 0);
+         // An action names the ACCOUNT, where the claim names the code,
+         // and needs a valid sender. The sender is irrelevant for this
+         // particular test, so just pick alice.
+         act.service = verifyFlags;
+         act.sender  = alice;
          CHECK(Result<void>{t.pushTransaction(t.makeTransaction({act}))}.succeeded());
       }
-      SECTION("keep flags")
+      // The code opens the database ITSELF (the node's `kvOpen`,
+      // VerifyFlagsService.cpp), which the node allows privileged code
+      // alone. Opened through the `db` service it would be refused for
+      // the CALL, in other words, and show nothing of the privilege.
+      SECTION("as a claim's code it has no privilege: the node's words")
       {
-         CHECK(httpPush(strx).failed(""));
+         CHECK(httpPush(claimed(flags)).failed("service may not open databases"));
       }
-      SECTION("cancel flags")
+      SECTION("asked for nothing privileged, it is run and its answer taken: no verify flag")
       {
+         CHECK(httpPush(claimed(0)).succeeded());
+      }
+      SECTION("its account's flags taken away after the pre-check change nothing")
+      {
+         auto strx = claimed(0);
          t.setAutoRun(false);
          auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                   PsszBody{strx});
@@ -958,16 +1817,12 @@ TEST_CASE("Test push_transaction")
          {
          }
 
-         REQUIRE(t.from(SetCode::service)
-                     .to<SetCode>()
-                     .setFlags(verifyFlags, CodeRow::isVerify)
-                     .succeeded());
+         REQUIRE(t.from(SetCode::service).to<SetCode>().setFlags(verifyFlags, 0).succeeded());
          t.startBlock();
 
          t.runAll();
 
-         auto trace = awaitTrace(t, reply);
-         CHECK(trace.error.value_or("") != "");
+         CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
       }
    }
 }

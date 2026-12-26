@@ -15,6 +15,7 @@
 #include <functional>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/exactPssz.hpp>
 #include <psibase/jwt.hpp>
@@ -2747,6 +2748,23 @@ namespace
    // How far ahead a signed login may expire (see /login).
    constexpr std::int64_t maxLoginSeconds = 600;
 
+   // THE MOST CLAIMS ONE SIGN-IN HOLDS (see /login). A sign-in is one
+   // request that nobody paid for, and the code each of its claims names is
+   // run for it. An account's key and the id of its checker's code are
+   // public: anybody can form a request that the account's auth service
+   // passes and that carries more claims beside, each naming stored code
+   // of their choice. This is how many such runs one request can have. A
+   // person signs in with one key; an account of several holders with a
+   // few.
+   constexpr std::size_t maxSignInClaims = 16;
+   std::string tooManySignInClaims()
+   {
+      return "a sign-in holds at most " + std::to_string(maxSignInClaims) + " claims";
+   }
+   // A chain whose `transact` answers no pair for proofs (no head yet, or
+   // a setup of 0, under which the budget's rule would hold nothing)
+   constexpr std::string_view noLimitForProofs = "this chain has no limit for proofs yet";
+
    bool checkExp(TimePointSec exp)
    {
       auto now =
@@ -3456,6 +3474,15 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
           .headers = allowCors(request, AccountNumber{"supervisor"}),
       };
    };
+   auto make503 = [&](std::string_view message)
+   {
+      return HttpReply{
+          .status      = HttpStatus::serviceUnavailable,
+          .contentType = "text/html",
+          .body{message.begin(), message.end()},
+          .headers = allowCors(request, AccountNumber{"supervisor"}),
+      };
+   };
 
    check(getSender() == HttpServer::service, "Wrong sender");
    // A request may come with no socket: HttpServer's virtual /graphql
@@ -3631,12 +3658,18 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       const AccountNumber verifier = data.verifier.value_or(requireVerifierFor(data.key));
       if (!isAllowedVerifier(verifier, data.key))
          return make400("That service does not verify this kind of key");
-      // The verify service answers `true` for the key's signature, and
-      // nothing else is taken for it: "it did not abort" is not "it
-      // accepted" (doc/consensus/claims-build.md, 3.3).
-      Actor<VerifyInterface> verify(RTransact::service, verifier);
-      check(verify.verifySys(sha256(message.data(), message.size()), Claim{verifier, data.key},
-                             data.sig),
+      // The key is one no service has stored. What checks its signature is
+      // the code that this account of the table of verifiers holds NOW,
+      // where the account is a verifier of this chain (psibase/checker.hpp,
+      // checkerId): the id is read from the chain's state while this
+      // request is answered, and no id is taken from the request. The node
+      // runs that code as it runs the code of a transaction's claim, and
+      // only its `true` is a yes: an abort, no value and every other value
+      // are a no (doc/consensus/claims-build.md, 3.5).
+      const auto checker = checkerId(verifier);
+      if (!checker)
+         return make400("That service holds no code this chain runs to check a key");
+      check(checkerAccepts(*checker, sha256(message.data(), message.size()), data.key, data.sig),
             "the claim's code did not accept the proof");
 
       auto exp = now + std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(30))
@@ -3703,22 +3736,61 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       auto loginId = sha256(trx.transaction.data(), trx.transaction.size());
       if (data.rootHost == rootHost(request))
       {
-         // verify signatures
          auto claims = trx.transaction->claims();
          if (claims.size() != trx.proofs.size())
             return make400("Proofs and claims must have the same size");
-         for (std::size_t i = 0; i < trx.proofs.size(); ++i)
+         // WHAT ONE REQUEST MAY HAVE THE NODE RUN IS BOUNDED, before the
+         // auth service or any code is asked: it holds at most
+         // `maxSignInClaims` claims (the constant says why).
+         if (claims.size() > maxSignInClaims)
+            return make400(tooManySignInClaims());
+         // Beneath that cap the claims are held to the header's budget by
+         // the rule for a transaction's proofs (doc/consensus/claims.md,
+         // section 7): the setups of all the claims are within the gas the
+         // header states, under the pair in force now (a sign-in names no
+         // block, and is held to the current pair). A chain that answers no
+         // pair has no limit for proofs, and the request is refused: under
+         // a setup of 0 the rule would hold nothing. What each run then
+         // uses is not counted against the budget: nothing meters a run in
+         // the mode verify yet, so no limit for a run is worked out here
+         // (the comparison below is the one `claim_gas::runLimit` makes
+         // before it works that limit out). A run is in the request's own
+         // time, as any call is. (A sign-in with no claim is not held to
+         // the rule: its budget is not read.)
+         if (claims.size() != 0)
          {
-            Actor<VerifyInterface> verify(RTransact::service, claims[i].service());
-            // A sign-in names no block and is never put in one: its keys
-            // signed the hash with 32 zero bytes in the block's place. The
-            // claim's service answers `true`, and nothing else is taken
-            // for it: a service that only returns has accepted nothing
-            // (doc/consensus/claims-build.md, 3.3).
-            check(verify.verifySys(signedHash(noBlockId, loginId), claims[i], trx.proofs[i]),
-                  "the claim's code did not accept the proof");
+            const auto naming = to<Transact>().signingHead();
+            const auto pair   = naming.pair();
+            if (naming.headNum == 0 || pair.setup == 0)
+               return make503(noLimitForProofs);
+            const std::uint64_t stated =
+                claim_gas::gas(pair.limit, trx.transaction->tapos().claimBudget());
+            if (static_cast<unsigned __int128>(claims.size()) * pair.setup > stated)
+               return make400(claim_gas::to_string(claim_gas::Refusal::underSetup));
          }
-         // check auth
+         // THE ACCOUNT'S AUTH SERVICE FIRST, with all the claims as they
+         // are. It says, from its record read now, whether these claims
+         // are the account's: for a stored key that takes a claim of the id
+         // of its checker's code AND the key (auth-sig). THAT answer is
+         // what lets a request in as the account. It is given for the
+         // claims together and says nothing of each one. For the claim the
+         // auth service went by, the id asked below is the one in the
+         // chain's record of the account. For every claim it did not need,
+         // and for every claim of an account whose auth service takes them
+         // all (auth-any), the id comes from the REQUEST and from nowhere
+         // else: a `true` from such code proves nothing about anybody, and
+         // nothing here takes it for proof. Below, a claim's code can only
+         // refuse the request.
+         //
+         // What the order gives: a request that nobody paid for has no
+         // stored code run for an account whose auth service refuses its
+         // claims. A request the auth service passes has the code of every
+         // claim it carries run, up to the cap above, within the limits of
+         // a run in the mode verify (doc/consensus/claims-build.md, 3.5).
+         //
+         // An account on auth-any asks for no key: a request is signed in
+         // as it with no claim at all, and with claims unless code that
+         // one of them names says no.
          auto account = to<Accounts>().getAccount(sender);
          if (!account)
             return make404("Account not found");
@@ -3729,8 +3801,26 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          {
             return make400("Login failed");
          }
+         // THEN EACH CLAIM'S PROOF, by the code the claim's 8 bytes name: an
+         // id (doc/consensus/claims-build.md, 3.2), never an account. The
+         // node runs that code as it runs the code of a transaction's claim,
+         // and only its `true` is a yes: an abort, no value and every other
+         // value are a no. An id of 8 zero bytes and an id no code of this
+         // chain has are the node's to refuse, in its words for a
+         // transaction's claim, and end the request.
+         //
+         // A sign-in names no block and is never put in one: its keys
+         // signed the hash with 32 zero bytes in the block's place.
+         const auto signedFor = signedHash(noBlockId, loginId);
+         for (std::size_t i = 0; i < trx.proofs.size(); ++i)
+         {
+            const Claim claim = claims[i].unpack();
+            check(checkerAccepts(claimedCodeId(claim), signedFor, claim.rawData, trx.proofs[i]),
+                  "the claim's code did not accept the proof");
+         }
          // Once: after everything else has been checked, so that a login
-         // presented before its account exists (404 above) is not spent.
+         // presented before its account exists (404 above), or with a proof
+         // its claim's code did not accept, is not spent.
          bool spent = false;
          PSIBASE_SUBJECTIVE_TX
          {

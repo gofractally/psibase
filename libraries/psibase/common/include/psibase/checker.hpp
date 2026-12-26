@@ -19,8 +19,9 @@
 // A claim names its checker by the id of its code (doc/consensus/
 // claims-build.md, 3.3 and 3.4). The table of verifiers gives NAMES; the
 // functions here tie a name to the chain's own authority. They are the twins
-// of Rust's `psibase::verifier::checker_code` and `checker_id`
-// (rust/psibase/src/verifier.rs), with the same test.
+// of Rust's `psibase::verifier::checker_code`, `checker_id` and
+// `is_current_checker` (rust/psibase/src/verifier.rs), with the same test,
+// and of `claimed_code_id` and `key_claim` (rust/psibase/src/claims.rs).
 
 namespace psibase
 {
@@ -49,6 +50,53 @@ namespace psibase
       return std::nullopt;
    }
 
+   /// The id a claim names: the 8 bytes that held an account's number, the
+   /// least significant first. The twin of Rust's `claimed_code_id`.
+   inline CodeId claimedCodeId(const Claim& claim)
+   {
+      CodeId id{};
+      for (std::size_t i = 0; i < id.size(); ++i)
+         id[i] = static_cast<std::uint8_t>(claim.service.value >> (8 * i));
+      return id;
+   }
+
+   /// The claim for the key `key` (the DER bytes of its
+   /// SubjectPublicKeyInfo), to be checked by the code of id `checker`: the
+   /// id's 8 bytes where an account's number was, as `claimedCodeId` reads
+   /// them back. Whoever forms the claim read the id from the chain's
+   /// state. A BLOCK's claim is not formed here: it names a verify
+   /// service's account. The twin of Rust's `key_claim`.
+   inline Claim keyClaim(const CodeId& checker, std::span<const char> key)
+   {
+      std::uint64_t number = 0;
+      for (std::size_t i = 0; i < checker.size(); ++i)
+         number |= std::uint64_t{checker[i]} << (8 * i);
+      return Claim{AccountNumber{number}, std::vector<char>(key.begin(), key.end())};
+   }
+
+   /// Whether `id` is the id of the code that one of the verifiers allowed
+   /// for the key holds now: whether a claim of this id and this key, for a
+   /// key that no service stored with an id of its own, is one to take. One
+   /// read by key for each verifier the table allows for the key's type
+   /// (at most two); no table is looked through. For a service. The twin
+   /// of Rust's `is_current_checker`.
+   inline bool isCurrentChecker(const CodeId& id, std::span<const unsigned char> spki)
+   {
+      const auto type = keyType(spki);
+      if (!type)
+         return false;
+      for (auto account : allowedVerifiers(*type))
+         if (checkerId(account) == std::optional<CodeId>{id})
+            return true;
+      return false;
+   }
+   inline bool isCurrentChecker(const CodeId& id, std::span<const char> spki)
+   {
+      return isCurrentChecker(
+          id, std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(spki.data()),
+                                             spki.size()});
+   }
+
    /// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
    /// signature for itself (a sign-in; not a transaction's claim, which the
    /// node checks). The node runs the code `id` names, whichever account
@@ -61,20 +109,38 @@ namespace psibase
    /// chain does not hold the code, a limit, a trap), this service's run
    /// ends, as after a call to an account with no code.
    ///
-   /// `id` MUST COME FROM THE CHAIN'S RECORD OF THE KEY, read at the time
-   /// of asking: the id a service stored beside the key (`auth-sig`), or,
-   /// for a key no service stored, the id of a checker this chain has for
-   /// the key's type now (`checkerId` of an allowed verifier). Never an id
-   /// handed in by whoever asks to be let in: the node runs whatever stored
-   /// code an id names, and code that accepts everything is one upload
-   /// away. A node-local service reads the id from the chain's state each
-   /// time; it does not keep one in its own data.
+   /// WHAT A `true` PROVES. The node runs whatever stored code `id` names,
+   /// and code that accepts everything is one upload away: `true` says
+   /// that THAT code accepted, and by itself nothing about anybody.
+   ///
+   /// A caller that takes `true` as proof of an ACCOUNT's key MUST FIRST
+   /// HAVE HAD THIS ID AND THIS KEY MATCHED AGAINST THE CHAIN'S RECORD OF
+   /// THE ACCOUNT, read at the time of asking: the answer of the account's
+   /// auth service for the claim (`auth-sig` takes a claim only where it
+   /// stored the key beside this same id). A caller that takes it as proof
+   /// of a key no service stored must have the id from the chain's state
+   /// itself: the id of a checker this chain has for the key's type now
+   /// (`checkerId` of an allowed verifier; an id that `isCurrentChecker`
+   /// accepts).
+   ///
+   /// A `true` from code that only the request names proves nothing about
+   /// anybody: a claim the account's auth service did not need, any claim
+   /// of an account whose auth service takes every claim, an id handed in
+   /// by whoever asks to be let in. A caller may ask such code (a sign-in
+   /// asks the code of every claim it carries, and is refused where one
+   /// says no) and must let nobody in on its yes. A node-local service
+   /// reads an id from the chain's state each time; it does not keep one
+   /// in its own data.
    ///
    /// `signedHash`: the 32 bytes that were signed. `key`: the key as a
    /// claim holds it. It is `verifySys` that is asked, as the service that
-   /// runs (`getReceiver`). An answer here is this run's: it does not say
-   /// what the node will answer for a transaction's claim of the same id
-   /// (the state, the stack and the count differ: 3.5).
+   /// runs (`getReceiver`). Only the generated entry sets that
+   /// (`PSIBASE_DISPATCH`, psibase/dispatch.hpp): a service with an entry
+   /// written by hand would ask as account 0, which the node refuses to
+   /// every service without the privilege to name another sender, ending
+   /// its run; so it fails closed. An answer here is this run's: it does
+   /// not say what the node will answer for a transaction's claim of the
+   /// same id (the state, the stack and the count differ: 3.5).
    ///
    /// This is the SDK's one way to ask in the run mode `verify`: `callInto`
    /// and every call above it abort where they are handed

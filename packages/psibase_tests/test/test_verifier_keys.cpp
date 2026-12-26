@@ -1,11 +1,18 @@
 // Key and signature encodings accepted by the verifier services, which keys
 // may use which verifier (psibase/verifier.hpp), and how auth-sig uses that.
 //
+// A transaction's claim names its checker by the ID OF ITS CODE
+// (doc/consensus/claims-build.md, 3.3): every claim a node is to check is
+// formed here by `claimNaming`, from the id the chain holds for the account
+// a case speaks of. The one claim that names an account is handed to
+// auth-sig directly, which must count it for no key.
+//
 // Every case about encodings runs against each verifier with the same
 // expectations: verify-k1 for secp256k1, and both verify-r1 (Botan) and the
 // second P-256 verifier (BearSSL) for secp256r1.
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthSig.hpp>
@@ -127,11 +134,67 @@ namespace
          return "VerifyBr1.wasm";
    }
 
-   // The part of auth-sig's account that these tests ask for
+   // The id of the code `service` holds on the chain now
+   CodeId idOf(TestChain& t, AccountNumber service)
+   {
+      auto id = t.codeIdOf(service);
+      INFO("`" << service.str() << "` holds no code on this chain");
+      REQUIRE(id.has_value());
+      return *id;
+   }
+
+   // The claim for `key` to be checked by the code `service` holds now: it
+   // names that code by its id, as whoever signs reads it from the chain
+   Claim claimNaming(TestChain& t, AccountNumber service, std::span<const unsigned char> key)
+   {
+      return keyClaim(idOf(t, service),
+                      std::span<const char>{reinterpret_cast<const char*>(key.data()), key.size()});
+   }
+
+   // An id as the text door writes it in JSON: its 8 bytes as 16 hex digits
+   // in one string. The bytes are what is compared.
+   CodeId idOfText(std::string_view text)
+   {
+      INFO("checker as text: " << text);
+      REQUIRE(text.size() == 16);
+      auto digit = [](char c) -> int
+      {
+         if (c >= '0' && c <= '9')
+            return c - '0';
+         if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+         if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+         return -1;
+      };
+      CodeId id{};
+      for (std::size_t i = 0; i < id.size(); ++i)
+      {
+         int high = digit(text[2 * i]);
+         int low  = digit(text[2 * i + 1]);
+         REQUIRE(high >= 0);
+         REQUIRE(low >= 0);
+         id[i] = static_cast<std::uint8_t>(high * 16 + low);
+      }
+      return id;
+   }
+
+   // The part of auth-sig's account that these tests ask for: with each key
+   // the id of the code that checks its signatures (`checker`; the record
+   // hands out no account for it)
+   struct StoredAuthKey
+   {
+      std::string          checker;
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      PSIO_REFLECT(StoredAuthKey, checker, key, seq)
+
+      CodeId id() const { return idOfText(checker); }
+   };
    struct StoredKeys
    {
-      SystemService::AuthSig::AuthKey owner;
-      SystemService::AuthSig::AuthKey active;
+      StoredAuthKey owner;
+      StoredAuthKey active;
       PSIO_REFLECT(StoredKeys, owner, active)
    };
    struct StoredKey
@@ -156,12 +219,13 @@ namespace
       explicit Fixture(const std::vector<std::string>& packages) : t(packages) {}
 
       // A transaction from `sender` carrying one claim for `key` that names
-      // `service`. Every proof is verified whether or not it is needed.
+      // the code `service` holds, by its id. Every proof is verified whether
+      // or not it is needed.
       Transaction transaction(const Bytes& key, AccountNumber service, AccountNumber sender)
       {
          t.startBlock(0);
          auto trx = t.makeTransaction({{.sender = sender, .service = AccountNumber{"nop"}}});
-         trx.claims.push_back({.service = service, .rawData = {key.begin(), key.end()}});
+         trx.claims.push_back(claimNaming(t, service, key));
          return trx;
       }
       // From an account that needs no signature
@@ -575,14 +639,19 @@ TEST_CASE("auth-sig: a claim must name the verifier stored with the account's ke
       auto right = target.service;
       auto bob   = t.addAccount(AccountNumber{n == 0 ? "bobbob1" : "bobbob2"}, pub);
 
-      // A second service running the same verifier code: it accepts the same
-      // signatures, but it is not the verifier stored for this account.
+      // A second account holding ANOTHER BUILD of the same verifier: the
+      // chain's own is the build its package carries (from `service-rs`),
+      // this file is the build from the C++ source. It accepts the same
+      // signatures, but its id is not the one stored with this account's
+      // key. (One code under two accounts would be one id and one claim:
+      // there would be nothing to tell apart, and this case says so before
+      // anything else.)
       auto copy = AccountNumber{n == 0 ? "copy1" : "copy2"};
       t.addService(copy, wasmOf(right), CodeRow::isVerify);
       ++n;
+      REQUIRE(idOf(t, copy) != idOf(t, right));
 
-      auto claim = [&](AccountNumber service)
-      { return Claim{.service = service, .rawData = {pub.data.begin(), pub.data.end()}}; };
+      auto claim = [&](AccountNumber service) { return claimNaming(t, service, pub.data); };
       auto accepts = [&](std::vector<Claim> claims)
       {
          return t.from(f.alice)
@@ -601,9 +670,13 @@ TEST_CASE("auth-sig: a claim must name the verifier stored with the account's ke
       // Another verifier allowed for the key is not the stored one either.
       for (auto allowed : allowedVerifiers(target.type))
          CHECK(accepts({claim(allowed)}) == (allowed == right));
+      // The account's number where the id belongs: the form a claim had,
+      // which now counts for no key
+      CHECK(!accepts({Claim{right, {pub.data.begin(), pub.data.end()}}}));
 
-      // In a transaction. The copy verifies the signature, so it is auth-sig
-      // that refuses.
+      // In a transaction. The node runs the code a claim names, whichever
+      // account holds it: the copy verifies the signature, so it is
+      // auth-sig that refuses.
       {
          auto trx = f.transaction(pub.data, copy, bob);
          CHECK(f.push(trx, f.sign(trx, priv)).failed("Authorization for"));
@@ -645,24 +718,27 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
                .succeeded());
 
    // What auth-sig's query service reports: this is where a signer learns
-   // which verifier to name for an account.
+   // which code to name for an account's key. The record hands out the id
+   // stored with each key as `checker`; it has no member `verifier` (a
+   // query that asks one is refused: AuthSig-pql-test.cpp).
    auto stored = [&]
    {
       auto query = std::format(
-          R"(query {{ account(name: "{}") {{ owner {{ verifier key seq }} active {{ verifier key seq }} }} }})",
+          R"(query {{ account(name: "{}") {{ owner {{ checker key seq }} active {{ checker key seq }} }} }})",
           bob.str());
       auto res  = t.post(AuthSig::service, "/graphql", GraphQLBody{query});
       auto body = std::string(res.body.begin(), res.body.end());
       UNSCOPED_INFO(body);
       return psio::from_ijson<StoredKeyReply>(body).data.account.value();
    };
-   // An action of bob's, signed with `priv`, in a claim for `key` naming `service`
+   // An action of bob's, signed with `priv`, in a claim for `key` naming the
+   // code `service` holds
    auto signedBy = [&](const PrivateKeyInfo& priv, const SubjectPublicKeyInfo& key,
                        AccountNumber service, Action action)
    {
       t.startBlock(0);
       auto trx = t.makeTransaction({std::move(action)});
-      trx.claims.push_back({.service = service, .rawData = {key.data.begin(), key.data.end()}});
+      trx.claims.push_back(claimNaming(t, service, key.data));
       return f.push(trx, f.sign(trx, priv));
    };
    auto byActive = [&](AccountNumber service, Action action)
@@ -672,9 +748,16 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
    auto nop = [&] { return Action{.sender = bob, .service = AccountNumber{"nop"}}; };
    transactor<AuthSig> authSig{bob, AuthSig::service};
 
-   // The default verifier is stored with each key of a new account.
-   CHECK(stored().owner.verifier == VerifyR1::service);
-   CHECK(stored().active.verifier == VerifyR1::service);
+   // The two verifiers of the curve hold two codes: what is stored tells
+   // them apart.
+   const CodeId r1  = idOf(t, VerifyR1::service);
+   const CodeId br1 = idOf(t, VerifyBr1::service);
+   REQUIRE(r1 != br1);
+
+   // The id of the default verifier's code is stored with each key of a
+   // new account.
+   CHECK(stored().owner.id() == r1);
+   CHECK(stored().active.id() == r1);
    CHECK(stored().active.key == active);
    CHECK(byActive(VerifyR1::service, nop()).succeeded());
    // The other allowed verifier checks the signature and finds it good, but
@@ -685,11 +768,11 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
    {
       REQUIRE(byOwner(VerifyR1::service, authSig.setActive(KeySpec{active, 5, VerifyBr1::service}))
                   .succeeded());
-      CHECK(stored().active.verifier == VerifyBr1::service);
+      CHECK(stored().active.id() == br1);
       CHECK(stored().active.key == active);
       CHECK(stored().active.seq == 5);
       // The owner key is as it was.
-      CHECK(stored().owner.verifier == VerifyR1::service);
+      CHECK(stored().owner.id() == r1);
 
       CHECK(byActive(VerifyBr1::service, nop()).succeeded());
       // The default verifier's claims are now refused, though the signature is good.
@@ -700,7 +783,7 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
 
       // Back to the default
       REQUIRE(byOwner(VerifyR1::service, authSig.setActive(KeySpec::of(active))).succeeded());
-      CHECK(stored().active.verifier == VerifyR1::service);
+      CHECK(stored().active.id() == r1);
       CHECK(byActive(VerifyR1::service, nop()).succeeded());
       CHECK(byActive(VerifyBr1::service, nop()).failed("Authorization for"));
    }
@@ -729,7 +812,7 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
       CHECK(with(VerifyBr1::service, bad).failed("unsupported public key"));
 
       // Nothing changed.
-      CHECK(stored().active.verifier == VerifyR1::service);
+      CHECK(stored().active.id() == r1);
       CHECK(stored().active.key == active);
       CHECK(byActive(VerifyR1::service, nop()).succeeded());
    }
@@ -773,8 +856,7 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
             auto restore = t.makeTransaction(
                 {transactor<SystemService::Accounts>{f.alice, SystemService::Accounts::service}
                      .setAuthServ(AccountNumber{"auth-any"})});
-            restore.claims.push_back(
-                {.service = target.service, .rawData = {encoded.begin(), encoded.end()}});
+            restore.claims.push_back(claimNaming(t, target.service, encoded));
             REQUIRE(f.push(restore, f.sign(restore, priv)).succeeded());
          }
       }

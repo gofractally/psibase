@@ -861,9 +861,13 @@ TEST_CASE("Producers, the C++ build: a key is proven only where its checker answ
    CHECK(reg(CheckerStub::answersNothing).failed(noBool));
    CHECK(reg(CheckerStub::answersTwo).failed(noBool));
    CHECK(reg(CheckerStub::answersTrueAndMore).failed(noBool));
-   // The checker's own abort is the refusal, as before; and an abort is no
-   // answer, whatever its bytes are (here the one byte 01).
+   // The checker's own abort is the refusal, as before.
    CHECK(reg(CheckerStub::abortsWithText).failed(CheckerStub::refusal));
+   // An abort whose message is the one byte 01. What this line holds is the
+   // NODE's telling an abort from an answer: a callee's abort ends the
+   // action of a caller by account, whatever the message's bytes are. No
+   // fault of `producers` can fail it (the caller never sees those bytes);
+   // it is here so that the stand-in's every answer is seen at this door.
    CHECK(reg(CheckerStub::abortsWithTrue).failed(""));
    CHECK(!row().has_value());
    // `true`, the one byte 01: registered, and proven

@@ -58,7 +58,18 @@ extern "C" void called(AccountNumber sender,
 {
    psibase::EntryArguments given{args, argsLen};
    if (method == MethodNumber{"verifySys"})
-      answer(psio::from_pssz<VerifyArgs>(given.bytes()).proof);
+   {
+      const auto asked = psio::from_pssz<VerifyArgs>(given.bytes());
+      if (asked.proof.size() == 1 && asked.proof[0] == CheckerStub::answersWhereNamed)
+      {
+         // By the claim: `receiver` is what this code was entered as.
+         static constexpr char yes[1] = {1};
+         if (asked.claim.service == receiver)
+            raw::setRetval(yes, 1);
+         return;
+      }
+      answer(asked.proof);
+   }
    else if (method == MethodNumber{"verifyPop"})
       answer(psio::from_pssz<PopArgs>(given.bytes()).proof);
    else

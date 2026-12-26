@@ -692,6 +692,16 @@ TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by
    }
 }
 
+// A TRANSACTION'S CLAIM NAMES CODE BY ITS ID, and the code it names calls
+// code by id too, as itself: `sender` its own id, `service` the id of what
+// it calls (doc/consensus/claims-build.md, 3.2, "What it may call" and "The
+// count"). What is counted is DIFFERENT CODES, the claim's own included; a
+// call to a code already counted is free, and an id is counted before the
+// code is looked for or entered. One module under several accounts is one
+// code: so the codes called here are three different modules, each stored
+// under an account that is no verify service (no flag is asked of the code
+// a claim names, nor of code that one calls). While a claim named an
+// account this case called one module under four verify services' accounts.
 TEST_CASE("the verification of a proof is held to the proof configuration's numExecutionMemories",
           "[service-count]")
 {
@@ -699,32 +709,66 @@ TEST_CASE("the verification of a proof is held to the proof configuration's numE
    CountChain c;
    auto&      t = c.t;
    addSetWasmConfig(c);
-   t.addService(VerifyWithCall::service, "VerifyWithCall.wasm", VerifyWithCall::flags);
-   // Services a proof's verification may call: verify services too
-   constexpr std::uint32_t bound = 4;
-   std::vector<Action>     calls;
-   for (std::uint32_t i = 0; i < bound; ++i)
+   // Stores a module under an account; gives the id of the code the account
+   // then holds, as the number a claim or a call names it by (the id's 8
+   // bytes, the first the lowest)
+   auto stored = [&](AccountNumber account, const char* file)
    {
-      AccountNumber name{"nop" + std::to_string(i)};
-      t.addService(name, "Nop.wasm", VerifyWithCall::flags);
-      calls.push_back({.sender = VerifyWithCall::service, .service = name});
+      auto id = t.codeIdOf(t.addService(account, file));
+      REQUIRE(id.has_value());
+      std::uint64_t number = 0;
+      for (std::size_t i = 0; i < id->size(); ++i)
+         number |= std::uint64_t{(*id)[i]} << (8 * i);
+      return AccountNumber{number};
+   };
+   const AccountNumber verifier = stored(VerifyWithCall::service, "VerifyWithCall.wasm");
+   // What the claim's code is told to call. The first two return when they
+   // are called with no method. The third would abort (`Unknown action`):
+   // it is the one over the bound, which the count refuses before any code
+   // of it is looked for.
+   const std::vector<AccountNumber> callees = {
+       stored(AccountNumber{"called1"}, "Nop.wasm"),
+       stored(AccountNumber{"called2"}, "VerifyMirror.wasm"),
+       stored(AccountNumber{"called3"}, "CheckerStub.wasm"),
+   };
+   {
+      std::set<std::uint64_t> different{verifier.value};
+      for (auto callee : callees)
+         different.insert(callee.value);
+      REQUIRE(different.size() == 4);
    }
+   // The claim's own code and two others
+   constexpr std::uint32_t bound = 3;
+   std::vector<Action>     calls;
+   for (auto callee : callees)
+      calls.push_back({.sender = verifier, .service = callee});
    REQUIRE(setMemories(c, proofWasmConfigTable, bound).succeeded());
    t.finishBlock();
-   // A transaction with one claim, which VerifyWithCall verifies by
-   // making the calls its proof lists
+   // A transaction with one claim, which names VerifyWithCall's code: that
+   // code checks it by making the first n of the calls, which its proof
+   // lists
    auto withProof = [&](std::uint32_t n)
    {
       t.startBlock();
       auto trx = t.makeTransaction(c.actions({}));
-      trx.claims.push_back({.service = VerifyWithCall::service});
+      trx.claims.push_back(Claim{verifier, {}});
       SignedTransaction signedTrx{
           psio::shared_pssz<Transaction>{trx},
           {psio::to_pssz(std::vector<Action>(calls.begin(), calls.begin() + n))}};
       return t.pushTransaction(signedTrx);
    };
-   // The verify service and bound - 1 others: at the bound
+   // The claim's code and bound - 1 others: at the bound
    CHECK(!withProof(bound - 1).error);
+   // A code called twice is counted once: still at the bound
+   {
+      t.startBlock();
+      auto trx = t.makeTransaction(c.actions({}));
+      trx.claims.push_back(Claim{verifier, {}});
+      SignedTransaction signedTrx{
+          psio::shared_pssz<Transaction>{trx},
+          {psio::to_pssz(std::vector<Action>{calls[0], calls[1], calls[0], calls[1]})}};
+      CHECK(!t.pushTransaction(signedTrx).error);
+   }
    // One over
    auto over = withProof(bound);
    REQUIRE(over.error);
