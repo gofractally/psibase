@@ -146,6 +146,7 @@ namespace
    const char* const otherSize   = "the code does not inflate to the size stated for it";
    const char* const aboveLimit  = "the code states a size above the limit for a module";
    const char* const removalSize = "removing code states no size";
+   const char* const notOneStream = "the code is not one complete Brotli stream";
 
    struct Chain
    {
@@ -338,7 +339,7 @@ TEST_CASE("stored code: SetCode keeps the size stated and holds later uploads to
       expect(chain.set(alice, wrong, one), otherSize);
    }
    // the module as it was built is not code
-   CHECK(chain.set(alice, size1, moduleOne).error.has_value());
+   expect(chain.set(alice, size1, moduleOne), notOneStream);
    CHECK(chain.counted(h1) == Counted{});
    CHECK(!chain.row(h1));
    CHECK(!chain.codeOf(alice));

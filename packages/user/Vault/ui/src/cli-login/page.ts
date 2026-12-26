@@ -60,6 +60,7 @@ import { wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
 import { activeKeyOf, adopt } from "../passkey/ops";
 import { Cancelled, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
+import { ownPageStarts } from "../own-page";
 import { idOf, rootHost } from "../session";
 import * as store from "../store";
 
@@ -525,6 +526,8 @@ const wire = (link: TerminalLink) => {
 };
 
 const start = async () => {
+    // (No key of an account that left since it was kept, before this page reads what is kept here: own-page.ts.)
+    await ownPageStarts();
     $("host").textContent = window.location.hostname;
     $("brand-host").textContent = window.location.hostname;
     document.title = `Vault · ${rootName}`;

@@ -28,6 +28,7 @@ import { HASH_SIGN_AHEAD_SECONDS, type SigningHead, signatureBudget, whatAKeySig
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
+import { storedChecker } from "../stored-checker";
 import { accountNumber, packSignedTransaction, packTransaction } from "./transaction";
 import * as psio from "../../../../../../external/psio/js/src/index";
 
@@ -79,8 +80,12 @@ export type RootsDoors = {
     ): Promise<AppKeySaid>;
     /** The account's OWN published keys, an app each (`key-roots`' `myAppKeys`, asked with the account's token). Throws where they cannot be read. */
     rows(account: string): Promise<KeyRow[]>;
-    /** The key the account signs with, as the chain has it: the verify service and the key (hex DER). */
-    activeKey(account: string): Promise<{ verifier: string; der: string }>;
+    /**
+     * The key the account signs with, as the chain has it: the key (hex DER), and WHAT THE ACCOUNT'S RECORD ANSWERED
+     * BESIDE IT for the checker the chain holds with that key, as it came (gofractally/psibase#3275; a record that
+     * gave none: none here, and no other takes its place). ../stored-checker.ts makes the claim's 8 bytes of it.
+     */
+    activeKey(account: string): Promise<{ checker: unknown; der: string }>;
     /** The chain's head as a signer needs it (`GET /common/tapos/head`: the node's packed `SigningHead`), asked of the node now. Throws where it gave none. */
     head(): Promise<SigningHead>;
     /** Sends the signed transaction and waits for its block. Throws with the node's reason. */
@@ -141,15 +146,16 @@ export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: s
  */
 const sendAlone = async (account: string, method: string, data: Uint8Array, doors: RootsDoors): Promise<boolean> => {
     const [key, head] = await Promise.all([doors.activeKey(account), doors.head()]);
-    const verifier = accountNumber(key.verifier);
-    if (verifier === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der)) throw new Error(failure("host", "the account's key could not be read"));
+    // (The claim's checker is the one the record holds beside the key. A record that gave none: nothing is signed.)
+    const checker = storedChecker(key.checker);
+    if (checker === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der)) throw new Error(failure("host", "the account's key could not be read"));
     // (A budget of 0 with a claim is refused by every node: where the chain's limit gives none, nothing is signed.)
     const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
     if (claimBudget === null) throw new Error(failure("host", `${limitDoesNotCover(1)}: nothing was signed`));
     const transaction = packTransaction(
         [{ sender: account, service: KEY_ROOTS, method, data }],
         { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
-        [{ service: verifier, data: fromHex(key.der) }],
+        [{ service: checker, data: fromHex(key.der) }],
     );
     const { signedHash } = await whatAKeySigns(transaction, head);
     const signed = await doors.vault({ op: "ks/sign", digest: toHex(signedHash), publicKey: key.der });
