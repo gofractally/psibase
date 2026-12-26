@@ -14,6 +14,8 @@ export const account = {
     signIn: () => {},
 };
 export const ownsTab = () => true;
+// (Shown or not: the account page asks to hear of a change. Here it is never told one.)
+export const dock = { onVisibility: (_handler: (shown: boolean) => void) => () => {} };
 export const getSupervisor = () => ({
     functionCall: (call: Parameters<typeof world.functionCall>[0]) => world.functionCall(call),
     preLoadPlugins: (plugins: Parameters<typeof world.preLoadPlugins>[0]) => world.preLoadPlugins(plugins),

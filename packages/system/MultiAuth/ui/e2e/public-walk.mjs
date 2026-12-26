@@ -67,7 +67,7 @@ const PLANTS = {
     "field-named": ["/main.js", "quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS);", "Object.assign(quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS), { name: \"account\" });"],
     "field-describes": ["/main.js", "quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS);", "Object.assign(quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS), { placeholder: \"Add person: account name\" });"],
     "field-buttons": ["/base.css", "input[data-form-type=\"other\"]::-webkit-credentials-auto-fill-button,", "input[data-form-type=\"none\"]::-webkit-credentials-auto-fill-button,"],
-    "field-stays": ["/main.js", "import { account, leaveField, ownsTab, quietField } from \"/common/common-lib.js\";", "import { account, ownsTab, quietField } from \"/common/common-lib.js\";\nconst leaveField = () => false;"],
+    "field-stays": ["/main.js", "import { account, dock, leaveField, ownsTab, quietField } from \"/common/common-lib.js\";", "import { account, dock, ownsTab, quietField } from \"/common/common-lib.js\";\nconst leaveField = () => false;"],
     "caution-scrolls": ["/main.js", "h(\"div\", { class: \"told\", data: { told: \"\" } },", "h(\"div\", { class: \"cautions\" }, cautionsOf(told)), h(\"div\", { class: \"told\", data: { told: \"\" } },"],
 };
 const plant = process.env.PLANT;
@@ -80,6 +80,7 @@ const QUIET = path.resolve(here, "../../../../user/CommonApi/common/packages/com
 const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import(pathToFileURL(QUIET).href);
 const STUB = `export const account = { ready: Promise.resolve("carol"), current: "carol", on: () => {}, manage: () => {} };
 export const ownsTab = () => true;
+export const dock = { onVisibility: () => () => {} };
 ${stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8"))}
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already

@@ -16,7 +16,7 @@
 // service's line about its own action) are shown set apart, in quotes, under the name of whoever wrote them
 // (`theirs`), and are never a title. The approving controls stay in the window however long the description is
 // (`.decide`); what must be known before approving is in view beside them.
-import { account, leaveField, ownsTab, quietField } from "/common/common-lib.js";
+import { account, dock, leaveField, ownsTab, quietField } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
 // WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
 // in (auth-sig) or about a shared account named in the address (auth-multi: #/<account>/<tab>).
@@ -341,14 +341,21 @@ const drawSecurity = async ({ quiet = false } = {}) => {
     shell(body, false);
 };
 
-/** Read again when the page is shown again: the person may have been to Account & keys, or another device changed something. */
+/**
+ * READ AGAIN WHEN THE PAGE IS SHOWN AGAIN: the person may have been to Account & keys, or another device changed
+ * something. NO TIMER READS: nothing tells this page that the record or a list changed (the key service says no
+ * event), so what changed elsewhere is seen when the page is next shown, at "Try again", and after the person's
+ * own answer.
+ */
 const reread = () => {
     if (me && document.visibilityState === "visible" && tabNow().tab === "security") void drawSecurity({ quiet: true });
 };
-document.addEventListener("visibilitychange", reread);
+// SHOWN AGAIN, by the library's one answer to "shown or not": in the dock that is the dock's word (this app is in
+// front again; the document's own word does not change there), and at the page's own address, with no dock around
+// it, the document's own `visibilitychange`, which the library hears itself.
+dock.onVisibility((shown) => shown && reread());
 window.addEventListener("focus", reread);
 window.addEventListener("pageshow", reread);
-setInterval(reread, 10000);
 // A shared account's Waiting list changes by what its other people do: read again while it is in front (the list
 // only; an open proposal and anything being typed are left alone).
 setInterval(() => {
