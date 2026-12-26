@@ -282,6 +282,7 @@
 // proof for proof, byte for byte.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import type { OwnKeys } from "./app-keys";
 import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
@@ -361,20 +362,17 @@ export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint
 
 /**
  * The chain's key verifiers BY NAME: the accounts that check the signatures
- * of accounts (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase`
- * crate's `KeyType::allowed_verifiers`). No evidence NAMES one, whatever a
- * package lists. NAMES ONLY: a claim's 8 bytes are never compared with these
- * accounts' numbers. Which claim is a key's is known by its id
+ * of accounts. READ FROM THE ONE TABLE (common-lib verifier.ts,
+ * `checkerAccounts`: every key type's allowed checker accounts) and written
+ * nowhere in this package; a type the table gains is here with it. No
+ * evidence NAMES one, whatever a package lists. `verify-bls` is not among
+ * them ON PURPOSE: it checks no account's key, and an app may prove a BLS
+ * signature as evidence. NAMES ONLY: a claim's 8 bytes are never compared
+ * with these accounts' numbers. Which claim is a key's is known by its id
  * (`Checked.keyIds`, ./key-ids.ts).
  */
-export const KEY_VERIFIERS = [
-    "verify-sig",
-    "verify-k1",
-    "verify-r1",
-    "verify-br1",
-    "verify-384",
-] as const;
-const keyVerifier = (service: string) => (KEY_VERIFIERS as readonly string[]).includes(service);
+export const KEY_VERIFIERS: readonly string[] = checkerAccounts();
+const keyVerifier = (service: string) => KEY_VERIFIERS.includes(service);
 
 /**
  * How an app's VALIDATOR is written after the app's name (gofractally/psibase#2954): an app folder's

@@ -999,7 +999,7 @@ describe("Supervisor.hostSubmit", () => {
             // Listed with the app by a package of ANOTHER owner's: not the app's.
             await refused({ evidence: [piece("evilv")] }, /evilv is not a verify service of bridge's/);
             await refused({ evidence: [piece("tokens")] }, /tokens is not a verify service of bridge's/);
-            await refused({ evidence: [piece("verify-sig")] }, /a key verifier checks signatures, not evidence/);
+            await refused({ evidence: [piece("verify-k1")] }, /a key verifier checks signatures, not evidence/);
             await refused({ evidence: [piece("bridgev", new Uint8Array(0))] }, /a claim is 1 to 64 bytes/);
             await refused({ evidence: Array.from({ length: 9 }, () => piece()) }, /at most 8 pieces/);
             // Under a standing permission (its app entered): still no evidence.
@@ -1038,7 +1038,7 @@ describe("Supervisor.hostSubmit", () => {
                 evidence[0].verifyService = "evilv";
                 evidence[0].claim[0] = 0xff;
                 evidence[0].proof = new Uint8Array(300000);
-                evidence.push(piece("verify-sig"));
+                evidence.push(piece("verify-k1"));
             });
             const { supervisor, calls, pushed } = supervisorWith("alice");
             await supervisor.hostSubmit(BRIDGE, "alice", submitted);

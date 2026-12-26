@@ -71,7 +71,7 @@ export const MAX_PACKAGE_PAGES = 20;
 /** An installed package as `packages` records it: who installed it, the accounts it NAMES, and those it installs AS SERVICES. */
 export type Installed = { owner: string; accounts: string[]; services: string[] };
 
-const keyVerifier = (account: string) => (KEY_VERIFIERS as readonly string[]).includes(account);
+const keyVerifier = (account: string) => KEY_VERIFIERS.includes(account);
 
 /**
  * A name that is put into a query's text: only what an account's name can be (the chain wrote it; it is checked all

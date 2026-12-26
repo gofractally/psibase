@@ -1687,7 +1687,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const refused = [];
                 for (const [verify, claim, why] of [
                     ["tokens", "c0ffee", /tokens is not a verify service of/],
-                    ["verify-sig", "c0ffee", /checks the signatures of accounts/],
+                    ["verify-k1", "c0ffee", /checks the signatures of accounts/],
                     [SHOP, "", /a claim is 1 to 64 bytes|claim/],
                     [SHOP, "00".repeat(65), /a claim is 1 to 64 bytes|claim/],
                 ]) {
@@ -1726,7 +1726,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const refused = [];
                 for (const [args, why] of [
                     [{ with: "", verify: SHOP }, new RegExp(`not attached: .*${SHOP} is not a verify service of ${OTHER}'s`)],
-                    [{ with: SHOP, verify: "verify-sig" }, /not attached: .*checks the signatures of accounts/],
+                    [{ with: SHOP, verify: "verify-k1" }, /not attached: .*checks the signatures of accounts/],
                     [{ with: SHOP, verify: "tokens" }, new RegExp(`not attached: .*tokens is not a verify service of ${SHOP}'s`)],
                     [{ with: SHOP, verify: OTHER }, new RegExp(`not attached: .*${OTHER} is not a verify service of ${SHOP}'s`)],
                     [{ with: SHOP, verify: SHOP, claim: "00".repeat(65) }, /not attached: .*a claim is 1 to 64 bytes/],

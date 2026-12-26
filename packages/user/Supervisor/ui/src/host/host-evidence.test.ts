@@ -40,7 +40,7 @@ const chain = (query: string, validators: Validators = {}): unknown => {
                 edges: [
                     // (A package that only NAMES accounts, the app and another app's verifier among them: it counts for nothing.)
                     { node: { owner: "own", accounts: ["bridge", "bridgev", "otherv", "zzz"], services: [] } },
-                    { node: { owner: "own", accounts: ["bridge", "bridgev", "movedv", "soldv", "verify-sig"], services: ["bridge", "bridgev", "movedv", "soldv", "verify-sig"] } },
+                    { node: { owner: "own", accounts: ["bridge", "bridgev", "movedv", "soldv", "verify-k1"], services: ["bridge", "bridgev", "movedv", "soldv", "verify-k1"] } },
                     { node: { owner: "mallory", accounts: ["bridge", "evilv"], services: ["bridge", "evilv"] } },
                 ],
                 pageInfo: { hasNextPage: false, endCursor: "" },
@@ -268,7 +268,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             // Its row at auth-delg still names the app's owner; its auth service is no longer auth-delg.
             [[piece("movedv")], /movedv is not a verify service of bridge's/],
             [[piece("tokens")], /tokens is not a verify service of bridge's/],
-            [[piece("verify-sig")], /a key verifier checks signatures, not evidence/],
+            [[piece("verify-k1")], /a key verifier checks signatures, not evidence/],
             [[piece("bridgev", "")], /a claim is 1 to 64 bytes/],
             [Array.from({ length: 9 }, () => piece("bridgev")), /at most 8 pieces/],
             [[piece(7)], /the broker's evidence cannot be read/],

@@ -3,7 +3,7 @@
 // with what was checked (`sameSigned`), and the host's list of an app's
 // verify services (verifiers.ts). The rules are the design page's
 // ("Evidence in a transaction") and the terminal driver's.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
     type Checked,
@@ -152,7 +152,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
                 evidence[0].verifyService = "tokens";
                 evidence[0].claim.fill(0xff);
                 evidence[0].proof.fill(0xff);
-                evidence.push(piece("verify-sig"));
+                evidence.push(piece("verify-k1"));
                 return ["bridge", "bridgev"];
             },
         };
@@ -172,7 +172,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         // And a name that reads differently each time it is read is read once.
         let reads = 0;
         const shifty = { claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" } as Evidence;
-        Object.defineProperty(shifty, "verifyService", { get: () => (reads++ === 0 ? "bridgev" : "verify-sig"), enumerable: true });
+        Object.defineProperty(shifty, "verifyService", { get: () => (reads++ === 0 ? "bridgev" : "verify-k1"), enumerable: true });
         expect(((await check([act("bridge")], { evidence: [shifty] })) as Checked).evidence[0].verifyService).toBe("bridgev");
         expect(reads).toBe(1);
     });
@@ -233,7 +233,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         // What a piece is held to does not loosen: another app's verifier, the joined service's verifier named by another, a key verifier, no list.
         expect(await why(receive, { joined, evidence: [fromRelay("bridgev")] }, stores(RELAY))).toBe("evidence: bridgev is not a verify service of relay's");
         expect(await why(receive, { joined, evidence: [piece("tokens", Uint8Array.of(1), Uint8Array.of(1), "relay")] }, stores({ ...RELAY, tokens: ["tokens"] }))).toBe("evidence: tokens is not a verify service of relay's");
-        expect(await why(receive, { joined, evidence: [fromRelay("verify-sig")] }, stores(RELAY))).toBe("evidence: a key verifier checks signatures, not evidence");
+        expect(await why(receive, { joined, evidence: [fromRelay("verify-k1")] }, stores(RELAY))).toBe("evidence: a key verifier checks signatures, not evidence");
         expect(await why(receive, { joined, evidence: [fromRelay()] }, stores("none"))).toMatch(/^evidence: the network could not be asked/);
         // And the action beside it is held to ITS rule: without the wallet's word it is not signed, evidence or not.
         expect(await why(receive, { evidence: [fromRelay()] }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
@@ -265,6 +265,9 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
     it("refused: a KEY VERIFIER, though the list names it", async () => {
         for (const key of KEY_VERIFIERS)
             expect(await why([act("bridge")], { evidence: [piece(key)] }, stores({ bridge: ["bridge", ...KEY_VERIFIERS] }))).toBe("evidence: a key verifier checks signatures, not evidence");
+    });
+    it("NOT REFUSED BY NAME: `verify-bls` checks no account's key (an app may prove a BLS signature as evidence); a piece that names it is held to the list and to the code it holds, as any account's", async () => {
+        expect(await why([act("bridge")], { evidence: [piece("verify-bls")] }, stores({ bridge: ["bridge", "verify-bls"] }))).toBe("SIGNED");
     });
     it("refused: under a standing permission, though the permission stands", async () => {
         expect(await why([act("tokens")], { page: "shop", under: "tokens" }, stores({}))).toBe("SIGNED");
@@ -304,7 +307,6 @@ describe("EVIDENCE BOUNDS: the contract's, checked again before signing", () => 
     it("are the runtime's numbers (psibase_client_plugin::host)", () => {
         expect([MAX_EVIDENCE, MAX_PROOF, MAX_PROOFS_TOTAL, MAX_CLAIM]).toEqual([8, 1 << 20, 1 << 20, 64]);
         expect([...KEY_VERIFIERS]).toEqual([
-            "verify-sig",
             "verify-k1",
             "verify-r1",
             "verify-br1",
@@ -331,6 +333,36 @@ describe("EVIDENCE BOUNDS: the contract's, checked again before signing", () => 
         expect(await why([act("bridge")], { evidence: [piece("bridgev", bytes(0))] }, stores(undefined, asked))).toBe("evidence: a claim is 1 to 64 bytes");
         expect(await why([act("bridge")], { evidence: "all of it" as unknown as Evidence[] }, stores(undefined, asked))).toBe("the evidence is not a list");
         expect(asked).toEqual([]);
+    });
+});
+
+describe("WHICH ACCOUNTS ARE A KEY'S CHECKERS IS THE ONE TABLE'S WORD (common-lib verifier.ts, `checkerAccounts`): the check and the host's list keep no list of their own", () => {
+    const TABLE = "../../../../CommonApi/common/packages/common-lib/src/verifier";
+    /** The check and the host's list, loaded anew over a table that has an account more (`verify-new`) and has `verify-r1` not. */
+    const overAnotherTable = async <T>(run: (consent: typeof import("./consent"), list: typeof import("./verifiers")) => Promise<T> | T): Promise<T> => {
+        vi.resetModules();
+        vi.doMock(TABLE, async (original) => ({ ...(await original<Record<string, unknown>>()), checkerAccounts: () => ["verify-k1", "verify-new"] }));
+        try {
+            return await run(await import("./consent"), await import("./verifiers"));
+        } finally {
+            vi.doUnmock(TABLE);
+            vi.resetModules();
+        }
+    };
+    it("the check before signing: a piece that names an account the table has is refused by its name; one the table has not is held to the list and the code it holds, as any account's", async () => {
+        const said = await overAnotherTable(async (consent) => {
+            const whyOf = async (verifyService: string) => {
+                const result = await consent.checkHostTransaction(packed([act("bridge")]), claims({ evidence: [piece(verifyService)] }), stores({ bridge: ["bridge", verifyService] }));
+                return result.ok ? "SIGNED" : result.why;
+            };
+            return [await whyOf("verify-new"), await whyOf("verify-r1")];
+        });
+        expect(said).toEqual(["evidence: a key verifier checks signatures, not evidence", "SIGNED"]);
+    });
+    it("the host's list: of the accounts an app's package installs under its owner, the one the table has stays out and the one it has not is the app's to name", async () => {
+        const installed = [{ owner: "root", accounts: ["bridge", "verify-new", "verify-r1"], services: ["bridge", "verify-new", "verify-r1"] }];
+        const now = new Map([["verify-new", "root"], ["verify-r1", "root"]]);
+        expect(await overAnotherTable((_consent, list) => list.allowedVerifiers("bridge", "root", installed, now))).toEqual(["bridge", "verify-r1"]);
     });
 });
 
@@ -612,13 +644,16 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     it("never a key verifier, whatever a package lists; not even as the app", () => {
         const packages = [pkg("root", "bridge", ...KEY_VERIFIERS)];
         expect(allowedVerifiers("bridge", "root", packages, owners(Object.fromEntries(KEY_VERIFIERS.map((k) => [k, "root"]))))).toEqual(["bridge"]);
-        expect(allowedVerifiers("verify-sig", "root", [], owners({}))).toEqual([]);
+        expect(allowedVerifiers("verify-k1", "root", [], owners({}))).toEqual([]);
+    });
+    it("NOT BY NAME: `verify-bls` checks no account's key and stands in no table of key checkers; a package's `verify-bls` under the app's owner is the app's to name, as any account is", () => {
+        expect(allowedVerifiers("bridge", "root", [pkg("root", "bridge", "verify-bls")], owners({ "verify-bls": "root" }))).toEqual(["bridge", "verify-bls"]);
     });
     it("A PACKAGE THAT ONLY RESERVES NAMES is not the package that installed the app (#2461): relay may name verify-rly, bridge may not, a name that sorts last is found, a key verifier is still refused", () => {
         // The chain as DevDefault makes it: one owner, the real packages, and a package that NAMES a thousand
         // accounts, every app and every verifier among them, and installs none of them.
         const filler = Array.from({ length: 1000 }, (_, i) => `a${String(i).padStart(4, "0")}`);
-        const reserved = [...filler, "relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"];
+        const reserved = [...filler, "relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-r1"];
         const installed = [reserving("root", ...reserved), pkg("root", "relay", "verify-rly", "relay+1"), pkg("root", "bridge", "r-bridge"), pkg("root", "zz-last", "verify-zz")];
         const now = owners(Object.fromEntries(reserved.map((name) => [name, "root"])));
         // (`relay+1`, which relay's package installs under relay's owner, is on no list: NO SUB-ACCOUNT COMES FROM A
@@ -633,7 +668,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(allowedVerifiers("relay", "root", installed.slice(0, 1), now)).toEqual(["relay"]);
         expect(allowedVerifiers("relay", "root", [...installed].reverse(), now)).toEqual(["relay", "verify-rly"]);
         // A key verifier, though a real package installs it beside the app.
-        expect(allowedVerifiers("relay", "root", [pkg("root", "relay", "verify-rly", "verify-sig", "verify-k1")], now)).toEqual(["relay", "verify-rly"]);
+        expect(allowedVerifiers("relay", "root", [pkg("root", "relay", "verify-rly", "verify-r1", "verify-k1")], now)).toEqual(["relay", "verify-rly"]);
         // A service the package says it installs but does not list among its accounts is not taken;
         // and the app itself must be INSTALLED by the package, not only named by it.
         expect(allowedVerifiers("relay", "root", [{ owner: "root", accounts: ["relay"], services: ["relay", "verify-rly"] }], now)).toEqual(["relay"]);
@@ -659,7 +694,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             // A package of the app's owner that does not list the app.
             pkg("bridgeco", "btcbridge", "verify-btc"),
             // A package that lists a key verifier with the app.
-            pkg("bridgeco", "ethbridge", "verify-sig", "verify-k1"),
+            pkg("bridgeco", "ethbridge", "verify-r1", "verify-k1"),
         ];
         const now = owners({
             ethbridge: "bridgeco",
@@ -668,7 +703,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             "verify-eth": "bridgeco",
             "verify-evil": "mallory",
             "verify-btc": "bridgeco",
-            "verify-sig": "bridgeco",
+            "verify-r1": "bridgeco",
             "verify-k1": "bridgeco",
         });
         expect(allowedVerifiers("ethbridge", "bridgeco", installed, now)).toEqual(["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"]);
@@ -678,7 +713,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         // An owner who is not the package's: nothing of that package.
         expect(allowedVerifiers("ethbridge", "mallory", installed, now)).toEqual(["ethbridge", "verify-evil"]);
         // An app that IS a key verifier does not get to name itself.
-        expect(allowedVerifiers("verify-sig", "root", [], owners({}))).toEqual([]);
+        expect(allowedVerifiers("verify-k1", "root", [], owners({}))).toEqual([]);
         // An account that has another owner NOW is not the app's any more...
         expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "r-ethbridge": "bridgeco", ethrelay: "bridgeco", "verify-eth": "mallory" }))).toEqual(["ethbridge", "ethrelay", "r-ethbridge"]);
         // ...nor one the chain names no owner for...
@@ -906,10 +941,10 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         }
         // Beside what the app's package installed with it under its owner; a key verifier of that package stays out.
         const beside = node({
-            owner: { ethrelay: "bridgeco", "verify-rly": "bridgeco", "verify-sig": "bridgeco" },
+            owner: { ethrelay: "bridgeco", "verify-rly": "bridgeco", "verify-k1": "bridgeco" },
             auth: { "ethrelay+255": "auth-sig" },
             code: { "ethrelay+255": WITH_CODE },
-            pages: [[pkg("bridgeco", "ethrelay", "verify-rly", "verify-sig")]],
+            pages: [[pkg("bridgeco", "ethrelay", "verify-rly", "verify-k1")]],
         });
         c.add("ethrelay: beside its package's verify service and a key verifier", byNumber(await readVerifiers("ethrelay", beside.ask)), numbers(["ethrelay", "ethrelay+255", "verify-rly"]));
         expect(c.got).toEqual(c.want);
@@ -927,10 +962,10 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         // A sub-account is no app: its 255 is its primary's, not its own.
         c.add("ethrelay+7, a sub-account: both", numbers(allowedVerifiers("ethrelay+7", undefined, [], owners({}), all)), numbers(["ethrelay+7"]));
         // A key verifier the app's package installed stays out beside it.
-        const installed = [pkg("bridgeco", "ethrelay", "verify-sig", "verify-rly")];
+        const installed = [pkg("bridgeco", "ethrelay", "verify-k1", "verify-rly")];
         c.add(
             "ethrelay: both, beside its package's verify service and a key verifier",
-            numbers(allowedVerifiers("ethrelay", "bridgeco", installed, owners({ "verify-sig": "bridgeco", "verify-rly": "bridgeco" }), all)),
+            numbers(allowedVerifiers("ethrelay", "bridgeco", installed, owners({ "verify-k1": "bridgeco", "verify-rly": "bridgeco" }), all)),
             numbers(["ethrelay", "ethrelay+255", "verify-rly"]),
         );
         expect(c.got).toEqual(c.want);
