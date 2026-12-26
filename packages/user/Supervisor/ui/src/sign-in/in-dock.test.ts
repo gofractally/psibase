@@ -2,7 +2,7 @@
 // own page kept in this tab, under the one-time value the address carries, within two minutes, once.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { DOCK_ORIGIN, fromDock, inDock, keysOpenWord, takeDockAction, takeNotice } from "./in-dock";
+import { DOCK_ORIGIN, type KeysFacts, fromDock, inDock, keysAnswer, keysOpenWord, keysView, showView, takeDockAction, takeNotice } from "./in-dock";
 
 const KEY = "psibase.sign-in.dock-action.v1";
 const at = (query: string) => window.history.replaceState(null, "", `/sign-in.html${query}`);
@@ -94,5 +94,137 @@ describe("the dock's keys-open", () => {
         expect(from({ dock: 1, type: "keys-open", word: 7 })).toBeUndefined();
         expect(from({ type: "keys-open", word: "w-1" })).toBeUndefined();
         expect(from(null)).toBeUndefined();
+    });
+});
+
+// WHETHER THE KEYS ARE IN THIS FRAME (in-dock.ts `keysAnswer`, gofractally/psibase#3338). In a browser that keeps a
+// framed origin's storage apart the framed manage step found no session, and drew the sign-in page's first form in
+// the dock's frame. It answers the dock's keys-open with `keys-ready` only with all three of these.
+const HERE: KeysFacts = { ownStorage: true, session: true, accounts: true };
+
+describe("the framed page's answer to keys-open: whether the keys are in this frame", () => {
+    it("keys-ready: the sign-in pages' own storage, with a session and the list of accounts", () => {
+        // FAULT: the page never shows the keys in the dock's frame.
+        expect(keysAnswer(HERE)).toBe("keys-ready");
+    });
+
+    it("keys-not-here: the frame's storage is not the sign-in pages' own, whatever it holds", () => {
+        // FAULT: a session and a list this frame made for itself are taken for the sign-in pages'.
+        expect(keysAnswer({ ...HERE, ownStorage: false })).toBe("keys-not-here");
+    });
+
+    it("keys-not-here: their own storage, and no session in it", () => {
+        // FAULT: the page goes on with nobody signed in, and its next thing is the first form.
+        expect(keysAnswer({ ...HERE, session: false })).toBe("keys-not-here");
+    });
+
+    it("keys-not-here: a session, and no account in the list", () => {
+        // FAULT: the page goes on, drops the session that has no account behind it, and draws the first form.
+        expect(keysAnswer({ ...HERE, accounts: false })).toBe("keys-not-here");
+    });
+});
+
+// THE FRAMED PAGE'S SIDE OF THE DOCK'S KEYS VIEW (in-dock.ts `keysView`), with the page's document and its words to
+// the dock handed in: what is said, whether the document is shown, and whether the page's start goes on.
+describe("the framed page's side of the dock's keys view", () => {
+    const PATH = "/sign-in.html?step=manage&app=home";
+    const framed = () => {
+        const said: object[] = [];
+        const page = { hidden: true };
+        const view = keysView({ say: (message) => void said.push(message), hide: () => void (page.hidden = true), show: () => void (page.hidden = false), path: () => PATH });
+        return { said, page, view };
+    };
+    /** The page's start waits for the keys view: whether it went on. */
+    const started = (f: ReturnType<typeof framed>, facts: KeysFacts) => {
+        const went = { on: false };
+        void f.view.opened(() => facts).then(() => void (went.on = true));
+        return went;
+    };
+    /** What waits on a promise that is settled has run. */
+    const settled = async () => {
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    };
+
+    it("the keys are here: nothing before the dock's keys-open; then keys-ready with the dock's word, the document shown, and the start goes on", async () => {
+        const f = framed();
+        f.view.word("w-load");
+        const went = started(f, HERE);
+        await settled();
+        // FAULT: the page answers, and draws, before the dock said it opened this frame as its keys view.
+        expect([f.said, f.page.hidden, went.on]).toEqual([[{ type: "hello", word: "w-load", path: PATH }], true, false]);
+        f.view.keysOpen("w-keys");
+        await settled();
+        // FAULT: the dock is not answered, and its cover stays over a page that is drawn.
+        expect(f.said.slice(1)).toEqual([{ type: "keys-ready", word: "w-keys" }]);
+        // FAULT: the dock lifts its cover over a document that is still hidden.
+        expect(f.page.hidden).toBe(false);
+        // FAULT: the page is shown and nothing of the manage step is ever drawn in it.
+        expect(went.on).toBe(true);
+    });
+
+    it("the keys are NOT here: keys-not-here with the dock's word, the document stays hidden, and the start never goes on", async () => {
+        const f = framed();
+        f.view.word("w-load");
+        const went = started(f, { ...HERE, ownStorage: false });
+        f.view.keysOpen("w-keys");
+        await settled();
+        // FAULT: the dock hears keys-ready, lifts its cover, and the person is left before whatever this page draws.
+        expect(f.said.slice(1)).toEqual([{ type: "keys-not-here", word: "w-keys" }]);
+        // FAULT: the document is shown although the keys are not here.
+        expect(f.page.hidden).toBe(true);
+        // FAULT: the start goes on with no session, to the first form.
+        expect(went.on).toBe(false);
+    });
+
+    it("a keys-open said again is answered again as it was answered, with the word it came with", async () => {
+        const f = framed();
+        started(f, HERE);
+        f.view.keysOpen("w-keys");
+        f.view.keysOpen("w-again");
+        // FAULT: a dock that says it twice hears nothing the second time.
+        expect(f.said.slice(2)).toEqual([{ type: "keys-ready", word: "w-again" }]);
+    });
+
+    it("THE FIRST FORM IS NEVER DRAWN IN THE FRAME: asked for after keys-ready, no view is drawn, the document is hidden again and the dock is told keys-not-here with its word, once", async () => {
+        const f = framed();
+        f.view.word("w-load");
+        started(f, HERE);
+        f.view.keysOpen("w-keys");
+        await settled();
+        const hidden: Record<string, boolean> = {};
+        const draw = (view: string) => showView(view, ["welcome", "manage", "working"], (v, is) => void (hidden[v] = is), true, f.view.notHere);
+        draw("working");
+        // FAULT: the manage step's own line while something is done is not drawn in the frame.
+        expect(hidden).toEqual({ welcome: true, manage: true, working: false });
+        draw("manage");
+        // FAULT: the manage step itself is not drawn in the frame.
+        expect([hidden, f.page.hidden]).toEqual([{ welcome: true, manage: false, working: true }, false]);
+        draw("welcome");
+        // FAULT: the page that found no session after all draws its first form in the dock's frame (the old fall-through).
+        expect(hidden).toEqual({ welcome: true, manage: true, working: true });
+        // FAULT: the form is not drawn, and the document with whatever else it holds stays in sight.
+        expect(f.page.hidden).toBe(true);
+        draw("welcome");
+        // FAULT: the dock is told at every view that is not drawn (or never), and takes the tab more than once (or never).
+        expect(f.said.slice(2)).toEqual([{ type: "keys-not-here", word: "w-keys" }]);
+    });
+
+    it("asked for before the dock's word has come: keys-not-here is the answer when it comes", () => {
+        const f = framed();
+        f.view.notHere();
+        f.view.keysOpen("w-keys");
+        // FAULT: the dock's keys-open is never answered, and its stage waits for good.
+        expect(f.said).toEqual([
+            { type: "hello", word: "w-keys", path: PATH },
+            { type: "keys-not-here", word: "w-keys" },
+        ]);
+    });
+
+    it("on a page of its own every view is drawn as before, the first form too, and nobody is told anything", () => {
+        const hidden: Record<string, boolean> = {};
+        let told = 0;
+        showView("welcome", ["welcome", "manage"], (v, is) => void (hidden[v] = is), false, () => void (told += 1));
+        // FAULT: the sign-in page in a tab of its own no longer draws its first form.
+        expect([hidden, told]).toEqual([{ welcome: false, manage: true }, 0]);
     });
 });

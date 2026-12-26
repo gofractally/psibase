@@ -291,6 +291,14 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 #note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
 #note summary::-webkit-details-marker { display: none; }
 #note details[open] summary { display: block; margin-bottom: 2px; }
+/* "ACCOUNT & KEYS" IS OPENING, or could not be opened here (main.ts `drawKeysLine`): the dock's own line, hung as
+   its notes are, with the browser's own bar that moves while there is nothing to press. */
+#opening { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+#opening[hidden] { display: none; }
+#opening p { margin: 0; font-weight: 600; }
+#opening .row { margin-top: 0; }
+#opening progress { width: 100%; accent-color: var(--acc); }
 #stray-again[disabled] { opacity: 0.6; cursor: default; }
 
 /* ---- a small (i): a plain sentence on hover or focus ---- */

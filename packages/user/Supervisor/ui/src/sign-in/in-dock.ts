@@ -26,6 +26,15 @@
 //   addressed to this origin. It is taken only from the parent's window at the dock's origin, as the browser
 //   reports both (`keysOpenWord`), answered with `{ dock: 1, type: "keys-ready", word }`, and only then is the
 //   page shown (`keysOpened`). Until then the whole document is hidden: no account's name, no control.
+// - AND ONLY WHERE THE KEYS ARE IN THIS FRAME (gofractally/psibase#3338). A browser that keeps a framed origin's
+//   storage apart (WebKit; an installed app) gives this frame none of what the sign-in pages kept: no session, no
+//   list of accounts. The page then found nobody signed in and drew its first form, in the dock's frame, under the
+//   name "Account & keys". So the answer to `keys-open` is `keys-ready` only where this frame's storage is the
+//   sign-in pages' own AND holds a session AND the list of accounts (`keysAnswer`). Anywhere else the answer is
+//   `{ dock: 1, type: "keys-not-here", word }`: NOTHING IS DRAWN, the document stays hidden for good, and the dock,
+//   which knows where the person was, takes the tab to this page's own keys. This page does not leave by itself
+//   from there: its own address for the tab says `dock=1`, which would bring the tab straight back to this frame.
+//   The same is said if, after `keys-ready`, anything but the manage step would be drawn here (`showView`).
 // - THE HELLO CARRIES THE WORD OF THIS LOAD AND THIS PAGE'S PATH, as an app's page's does (common-lib `dock.ts`):
 //   the page asks for the word once as its script starts (`{ dock: 1, type: "ask-word" }`), the dock gives it
 //   (`{ dock: 1, type: "word", word }`, then or at the frame's load), and the first word is answered with one
@@ -100,23 +109,120 @@ export const keysOpenWord = (event: Pick<MessageEvent, "source" | "origin" | "da
 
 const sayToDock = (message: object) => window.parent.postMessage({ dock: 1, ...message }, DOCK_ORIGIN);
 
+/** What a framed manage step reads of its own storage before it answers the dock's `keys-open` (keys-here.ts reads them). */
+export interface KeysFacts {
+    /** The storage this frame sees is the sign-in pages' own (../signed-mark.ts `seesOwnPage`). */
+    ownStorage: boolean;
+    /** It holds this page's session (../guest-session.ts: one that has run out is none). */
+    session: boolean;
+    /** And the list of this browser's accounts (device.ts), with an account in it. */
+    accounts: boolean;
+}
+
+/** The two answers to the dock's `keys-open`. */
+export type KeysAnswer = "keys-ready" | "keys-not-here";
+
 /**
- * THE DOCK OPENED THIS FRAME AS ITS KEYS VIEW: resolves then, and never in any other frame (an app's slot that
- * loaded this address, a frame the dock made for something else). On a page of its own: never; nothing waits for
- * it there. Until it resolves a framed page is hidden whole.
+ * WHETHER THE KEYS CAN BE SHOWN IN THIS FRAME: only with all three. Without the sign-in pages' own storage whatever
+ * is found here under their names is a copy this frame made; without a session or the list the manage step has
+ * nobody to show, and this page's next thing would be its first form, which is never drawn in a frame.
  */
-export const keysOpened: Promise<void> = new Promise<void>((resolve) => {
-    if (!inDock) return;
-    // (Hidden from the first line of this script: what the document holds before anything is drawn is not shown either.)
-    document.documentElement.style.visibility = "hidden";
+export const keysAnswer = (facts: KeysFacts): KeysAnswer => (facts.ownStorage && facts.session && facts.accounts ? "keys-ready" : "keys-not-here");
+
+/** The views of the sign-in page that are the manage step's own: the step, and its line while something is done. */
+export const drawnInDock = (view: string): boolean => view === "manage" || view === "working";
+
+/**
+ * THE ONE PLACE A VIEW OF THE SIGN-IN PAGE BECOMES VISIBLE (main.ts `show` is this). `set` hides or shows one view.
+ * IN THE DOCK'S FRAME (`framed`) ONLY THE MANAGE STEP'S OWN ARE EVER DRAWN (`drawnInDock`): for any other (the first
+ * form, where no session was found after all; a step that cannot go on) every view is hidden and `notHere` is
+ * called, which hides the document and tells the dock (`keysNotHere`).
+ */
+export const showView = <V extends string>(view: V, views: readonly V[], set: (view: V, hidden: boolean) => void, framed: boolean, notHere: () => void): void => {
+    const drawn = !framed || drawnInDock(view);
+    for (const v of views) set(v, !drawn || v !== view);
+    if (!drawn) notHere();
+};
+
+/** What the keys view's rule does to its own document and says to the dock: handed in, so that the rule is tested without a frame. */
+export interface KeysDoor {
+    /** Says `message` to the dock. */
+    say(message: { type: string; word: string; path?: string }): void;
+    /** The whole document is hidden, or shown. */
+    hide(): void;
+    show(): void;
+    /** This document's path, query and fragment: what its hello says. */
+    path(): string;
+}
+
+/**
+ * THE FRAMED PAGE'S SIDE OF THE DOCK'S KEYS VIEW, as a rule of its own.
+ *
+ * `word`: the dock gave the word of this load; the first is answered with the one hello of this document.
+ * `keysOpen`: the dock said it opened this frame as its keys view, with a word of its own. `opened`: the page has
+ * started and hands in how its storage is read; the promise resolves when the page is shown, and NEVER where the keys
+ * are not here. The answer is made ONCE, when both have come (`keysAnswer`), and said with the dock's word:
+ * `keys-ready` shows the document; `keys-not-here` leaves it hidden. `notHere`: something other than the manage step
+ * would be drawn after all: hidden again, and the dock is told `keys-not-here` with the same word (once).
+ */
+export const keysView = (door: KeysDoor) => {
     // (One hello for this document: the first word the dock gives is this load's.)
     let greeted = false;
     const hello = (word: string) => {
         if (greeted) return;
         greeted = true;
-        sayToDock({ type: "hello", word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` });
+        door.say({ type: "hello", word, path: door.path() });
     };
-    let opened = false;
+    /** The word of the dock's `keys-open`, once it has come. */
+    let key: string | undefined;
+    /** How this page reads its own storage, once it has started. */
+    let facts: (() => KeysFacts) | undefined;
+    let answer: KeysAnswer | undefined;
+    let shown: (() => void) | undefined;
+    const settle = () => {
+        if (key === undefined || !facts || answer !== undefined) return;
+        answer = keysAnswer(facts());
+        door.say({ type: answer, word: key });
+        if (answer !== "keys-ready") return;
+        door.show();
+        shown?.();
+    };
+    return {
+        word: (word: string): void => hello(word),
+        keysOpen: (word: string): void => {
+            // (A dock that gave the word only here is greeted with it too.)
+            hello(word);
+            // (Said again by the dock: answered again as it was answered, and nothing else changes.)
+            if (key !== undefined) return void (answer !== undefined && door.say({ type: answer, word }));
+            key = word;
+            // (Something else than the manage step was to be drawn before the dock's word came: that is the answer.)
+            if (answer !== undefined) return door.say({ type: answer, word });
+            settle();
+        },
+        opened: (read: () => KeysFacts): Promise<void> =>
+            new Promise<void>((resolve) => {
+                facts = read;
+                shown = resolve;
+                settle();
+            }),
+        notHere: (): void => {
+            door.hide();
+            if (answer === "keys-not-here") return;
+            answer = "keys-not-here";
+            if (key !== undefined) door.say({ type: answer, word: key });
+        },
+    };
+};
+
+const view = keysView({
+    say: (message) => sayToDock(message),
+    hide: () => void (document.documentElement.style.visibility = "hidden"),
+    show: () => void (document.documentElement.style.visibility = ""),
+    path: () => `${window.location.pathname}${window.location.search}${window.location.hash}`,
+});
+if (inDock) {
+    // (Hidden from the first line of this script: what the document holds before anything is drawn is not shown either.)
+    document.documentElement.style.visibility = "hidden";
     window.addEventListener("message", (event: MessageEvent) => {
         // The dock's window at the dock's origin, as the browser reports them.
         if (event.source !== window.parent || event.origin !== DOCK_ORIGIN) return;
@@ -125,19 +231,26 @@ export const keysOpened: Promise<void> = new Promise<void>((resolve) => {
         // Its word on the preferences.
         if (said.type === "hello" || said.type === "preferences") return takePreferences(said.preferences);
         // The word of this load: the hello carries it back.
-        if (said.type === "word" && isWord(said.word)) return hello(said.word);
+        if (said.type === "word" && isWord(said.word)) return view.word(said.word);
         const word = keysOpenWord(event, window.parent, DOCK_ORIGIN);
-        if (word === undefined) return;
-        // (A dock that gave the word only here is greeted with it too.)
-        hello(word);
-        sayToDock({ type: "keys-ready", word });
-        if (opened) return;
-        opened = true;
-        document.documentElement.style.visibility = "";
-        resolve();
+        if (word !== undefined) view.keysOpen(word);
     });
     sayToDock({ type: "ask-word" });
-});
+}
+
+/**
+ * THE DOCK OPENED THIS FRAME AS ITS KEYS VIEW, AND THE KEYS ARE HERE (`facts`: how this page reads its own storage,
+ * read when the dock's word has come): resolves then, and never in any other frame (an app's slot that loaded this
+ * address, a frame the dock made for something else), nor where the keys are not in this frame (`keysAnswer`: the
+ * dock is told, and takes the tab). On a page of its own: never; nothing waits for it there. Until it resolves a
+ * framed page is hidden whole.
+ */
+export const keysOpened = (facts: () => KeysFacts): Promise<void> => (inDock ? view.opened(facts) : new Promise<void>(() => undefined));
+
+/** In the dock's frame, something other than the manage step would be drawn: nothing is, and the dock is told. On a page of its own: nothing. */
+export const keysNotHere = (): void => {
+    if (inDock) view.notHere();
+};
 
 /** Goes to `href`: the tab does, also from the dock's frame (the dock is asked). */
 export const leave = (href: string, replace = false) => {
