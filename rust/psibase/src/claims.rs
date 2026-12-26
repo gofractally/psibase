@@ -468,7 +468,12 @@ pub mod claim_gas {
     /// What one claim's run may use at most beyond its setup, in a
     /// transaction of `claims` claims that states `pattern`: the budget less
     /// every claim's setup. The runs together may use no more than this
-    /// either, so a node may give each run this much and add up afterwards.
+    /// either. THE VERDICT IS THE SAME EITHER WAY a node counts: it may
+    /// give each run this much and add up afterwards ([`settle`]), or give
+    /// each run only what the runs before it left. The Rust node gives each
+    /// run only what is left, so that the work for one transaction's proofs
+    /// stays within the budget it states (doc/consensus/claims-build.md,
+    /// 4.3).
     pub fn run_limit(pair: Pair, pattern: u16, claims: usize) -> Result<u64, Refusal> {
         let stated = gas(pair.limit, pattern);
         if claims == 0 {
