@@ -5,6 +5,7 @@
 
 use accounts_client_plugin::__dispatcher as plugin;
 use accounts_client_plugin::api;
+use psibase::services::setcode::action_structs::setCode;
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::api::args;
@@ -44,6 +45,16 @@ pub struct Host {
     pub choosers: Vec<PickOptions>,
     /// Every read of a file: the handle and the offset.
     pub reads: Vec<(u64, u64)>,
+    /// What the host SAYS the size of a chosen file is, where that is not
+    /// the file's length (none: its length).
+    pub said_size: Option<u64>,
+    /// THE HOST REFUSES TO ADD an action to another plugin's transaction
+    /// while this is set: it answers `tx_add_allowed` with this failure, and
+    /// nothing is added.
+    pub refuse_add: Option<String>,
+    /// A TRANSACTION OF THE PLUGIN'S OWN FAILS while this is set: `submit`
+    /// is answered with this failure, and nothing counts as sent.
+    pub refuse_submit: Option<String>,
     /// How often the plugin read a whole table, by the table's name.
     pub ranges: Vec<String>,
     /// Every notification the plugin sent that is no answer: (to, method).
@@ -121,20 +132,30 @@ impl Host {
                     }
                     "tx_add_allowed" => {
                         let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
-                        self.allowed.push((a.handle, a.actions, a.how));
-                        (OK, Vec::new())
+                        match &self.refuse_add {
+                            Some(failure) => (ERROR, psio::to_pssz(failure)),
+                            None => {
+                                self.allowed.push((a.handle, a.actions, a.how));
+                                (OK, Vec::new())
+                            }
+                        }
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submitted.push(a.actions);
-                        (
-                            OK,
-                            psio::to_pssz(&Applied {
-                                id: "abcd".into(),
-                                block: None,
-                                answers: None,
-                            }),
-                        )
+                        match &self.refuse_submit {
+                            Some(failure) => (ERROR, psio::to_pssz(failure)),
+                            None => {
+                                self.submitted.push(a.actions);
+                                (
+                                    OK,
+                                    psio::to_pssz(&Applied {
+                                        id: "abcd".into(),
+                                        block: None,
+                                        answers: None,
+                                    }),
+                                )
+                            }
+                        }
                     }
                     "pick_files" => {
                         let a: args::pick_files = psio::from_pssz(&envelope.body).unwrap();
@@ -147,7 +168,9 @@ impl Host {
                                 handle,
                                 name: self.files[&handle].0.clone(),
                                 path: self.files[&handle].0.clone(),
-                                size: self.files[&handle].1.len() as u64,
+                                size: self
+                                    .said_size
+                                    .unwrap_or(self.files[&handle].1.len() as u64),
                             })
                             .collect();
                         (OK, psio::to_pssz(&picked))
@@ -388,20 +411,63 @@ impl Host {
     }
 }
 
-/// What an upload of `module` carries: the size it states (the module's
-/// own length) and the code, a stream that holds the module not compressed.
-/// The two differ in length, so a test tells which of them a place holds.
+/// What another app's plugin hands over for `module` in these tests: the
+/// size it states (the module's own length) and the code, a stream that
+/// holds the module not compressed. The two differ in length, so a test
+/// tells which of them a place holds.
 pub fn upload(module: &[u8]) -> (u32, Vec<u8>) {
     (module.len() as u32, psibase::code_not_compressed(module))
 }
 
+/// The first action of the first transaction accounts sent, read back as
+/// setcode's `setCode`.
+pub fn sent(host: &Host) -> setCode {
+    psio::from_pssz(&host.submitted[0][0].data).unwrap()
+}
+
+/// The module a node reads out of what was sent, by the rule it holds
+/// stored code to (`psibase::stored_module`, doc/consensus/claims.md
+/// section 5: one whole Brotli stream that inflates to exactly the size
+/// stated). (A test may inflate; the plugin never does.)
+pub fn as_a_node_reads(sent: &setCode) -> Result<Vec<u8>, psibase::NotCode> {
+    psibase::stored_module(&sent.code, sent.inflatedSize)
+}
+
+/// A core module of exactly `total` bytes: the smallest one and one custom
+/// section (its name of no bytes) that fills the rest with zeros.
+pub fn filled(total: usize) -> Vec<u8> {
+    let mut module = EMPTY_MODULE.to_vec();
+    // id 0, the section's size as a 5-byte LEB128, a name of no bytes, the rest.
+    let size = total - module.len() - 6;
+    module.push(0);
+    for at in 0..5 {
+        let more = if at < 4 { 0x80 } else { 0 };
+        module.push(((size >> (7 * at)) & 0x7f) as u8 | more);
+    }
+    module.push(0);
+    module.resize(total, 0);
+    module
+}
+
+/// The same, the section filled with bytes that no compressor shortens.
+pub fn noise(total: usize) -> Vec<u8> {
+    let mut module = filled(total);
+    let mut state = 1u32;
+    for byte in &mut module[15..] {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (state >> 24) as u8;
+    }
+    module
+}
+
+/// `bytes` in hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The hex of the SHA-256 of `bytes`.
 pub fn hash_hex(bytes: &[u8]) -> String {
-    psibase::sha256(bytes)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(psibase::sha256(bytes).as_ref())
 }
 
 /// `set_code`'s arguments for `module`, formed as [`upload`] forms it.

@@ -47,17 +47,17 @@
 //! The plugin inflates nothing, compresses nothing and reads nothing of
 //! it; whoever calls `set_code` formed the stream, and the chain holds the
 //! code to the stated size and to its own rules, or refuses the action.
-//! Refused here is only what is no program by its length: NO CODE AT ALL
-//! (the chain's `setCode` takes that as the removal of the account's
-//! program, and this plugin replaces a program: it removes none), a stated
-//! size of zero, and a stated size or a code above [`MAX_CODE`] bytes.
+//! Refused here is only what NO CHAIN TAKES as a replacement: no code at
+//! all (`setCode` takes that as the REMOVAL of the account's program), a
+//! stated size of zero or above [`MAX_CODE`], and code longer than a code
+//! row holds. This chain's own, lower limits are the chain's to apply.
 //!
 //! A FILE THE PERSON CHOSE IS CHECKED ON THE DEVICE before anything else:
-//! it is a plain core WebAssembly module that parses (every section, every
-//! function's body), of at most [`MAX_CODE`] bytes. It is read, not
-//! validated: what the chain admits it decides itself. It is sent as a
-//! stream that holds it not compressed (`psibase::code_not_compressed`),
-//! with its own length as the stated size.
+//! a plain core WebAssembly module that parses (every section, every
+//! function's body), of at most [`MAX_CODE`] bytes; read, not validated.
+//! Then it is compressed, ONCE (`psibase::compress_code`: one Brotli
+//! stream), and [`Chosen`] shows that stream's hash, the chain's hash of
+//! the code. `replace_program` sends exactly the bytes that were hashed.
 
 pub mod live;
 
@@ -70,11 +70,11 @@ pub const SERVICE: &str = "accounts";
 /// The service accounts is the front of, whose `setCode` this plugin builds.
 pub const SETCODE: &str = "setcode";
 
-/// The most bytes of a module chosen from a file, and the most a code
-/// passed on as given may be or be stated to inflate to: the chain's default
-/// `max_module_bytes` (libraries/psibase/common/include/psibase/block.hpp).
-/// A chain that set a smaller limit refuses a larger program itself.
-pub const MAX_CODE: usize = 8 * 1024 * 1024;
+/// The most bytes a module may be on ANY chain (the node's
+/// `MAX_INFLATED_CODE`, doc/consensus/claims.md section 5): of a file that
+/// is chosen, and of what code may be stated to inflate to. A chain's own
+/// limit is lower or equal (8 MiB by default); a plugin cannot read it.
+pub const MAX_CODE: usize = 15 * 1024 * 1024;
 
 /// How long (seconds) a request waits for a decision, and an approval for
 /// its use.
@@ -98,10 +98,10 @@ pub struct Chosen {
     pub handle: u64,
     /// The file's own name.
     pub name: String,
-    /// Its size in bytes.
+    /// The bytes read of it, counted here (at most [`MAX_CODE`] + 1).
     pub size: u64,
-    /// The SHA-256 of what was read, in hex; empty where nothing was read
-    /// (the file is larger than a program may be).
+    /// The SHA-256, in hex, of the CODE this file is sent as (the stream):
+    /// the hash the chain holds for it. Empty: there is none (`problem`).
     pub code_hash: String,
     /// Why it is not a program to send, in words for a person; empty: it is.
     pub problem: String,
@@ -135,16 +135,16 @@ interface! {
         /// THE PROGRAM FROM A FILE OF THE DEVICE, in two steps of accounts'
         /// own view (the bytes go from the host's file to the plugin and
         /// never through a view). The first: the person chooses one file
-        /// in the host's chooser; it is read and checked (a plain module
-        /// that parses, within the size), and nothing is sent. None:
+        /// in the host's chooser; it is read, checked (a plain module that
+        /// parses, within the size) and compressed; nothing is sent. None:
         /// nothing was chosen.
         fn choose_program() -> Option<Chosen>;
-        /// The second, after the person confirmed: the file of `handle`
-        /// is read again and replaces the program of `account` in one
-        /// transaction of this plugin's; its id. Refused if what is read
-        /// now is not what was shown (`code_hash`), if it is not a program
-        /// (as `choose_program` tells), and for every account `set_code`
-        /// refuses.
+        /// The second, after the person confirmed: the code the plugin
+        /// keeps of the file chosen last replaces the program of `account`
+        /// in one transaction of this plugin's; its id. Nothing is read or
+        /// compressed again. Refused if `handle` and `code_hash` are not
+        /// what was shown last, if the file was no program (as
+        /// `choose_program` tells), and for every account `set_code` refuses.
         fn replace_program(account: String, handle: u64, code_hash: String) -> String;
         /// THE VIEW'S LIVE QUERY: `query` is a request prepared against the
         /// schema this plugin publishes ([`live::SCHEMA`]); it is answered

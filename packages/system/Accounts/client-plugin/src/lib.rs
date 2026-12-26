@@ -112,17 +112,20 @@ fn parsed(payload: wasmparser::Payload) -> wasmparser::Result<bool> {
 
 /// Why the module `code` (a file a person chose: plain, not compressed) is
 /// not a program to send, in words for a person; `Ok`: it is a core
-/// WebAssembly module within the size that PARSES, every section and every
-/// function's body (wasmparser). It is read, not validated: whether its
-/// types hold, and what the chain admits, the chain decides itself.
+/// WebAssembly module, of no more bytes than a chain can take, that PARSES,
+/// every section and every function's body (wasmparser). It is read, not
+/// validated: whether its types hold, and what this chain admits (its own
+/// limit of a module's size is one of those), the chain decides itself.
+///
+/// How long a file is, is not said in the refusal of one that is too long:
+/// it is not read to its end.
 pub fn check_code(code: &[u8]) -> std::result::Result<(), String> {
     if code.is_empty() {
         return Err("There is no program to send: the file is empty.".to_string());
     }
     if code.len() > api::MAX_CODE {
         return Err(format!(
-            "The program is too large: it is {} bytes, and a program is at most {} bytes.",
-            code.len(),
+            "The file is too large: no network takes a program of more than {} bytes.",
             api::MAX_CODE
         ));
     }
@@ -141,6 +144,78 @@ pub fn check_code(code: &[u8]) -> std::result::Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a file the person chose goes out as: the size stated for it, which
+/// is the module's own length, and the code, the module as ONE BROTLI STREAM
+/// (`compress` makes it). `Err`: why the file is no program to send
+/// ([`check_code`]), or why its code is not sent ([`check_given`]: the one
+/// rule for all code this plugin sends, whoever formed it).
+///
+/// THE MODULE IS CHECKED AS IT IS, AND ONLY THEN COMPRESSED. Once it is a
+/// stream nothing here reads it again (a plugin compresses; it inflates
+/// nothing), and a file that is refused is not compressed at all.
+///
+/// The plugin gives `psibase::compress_code`, the compressor of the tool
+/// that installs a package: the same module is then the same code from
+/// both, under the same hash. (It is a parameter so that a test sees
+/// whether it ran, and what becomes of a stream of any length.)
+pub fn chosen_code(
+    module: &[u8],
+    compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> std::result::Result<(u32, Vec<u8>), String> {
+    check_code(module)?;
+    // (Within a module's most, by the check: the length fits the number.)
+    let size = module.len() as u32;
+    let code = compress(module);
+    check_given(size, &code)?;
+    Ok((size, code))
+}
+
+/// The file the person chose last, as the plugin keeps it from
+/// `choose_program` to `replace_program`: THE CODE THAT WAS HASHED FOR THE
+/// PERSON IS THE CODE THAT IS SENT. The file is read once and compressed
+/// once; nothing is read or compressed again when the person confirms, so
+/// what is sent cannot be other bytes than the ones whose hash was shown.
+struct Kept {
+    /// The host's number for the file.
+    handle: u64,
+    /// As `Chosen::code_hash`: the SHA-256 of `code`, in hex.
+    code_hash: String,
+    /// The module's own length: the size stated with the code.
+    size: u32,
+    /// The module as one Brotli stream.
+    code: Vec<u8>,
+    /// As `Chosen::problem`. Not empty: there is no code.
+    problem: String,
+}
+
+thread_local! {
+    /// One file at most: choosing again lets go of the earlier one, and so
+    /// does another person signing in. Sent: let go of.
+    static CHOSEN: RefCell<Option<Kept>> = const { RefCell::new(None) };
+}
+
+/// The code to send for (`handle`, `code_hash`), taken out of what is kept;
+/// `Err`: why there is none, in words for a person (and what is kept stays).
+fn take_chosen(handle: u64, code_hash: &str) -> std::result::Result<Kept, String> {
+    CHOSEN.with(|chosen| {
+        let mut chosen = chosen.borrow_mut();
+        match chosen.as_ref() {
+            Some(kept) if kept.handle == handle => {
+                if !kept.problem.is_empty() {
+                    return Err(kept.problem.clone());
+                }
+                if kept.code_hash != code_hash {
+                    return Err(
+                        "That is not the code you were shown. Choose the file again.".to_string(),
+                    );
+                }
+            }
+            _ => return Err("That file is not chosen any more. Choose it again.".to_string()),
+        }
+        Ok(chosen.take().expect("seen above"))
+    })
 }
 
 /// The plugin's rows, as it holds them in memory.
@@ -501,13 +576,33 @@ fn may_replace(account: &str) -> Result<(AccountNumber, String)> {
     Ok((service, user))
 }
 
-/// Why code that was handed over to be passed on as given is not sent at
-/// all, in words for a person; `Ok`: it is passed on. Nothing of the code is
-/// read: this is about its length and the size stated with it.
+/// The bytes of a code's row beside the code itself
+/// (doc/consensus/claims.md, "The code's row": 46 bytes and the stream).
+pub const CODE_ROW_FIXED: usize = 46;
+
+/// The most bytes of code (the stream) ANY chain stores. A code's row is a
+/// value like any other, and no chain's `maxValueSize` is above 15 MiB.
+pub const MAX_STREAM: usize = (15 << 20) - CODE_ROW_FIXED;
+
+/// Why code is not sent at all, in words for a person; `Ok`: it is sent as
+/// given. Nothing of the code is read: this is about its length and the
+/// size stated with it.
 ///
-/// `setCode` with no code REMOVES an account's program. This plugin replaces
-/// one, and the person is asked about a replacement: no code is never
-/// passed on, whoever asks and whatever size is stated with it.
+/// REFUSED IS ONLY WHAT NO CHAIN TAKES AS A REPLACEMENT (doc/consensus/claims.md,
+/// section 5), so that the plugin never refuses what the chain would take:
+///
+/// - no code: `setCode` with no code REMOVES an account's program. The
+///   chain takes that, as a removal. This plugin replaces a program, and the
+///   person is asked about a replacement: no code is never passed on,
+///   whoever asks and whatever size is stated with it;
+/// - a stated size of zero: a module of no bytes, which no chain admits;
+/// - a stated size above [`api::MAX_CODE`], the node's limit on every chain;
+/// - code longer than [`MAX_STREAM`], which is in no chain's row.
+///
+/// THIS CHAIN'S OWN LIMITS (`maxModuleBytes`, `maxValueSize`, a
+/// transaction's size) may be lower. They are rows of the chain that no
+/// plugin can read, and the chain applies them itself: its refusal is the
+/// opener's to hear.
 pub fn check_given(inflated_size: u32, code: &[u8]) -> std::result::Result<(), String> {
     if code.is_empty() {
         return Err("There is no program to send: the code is empty.".to_string());
@@ -519,16 +614,16 @@ pub fn check_given(inflated_size: u32, code: &[u8]) -> std::result::Result<(), S
     }
     if inflated_size as usize > api::MAX_CODE {
         return Err(format!(
-            "The program is too large: it is stated to inflate to {} bytes, and a program is at most {} bytes.",
+            "The code is stated to inflate to {} bytes: no network takes a program of more than {} bytes.",
             inflated_size,
             api::MAX_CODE
         ));
     }
-    if code.len() > api::MAX_CODE {
+    if code.len() > MAX_STREAM {
         return Err(format!(
-            "The program is too large: its code is {} bytes, and a program is at most {} bytes.",
+            "The code is {} bytes: no network stores code of more than {} bytes.",
             code.len(),
-            api::MAX_CODE
+            MAX_STREAM
         ));
     }
     Ok(())
@@ -553,33 +648,39 @@ fn set_code_action(
 }
 
 /// Accounts' own transaction with the one action; its id.
-async fn send_own(service: AccountNumber, inflated_size: u32, code: Vec<u8>) -> Result<String> {
-    let (name, data) = set_code_action(service, inflated_size, &code);
+async fn send_own(service: AccountNumber, inflated_size: u32, code: &[u8]) -> Result<String> {
+    let (name, data) = set_code_action(service, inflated_size, code);
     let mut transaction = host::transaction();
     transaction.add_for(api::SETCODE, name, data);
     Ok(transaction.submit().await?.id)
 }
 
-/// The file of `handle` (a plain module), whole, read in the host's pieces;
-/// never more than a program may be (one byte more is read, and tells).
+/// The file of `handle` (a plain module), read in the host's pieces: whole,
+/// or its first [`api::MAX_CODE`] + 1 bytes (one byte more than any module
+/// may be is asked for, and tells that the file is longer; the rest of such
+/// a file is not read).
 async fn read_chosen(handle: u64) -> Result<Vec<u8>> {
-    let mut code = Vec::new();
-    while code.len() <= api::MAX_CODE {
-        let piece = host::read_file(handle, code.len() as u64, host::MAX_READ).await?;
+    let most = api::MAX_CODE + 1;
+    let mut file = Vec::new();
+    while file.len() < most {
+        let length = (most - file.len()).min(host::MAX_READ as usize) as u32;
+        let piece = host::read_file(handle, file.len() as u64, length).await?;
         if piece.is_empty() {
             break;
         }
-        code.extend_from_slice(&piece);
+        file.extend_from_slice(&piece);
     }
-    Ok(code)
+    Ok(file)
 }
 
 struct Accounts;
 
 impl ApiHandler for Accounts {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
-        // Another person's rows are other rows: nothing held is theirs.
+        // Another person's rows are other rows: nothing held is theirs,
+        // and neither is a file the one before chose.
         HELD.with(|h| *h.borrow_mut() = None);
+        CHOSEN.with(|c| *c.borrow_mut() = None);
         announce();
         Ok(())
     }
@@ -595,8 +696,8 @@ impl ApiHandler for Accounts {
         // The code and its stated size are passed on as they were given:
         // nothing here inflates, compresses or reads them. The chain holds
         // the code to the size and to its own rules, or refuses the action.
-        // Only what is no program by its length is refused here, and first
-        // of all no code at all, which the chain would take as a removal.
+        // Only what no chain takes as a replacement is refused here, and
+        // first of all no code at all, which the chain takes as a removal.
         check_given(inflated_size, &code).map_err(|why| Error::of(kind::REFUSED, why))?;
 
         let (sender, origin) = (host::sender(), host::origin());
@@ -612,7 +713,7 @@ impl ApiHandler for Accounts {
             ));
         }
         match (own, tx) {
-            (true, None) => Ok(Some(send_own(service, inflated_size, code).await?)),
+            (true, None) => Ok(Some(send_own(service, inflated_size, &code).await?)),
             (true, Some(_)) => Err(Error::of(
                 kind::REFUSED,
                 "The Accounts app sends its own transaction: it joins none.",
@@ -632,6 +733,8 @@ impl ApiHandler for Accounts {
 
     async fn choose_program(&self) -> Result<Option<Chosen>> {
         own_view_only()?;
+        // Choosing again lets go of the file chosen before.
+        CHOSEN.with(|c| *c.borrow_mut() = None);
         let picked = host::pick_files(host::PickOptions {
             title: api::CHOOSE_TITLE.to_string(),
             multiple: false,
@@ -642,30 +745,38 @@ impl ApiHandler for Accounts {
         let Some(file) = picked.into_iter().next() else {
             return Ok(None);
         };
-        // A file larger than any program is not read at all.
-        let (code_hash, problem) = if file.size > api::MAX_CODE as u64 {
-            (
-                String::new(),
-                format!(
-                    "The program is too large: it is {} bytes, and a program is at most {} bytes.",
-                    file.size,
-                    api::MAX_CODE
-                ),
-            )
-        } else {
-            let code = read_chosen(file.handle).await?;
-            (
-                hex(psibase::sha256(&code).as_ref()),
-                check_code(&code).err().unwrap_or_default(),
-            )
+        // What the file is, is said of the bytes that were read: how long
+        // the host says it is decides nothing and is not shown.
+        let module = read_chosen(file.handle).await?;
+        // Checked as the plain module it is, then compressed, once: one
+        // Brotli stream, the size stated with it the file's own length. The
+        // hash is of that stream, as the chain's is: what the chain will
+        // hold for this code, which is not the hash of the file.
+        let kept = match chosen_code(&module, psibase::compress_code) {
+            Ok((size, code)) => Kept {
+                handle: file.handle,
+                code_hash: hex(psibase::sha256(&code).as_ref()),
+                size,
+                code,
+                problem: String::new(),
+            },
+            Err(problem) => Kept {
+                handle: file.handle,
+                code_hash: String::new(),
+                size: 0,
+                code: Vec::new(),
+                problem,
+            },
         };
-        Ok(Some(Chosen {
+        let chosen = Chosen {
             handle: file.handle,
             name: file.name,
-            size: file.size,
-            code_hash,
-            problem,
-        }))
+            size: module.len() as u64,
+            code_hash: kept.code_hash.clone(),
+            problem: kept.problem.clone(),
+        };
+        CHOSEN.with(|c| *c.borrow_mut() = Some(kept));
+        Ok(Some(chosen))
     }
 
     async fn replace_program(
@@ -676,19 +787,18 @@ impl ApiHandler for Accounts {
     ) -> Result<String> {
         own_view_only()?;
         let (service, _) = may_replace(&account)?;
-        let module = read_chosen(handle).await?;
-        // What is sent is what the person was shown, or nothing is.
-        if hex(psibase::sha256(&module).as_ref()) != code_hash {
-            return Err(Error::of(
-                kind::REFUSED,
-                "The file changed after you chose it. Choose it again.",
-            ));
+        // What is sent is what the person was shown, or nothing is: the
+        // very bytes whose hash was shown, kept since then.
+        let kept = take_chosen(handle, &code_hash).map_err(|why| Error::of(kind::REFUSED, why))?;
+        let sent = send_own(service, kept.size, &kept.code).await;
+        if sent.is_err() {
+            // Not sent, or nobody knows: it is still the file that was
+            // chosen, unless another was chosen meanwhile.
+            CHOSEN.with(|c| {
+                c.borrow_mut().get_or_insert(kept);
+            });
         }
-        check_code(&module).map_err(|why| Error::of(kind::REFUSED, why))?;
-        // The file is a plain module: it is sent as a stream that holds it
-        // not compressed, and its own length is the size stated.
-        let size = module.len() as u32;
-        send_own(service, size, psibase::code_not_compressed(&module)).await
+        sent
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {

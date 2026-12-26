@@ -1,12 +1,15 @@
 //! `set_code` of accounts' client plugin, the front of setcode: the code
 //! and its stated size passed on as given, the action it builds, the
-//! person's word before another app's plugin has it added, and the check on
-//! the device of a file the person chose. No node and no broker: a host is
-//! played here (tests/common).
+//! person's word before another app's plugin has it added, and a file the
+//! person chose: checked on the device as the plain module it is, compressed
+//! once into one Brotli stream, shown by that stream's hash (the chain's
+//! hash of the code) and sent as exactly those bytes. No node and no broker:
+//! a host is played here (tests/common). What is sent is read back with the
+//! reader a node holds stored code to (`psibase::stored_module`).
 
 mod common;
 
-use accounts_client_plugin::{api, check_code};
+use accounts_client_plugin::{api, check_code, check_given, chosen_code, MAX_STREAM};
 use common::*;
 use psibase::services::setcode::action_structs::setCode;
 use psibase_client_plugin::envelope::HOST;
@@ -46,26 +49,27 @@ fn a_program_is_a_core_module_within_the_size_and_the_refusals_are_plain_words()
     let component = check_code(b"\0asm\x0d\0\x01\0").unwrap_err();
     assert!(component.contains("component"), "{component}");
 
-    // The size: exactly the most is taken (a module with one custom section that fills it), one more is not.
-    let filled = |total: usize| {
-        let mut module = EMPTY_MODULE.to_vec();
-        // id 0, the section's size as a 5-byte LEB128, a name of no bytes, the rest.
-        let size = total - module.len() - 6;
-        module.push(0);
-        for at in 0..5 {
-            let more = if at < 4 { 0x80 } else { 0 };
-            module.push(((size >> (7 * at)) & 0x7f) as u8 | more);
-        }
-        module.push(0);
-        module.resize(total, 0);
-        module
-    };
+    // The size: exactly the most any chain takes is taken (a module with one custom section that fills it), one
+    // byte more is not.
     assert_eq!(check_code(&filled(api::MAX_CODE)), Ok(()));
-    let large = check_code(&filled(api::MAX_CODE + 1)).unwrap_err();
-    assert!(
-        large.contains("too large") && large.contains("8388608"),
-        "{large}"
+    assert_eq!(
+        check_code(&filled(api::MAX_CODE + 1)),
+        Err("The file is too large: no network takes a program of more than 15728640 bytes.".to_string())
     );
+}
+
+/// WHAT THE PLUGIN REFUSES FOR ITS SIZE IS WHAT NO CHAIN TAKES. The most a
+/// module may be is the node's own limit, the same on every chain
+/// (`MAX_INFLATED_CODE`: doc/consensus/claims.md section 5, check 5). The
+/// most code may be is what a code's row has room for: the row is the code
+/// and 46 bytes more, and no chain's `maxValueSize` is above 15 MiB (check
+/// 1). A chain's own limits are rows of the chain, which no plugin reads.
+#[test]
+fn the_limits_held_here_are_the_nodes_own_for_every_chain() {
+    assert_eq!(api::MAX_CODE, psibase::MAX_INFLATED_CODE as usize);
+    // The longest code that is sent makes a row of exactly 15 MiB.
+    let row = psibase::CodeByHashRow::of_code(vec![0u8; MAX_STREAM], 1, 0, 0);
+    assert_eq!(psio::to_pssz(&row).len(), 15 << 20);
 }
 
 #[test]
@@ -118,7 +122,43 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
 }
 
 #[test]
-fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sent() {
+fn what_another_app_hands_over_is_added_byte_for_byte_whatever_form_it_has() {
+    // Four forms of one module, each with the module's length stated: the
+    // plain module itself (no stream at all: the chain refuses it, and the
+    // plugin does not mend it by compressing), a stream that holds it not
+    // compressed, and the streams of both compressors.
+    let size = MODULE.len() as u32;
+    let handed = [
+        MODULE.to_vec(),
+        psibase::code_not_compressed(MODULE),
+        psibase::compress_code_quick(MODULE),
+        psibase::compress_code(MODULE),
+    ];
+    let mut host = Host::start();
+    // The app is always trusted for alice, so that only what it hands over
+    // stands between a call and the action.
+    let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
+    host.answer(&id, true, true).unwrap();
+    for code in &handed {
+        host.call_on(
+            "appstore",
+            "appstore",
+            "set_code",
+            set_code_as_given("alice", size, code, Some(7)),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        host.allowed,
+        handed
+            .iter()
+            .map(|code| (7, the_action_as_given("alice", size, code), 2))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn code_of_no_bytes_or_above_what_any_chain_takes_is_refused_and_nothing_is_sent() {
     // `setCode` with no code REMOVES an account's program. This function
     // replaces one, and the person is asked about a replacement: nobody has
     // a program removed through it, whatever size is stated with it.
@@ -148,10 +188,21 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
         refused,
         "refused: There is no program to send: the code is stated to inflate to no bytes."
     );
-    // Above the size of a program: the size that is stated, and the code
-    // itself (what is sent is never longer than a program may be).
+    // Above what any chain takes: the size that is stated, and the code
+    // itself. Each in its own words, through both doors.
     let over = api::MAX_CODE as u32 + 1;
-    for (size, code) in [(over, b"\x06".to_vec()), (7, vec![0u8; api::MAX_CODE + 1])] {
+    for (size, code, words) in [
+        (
+            over,
+            b"\x06".to_vec(),
+            "refused: The code is stated to inflate to 15728641 bytes: no network takes a program of more than 15728640 bytes.",
+        ),
+        (
+            7,
+            vec![0u8; MAX_STREAM + 1],
+            "refused: The code is 15728595 bytes: no network stores code of more than 15728594 bytes.",
+        ),
+    ] {
         for tx in [None, Some(7)] {
             let (origin, from) = if tx.is_some() {
                 ("appstore", "appstore")
@@ -161,24 +212,80 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
             let refused = host
                 .call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx))
                 .unwrap_err();
-            assert!(
-                refused.starts_with("refused: The program is too large: ")
-                    && refused.contains("8388609")
-                    && refused.contains("at most 8388608 bytes"),
-                "{refused}"
-            );
+            assert_eq!(refused, words, "{origin}");
         }
     }
     // Nothing was sent, nothing was added to a transaction, nobody was asked.
     assert!(host.requests().is_empty());
     assert!(host.quiet());
-    // The size of a program itself is taken.
+    // The most that any chain takes is sent: the size stated, and the code.
     host.view(
         "set_code",
-        set_code_as_given("alice", api::MAX_CODE as u32, b"not a program", None),
+        set_code_as_given("alice", api::MAX_CODE as u32, &vec![0u8; MAX_STREAM], None),
     )
     .unwrap();
     assert_eq!(host.submitted.len(), 1);
+}
+
+// `check_given` itself: each refusal by code that only it refuses, in its
+// own words, and beside each limit the most that is still taken.
+
+#[test]
+fn code_of_no_bytes_is_no_program_whatever_size_is_stated_with_it() {
+    assert_eq!(
+        check_given(7, b""),
+        Err("There is no program to send: the code is empty.".to_string())
+    );
+}
+
+#[test]
+fn code_stated_to_inflate_to_no_bytes_is_no_program() {
+    assert_eq!(
+        check_given(0, b"\x06"),
+        Err("There is no program to send: the code is stated to inflate to no bytes.".to_string())
+    );
+}
+
+#[test]
+fn a_size_stated_above_what_any_chain_takes_is_refused_and_the_most_is_taken() {
+    let most = api::MAX_CODE as u32;
+    assert_eq!(
+        check_given(most + 1, b"\x06"),
+        Err("The code is stated to inflate to 15728641 bytes: no network takes a program of more than 15728640 bytes.".to_string())
+    );
+    assert_eq!(check_given(most, b"\x06"), Ok(()));
+}
+
+#[test]
+fn code_longer_than_any_chain_stores_is_refused_and_the_longest_is_taken() {
+    assert_eq!(
+        check_given(7, &vec![0u8; MAX_STREAM + 1]),
+        Err("The code is 15728595 bytes: no network stores code of more than 15728594 bytes.".to_string())
+    );
+    assert_eq!(check_given(7, &vec![0u8; MAX_STREAM]), Ok(()));
+}
+
+/// THE FAULT THIS CATCHES (it was in the plugin): the size stated for code
+/// held to 8 MiB, which is a chain's DEFAULT limit of a module and not the
+/// most a chain can set. A chain that set more takes a larger module, and
+/// the plugin refused it before the chain was asked.
+#[test]
+fn a_size_stated_above_a_chains_default_limit_is_a_chains_to_take_or_refuse() {
+    assert_eq!(check_given((8 << 20) + 1, b"\x06"), Ok(()));
+}
+
+/// THE FAULT THIS CATCHES (it was in the plugin): the CODE held to the 8 MiB
+/// that a module was held to. Code is not its module: a stream that holds a
+/// module not compressed is longer than the module (here by 385 bytes), and
+/// how long a code's row may be is a chain's own `maxValueSize`.
+#[test]
+fn code_longer_than_a_chains_default_limit_is_a_chains_to_take_or_refuse() {
+    let module = filled(8 << 20);
+    let code = psibase::code_not_compressed(&module);
+    assert_eq!(
+        (code.len(), check_given(module.len() as u32, &code)),
+        ((8 << 20) + 385, Ok(()))
+    );
 }
 
 #[test]
@@ -503,45 +610,27 @@ fn a_chosen_file_is_read_and_checked_on_the_device_and_nothing_is_sent() {
         }]
     );
 
+    // A program: its name, the bytes that were read, and nothing wrong. (Its hash: the tests below.)
     host.has_file(5, "service.wasm", MODULE);
     let chosen = host.choose().unwrap();
     assert_eq!(
-        chosen,
-        api::Chosen {
-            handle: 5,
-            name: "service.wasm".to_string(),
-            size: MODULE.len() as u64,
-            code_hash: psibase::sha256(MODULE)
-                .as_ref()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            problem: String::new(),
-        }
+        (chosen.handle, chosen.name.as_str(), chosen.size, chosen.problem.as_str()),
+        (5, "service.wasm", MODULE.len() as u64, "")
     );
 
-    // A file that is no program: the same words `set_code` refuses with.
+    // A file that is no program: the words of the check, and no hash, for there is no code.
     host.has_file(6, "notes.txt", b"#!/bin/sh\necho hello\n");
     let text = host.choose().unwrap();
     assert_eq!(
         text.problem,
         check_code(b"#!/bin/sh\necho hello\n").unwrap_err()
     );
-    assert_eq!((text.handle, text.name.as_str()), (6, "notes.txt"));
+    assert_eq!(
+        (text.handle, text.name.as_str(), text.code_hash.as_str()),
+        (6, "notes.txt", "")
+    );
     host.has_file(7, "empty.wasm", b"");
     assert_eq!(host.choose().unwrap().problem, check_code(b"").unwrap_err());
-
-    // A file larger than any program is not read at all.
-    let reads = host.reads.len();
-    host.has_file(8, "huge.wasm", &vec![0u8; api::MAX_CODE + 1]);
-    let huge = host.choose().unwrap();
-    assert!(
-        huge.problem.contains("too large") && huge.problem.contains("8388609"),
-        "{}",
-        huge.problem
-    );
-    assert_eq!(huge.code_hash, "");
-    assert_eq!(host.reads.len(), reads);
 
     // Choosing sends nothing, asks nobody and writes nothing down.
     assert!(host.submitted.is_empty() && host.allowed.is_empty() && host.presented.is_empty());
@@ -553,7 +642,44 @@ fn a_chosen_file_is_read_and_checked_on_the_device_and_nothing_is_sent() {
         .call_on("shop", "shop", "choose_program", psio::to_pssz(&()))
         .unwrap_err();
     assert!(refused.contains("own view"), "{refused}");
-    assert_eq!(host.choosers.len(), 5);
+    assert_eq!(host.choosers.len(), 4);
+}
+
+/// THE SIZE SHOWN IS COUNTED, NOT HEARD. The host says a size with every
+/// file it lets a person choose; what the plugin shows, and what it takes
+/// the file to be, is of the bytes it was handed.
+///
+/// THE FAULTS THIS CATCHES (they were in the plugin): the host's number
+/// shown as the file's size; and a file the host said was larger than a
+/// program refused without one byte of it read.
+#[test]
+fn the_size_shown_of_a_chosen_file_is_of_the_bytes_read_whatever_the_host_says_its_size_is() {
+    let mut host = Host::start();
+    for said in [3, api::MAX_CODE as u64 + 1, u64::MAX] {
+        host.has_file(5, "service.wasm", MODULE);
+        host.said_size = Some(said);
+        let chosen = host.choose().unwrap();
+        assert_eq!(chosen.size, MODULE.len() as u64, "the host said {said}");
+        assert_eq!(chosen.problem, "", "the host said {said}");
+    }
+}
+
+/// A FILE LONGER THAN ANY MODULE MAY BE is read as far as one byte past the
+/// most, which tells, and no further: the size shown is that many bytes,
+/// and there is no code and so no hash.
+#[test]
+fn a_file_longer_than_any_program_is_read_one_byte_past_the_most_and_has_no_code() {
+    let mut host = Host::start();
+    host.has_file(8, "huge.wasm", &filled(api::MAX_CODE + 5));
+    let huge = host.choose().unwrap();
+    assert_eq!(
+        (huge.problem.as_str(), huge.code_hash.as_str()),
+        (
+            "The file is too large: no network takes a program of more than 15728640 bytes.",
+            ""
+        )
+    );
+    assert_eq!(huge.size, api::MAX_CODE as u64 + 1);
 }
 
 #[test]
@@ -561,15 +687,7 @@ fn a_file_longer_than_one_read_is_read_whole_in_the_hosts_pieces() {
     let mut host = Host::start();
     // A module with one custom section that fills it, longer than one read.
     let total = MAX_READ as usize + 1000;
-    let mut module = EMPTY_MODULE.to_vec();
-    let size = total - module.len() - 6;
-    module.push(0);
-    for at in 0..5 {
-        let more = if at < 4 { 0x80 } else { 0 };
-        module.push(((size >> (7 * at)) & 0x7f) as u8 | more);
-    }
-    module.push(0);
-    module.resize(total, 0);
+    let mut module = filled(total);
     // (A byte past the first read that tells the pieces apart.)
     module[total - 1] = 9;
 
@@ -577,61 +695,45 @@ fn a_file_longer_than_one_read_is_read_whole_in_the_hosts_pieces() {
     let chosen = host.choose().unwrap();
     assert_eq!(chosen.problem, "");
     assert_eq!(chosen.size, total as u64);
-    let hash: String = psibase::sha256(&module)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(chosen.code_hash, hash);
     assert_eq!(host.reads[..2], [(5, 0), (5, MAX_READ as u64)]);
 
-    assert_eq!(host.replace("alice", 5, &hash), Ok("abcd".to_string()));
-    assert_eq!(host.submitted, vec![the_action("alice", &module)]);
+    assert_eq!(
+        host.replace("alice", 5, &chosen.code_hash),
+        Ok("abcd".to_string())
+    );
+    assert_eq!(as_a_node_reads(&sent(&host)).as_deref(), Ok(&module[..]));
+}
+
+// ------------------------------------------- a file the person chose, confirmed
+//
+// The plugin KEEPS the code of the file chosen last, from `choose_program` to
+// `replace_program`: the file is read once and compressed once, the person
+// is shown the hash of that code, and exactly those bytes are sent.
+
+const NOT_CHOSEN: &str = "refused: That file is not chosen any more. Choose it again.";
+
+/// Alice chose the file `file`, which the host has under the number 5: the
+/// host, and what she is shown.
+fn chose(file: &[u8]) -> (Host, api::Chosen) {
+    let mut host = Host::start();
+    host.has_file(5, "service.wasm", file);
+    let chosen = host.choose().unwrap();
+    (host, chosen)
+}
+
+/// The same, confirmed as it was shown: what was sent.
+fn sent_of(file: &[u8]) -> setCode {
+    let (mut host, chosen) = chose(file);
+    host.replace("alice", chosen.handle, &chosen.code_hash)
+        .unwrap();
+    sent(&host)
 }
 
 #[test]
-fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
-    let mut host = Host::start();
-    host.has_file(5, "service.wasm", MODULE);
-    let chosen = host.choose().unwrap();
-
-    // Confirmed: one transaction of accounts' own, with setcode's action of exactly the file's bytes: in a
-    // stream that holds them not compressed, with the file's length as the stated size.
-    assert_eq!(
-        host.replace("alice", chosen.handle, &chosen.code_hash),
-        Ok("abcd".to_string())
-    );
-    assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
-    let sent: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
-    assert_eq!(
-        psibase::stored_module(&sent.code, sent.inflatedSize).as_deref(),
-        Ok(MODULE),
-        "what is sent inflates to the file, of the size stated"
-    );
-    assert!(host.allowed.is_empty() && host.presented.is_empty());
-    host.submitted.clear();
-
-    // The file changed after it was shown: nothing is sent.
-    host.files
-        .insert(5, ("service.wasm".to_string(), OTHER_MODULE.to_vec()));
-    let changed = host
-        .replace("alice", chosen.handle, &chosen.code_hash)
-        .unwrap_err();
-    assert!(changed.contains("changed after you chose it"), "{changed}");
-
-    // A file that is no program is not sent, though the view confirms it.
-    host.has_file(6, "notes.txt", b"hello");
-    let text = host.choose().unwrap();
-    let refused = host.replace("alice", 6, &text.code_hash).unwrap_err();
-    assert!(
-        refused.contains("This file is not a WebAssembly program"),
-        "{refused}"
-    );
-
-    // Another account than the signed-in one; a file nobody chose; another app's plugin.
+fn only_the_signed_in_account_confirms_a_file_and_only_in_accounts_own_view() {
+    let (mut host, chosen) = chose(MODULE);
     let other = host.replace("bob", 5, &chosen.code_hash).unwrap_err();
     assert!(other.contains("You are signed in as alice"), "{other}");
-    assert!(host.replace("alice", 99, &chosen.code_hash).is_err());
     let foreign = host
         .call_on(
             "shop",
@@ -642,6 +744,225 @@ fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
         .unwrap_err();
     assert!(foreign.contains("own view"), "{foreign}");
     assert!(host.submitted.is_empty());
+}
+
+/// (The other hash here is the hash of the FILE, which is not the hash of
+/// its code.)
+#[test]
+fn another_hash_than_the_one_shown_sends_nothing() {
+    let (mut host, _) = chose(MODULE);
+    assert_eq!(
+        host.replace("alice", 5, &hash_hex(MODULE)),
+        Err("refused: That is not the code you were shown. Choose the file again.".to_string())
+    );
+}
+
+#[test]
+fn a_file_that_is_not_the_one_chosen_sends_nothing() {
+    let (mut host, chosen) = chose(MODULE);
+    assert_eq!(
+        host.replace("alice", 99, &chosen.code_hash),
+        Err(NOT_CHOSEN.to_string())
+    );
+}
+
+/// A FILE THAT IS NO PROGRAM HAS NO CODE. Confirmed all the same (a view's
+/// fault), it is refused in the words it was shown with. What would go out
+/// otherwise is `setCode` with no code: the REMOVAL of the account's
+/// program.
+#[test]
+fn a_file_that_is_no_program_is_not_sent_though_the_view_confirms_it() {
+    let (mut host, text) = chose(b"hello");
+    assert_eq!(
+        host.replace("alice", 5, &text.code_hash),
+        Err(format!("refused: {}", text.problem))
+    );
+}
+
+/// THE FILE IS READ WHEN IT IS CHOSEN, AND NOT AGAIN TO BE SENT: what goes
+/// out is the code that was hashed for the person, whatever became of the
+/// file on the device since.
+#[test]
+fn a_confirmed_file_is_not_read_again() {
+    let (mut host, chosen) = chose(MODULE);
+    let reads = host.reads.len();
+    host.replace("alice", 5, &chosen.code_hash).unwrap();
+    assert_eq!(host.reads.len(), reads);
+}
+
+#[test]
+fn a_file_that_was_sent_is_let_go_of() {
+    let (mut host, chosen) = chose(MODULE);
+    host.replace("alice", 5, &chosen.code_hash).unwrap();
+    assert_eq!(
+        host.replace("alice", 5, &chosen.code_hash),
+        Err(NOT_CHOSEN.to_string())
+    );
+}
+
+/// ONE HASH, ONE MEANING (doc/consensus/claims.md, section 5: `codeHash =
+/// SHA-256( code )`, "the hash of the COMPRESSED bytes: how code is known
+/// and stored"). The hash a person is shown of a file they chose is the
+/// hash the chain will hold for what gets installed, so they can compare it
+/// with the chain afterwards: the hash in the row a node stores for exactly
+/// the code that was sent.
+///
+/// THE FAULT THIS CATCHES (it was in the plugin): the hash of the FILE
+/// shown, under the name the chain's hash has in a request. No chain holds
+/// that hash for anything.
+#[test]
+fn the_hash_shown_of_a_chosen_file_is_the_hash_the_chain_holds_for_the_code_that_is_sent() {
+    let (mut host, chosen) = chose(MODULE);
+    host.replace("alice", 5, &chosen.code_hash).unwrap();
+    let sent = sent(&host);
+    let row = psibase::CodeByHashRow::of_code(sent.code.to_vec(), sent.inflatedSize, 0, 0);
+    assert_eq!(chosen.code_hash, hex(row.codeHash.as_ref()));
+}
+
+/// THE PLUGIN KEEPS ONE FILE, the one that is on the person's screen. The
+/// chooser opened again lets go of it, also where nothing is chosen then.
+#[test]
+fn opening_the_chooser_again_lets_go_of_the_file_chosen_before() {
+    let (mut host, chosen) = chose(MODULE);
+    assert_eq!(host.choose(), None);
+    assert_eq!(
+        host.replace("alice", 5, &chosen.code_hash),
+        Err(NOT_CHOSEN.to_string())
+    );
+}
+
+#[test]
+fn what_one_person_chose_is_not_the_next_persons_to_send() {
+    let (mut host, hers) = chose(MODULE);
+    host.sign_in("bob");
+    assert_eq!(
+        host.replace("bob", 5, &hers.code_hash),
+        Err(NOT_CHOSEN.to_string())
+    );
+}
+
+/// A TRANSACTION THAT FAILED LEAVES THE CHOICE AS IT WAS: the person
+/// confirms again and the same code goes out, with nothing chosen again.
+#[test]
+fn a_file_whose_transaction_failed_is_still_the_chosen_one() {
+    let (mut host, chosen) = chose(MODULE);
+    host.refuse_submit = Some("chain: the account has no fuel".to_string());
+    host.replace("alice", 5, &chosen.code_hash).unwrap_err();
+    host.refuse_submit = None;
+    assert_eq!(
+        host.replace("alice", 5, &chosen.code_hash),
+        Ok("abcd".to_string())
+    );
+}
+
+// ------------------------------------------------- what a chosen file goes out as
+
+/// A module a compressor shortens, and not to the same bytes whichever
+/// compressor: 20,000 bytes, nearly all of them one custom section whose
+/// bytes come round again every 251.
+fn patterned() -> Vec<u8> {
+    let mut module = filled(20_000);
+    for (at, byte) in module[15..].iter_mut().enumerate() {
+        *byte = (at * at % 251) as u8;
+    }
+    module
+}
+
+/// The size stated is the module's own length, the file's: not the length of
+/// what is sent.
+#[test]
+fn the_size_stated_with_the_code_of_a_chosen_file_is_the_files_own_length() {
+    assert_eq!(sent_of(&patterned()).inflatedSize, 20_000);
+}
+
+#[test]
+fn a_chosen_file_goes_out_compressed() {
+    let code = sent_of(&patterned()).code.len();
+    assert!(code < 20_000 / 10, "{code} bytes of code for a module of 20000 bytes");
+}
+
+/// THE STREAM IS THE ONE THE TOOL THAT INSTALLS A PACKAGE MAKES of the same
+/// module (`psibase::compress_code`): one code, under one hash, from both.
+/// (That equality is the claim, so the compressor is named here.)
+#[test]
+fn the_code_of_a_chosen_file_is_the_stream_the_package_tool_makes_of_it() {
+    let module = patterned();
+    assert_eq!(
+        sent_of(&module).code.to_vec(),
+        psibase::compress_code(&module)
+    );
+}
+
+/// WHAT IS SENT IS CODE AS A NODE TAKES IT. `psibase::stored_module` is the
+/// rule a node holds a code's row to (doc/consensus/claims.md, section 5):
+/// one complete Brotli stream, nothing after its end, no window beyond what
+/// the rule allows, and it inflates to exactly the size stated. Here it
+/// reads what the plugin sent and gives back the file, byte for byte. (A
+/// test may inflate; the plugin never does.)
+#[test]
+fn what_a_chosen_file_goes_out_as_is_code_a_node_reads_back_as_exactly_the_file() {
+    let files = [
+        // The smallest module there is, and one with a section.
+        EMPTY_MODULE.to_vec(),
+        MODULE.to_vec(),
+        // Longer than the 64 KiB one piece of a stream holds.
+        filled(65_537),
+        // Bytes no compressor shortens.
+        noise(200_000),
+    ];
+    for module in &files {
+        assert_eq!(
+            as_a_node_reads(&sent_of(module)).as_deref(),
+            Ok(&module[..]),
+            "a file of {} bytes",
+            module.len()
+        );
+    }
+}
+
+/// THE CODE OF A CHOSEN FILE IS HELD TO THE RULE FOR ALL CODE THAT IS SENT
+/// (`check_given`). A stream of bytes that nothing shortens is a little
+/// longer than its module: a module within the most can have code that is
+/// longer than any chain stores. (The compressor is played: one that gives
+/// a stream one byte too long.)
+#[test]
+fn the_code_of_a_chosen_file_is_held_to_the_rule_for_all_code_that_is_sent() {
+    assert_eq!(
+        chosen_code(MODULE, |_| vec![0u8; MAX_STREAM + 1]),
+        Err("The code is 15728595 bytes: no network stores code of more than 15728594 bytes.".to_string())
+    );
+}
+
+/// A FILE THAT IS NO PROGRAM IS NOT COMPRESSED AT ALL: it is refused as the
+/// plain file it is, in the words `choose_program` shows, before the
+/// compressor is given anything. (Once it were a stream, nothing in a
+/// plugin could tell a program from any other bytes: it inflates nothing.)
+#[test]
+fn a_file_that_is_no_program_is_refused_before_anything_is_compressed() {
+    let ran = std::cell::Cell::new(0);
+    let counted = |module: &[u8]| {
+        ran.set(ran.get() + 1);
+        psibase::compress_code(module)
+    };
+    let files: [&[u8]; 4] = [
+        b"",
+        b"#!/bin/sh\necho hello\n",
+        // A module cut short, and a component.
+        &MODULE[..MODULE.len() - 2],
+        b"\0asm\x0d\0\x01\0",
+    ];
+    for file in files {
+        assert_eq!(
+            chosen_code(file, &counted),
+            Err(check_code(file).unwrap_err()),
+            "{file:?}"
+        );
+    }
+    assert_eq!(
+        ran.get(),
+        0,
+        "the compressor was given a file that is refused"
+    );
 }
 
 // ------------------------------ an account whose name does not fit its number
