@@ -2,13 +2,13 @@
 // WHO MAY READ THE PERSON'S LOG (signed-reader.ts) AND WHO GIVES THE LEAVE (signed-dock.ts): an app reads nothing
 // until the dock's top page, on the person's answer, writes its leave; then it reads the rows of the account its
 // page is signed in as, on this network, and no other.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
 import { type DockSignedAnswer, type DockSignedDeps, SHOWN_AT_LEAST_MS, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
 import { answerOf } from "./signed-log";
-import { NO_LEAVE, type SignedRequest, readSigned, signedWhose, wireOf } from "./signed-reader";
+import { NO_LEAVE, type SignedRequest, ownOf, ownRows, readSigned, signedWhose, wireOf } from "./signed-reader";
 import { type SignedRow, memorySigned } from "./signed-rows";
 
 const MINE = "https://supervisor.net.example";
@@ -149,6 +149,135 @@ describe("reading", () => {
         const foldFails = await readSigned(whose, { chain: async () => CHAIN, store: async () => store, fold: () => Promise.reject(new Error("no")) });
         expect(foldFails.ok && foldFails.rows).toHaveLength(3);
         expect((await read()).ok).toBe(true);
+    });
+});
+
+describe("what leaves of a row: the members named, and of a proof what is proven, never the proof", () => {
+    /** A member no list names: on the row, and on everything the row holds. */
+    const more = <T extends object>(value: T): T => ({ ...value, later: "a member no list names" });
+    const id = "ab".repeat(32);
+    const block = { number: 379, id: "9a".repeat(32) };
+    /** What stands for a proof's bytes here: the door reads none of them, and any bytes are bytes that must not leave. */
+    const packed = () => Uint8Array.from({ length: 48 }, (_, i) => i);
+    /** A row with every member a row can have, a proof among them, and the unnamed member everywhere. */
+    const full = (): SignedRow =>
+        more(
+            row(7, "alice", {
+                shell: "home",
+                as: "team",
+                unread: "why they could not be read",
+                background: true,
+                words: "the app's words",
+                actions: [more({ sender: "alice", service: "tokens", method: "credit", size: 12 })],
+                tapos: more({ expiration: 9, refBlockIndex: 1, refBlockSuffix: 2, flags: 0 }),
+                answer: more({ at: 8, status: 200, level: "block", outcome: "ok", id, block: more({ number: 7, id: "cd".repeat(32) }), error: "words", cause: "service", action: more({ index: 0, service: "tokens", method: "credit" }) }),
+                proof: more({ packed: packed(), block: more(block), at: 5000, final: true as const }),
+                proofRefused: more({ step: "trxHash", why: "it did not check", at: 6000 }),
+                proofUnchecked: more({ why: "it was not checked", at: 7000 }),
+                withdrawn: [more({ number: 3, id: "ef".repeat(32), at: 4000 })],
+                unplaced: more({ was: "ef".repeat(32), named: more({ number: 3, id: "dd".repeat(32) }), at: 8000 }),
+            }),
+        );
+    /** Where bytes are in a value, as paths: a proof's bytes are bytes wherever they hide. */
+    const bytesIn = (value: unknown, at = ""): string[] =>
+        ArrayBuffer.isView(value) || value instanceof ArrayBuffer ? [at] : value && typeof value === "object" ? Object.entries(value).flatMap(([key, held]) => bytesIn(held, at ? `${at}.${key}` : key)) : [];
+    const NAMED = ["account", "actionCount", "actions", "answer", "app", "as", "at", "background", "bytes", "claims", "differs", "id", "name", "path", "proofs", "proven", "shell", "size", "state", "tapos", "to", "unchecked", "unplaced", "unread", "withdrawn", "words"];
+
+    it("A ROW GIVEN A MEMBER THE LIST DOES NOT NAME DOES NOT PASS IT ON: what leaves is the named members, and not `v`, `proof`, `proofRefused`, `proofUnchecked`", () => {
+        expect(Object.keys(wireOf(full(), true)).sort()).toEqual(NAMED);
+    });
+    it("no bytes leave but the transaction's own, as hex, on the one row asked for: a proof's bytes are nowhere in what leaves", () => {
+        expect([bytesIn(wireOf(full(), true)), bytesIn(wireOf(full(), false))]).toEqual([[], []]);
+    });
+    it("nor does what a row holds pass on a member that is not named: the node's word, the actions, the reference block, the withdrawn blocks, what is proven", () => {
+        expect(wireOf(full(), true)).toStrictEqual({
+            name: "aa00000007",
+            at: 7,
+            path: "plugin",
+            app: "wallet",
+            shell: "home",
+            account: "alice",
+            as: "team",
+            to: "https://transact.net.example",
+            id,
+            actions: [{ sender: "alice", service: "tokens", method: "credit", size: 12 }],
+            actionCount: 1,
+            tapos: { expiration: 9, refBlockIndex: 1, refBlockSuffix: 2, flags: 0 },
+            claims: 1,
+            proofs: 1,
+            size: 3,
+            unread: "why they could not be read",
+            background: true,
+            words: "the app's words",
+            answer: { at: 8, status: 200, level: "block", outcome: "ok", id, block: { number: 7, id: "cd".repeat(32) }, error: "words", cause: "service", action: { index: 0, service: "tokens", method: "credit" } },
+            state: "in-block",
+            differs: false,
+            proven: { is: "proven", block, at: 5000, final: true },
+            unchecked: { why: "it was not checked", at: 7000 },
+            withdrawn: [{ number: 3, id: "ef".repeat(32), at: 4000 }],
+            unplaced: { was: "ef".repeat(32), named: { number: 3, id: "dd".repeat(32) }, at: 8000 },
+            bytes: "0102ff",
+        });
+    });
+    it("a row of which nothing is proven leaves with no word of proofs; one whose proof did not check says so, with the step and why", () => {
+        expect(Object.keys(wireOf(row(1), false)).sort()).toEqual(["account", "actionCount", "actions", "app", "at", "claims", "differs", "id", "name", "path", "proofs", "size", "state", "to"]);
+        expect(wireOf(row(1, "alice", { proofRefused: { step: "trxHash", why: "it did not check", at: 6000 } }), false).proven).toStrictEqual({ is: "refused", step: "trxHash", why: "it did not check", at: 6000 });
+    });
+    it("AN APP WITH LEAVE reads that a row is proven, in the list and for the one row, and is handed no proof", async () => {
+        const store = memorySigned();
+        await store.put(CHAIN, full());
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const whose = (request: Partial<SignedRequest>) => {
+            const of = signedWhose("activity", own, "alice", ask(request));
+            if (!of.ok) throw new Error(of.message);
+            return of;
+        };
+        const deps = { chain: async () => CHAIN, store: async () => store, fold: async () => undefined };
+        const said = [await readSigned(whose({}), deps), await readSigned(whose({ at: 7, name: "aa00000007" }), deps)];
+        expect(said.map((one) => one.ok && one.rows.map((r) => [r.proven?.is, "proof" in r, bytesIn(r)]))).toEqual([[["proven", false, []]], [["proven", false, []]]]);
+    });
+    it("THE RECORD OF ASKING NEVER LEAVES: when a node was last asked about a row, and how often to no end, is in no row handed out, to an app or in the frame; and it stays in the store", async () => {
+        const store = memorySigned();
+        await store.put(CHAIN, { ...full(), asked: { at: 9000, times: 3 } });
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const whose = (request: Partial<SignedRequest>) => {
+            const of = signedWhose("activity", own, "alice", ask(request));
+            if (!of.ok) throw new Error(of.message);
+            return of;
+        };
+        const deps = { chain: async () => CHAIN, store: async () => store, fold: async () => undefined };
+        const said = [await readSigned(whose({}), deps), await readSigned(whose({ at: 7, name: "aa00000007" }), deps)];
+        expect(said.map((one) => one.ok && one.rows.map((r) => [r.at, "asked" in r]))).toEqual([[[7, false]], [[7, false]]]);
+        expect((await ownRows(store, CHAIN, "alice")).map((r) => [r.at, "asked" in r])).toEqual([[7, false]]);
+        expect((await store.get(CHAIN, "alice", 7, "aa00000007"))?.asked).toStrictEqual({ at: 9000, times: 3 });
+    });
+    it("a developer's and a test's own reading in the frame is the same row with the transaction's bytes as they are kept, and no other bytes", async () => {
+        const store = memorySigned();
+        await store.put(CHAIN, full());
+        await store.put(CHAIN, row(3, "alice", { bytes: undefined }));
+        const rows = await ownRows(store, CHAIN, "alice");
+        expect(rows.map((r) => [r.at, r.bytes, bytesIn(r), r.proven?.is, "proof" in r])).toEqual([
+            [7, Uint8Array.of(1, 2, 255), ["bytes"], "proven", false],
+            [3, undefined, [], undefined, false],
+        ]);
+        expect("bytes" in ownOf(row(3, "alice", { bytes: undefined }))).toBe(false);
+    });
+    it("reading a row loads nothing that reads a transaction: neither the rows' file, nor the check, nor psio, nor the hash library", async () => {
+        const loaded: string[] = [];
+        const watched = { "./signed-rows": "the rows", "./inclusion-proof": "the check", "@noble/hashes/sha256": "the hash library", "../../../../../../external/psio/js/src/index": "psio" };
+        for (const [path, name] of Object.entries(watched))
+            vi.doMock(path, async (original) => {
+                loaded.push(name);
+                return await original();
+            });
+        vi.resetModules();
+        try {
+            const reader = await import("./signed-reader");
+            expect({ proven: reader.wireOf(full(), false).proven?.is, loaded }).toEqual({ proven: "proven", loaded: [] });
+        } finally {
+            for (const path of Object.keys(watched)) vi.doUnmock(path);
+            vi.resetModules();
+        }
     });
 });
 
