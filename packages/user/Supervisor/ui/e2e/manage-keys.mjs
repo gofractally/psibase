@@ -53,9 +53,10 @@
 // browser that keeps apps from seeing the sign-in.
 // AT THE WALLET'S OWN ADDRESS, outside Home, no dock leads: a transfer
 // pressed there with a replaced key is not sent, the passkey is not asked
-// for, and the vault keeps the old key; what the wallet's page says and
-// whether the tab is taken anywhere is TOLD, on a line that names issue
-// 2905. The sign-in page's own asking for an app at its own address is NOT
+// for, and the vault keeps the old key; that the press leads the person on
+// to their passkey and back is the walk's one OPEN check (open-lines.mjs,
+// issue 2905), and what the wallet's page says is told as found. The
+// sign-in page's own asking for an app at its own address is NOT
 // REACHED by this walk: its end says so in three lines, each with the unit
 // test that holds it.
 //
@@ -92,7 +93,9 @@ import {
     done,
     equip,
     goesOnIn,
+    held,
     newAccount,
+    openOn,
     passkeys,
     person,
     prompts,
@@ -121,6 +124,24 @@ if (lastStep !== undefined && !(Number.isInteger(lastStep) && lastStep >= 1)) {
 }
 /** How many of the walk's steps have passed. */
 let passed = 0;
+// THE WALK'S ONE OPEN CHECK (open-lines.mjs; gofractally/psibase#2905, which decides who leads a page at its own
+// address): a transfer pressed in the wallet at its own address, with a replaced key in the vault, leads nowhere; the
+// person is told and left on the page. It is held where that press is made (the step "AT THE WALLET'S OWN ADDRESS",
+// below), and is red the day the press leads on.
+const LED_AT_OWN_ADDRESS = "replaced-key-at-own-address-led-to-the-passkey-and-back";
+openOn({ [LED_AT_OWN_ADDRESS]: { issue: "2905", says: [/^pressed "Send" in the wallet at its own address with a replaced key of \S+ in the vault: led nowhere, the page is still \/send$/] } });
+/** Whether the open check's press was made in this run. */
+let pressedAtOwnAddress = false;
+/**
+ * THE OPEN CHECK'S PRESS WAS NOT MADE IN THIS RUN: the run was stopped before that step (LAST_STEP), or the wallet's
+ * Send form did not come up at the wallet's own address. A listed check the walk did not reach is a failure of the
+ * walk's end (signin-lib.mjs `openEnd`), which is right for a check that was passed by, and not for a press that was
+ * never made: the check is taken off this run's list, and the line that tells of it says so. Gives those words.
+ */
+const openNotReached = () => {
+    openOn({});
+    return `THE OPEN CHECK ${LED_AT_OWN_ADDRESS} (issue 2905) WAS NOT REACHED: its press was not made in this run, and it is off this run's list`;
+};
 /**
  * One step of the walk (signin-lib.mjs's `step`: a step that fails ends the run there). After the step LAST_STEP
  * names the walk ends as it does after its last, and says that it was stopped: what comes after is not run.
@@ -129,7 +150,7 @@ const step = async (p, label, fn) => {
     await oneStep(p, label, fn);
     passed += 1;
     if (passed !== lastStep) return;
-    await done(`stopped after step ${lastStep} by LAST_STEP: EVERY STEP AFTER IT WAS NOT RUN.`);
+    await done(`stopped after step ${lastStep} by LAST_STEP: EVERY STEP AFTER IT WAS NOT RUN.${pressedAtOwnAddress ? "" : `\n${openNotReached()}.`}`);
     process.exit(0);
 };
 
@@ -1662,10 +1683,13 @@ await step(c, `done again, in Home, after that round: the transfer goes through 
 // host/host.ts `sayKeyNeeded`).
 //   HELD: the transfer is NOT SENT; the passkey is not asked for, which nobody pressed for; and the vault still keeps
 //   the old key.
-//   TOLD AS FOUND, on a line that names the issue: what the wallet's page says, and whether the tab is taken anywhere.
+//   OPEN (`LED_AT_OWN_ADDRESS`, on the walk's list of open checks for that issue): the press leads the person on to
+//   their passkey and back. It fails as listed, "led nowhere", and is red the day it holds.
+//   TOLD AS FOUND: what the wallet's page says.
 // NOTHING IS HELD OF HOW THE WALLET COMES TO BE ENTERED THERE: today it is by the session the browser kept from before
 // the key was replaced. Where that session is no longer taken and the wallet's Send page does not come up, the step
-// says where the tab is and what it shows, holds that the vault still keeps the old key, and nothing more.
+// says where the tab is and what it shows, holds that the vault still keeps the old key, and nothing more; the open
+// check, whose press cannot be made, is then off the run's list (`openNotReached`).
 //
 // NOT REACHED BY THIS WALK: THE SIGN-IN PAGE'S OWN ASKING FOR AN APP AT ITS OWN ADDRESS (Supervisor ui
 // sign-in/key-again.ts, R3; main.ts `keyAgain`). The page asks for an account's passkey by itself where an app's login
@@ -1677,8 +1701,6 @@ await step(c, `done again, in Home, after that round: the transfer goes through 
 // back a second time.
 /** The wallet's Send page at the wallet's own address. */
 const WALLET_SEND = `${S}://${wallet}.${root}/send`;
-/** The mark of the line that is TOLD AS FOUND, and held by nothing, of who leads a page at its own address. */
-const TOLD_2905 = "TOLD (issue 2905, which decides who leads a page at its own address)";
 /**
  * WHAT THIS WALK DOES NOT REACH of the sign-in page's own asking for an app at its own address, each with the unit
  * test that holds it (Supervisor ui src/sign-in: the file, and the test's name). Said at the walk's end.
@@ -1702,15 +1724,16 @@ await step(c, `the signing key is replaced on the other device a fourth time: th
     return `signing key #${now.seq} on the chain; the first browser's vault keeps #${numberOf(C, kept[0].id)}`;
 });
 
-await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the steps above: a transfer is pressed with a replaced key of ${C} in this browser's vault. IT IS NOT SENT; the passkey is asked for neither as the wallet's page comes up, where nothing was pressed, nor after the press with the tab still at the wallet; and the vault still keeps the old key. What the wallet's page says, and whether the tab is taken anywhere, is told as found`, async (tab) => {
+await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the steps above: a transfer is pressed with a replaced key of ${C} in this browser's vault. IT IS NOT SENT; the passkey is asked for neither as the wallet's page comes up, where nothing was pressed, nor after the press; and the vault still keeps the old key. That the press leads the person on to their passkey and back is the walk's OPEN check (issue 2905); what the wallet's page says is told as found`, async (tab) => {
     await tab.goto(WALLET_SEND).catch(() => undefined);
-    // (HOW THE WALLET COMES TO BE ENTERED HERE IS NOT HELD, above: where its Send form does not come up, that is told.)
+    // (HOW THE WALLET COMES TO BE ENTERED HERE IS NOT HELD, above: where its Send form does not come up, that is told,
+    // and the open check, whose press cannot be made, is off this run's list.)
     const entered = await tab.waitForSelector("#send-to", { timeout: T }).then(
         () => true,
         () => false,
     );
     if (!entered)
-        return `TOLD (how the wallet is entered at its own address is not held): the wallet's Send form did not come up there, and NOTHING WAS PRESSED: the tab is at ${tab.url().slice(0, 200)}, having gone by ${wayOf(c)}, and shows "${(await text(tab)).slice(0, 300)}"; the passkey: ${JSON.stringify(hopped(c))}; nothing was typed; ${await NO_KEY.unmended(c)}`;
+        return `TOLD (how the wallet is entered at its own address is not held): the wallet's Send form did not come up there, and NOTHING WAS PRESSED: the tab is at ${tab.url().slice(0, 200)}, having gone by ${wayOf(c)}, and shows "${(await text(tab)).slice(0, 300)}"; the passkey: ${JSON.stringify(hopped(c))}; nothing was typed; ${await NO_KEY.unmended(c)}. ${openNotReached()}`;
     const stood = new URL(tab.url());
     check(stood.host === `${wallet}.${root}` && stood.pathname === "/send", `the wallet's Send form is up, and the tab is at ${stood.href.slice(0, 200)}`);
     const came = hopped(c);
@@ -1733,13 +1756,15 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
         else await tab.waitForTimeout(200);
     }
     check(!sent, `the transfer WAS SENT from the wallet at its own address, with a replaced key in this browser's vault: the page went on to ${tab.url().slice(0, 200)}`);
+    // LED TO THE PASSKEY AND BROUGHT BACK to this page (gofractally/psibase#2905 decides who leads). It is open: the
+    // person is left on the wallet's page. The day the press leads on, this check holds, which is a failure here
+    // ("NO LONGER OPEN"), and the round it leads through is walked from then on.
+    pressedAtOwnAddress = true;
+    held(LED_AT_OWN_ADDRESS, !!left, `pressed "Send" in the wallet at its own address with a replaced key of ${C} in the vault: led nowhere, the page is still ${new URL(tab.url()).pathname}`);
     const did = hopped(c);
-    if (!left) check(did.get === 0 && did.create === 0 && did.hops === 0, `20 s after "Send" the tab is still at the wallet, and the passkey: ${JSON.stringify(did)}`);
+    check(did.get === 0 && did.create === 0 && did.hops === 0, `20 s after "Send" the tab is still at the wallet, and the passkey: ${JSON.stringify(did)}`);
     const says = await text(tab);
-    const told = left
-        ? `after "Send" the tab was taken from the wallet, by way of ${wayOf(c)}, to ${left.host.split(".")[0]}${left.pathname}, which shows "${says.slice(0, 300)}"; the passkey: ${JSON.stringify(did)}; nothing was typed there`
-        : `after "Send" the tab was led nowhere: 20 s later it is still at the wallet's ${new URL(tab.url()).pathname}, and the wallet's page says ${says.includes("Could not send") ? `"${says.slice(says.indexOf("Could not send")).slice(0, 220)}"` : `nothing of it: "${says.slice(-200)}"`}`;
-    return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT${left ? "" : ", and the passkey was not asked for after the press"}; ${await NO_KEY.unmended(c)}. ${TOLD_2905}: ${told}`;
+    return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT, and the passkey was not asked for after the press; ${await NO_KEY.unmended(c)}. TOLD AS FOUND, 20 s after "Send" the wallet's page says ${says.includes("Could not send") ? `"${says.slice(says.indexOf("Could not send")).slice(0, 220)}"` : `nothing of it: "${says.slice(-200)}"`}`;
 });
 
 await step(c, `the first browser, which keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
