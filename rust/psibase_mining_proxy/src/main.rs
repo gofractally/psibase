@@ -117,7 +117,13 @@ impl Node {
     }
 
     async fn push_once(&self, action: psibase::Action) -> anyhow::Result<()> {
-        let claims: Vec<_> = self.key.iter().map(|key| key.get_claim()).collect();
+        // The key's claim names the id of the code that checks it: the
+        // one stored with the key in the sender's record, else the one the
+        // key type's checker account holds now. Read from the node each
+        // time, as the head is (doc/consensus/claims-build.md, 3.4).
+        let public: Vec<Vec<u8>> = self.key.iter().map(|key| key.public_key()).collect();
+        let claims =
+            psibase::get_key_claims(&self.root, &self.client, &public, &[self.sender]).await?;
         let head = self.head().await?;
         let tapos = head
             .hash_tapos_for(claims.len())
