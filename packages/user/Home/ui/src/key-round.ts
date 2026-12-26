@@ -57,12 +57,18 @@ const ENTER = /^[A-Za-z0-9._~-]{1,512}$/;
  * (the vault unlocked, or the account logged in to again with its passkey). `asked`: this is never the dock's quiet
  * look at who is signed in, and is not answered as that is (Supervisor sign-in/quiet.ts). `enter`: the vault's
  * request, as the supervisor's frame passed it on, in the form of one or not at all.
+ * `why`: THE CAUSE, in one of the supervisor's two words or not at all (gofractally/psibase#3359). The sign-in page
+ * otherwise knew the cause only from a note of the supervisor's frame that it takes for a minute: a press in the
+ * dock's note later than that, or after the note was taken, reached a page that knew of no cause. With the cause in
+ * the address that page asks for the passkey, or unlocks the vault, however long ago the call failed (Supervisor
+ * sign-in/key-again.ts). No account is named: the page takes it from the frame's note or from its own record.
  * `place` is the DOCK'S OWN: the caller gives this tab's address without its fragment (kept-fragment.ts
- * `placeForRound`). Nothing a page or the frame's word said is in the address but the vault's request.
+ * `placeForRound`). Nothing a page or the frame's word said is in the address but the vault's request and the cause.
  */
-export const roundAddress = (origin: string, place: string, enter?: unknown): string => {
+export const roundAddress = (origin: string, place: string, enter?: unknown, why?: unknown): string => {
     const query = new URLSearchParams({ app: DOCK, path: place, refresh: "1", asked: "1" });
     if (typeof enter === "string" && ENTER.test(enter)) query.set("enter", enter);
+    if (why === "locked" || why === "no-key") query.set("why", why);
     return `${origin}/sign-in.html?${query}`;
 };
 
@@ -168,9 +174,9 @@ export const keyRound = (deps: {
 } => {
     let up: { app: string; why: KeyWhy; enter?: string } | undefined;
     let going = false;
-    const go = (enter: string | undefined) => {
+    const go = (enter: string | undefined, why: KeyWhy) => {
         going = true;
-        deps.go(roundAddress(deps.origin, deps.place(), enter));
+        deps.go(roundAddress(deps.origin, deps.place(), enter, why));
     };
     return {
         heard(said) {
@@ -188,7 +194,7 @@ export const keyRound = (deps: {
             const lead = keyLead({ who, how, front: deps.front(), app: said.app, marks: marksOf(keeper) });
             if (lead === "nothing") return;
             // (Where the tab kept nothing, nobody is taken by itself: the note, with its press.)
-            if (lead === "by-itself" && keepMark(keeper, who!)) return go(said.enter);
+            if (lead === "by-itself" && keepMark(keeper, who!)) return go(said.enter, said.why);
             // (One note: over the app in front. An app it was over before has its place back.)
             const was = up?.app;
             up = { app: said.app, why: said.why, ...(said.enter === undefined ? {} : { enter: said.enter }) };
@@ -198,7 +204,7 @@ export const keyRound = (deps: {
         press() {
             // (The press is the person's: the round is made whatever the tab keeps.)
             if (!up || going || !deps.who() || deps.front() !== up.app) return;
-            go(up.enter);
+            go(up.enter, up.why);
         },
         note: () => (up ? { app: up.app, why: up.why } : undefined),
         forget() {

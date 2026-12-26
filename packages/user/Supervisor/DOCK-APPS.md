@@ -797,9 +797,11 @@ And by who is hostile:
   (section 14). Then, in front, it can cost the person one move to the
   network's own sign-in page per account per tab. It learns nothing by
   it and chooses nothing: the round names no app, the place to come back
-  to is the dock's own address with nothing of the word in it, and the
-  vault's request goes on only in the form of one, to be read by the
-  vault's own page as before.
+  to is the dock's own address with nothing of the word in it, the cause
+  goes on only as one of the supervisor's two words (`why`: "locked" or
+  "no-key"; the sign-in page then acts on it however long ago the call
+  failed, gofractally/psibase#3359), and the vault's request goes on only
+  in the form of one, to be read by the vault's own page as before.
 - A HOSTILE SITE (a page at its own address, framing the supervisor) is
   led by nobody and told nothing. It no longer receives the vault's
   request from a refused submit.
@@ -823,6 +825,10 @@ And by who is hostile:
    read for this piece: nothing here is claimed of it.
 5. A browser that keeps the supervisor frame's storage apart from the
    sign-in page's: the frame's note for that page may not be seen there.
+   The dock's round does not need it: it says the cause in its address,
+   and the sign-in page takes the account from its own record
+   (`Supervisor/ui/src/sign-in/key-again.ts`). An app's page in a tab of
+   its own still does.
 6. An app's page at its own address still draws and acts where the app has
    not handed its address to Home (gofractally/psibase#2892).
 7. A LIVE QUERY that sends a transaction of its own has no one answer to

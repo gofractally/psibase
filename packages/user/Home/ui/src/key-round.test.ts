@@ -9,7 +9,8 @@
 //      one signed in, and nothing else. Not the round, not a page load, not another app in front, not another account
 //      in between or signing, not anything a page says. The tab keeps EVERY account it was taken for (a list).
 //   c. WHERE THE TAB GOES AND COMES BACK TO: the network's sign-in page, and the dock's own place. Nothing of the
-//      frame's word is in the address but the vault's request, in the form of one.
+//      frame's word is in the address but the vault's request, in the form of one, and the cause, in one of the
+//      supervisor's two words (gofractally/psibase#3359: the sign-in page acts on it however long ago the call failed).
 //
 // WHAT IS PLAYED: the tab's own storage; for the last group the dock's page as far as the making of the supervisor's
 // frame touches it (a document that makes one frame, a window that takes listeners). WHAT IS REAL: the rule and the
@@ -101,6 +102,17 @@ describe("THE ADDRESS OF THE ROUND (`roundAddress`)", () => {
     it("WHAT IS NO REQUEST OF THE VAULT'S is not passed on as `enter`; the longest that is one goes as it came", () => {
         for (const enter of ["rq 1", "rq/1", "a&refresh=0", "", "x".repeat(513), 7, ["rq"], null, undefined]) expect(read(roundAddress(SUPERVISOR, "/@tokens/send?to=bob", enter)), JSON.stringify(enter)).toEqual(ROUND);
         expect(read(roundAddress(SUPERVISOR, "/@tokens/send?to=bob", "x".repeat(512)))).toEqual({ ...ROUND, enter: "x".repeat(512) });
+    });
+
+    // (gofractally/psibase#3359: the sign-in page knew the cause only from a note it takes for a minute. A press
+    // later than that reached a page that knew of none.)
+    it("THE CAUSE is in the address, in one of the supervisor's two words, with or without the vault's request", () => {
+        expect(read(roundAddress(SUPERVISOR, "/@tokens/send?to=bob", undefined, "locked"))).toEqual({ ...ROUND, why: "locked" });
+        expect(read(roundAddress(SUPERVISOR, "/@tokens/send?to=bob", ENTER, "no-key"))).toEqual({ ...ROUND, enter: ENTER, why: "no-key" });
+    });
+
+    it("WHAT IS NEITHER OF THE TWO WORDS is not passed on as the cause", () => {
+        for (const why of ["", "replaced", "Locked", "no-key&relogin=bob", "locked ", 7, ["locked"], null, undefined]) expect(read(roundAddress(SUPERVISOR, "/@tokens/send?to=bob", undefined, why)), JSON.stringify(why)).toEqual(ROUND);
     });
 });
 
@@ -207,11 +219,11 @@ describe("THE DOCK'S NOTE", () => {
 describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB; after that only the press in the dock's note takes it", () => {
     for (const who of SIGNED_IN)
         for (const [why, enter, round] of [
-            ["locked", undefined, ROUND],
-            ["no-key", undefined, ROUND],
-            ["no-key", ENTER, { ...ROUND, enter: ENTER }],
+            ["locked", undefined, { ...ROUND, why: "locked" }],
+            ["no-key", undefined, { ...ROUND, why: "no-key" }],
+            ["no-key", ENTER, { ...ROUND, enter: ENTER, why: "no-key" }],
         ] as const)
-            it(`signed in as ${who}, ${why}${enter ? " with the vault's request" : ""}: taken once, to the round, back to the dock's own place without its fragment; then the note with the reason, and its press makes the same round`, () => {
+            it(`signed in as ${who}, ${why}${enter ? " with the vault's request" : ""}: taken once, to the round, which says the cause, back to the dock's own place without its fragment; then the note with the reason, and its press makes the same round`, () => {
                 const keeper = tab();
                 const first = dock({ who, keeper });
                 first.keys.heard({ why, app: "tokens", ...(enter ? { enter } : {}) });
@@ -248,7 +260,7 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
             d.keys.heard({ why: "no-key", app: "tokens" });
             expect([d.went, d.keys.note()]).toEqual([[], { app: "tokens", why: "no-key" }]);
             d.keys.press();
-            expect(d.went.map(read)).toEqual([ROUND]);
+            expect(d.went.map(read)).toEqual([{ ...ROUND, why: "no-key" }]);
         }
     });
 
@@ -263,7 +275,7 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
             keeper.setItem(KEY_MARK, held);
             const w = dock({ keeper });
             w.keys.heard({ why: "locked", app: "tokens" });
-            expect([w.went.map(read), marksOf(keeper)], JSON.stringify(held)).toEqual([[ROUND], [READABLE]]);
+            expect([w.went.map(read), marksOf(keeper)], JSON.stringify(held)).toEqual([[{ ...ROUND, why: "locked" }], [READABLE]]);
         }
     });
 
@@ -283,7 +295,19 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
         expect(d.went).toEqual([]);
         d.facts.who = READABLE;
         d.keys.press();
-        expect(d.went.map(read)).toEqual([ROUND]);
+        expect(d.went.map(read)).toEqual([{ ...ROUND, why: "locked" }]);
+    });
+
+    // (gofractally/psibase#3359. The press may come long after the call that failed: the cause goes with it.)
+    it("THE PRESS SAYS THE CAUSE THE NOTE SAYS: the one the frame said last for the app in front, with the vault's request it said then", () => {
+        const keeper = tab();
+        keepMark(keeper, READABLE);
+        const d = dock({ keeper });
+        d.keys.heard({ why: "locked", app: "tokens", enter: ENTER });
+        d.keys.heard({ why: "no-key", app: "tokens" });
+        expect(d.keys.note()).toEqual({ app: "tokens", why: "no-key" });
+        d.keys.press();
+        expect(d.went.map(read)).toEqual([{ ...ROUND, why: "no-key" }]);
     });
 
     it("THE ROUND LEFT BY BACK, in a browser that kept the page: shown again as it was while leaving, what fails next is heard again, and is the note (the tab was taken once)", () => {
@@ -357,7 +381,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         d.keys.heard({ why: "", app: "tokens" });
         expect([d.keys.note(), marksOf(keeper), d.changed, d.went]).toEqual([undefined, [], ["tokens", "tokens"], []]);
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect([d.went.map(read), marksOf(keeper)]).toEqual([[ROUND], [READABLE]]);
+        expect([d.went.map(read), marksOf(keeper)]).toEqual([[{ ...ROUND, why: "locked" }], [READABLE]]);
     });
 
     it("HEARD WITH EVERY SIGNED TRANSACTION, however often: with no note up and no mark of the account nothing is drawn, nobody is moved, and the next refusal takes the tab once as the first did", () => {
@@ -365,7 +389,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         for (let i = 0; i < 5; ++i) d.keys.heard({ why: "", app: "tokens" });
         expect([d.went, d.keys.note(), d.drawn(), marksOf(d.facts.keeper)]).toEqual([[], undefined, 0, []]);
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect(d.went.map(read)).toEqual([ROUND]);
+        expect(d.went.map(read)).toEqual([{ ...ROUND, why: "locked" }]);
     });
 
     it("SAID OF A PAGE BEHIND ANOTHER it lets go all the same (it is the frame's word of the account, not a page's); said while the keepers differ, or for nobody, it lets nothing go", () => {
@@ -393,7 +417,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         expect([d.keys.note(), marksOf(keeper)]).toEqual([undefined, [READABLE]]);
         // (For the second account the tab was not taken: once, for it. Both are kept.)
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect([d.went.map(read), marksOf(keeper)]).toEqual([[ROUND], [READABLE, "bob"]]);
+        expect([d.went.map(read), marksOf(keeper)]).toEqual([[{ ...ROUND, why: "locked" }], [READABLE, "bob"]]);
         // BACK AS THE FIRST ACCOUNT (the page loaded anew, the same tab), with nothing signed since.
         const first = dock({ keeper });
         first.keys.heard({ why: "locked", app: "tokens" });
@@ -419,15 +443,15 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         // (The second, having signed since, is taken once more.)
         const secondAgain = dock({ keeper, who: "bob" });
         secondAgain.keys.heard({ why: "locked", app: "tokens" });
-        expect(secondAgain.went.map(read)).toEqual([ROUND]);
+        expect(secondAgain.went.map(read)).toEqual([{ ...ROUND, why: "locked" }]);
     });
 });
 
-describe("c. WHERE THE TAB GOES: nothing of the frame's word is in the address but the vault's request", () => {
+describe("c. WHERE THE TAB GOES: nothing of the frame's word is in the address but the vault's request and the cause", () => {
     it("THE PLACE IS THE DOCK'S OWN, whichever app the word names and whatever it holds beside", () => {
         const d = dock({ front: "evil", here: "/@evil/x?y=1#frag" });
-        d.keys.heard({ why: "no-key", app: "evil", enter: ENTER, ...({ path: "/@tokens/send?to=mallory", place: "https://elsewhere.example/", return: "https://elsewhere.example/", session: 9 } as object) });
-        expect(d.went.map(read)).toEqual([{ ...ROUND, path: "/@evil/x?y=1", enter: ENTER }]);
+        d.keys.heard({ why: "no-key", app: "evil", enter: ENTER, ...({ path: "/@tokens/send?to=mallory", place: "https://elsewhere.example/", return: "https://elsewhere.example/", session: 9, account: "mallory", relogin: "mallory" } as object) });
+        expect(d.went.map(read)).toEqual([{ ...ROUND, path: "/@evil/x?y=1", enter: ENTER, why: "no-key" }]);
         expect(d.went[0]).not.toContain("elsewhere");
         expect(d.went[0]).not.toContain("mallory");
     });
@@ -470,7 +494,7 @@ describe("WHO IS HEARD: the frame the dock made, by its window and its origin; a
         p.say({ type: MESSAGE, channel: "tokens:3:c1", payload: answer });
         p.say(WORD);
         expect(p.told).toEqual([[3, { type: MESSAGE, channel: "c1", payload: answer }]]);
-        expect(p.went.map(read)).toEqual([{ ...ROUND, enter: ENTER }]);
+        expect(p.went.map(read)).toEqual([{ ...ROUND, enter: ENTER, why: "no-key" }]);
     });
 
     it("THE SAME WORD FROM AN APP'S FRAME, from that frame's window under another origin, from another window at the supervisor's origin, or from no window, takes nobody and lets nothing go; the dock's own frame is heard after each", () => {
