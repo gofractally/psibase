@@ -14,6 +14,12 @@
 // The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
 // directory is named with TOKENS_E2E: the account that sends a transfer
 // first accepts the network's token and claims its welcome, in the wallet.
+//
+// LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
+// counted from 1 in the order they are run), as it ends after its last, and
+// says in a line that it was stopped there: no step after it is run, and
+// none of them is counted as passed.
+// PLAYWRIGHT_CORE and PSIBASE_CA: as signin-lib.mjs takes them.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -26,6 +32,7 @@ import {
     SIGN_IN,
     T,
     app,
+    browser,
     buttonSays,
     carryOn,
     chainId,
@@ -41,12 +48,33 @@ import {
     signOutEverywhere,
     signUp,
     snap,
-    step,
+    step as oneStep,
     vaultKeys,
     visible,
     wallet,
     welcome,
 } from "./signin-lib.mjs";
+
+/** The step the walk ends after (LAST_STEP); undefined: its last. */
+const lastStep = process.env.LAST_STEP === undefined ? undefined : Number(process.env.LAST_STEP);
+if (lastStep !== undefined && !(Number.isInteger(lastStep) && lastStep >= 1)) {
+    console.error(`manage-keys.mjs: LAST_STEP is ${JSON.stringify(process.env.LAST_STEP)}: it is the number of the step the walk ends after, 1 or more. No step was run.`);
+    await browser.close();
+    process.exit(2);
+}
+/** How many of the walk's steps have passed. */
+let passed = 0;
+/**
+ * One step of the walk (signin-lib.mjs's `step`: a step that fails ends the run there). After the step LAST_STEP
+ * names the walk ends as it does after its last, and says that it was stopped: what comes after is not run.
+ */
+const step = async (p, label, fn) => {
+    await oneStep(p, label, fn);
+    passed += 1;
+    if (passed !== lastStep) return;
+    await done(`stopped after step ${lastStep} by LAST_STEP: EVERY STEP AFTER IT WAS NOT RUN.`);
+    process.exit(0);
+};
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
@@ -647,4 +675,5 @@ await step(a, "signing out of the browser removes every key the vault kept for i
     return `${before.length} key(s) before, none after`;
 });
 
-await done(`accounts: ${A}, ${B}`);
+// (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
+await done(`accounts: ${A}, ${B}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk has ${passed} steps, and all were run.` : ""}`);

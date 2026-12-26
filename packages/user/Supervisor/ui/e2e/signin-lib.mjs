@@ -5,11 +5,23 @@
 // A script that uses this is run from a directory that holds it, the script
 // and signup-steps.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
-import { chromium } from "playwright-core";
+//
+// THE BROWSER LIBRARY: PLAYWRIGHT_CORE names a directory that holds node_modules/playwright-core, as signed-log.mjs
+// takes it. Where it is not set the library is looked for from where THIS FILE stands (a directory that holds this
+// file and node_modules/playwright-core, or one above it), as an import by name finds it.
+//
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN: PSIBASE_CA names that CA's DIRECTORY (the one that
+// holds ca.pem), as signed-log.mjs takes it, and production-signed-log.mjs can then run a script that uses this as
+// its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+
+const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
 // (The way through a sign-up and a sign-in is signup-steps.mjs's, for a script with a browser of its own too.)
 export { HOW, NAME_FORM, S, T, equip, openVault, promptedAt, visible };
@@ -28,7 +40,8 @@ if (!/^\d+$/.test(port ?? "")) {
 export const app = process.env.APP ?? "profiles";
 export const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
-export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+export const root = `${host}:${port}`;
 export const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 export const shots = process.env.SHOTS ?? "/tmp/sign-in-flow-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -39,7 +52,31 @@ export const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-export const browser = await chromium.launch({ executablePath: exe, headless: true });
+// PSIBASE_CA, as signed-log.mjs does it: the node's own certificate is asked of the node and CHECKED AGAINST THAT CA
+// here (Node's TLS: a certificate the CA did not sign ends the run before a browser is started); the browser is then
+// told that certificate's public key, and that every name under the network's is this machine and no other name is
+// anywhere.
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir) return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `supervisor.${host}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for supervisor.${host}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const pins = await pinned().catch((e) => {
+    console.error(`signin-lib.mjs: ${String(e?.message ?? e).split("\n")[0].slice(0, 300)}. Nothing was started.`);
+    process.exit(2);
+});
+// (With a pinned certificate the browser is started as signed-log.mjs starts it; without one, as before.)
+export const browser = await chromium.launch({ executablePath: exe, headless: true, ...(pins.length ? { args: ["--disable-features=LocalNetworkAccessChecks", ...pins] } : {}) });
 
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
