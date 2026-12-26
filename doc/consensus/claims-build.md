@@ -3651,6 +3651,13 @@ before: 4.9). Each can change as is said with it.
    | 512 pages, a byte written in every 4 KiB | 13.2 µs | 4,680.3 µs | 645.2 µs | 5,341.5 µs | 90,114 | 66.8 to 190.8 million |
    | 1 page grown to 512, a byte written in every 4 KiB | 26.7 µs | 4,748.8 µs (and 4.8 µs for the grow, in its start) | 633.3 µs | 5,416.6 µs | 90,118 | 67.7 to 193.5 million |
 
+   THE LAST COLUMN OF EACH TABLE IS AT ITS OWN HOST'S RATES. A time is worth another
+   number of units on every host, so the test is told the two rates of the host it runs
+   on and prints them in its heading. (Until it was, it printed that column at the first
+   host's 0.045 and 0.02 wherever it ran: a run of it on the second host from before
+   then shows the second host's times at the first host's rates, which is a figure of
+   neither. The second table's column here was worked out at the second host's rates.)
+
    The gas is the same on both hosts, to the unit. The times are not: an instance that is
    not written takes a tenth there of what it takes on the first host (2.5 µs for 27.6
    µs; the data segment is mapped and not copied, 4.7 µs for 621.5 µs), and a page that
@@ -3690,9 +3697,12 @@ before: 4.9). Each can change as is said with it.
       so that the default limit holds 33 of them IN ALL THE RUNS OF ONE TRANSACTION'S
       CHECK TOGETHER (4.3, "What a check costs a node": a run is given what the runs
       before it left). Writing them all is then 0.1 s on the first host and 0.18 s on
-      the second, within what the same limit is worth in count (item 3). That is of the
-      check a block's or a producer's queue's transaction gets; a node's own pre-check
-      on a request thread is not held to it (4.5).
+      the second; reading every page before it is written, 0.29 s on the second ("A PAGE
+      READ BEFORE IT IS WRITTEN", below: 33 times 8.8 ms). Both are within what the same
+      limit is worth in count at the unit of that host's costliest checker, 0.34 s (item
+      3 of "The numbers", `limit`, further down; not the item 3 just below this one).
+      That is of the check a block's or a producer's queue's transaction gets; a node's
+      own pre-check on a request thread is not held to it (4.5).
    3. NOT TAKEN in this step: bringing the default limits for proofs down to what
       checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
       are not this step's.
@@ -3720,8 +3730,11 @@ before: 4.9). Each can change as is said with it.
    other work going on and are read to a factor of two; P-384's unit there is of a run in
    which the other checkers took 0.033 to 0.057 ns. Against the costliest of the one
    release run, R1's 0.044 ns, the two instances are covered 2.29 and 1.86 times. In the
-   later run on that host the two took 0.0112 and 0.0110 ns for each charged unit.) THE
-   COMPARISON HOLDS ON BOTH HOSTS, WITH ABOUT A FACTOR OF TWO.
+   later run on that host the two took 0.0112 and 0.0110 ns for each charged unit.) FOR
+   PAGES THAT ARE WRITTEN THE COMPARISON HOLDS ON BOTH HOSTS, WITH ABOUT A FACTOR OF TWO.
+   FOR PAGES THAT ARE READ AND THEN WRITTEN IT HOLDS ON THE SECOND HOST BY 1.18, AND BY
+   P-384'S UNIT ALONE ("A PAGE READ BEFORE IT IS WRITTEN", below): that row is the worst
+   that was found, and it is what the margin of the charge is.
 
    WHAT IS NOT COVERED, AND WHY THE BOUND DOES NOT NEED IT. A charged unit of memory
    that is written buys more of a node's time than a unit of the cheapest checker. On
@@ -3731,21 +3744,27 @@ before: 4.9). Each can change as is said with it.
    the first host both are covered at BLS's rate of the release run as well, 0.027 ns:
    1.41 and 1.14 times.) The bound is not made at BLS's rate. It is made at the unit of
    the costliest checker, which the limit has to be read at anyway, since a transaction
-   may spend all of it there; and memory that is written is under that by half. A page
-   charged at the cheapest checker's rate would be half as much again and would bound
-   nothing more.
+   may spend all of it there; and memory that is written is under that by half (read
+   first and then written, by 15% on the second host). A page charged at the cheapest
+   checker's rate would be half as much again and would bound nothing more.
 
    WHAT WOULD MAKE THE CHARGE WRONG, AND IS WATCHED FOR: a host or an engine where
    writing a page takes more for each charged unit than a unit of the costliest
    checker takes. On the second host that is a 64 KiB page that takes above about 20
-   µs to be written and given back (it took 10.4 to 10.6 µs), the rest unchanged; or a
-   costliest checker made twice as fast. What measures it is
-   `measure_the_largest_instance_the_proof_limits_allow` of the engine crate, whose last
-   column is the time for each charged unit, beside the `ns/gas` that
-   `what_the_stored_checkers_use` prints. IT IS RUN BY HAND (`--ignored`) AND IS NOT IN
-   THE SET: it measures time, which no test of the set hangs on. In `rust/node`:
+   µs to be had and given back, the rest unchanged (written, it took 10.3 to 10.6 µs;
+   read and then written, 17.1 µs); or a costliest checker made twice as fast (1.18
+   times as fast, for the pages that are read first. In a later run on that host
+   P-384's unit was 0.076 ns and not 0.080, which leaves 1.12). What measures it is
+   `measure_the_largest_instance_the_proof_limits_allow` of the engine crate. It is told
+   what a unit takes in the costliest and in the cheapest standard checker on the host
+   it runs on (the `ns/gas` that `what_the_stored_checkers_use` prints there), and its
+   last two columns are the time for each charged unit and how many times that the
+   costliest checker's unit is: at least 1 where the comparison holds. IT IS RUN BY
+   HAND (`--ignored`) AND IS NOT IN THE SET: it measures time, which no test of the set
+   hangs on. In `rust/node`, with the host's own two figures:
 
    ```
+   COSTLIEST_CHECKER_UNIT_NS=0.080 CHEAPEST_CHECKER_UNIT_NS=0.028 \
    cargo test --locked --release -p psizam --features engine --test engine \
      measure_the_largest_instance_the_proof_limits_allow -- --ignored --nocapture
    ```
@@ -3768,8 +3787,17 @@ before: 4.9). Each can change as is said with it.
      charged 129,196,613). On the first host, in the later run: 1,607.5 µs, 0.0124 ns
      for each charged unit, where the same pages written without being read took 1,442.2
      µs, 0.0112 ns, in the same run: a ninth more, and a quarter of the costliest
-     checker's unit. NOT MEASURED ON THE SECOND HOST: OWED, with the next run of the test
-     there.
+     checker's unit. On the second host (one release run, in which the same pages
+     written without being read took 5,260.4 µs, 0.0407 ns, and grown and written
+     5,323.4 µs, 0.0412 ns): 8,771.1 µs, 0.0679 ns for each charged unit. That is two
+     thirds more than writing alone (its pages are 4 KiB: each read is given a page of
+     zeros and each write another, 16 of each for a page of 64 KiB), and 85% of the
+     costliest checker's unit there: P-384's 0.080 ns covers it 1.18 times. IT IS OVER
+     THE UNIT OF EVERY OTHER CHECKER ON THAT HOST (R1 0.048, K1 0.044, BLS 0.028 ns).
+     OPEN: whether the charge, or what it is held to, changes for this row is settled
+     by the conductor together with what a counted unit buys in code that is no checker
+     (`measure_what_a_counted_unit_buys` of the engine crate); no number is changed
+     here.
    - A RUN THAT IS REFUSED PAYS NOTHING, so what a run can map and write before it is
      found over is unpaid work. While what a run grew by was drawn only when its entry
      ended, a run given some 100,000 units could grow to 512 pages and write them all

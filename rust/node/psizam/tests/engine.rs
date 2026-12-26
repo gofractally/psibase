@@ -1131,19 +1131,25 @@ fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
 /// a pool as the node has it, under the default limits a claim's code is
 /// held to: 512 pages of memory, 8,192 table elements, a module and a data
 /// segment of 8 MiB.
-/// `cargo test -p psizam --features engine --test engine measure_the_largest_instance -- --ignored --nocapture`.
+/// `COSTLIEST_CHECKER_UNIT_NS=0.046 CHEAPEST_CHECKER_UNIT_NS=0.027 cargo test --release -p psizam --features engine --test engine measure_the_largest_instance -- --ignored --nocapture`.
 /// The times are of this build and this machine, and nothing is pinned.
 /// What the engine does to make an instance is in no count (4.4); what a
 /// module runs is counted, and `gas` is what the run used here.
 ///
-/// THE LAST COLUMN IS WHAT THE CHARGE FOR A PAGE IS HELD TO (4.1, "The
-/// numbers", 2): the time a charged unit buys, in nanoseconds, where the
-/// node charges a check a `setup`, a page for each 64 KiB page its
-/// instance holds and its count, under the default pair. For a run that
-/// writes every page it holds it is to be at most what a unit buys in the
-/// costliest standard checker (`what_the_stored_checkers_use` prints
-/// those, `ns/gas`). Run by hand on a host that is to be measured; not in
-/// the set.
+/// IT IS TOLD THE HOST'S OWN TWO RATES, what a unit takes in the costliest
+/// and in the cheapest standard checker ON THE HOST THAT IS MEASURED, in
+/// nanoseconds (`what_the_stored_checkers_use` of the node's tests prints
+/// them, `ns/gas`): a time is worth another number of units on every
+/// host, and one host's rates say nothing of another's times.
+///
+/// THE LAST TWO COLUMNS ARE WHAT THE CHARGE FOR A PAGE IS HELD TO (4.1,
+/// "The numbers", 2): the time a charged unit buys, in nanoseconds, where
+/// the node charges a check a `setup`, a page for each 64 KiB page its
+/// instance holds and its count, under the default pair; and how many
+/// times that the costliest checker's unit is. For a run that writes
+/// every page it holds the first is to be at most what a unit buys in the
+/// costliest standard checker: the second at least 1. Run by hand on a
+/// host that is to be measured; not in the set.
 #[test]
 #[ignore]
 fn measure_the_largest_instance_the_proof_limits_allow() {
@@ -1151,6 +1157,19 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
     // The default pair's `setup` and its page (a quarter of it).
     const SETUP: u64 = 1_000_000;
     const PAGE: u64 = SETUP / 4;
+    let rate = |name: &str, which: &str| -> f64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name}: what a unit of the {which} standard checker takes on this host, \
+                     in nanoseconds (`what_the_stored_checkers_use` prints it, `ns/gas`)"
+                )
+            })
+    };
+    let costliest = rate("COSTLIEST_CHECKER_UNIT_NS", "costliest");
+    let cheapest = rate("CHEAPEST_CHECKER_UNIT_NS", "cheapest");
     let limit = VmOptions::default();
     let (pages, elements) = (limit.max_pages, limit.max_table_elements);
     assert_eq!((pages, elements), (512, 8192));
@@ -1258,7 +1277,7 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
     )
     .unwrap();
     println!(
-        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth at 0.045 and at 0.02 ns a unit   charged, and ns a charged unit",
+        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth in units of this host's costliest checker ({costliest} ns) and of its cheapest ({cheapest} ns)   charged, ns a charged unit, and how many times that the costliest checker's unit is",
         "instance", "make us", "start us", "run us", "end us", "whole us", "gas"
     );
     for (name, text, touches) in &modules {
@@ -1300,15 +1319,16 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
         // What the node charges a check that holds this: a setup, a page
         // for each page held, and the count.
         let charged = SETUP + PAGE * held + gas;
+        let a_charged_unit = whole * 1e3 / charged as f64;
         println!(
-            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}   {charged:>11} {:>7.4}",
+            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}   {charged:>11} {a_charged_unit:>7.4} {:>7.2}",
             median(0),
             median(1),
             median(2),
             median(3),
-            whole * 1e3 / 0.045,
-            whole * 1e3 / 0.02,
-            whole * 1e3 / charged as f64,
+            whole * 1e3 / costliest,
+            whole * 1e3 / cheapest,
+            costliest / a_charged_unit,
         );
     }
 }
