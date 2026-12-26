@@ -800,6 +800,62 @@ mod tests {
         }
     }
 
+    /// THE FAULT THIS CATCHES: a list the service refuses to who is not its
+    /// partner handed on as a list, or failed in words a page cannot tell
+    /// from "the record cannot be read". The service's answer to anybody
+    /// but the partner (`refused` of a list in the file: the session of
+    /// another account, and no session) names the list's field as failed,
+    /// in words that begin `permission denied`: this plugin says "Not
+    /// signed in" with those words, and asks nothing more.
+    ///
+    /// A case without `answer` has not been run by the service's own test
+    /// yet, and this fails on it in those words.
+    #[test]
+    fn a_list_the_service_refuses_is_not_signed_in_in_the_services_words() {
+        for (asked, list) in LISTS {
+            let lists = recovery();
+            let refused = member(&lists, "lists")
+                .as_array()
+                .expect("`lists`")
+                .iter()
+                .find(|part| part["field"] == list.field())
+                .unwrap_or_else(|| panic!("the file has no list `{}`", list.field()))["refused"]
+                .as_array()
+                .expect("`refused`")
+                .clone();
+            // By the session of another account, and with no session.
+            assert_eq!(refused.len(), 2, "{}", list.field());
+            for case in &refused {
+                let said = text(case, "name");
+                let partner = text(case, "partner");
+                let answer = case.get("answer").unwrap_or_else(|| {
+                    panic!(
+                        "`{said}`: the case has no `answer`: the service's own test has not \
+                         written it yet"
+                    )
+                });
+                let answer = unhex(answer.as_str().expect("`answer`"));
+                let (records, posted) = read_in_turn(
+                    asked(partner),
+                    &[
+                        Service::Answers(&answer),
+                        Service::Fails("asked on after a refusal"),
+                    ],
+                );
+                let why = records.expect_err("no list was read");
+                assert_eq!(
+                    why.message,
+                    format!("Not signed in: {}", text(member(case, "failed"), "message")),
+                    "{said}"
+                );
+                // One request: the first page's, as the maker makes it.
+                let number = psibase::AccountNumber::from_exact(partner).unwrap().value;
+                let first = auth_sig_record::first_page(list, number, auth_sig_record::PAGE);
+                assert_eq!(posted, [first.request().to_vec()], "{said}");
+            }
+        }
+    }
+
     /// THE FAULT THIS CATCHES: text that is no account's name asked about.
     /// It is refused in words and the service is asked nothing.
     #[test]

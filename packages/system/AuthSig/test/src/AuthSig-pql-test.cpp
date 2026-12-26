@@ -14,8 +14,9 @@
 // TWO FILES ARE HELD TO WHAT THE RUNNING SERVICE ANSWERS, so that every
 // reader is held to one file and not to its own reading:
 //   ../vectors/record-pql.json   the packed request and answer of each case,
-//                                and of each page of a recovery partner's
-//                                two lists
+//                                of each page of a recovery partner's two
+//                                lists, and of each list as it is refused
+//                                to anybody but the partner
 //   ../../schema.bin             the schema a page's queries are prepared
 //                                against at build time
 // A run with PSIO_WRITE_FIXTURES=1 in its environment writes both from the
@@ -290,6 +291,33 @@ namespace
       std::optional<std::vector<FilePage>> pages;
    };
    PSIO_REFLECT(FileListCase, name, partner, first, accounts, pages)
+   // What an answer says of a field it did not answer, in plain members
+   struct FileFailed
+   {
+      // Where the field is, in the answer's keys
+      std::string at;
+      // The service's own words
+      std::string message;
+   };
+   PSIO_REFLECT(FileFailed, at, message)
+   // A list asked by anybody but the partner: its first page, refused
+   struct FileRefused
+   {
+      std::string name;
+      // Whose list is asked, and for how many accounts
+      AccountNumber partner;
+      std::uint32_t first = 0;
+      // Whose session asks. Nothing: nobody's (the request has no session)
+      std::optional<AccountNumber> asker;
+      // What the answer says, written by hand
+      FileFailed failed;
+      // Hex: what is POSTed to `/pql` and the whole answer. Written by a
+      // run with PSIO_WRITE_FIXTURES=1. Nothing: the case has not been run
+      // yet, and the test fails for it
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FileRefused, name, partner, first, asker, failed, request, answer)
    struct FileList
    {
       // The field of the query root: accountsByPartner or requestsForPartner
@@ -299,9 +327,13 @@ namespace
       // `$partner`, `$first` and `$after`.
       std::string               query;
       std::vector<FileListCase> cases;
+      // The same question, asked by anybody but the partner
+      std::vector<FileRefused> refused;
    };
-   PSIO_REFLECT(FileList, field, query, cases)
-   // One case of the query that asks an account's recovery requests alone
+   PSIO_REFLECT(FileList, field, query, cases, refused)
+   // One case of a query that asks an account's recovery requests by their
+   // ids: alone (`requests`), or after its whole record
+   // (`recordWithRequests`)
    struct FileIdsCase
    {
       std::string   name;
@@ -329,9 +361,11 @@ namespace
       std::vector<FileHeld>    records;
       // Nothing: the part has no such query, and its test fails for it
       std::optional<FileIds> requests;
+      // The whole record and, after it, the ids. Nothing: as `requests`
+      std::optional<FileIds> recordWithRequests;
       std::vector<FileList>  lists;
    };
-   PSIO_REFLECT(FilePartnerPart, rule, records, requests, lists)
+   PSIO_REFLECT(FilePartnerPart, rule, records, requests, recordWithRequests, lists)
 
    struct File
    {
@@ -831,16 +865,13 @@ namespace
       CHECK(contains(answer, unhex(key.key)));
    }
 
-   // What `node` (an account of a partner's list, read as JSON) says is what
-   // the plain members of `held` say: the account, its two keys, whether a
-   // change is pending, how many replaced owner keys it has and, of every
-   // set of new keys that waits for the partner, in the order of the ids,
-   // the id and the two keys.
-   void sameAccountAs(const psio::json_value& node,
-                      const FileHeld&         held,
-                      std::span<const char>   answer)
+   // What `node` (an account's record in an answer read as JSON) says is
+   // what the plain members of `r` say: the account, its two keys, whether
+   // a change is pending and how many replaced owner keys it has.
+   void sameRecordAs(const psio::json_value& node,
+                     const FileRecord&       r,
+                     std::span<const char>   answer)
    {
-      const auto& r = held.record;
       CHECK(psio::to_ijson(at(node, {"account"})) == "\"" + r.account.str() + "\"");
       sameKeyAs(at(node, {"owner"}), r.owner, answer);
       sameKeyAs(at(node, {"active"}), r.active, answer);
@@ -848,6 +879,17 @@ namespace
       auto priors = at(node, {"priorOwners"}).as_array();
       REQUIRE(priors != nullptr);
       CHECK(priors->size() == r.priorOwners.size());
+   }
+
+   // What `node` (an account of a partner's list, read as JSON) says is what
+   // the plain members of `held` say: its record (`sameRecordAs`) and, of
+   // every set of new keys that waits for the partner, in the order of the
+   // ids, the id and the two keys.
+   void sameAccountAs(const psio::json_value& node,
+                      const FileHeld&         held,
+                      std::span<const char>   answer)
+   {
+      sameRecordAs(node, held.record, answer);
       auto requests = at(node, {"recoveryRequests"}).as_array();
       REQUIRE(requests != nullptr);
       REQUIRE(requests->size() == held.recoveryRequests.size());
@@ -1626,12 +1668,25 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
 // is the last. The first page is given no place to start after; each later
 // one is given the place the page before it ended.
 //
+// ANYBODY BUT THE PARTNER IS REFUSED, AND THE REFUSAL IS AN ANSWER
+// (`refused` of a list): the same first page asked with the session of
+// another account, and with no session, is answered (status 200, the
+// bytes of an answer) with the list's field null and that one field named
+// as failed, in the service's own words. The request does not end in an
+// abort: a reader is handed bytes it can read, and reads no host's
+// sentence for what it means.
+//
 // Fails when the request or the answer of a page changes by one byte, when
 // a read takes another number of pages than the file has, when the pages
 // do not list the accounts the file says, in its order, or do not say of
 // an account what its plain members say, when `accounts` of a case is not
-// what the records of the file make it, or when a case has no pages. A run
-// with PSIO_WRITE_FIXTURES=1 writes the pages into the file and fails.
+// what the records of the file make it, or when a case has no pages. Fails
+// when a list asked by another than the partner is answered with the
+// list, is not answered at all (the request aborted), is answered in
+// other words or with another field named than the file says, or with any
+// key of the partner's accounts in the answer; and when a refused case has
+// no bytes. A run with PSIO_WRITE_FIXTURES=1 writes the pages and the
+// refused cases' bytes into the file and fails.
 TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has them, byte for byte")
 {
    auto bytes = readFile(vectorPath);
@@ -1650,13 +1705,23 @@ TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has th
 
    Fixture f;
    // A list is answered to the partner's own session: every partner of a
-   // case is an account that can sign in.
+   // case is an account that can sign in. So is every account whose session
+   // asks for another's list.
    std::vector<AccountNumber> partners;
+   const auto signsIn = [&](AccountNumber account)
+   {
+      if (account != f.asker && account != f.bob &&
+          std::find(partners.begin(), partners.end(), account) == partners.end())
+         partners.push_back(account);
+   };
    for (const auto& list : part.lists)
+   {
       for (const auto& c : list.cases)
-         if (c.partner != f.asker && c.partner != f.bob &&
-             std::find(partners.begin(), partners.end(), c.partner) == partners.end())
-            partners.push_back(c.partner);
+         signsIn(c.partner);
+      for (const auto& r : list.refused)
+         if (r.asker)
+            signsIn(*r.asker);
+   }
    for (auto partner : partners)
       f.t.addAccount(partner);
    // The tester refuses a write to the chain's state while a block is being
@@ -1782,6 +1847,98 @@ TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has th
             }
          }
       }
+
+      // The same question from anybody but the partner: the session of
+      // another account, and no session.
+      REQUIRE(list.refused.size() == 2);
+      bool byAnother = false;
+      bool byNobody  = false;
+      for (auto& r : list.refused)
+      {
+         INFO(r.name);
+         REQUIRE(r.first > 0);
+         REQUIRE((!r.asker || *r.asker != r.partner));
+         (r.asker ? byAnother : byNobody) = true;
+         // The partner has accounts that the list would tell: what is
+         // refused is not a list that would have been empty.
+         const bool listsSome =
+             std::any_of(part.records.begin(), part.records.end(),
+                         [&](const FileHeld& h)
+                         {
+                            return h.record.partner == r.partner &&
+                                   (!waiting || h.record.state != AccountState::normal);
+                         });
+         REQUIRE(listsSome);
+
+         pql::compiled_query compiled;
+         auto                request = f.preparedRequest(
+             schema, list.query,
+             "{\"partner\":\"" + r.partner.str() + "\",\"first\":" + std::to_string(r.first) + "}",
+             compiled);
+         REQUIRE(compiled.parameters.size() == 3);
+
+         // Kept while the request is posted: `post` takes a view of it
+         std::optional<std::string> session;
+         if (r.asker)
+            session = f.t.login(*r.asker, AuthService::service);
+         auto reply = session
+                          ? f.t.post(AuthService::service, "/pql", OctetBody{request}, *session)
+                          : f.t.post(AuthService::service, "/pql", OctetBody{request});
+
+         // The refusal is an answer: the request is not aborted.
+         INFO(text(reply));
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         const auto& answer = reply.body;
+         REQUIRE(!answer.empty());
+         REQUIRE(answer[0] == 0);
+
+         // The list's field is null, and it is the one field named as
+         // failed, in the words the file says (whatever the bytes of the
+         // file are, and before any are written into it).
+         auto response = f.read(schema, compiled, answer);
+         CHECK(at(response, {"data", list.field}).is_null());
+         auto errors = at(response, {"errors"}).as_array();
+         REQUIRE(errors != nullptr);
+         REQUIRE(errors->size() == 1);
+         auto message = at((*errors)[0], {"message"}).as_string();
+         REQUIRE(message != nullptr);
+         CHECK(*message == r.failed.message);
+         auto path = at((*errors)[0], {"path"}).as_array();
+         REQUIRE(path != nullptr);
+         REQUIRE(path->size() == 1);
+         auto key = (*path)[0].as_string();
+         REQUIRE(key != nullptr);
+         CHECK(*key == r.failed.at);
+         CHECK(r.failed.at == list.field);
+         // "You may not be told" is said in words that begin so: what a
+         // reader tells apart from every other refusal.
+         CHECK(r.failed.message.starts_with("permission denied"));
+         // Nothing of the partner's accounts is told.
+         for (const auto& h : part.records)
+         {
+            INFO(h.record.account.str());
+            CHECK(!contains(answer, unhex(h.record.owner.key)));
+            CHECK(!contains(answer, unhex(h.record.active.key)));
+         }
+
+         if (writing())
+         {
+            r.request = hex(request);
+            r.answer  = hex(answer);
+         }
+         else
+         {
+            INFO("the file has no bytes for this case: they are made by a run of this test "
+                 "with PSIO_WRITE_FIXTURES=1");
+            REQUIRE(r.request.has_value());
+            REQUIRE(r.answer.has_value());
+            CHECK(hex(request) == *r.request);
+            CHECK(hex(answer) == *r.answer);
+         }
+      }
+      CHECK(byAnother);
+      CHECK(byNobody);
    }
 
    if (writing())
@@ -1793,37 +1950,60 @@ TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has th
    }
 }
 
-// AN ACCOUNT'S RECOVERY REQUESTS BY THEIR IDS, AND NOTHING ELSE OF THEM
-// (`recovery.requests` of the vector file): what a reader asks that is
-// shown how many sets of new keys wait for an account's partner and shows
-// no key of them. The text names no account. The query is prepared once,
-// with the account as its parameter, and is asked by nobody (no session) of
-// the accounts of `recovery.records`, stored as for the partner's lists.
+// AN ACCOUNT'S RECOVERY REQUESTS BY THEIR IDS, AND NOTHING ELSE OF THEM,
+// in two queries of the vector file:
+//   `recovery.requests`            the ids alone: what a reader asks that
+//                                  is shown how many sets of new keys wait
+//                                  for an account's partner and shows no
+//                                  key of them
+//   `recovery.recordWithRequests`  the account's whole record and, after
+//                                  it, the ids (`whole`): what a reader
+//                                  asks that shows the record and that
+//                                  number, in ONE request
+// The text names no account. A query is prepared once, with the account as
+// its parameter, and is asked by nobody (no session) of the accounts of
+// `recovery.records`, stored as for the partner's lists.
 //
 // Fails when the request or the answer of a case changes by one byte, when
 // the answer lists other ids than are stored for the account, or in another
 // order (two requests whose ids are not in a row: 1 and 3), when an account
 // with no record is not answered as none, when `ids` of a case is not what
 // `records` say, when the text has an account written into it, or when a
-// case has no bytes. A run with PSIO_WRITE_FIXTURES=1 writes the bytes into
-// the file and fails.
-TEST_CASE("auth-sig answers an account's recovery requests by id as record-pql.json has them")
+// case has no bytes. With the whole record it fails too when the selection
+// is not the one of `prepared` of `cases` with the ids after it, or when
+// the answer does not say of the record what its plain members say. A run
+// with PSIO_WRITE_FIXTURES=1 writes the bytes into the file and fails.
+static void answersRecoveryRequestsByIdAsTheFileHasThem(bool whole)
 {
    auto bytes = readFile(vectorPath);
    INFO(vectorPath);
    REQUIRE(bytes.has_value());
    auto file = psio::from_ijson<File>(*bytes);
    {
-      INFO("the file has no `recovery.requests`: its query and its cases are written by hand, "
-           "and their bytes are made by a run of this test with PSIO_WRITE_FIXTURES=1");
+      INFO("the file has no `recovery." << (whole ? "recordWithRequests" : "requests")
+                                        << "`: its query and its cases are written by hand, and "
+                                           "their bytes are made by a run of this test with "
+                                           "PSIO_WRITE_FIXTURES=1");
       REQUIRE(file.recovery.has_value());
-      REQUIRE(file.recovery->requests.has_value());
+      REQUIRE((whole ? file.recovery->recordWithRequests : file.recovery->requests).has_value());
    }
    auto& part = *file.recovery;
-   auto& byId = *part.requests;
+   auto& byId = whole ? *part.recordWithRequests : *part.requests;
    // no record; a record and no request; two requests whose ids are not in
    // a row
    REQUIRE(byId.cases.size() == 3);
+   if (whole)
+   {
+      // The selection is the one of `prepared` of `cases`, member for
+      // member and in its order, and after it the ids.
+      REQUIRE(!file.cases.empty());
+      REQUIRE(file.cases[0].prepared.has_value());
+      const std::string      record = file.cases[0].prepared->query;
+      const std::string_view end    = " } }";
+      REQUIRE(record.ends_with(end));
+      CHECK(byId.query ==
+            record.substr(0, record.size() - end.size()) + " recoveryRequests { id } } }");
+   }
 
    Fixture f;
    storeAll(f, part);
@@ -1876,6 +2056,9 @@ TEST_CASE("auth-sig answers an account's recovery requests by id as record-pql.j
       CHECK(account.is_null() == !c.ids.has_value());
       if (c.ids && !account.is_null())
       {
+         // The record is the one `records` has for the account.
+         if (whole)
+            sameRecordAs(account, held->record, answer);
          auto requests = at(account, {"recoveryRequests"}).as_array();
          REQUIRE(requests != nullptr);
          std::vector<std::string> listed;
@@ -1910,4 +2093,14 @@ TEST_CASE("auth-sig answers an account's recovery requests by id as record-pql.j
       writeFile(vectorPath, laidOut);
       FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
    }
+}
+
+TEST_CASE("auth-sig answers an account's recovery requests by id as record-pql.json has them")
+{
+   answersRecoveryRequestsByIdAsTheFileHasThem(false);
+}
+
+TEST_CASE("auth-sig answers an account's record with its requests' ids as record-pql.json has them")
+{
+   answersRecoveryRequestsByIdAsTheFileHasThem(true);
 }

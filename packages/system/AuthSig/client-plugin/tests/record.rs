@@ -776,6 +776,72 @@ fn a_list_that_is_not_read_whole_is_not_told() {
     }
 }
 
+/// THE FAULT THIS CATCHES: a list the service refuses told as a list, or
+/// failed under a kind a screen cannot tell from "the record cannot be
+/// read". The service's answer to anybody but the partner (`refused` of a
+/// list in the file: the session of another account, and no session) names
+/// the list's field as failed, in words that begin `permission denied`:
+/// the plugin fails as `not-signed-in` with those words, and asks nothing
+/// more. (The plugin asks for who is signed in HERE; the file's answers are
+/// what a node says whose session for that request is another's or
+/// nobody's.)
+///
+/// A case without `answer` has not been run by the service's own test yet,
+/// and this fails on it in those words.
+#[test]
+fn a_list_the_service_refuses_is_the_failure_not_signed_in_in_its_words() {
+    for (method, body, list) in lists() {
+        let lists = recovery();
+        let refused = member(&lists, "lists")
+            .as_array()
+            .expect("`lists`")
+            .iter()
+            .find(|part| part["field"] == list.field())
+            .unwrap_or_else(|| panic!("the file has no list `{}`", list.field()))["refused"]
+            .as_array()
+            .expect("`refused`")
+            .clone();
+        // By the session of another account, and with no session.
+        assert_eq!(refused.len(), 2, "{method}");
+        for case in &refused {
+            let said = text(case, "name");
+            let partner = text(case, "partner");
+            let answer = case.get("answer").unwrap_or_else(|| {
+                panic!(
+                    "`{said}`: the case has no `answer`: the service's own test has not written \
+                     it yet"
+                )
+            });
+            let answer = unhex(answer.as_str().expect("`answer`"));
+            let (told, asked) = call_in_turn(
+                partner,
+                method,
+                body.clone(),
+                &[
+                    Service::Answers(&answer),
+                    Service::Fails("host: asked on after a refusal"),
+                ],
+            );
+            let why = told.expect_err("no list was read");
+            assert_eq!(
+                (why.kind(), why.text()),
+                (kind::NOT_SIGNED_IN, text(member(case, "failed"), "message")),
+                "{said}"
+            );
+            // One query: the first page's, as the maker makes it.
+            let first = auth_sig_record::first_page(list, number(partner), auth_sig_record::PAGE);
+            assert_eq!(
+                asked,
+                [Asked::Query {
+                    content_type: host::PQL.to_string(),
+                    body: first.request().to_vec(),
+                }],
+                "{said}"
+            );
+        }
+    }
+}
+
 /// THE FAULT THIS CATCHES: a list asked for nobody. With nobody signed in
 /// there is no partner to ask for: the failure is `not-signed-in` and the
 /// service is asked nothing.
