@@ -25,7 +25,7 @@ import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-m
 import { ROLES_ASK_REPLY, ROLES_SUBMIT_REPLY } from "./host/roles-submit";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
-import { signedButApart } from "./signed-mark";
+import { signedButApart, vaultSaid } from "./signed-mark";
 import { Supervisor } from "./supervisor";
 import { chainIdPromise, isEmbedded } from "./utils";
 import { vaultRequest } from "./vault-client";
@@ -134,6 +134,7 @@ callHandlers.push({
                     held: async (app) => {
                         if (!signedButApart()) return undefined;
                         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
+                        if (answer.ok) vaultSaid(answer.value);
                         return answer.ok ? answer.value : undefined;
                     },
                     // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done.

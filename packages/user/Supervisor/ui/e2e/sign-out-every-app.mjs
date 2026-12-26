@@ -474,9 +474,19 @@ await step(`1. ${ONE} signs up by passkey from Home's "Sign up / Sign in": in Ho
  * where it is not (another app is in front: the network's menu, "Home"). The icon is pressed under the rule of
  * `press`: one that is not in the window as it stands (on another page of the home screen) is a RED, and an app in a
  * folder has no icon there to press; these people have few apps and arrange none. Its frame.
+ *
+ * HOME HAS SHOWN SOMETHING OF ITS OWN FIRST: its home screen, or an app in front. Right after a sign-up by an invite
+ * Home shows neither: only its bar over its plain ground, until the invite's record has answered, and then the
+ * welcome's first step comes to the front (Home's main.ts, `invitedBy` and `stepWelcome`). A person has nothing to go
+ * by in that moment and presses nothing; a walk that pressed the menu's "Home" then had the welcome come to the front
+ * AFTER its press, over the home screen it went on to wait for (measured: the record's answer held back 8 s in the
+ * page, the press came first 3 times of 3 and the icon was never there to press). So the walk waits for what the
+ * person waits for, a state and no length of time, and then does what it did.
  */
 const openInHome = async (p, app) => {
     const screen = p.locator("#launcher-root:not([hidden]) #track");
+    const inFront = p.locator("#stage iframe.on").first();
+    await until("Home shows its home screen or an app in front", async () => (await screen.isVisible()) || (await inFront.isVisible()));
     if (!(await screen.isVisible().catch(() => false))) {
         await press(p, "#net", "Home's bar, the network's menu");
         await pressRow(p, '#panel-net.open [data-do="desktop"] >> visible=true', "the network's menu, Home");

@@ -1,0 +1,173 @@
+// AN ACCOUNT'S SIGNING KEY THAT WAS KEPT BEFORE THE ACCOUNT LEFT THIS BROWSER GOES WHEN ANY PAGE OF THE VAULT IS NEXT
+// OPENED, and its vault is locked (keystore.ts `forgetStaleKeys`, `keptStands`; own-page.ts; gofractally/psibase#3190).
+//
+// Where a browser keeps the vault's frames apart, the frame that is told "the account signed out" cannot reach the
+// vault's own storage: it raises the account's epoch, and the key stayed here until the page that hands keys to an
+// app was next opened for that very account. What is held here is the rule every page now applies as it starts.
+//
+// The store is the real one over a stand-in for the browser's database, and the vault is opened and its key kept by
+// the real functions, as in dock-grant.test.ts. Each test is the vault's own storage in one browser.
+import { bytesToHex, randomBytes } from "@noble/hashes/utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { accountNumber } from "./derive";
+import type { PrivateKey } from "./keystore-codec";
+import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+
+const CHAIN = new Uint8Array(32).fill(7);
+const OTHER_CHAIN = bytesToHex(new Uint8Array(32).fill(8));
+const hex = bytesToHex;
+
+const browser = () => {
+    const rows = new Map<string, unknown>();
+    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
+        const req = { result };
+        queueMicrotask(() => tx.oncomplete?.());
+        return req;
+    };
+    const db = {
+        createObjectStore: () => undefined,
+        close: () => undefined,
+        transaction: () => {
+            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
+                objectStore: () => ({
+                    get: (id: string) => request(tx, rows.get(id)),
+                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
+                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
+                    getAllKeys: () => request(tx, [...rows.keys()]),
+                }),
+            };
+            return tx;
+        },
+    };
+    const idb = {
+        open: () => {
+            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
+            queueMicrotask(() => req.onsuccess?.());
+            return req;
+        },
+    };
+    (globalThis as { indexedDB?: unknown }).indexedDB = idb;
+    return rows;
+};
+
+const passkey = (secret: number, account: string) => {
+    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const n = accountNumber(account);
+    return { key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
+};
+const signing = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
+
+let rows: Map<string, unknown>;
+let chainAsked = 0;
+let session: typeof import("./session");
+let store: typeof import("./store");
+let keystore: typeof import("./keystore");
+/** The vault's own storage in a browser, its modules loaded anew. */
+beforeEach(async () => {
+    chainAsked = 0;
+    rows = browser();
+    vi.resetModules();
+    vi.stubGlobal("fetch", async (url: string) => {
+        if (url !== "/common/chainid") return new Response("", { status: 404 });
+        ++chainAsked;
+        return new Response(JSON.stringify(hex(CHAIN)));
+    });
+    const w: Record<string, unknown> = {};
+    w.top = w;
+    vi.stubGlobal("window", w);
+    session = await import("./session");
+    store = await import("./store");
+    keystore = await import("./keystore");
+});
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+/** `account`'s vault here, opened with its passkey, and its signing key kept at `epoch` (none: kept with no epoch). */
+const signedIn = async (account: string, secret: number, epoch?: number) => {
+    const k = passkey(secret, account);
+    await session.openWith(account, k.key, k.credentialId, false, false, false, k.p);
+    await keystore.keepAccountKey(account, signing(), epoch);
+};
+/** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
+const keysKept = () => [...rows.entries()].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { account?: string }).account ?? "").sort();
+
+describe("whether a kept signing key still stands (`keptStands`: the epoch it was kept at, the account's present epoch)", () => {
+    it("while the account's epoch has not moved past the one the key was kept at", () => {
+        expect(keystore.keptStands(3, 3)).toBe(true);
+        expect(keystore.keptStands(3, 2)).toBe(true);
+        expect(keystore.keptStands(1, 1)).toBe(true);
+    });
+    it("NOT once the epoch has moved (the account was signed out, its vault locked, keys of it destroyed)", () => {
+        expect(keystore.keptStands(3, 4)).toBe(false);
+        expect(keystore.keptStands(1, 9)).toBe(false);
+    });
+    it("NOT where the present epoch cannot be read, and NOT for a key that was kept with no epoch: each counts as behind", () => {
+        expect(keystore.keptStands(3, undefined)).toBe(false);
+        expect(keystore.keptStands(undefined, 3)).toBe(false);
+        expect(keystore.keptStands(undefined, 1)).toBe(false);
+        expect(keystore.keptStands(undefined, undefined)).toBe(false);
+    });
+});
+
+describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", () => {
+    it("NOTHING of an account whose key was kept at its present epoch: the key is kept and its vault stays open", async () => {
+        await signedIn("bob", 0x2a, 3);
+        expect(await keystore.forgetStaleKeys({ bob: 3 })).toEqual([]);
+        expect(keysKept()).toEqual(["bob"]);
+        expect(await keystore.keepsAccountKey("bob")).toBe(true);
+        expect(await session.stateOf("bob")).toBe("unlocked");
+    });
+
+    it("THE ACCOUNT LEFT SINCE ITS KEY WAS KEPT (its epoch moved): the key's record is deleted and the account's vault is locked, not by its holder; ANOTHER ACCOUNT'S key and vault are as they were", async () => {
+        await signedIn("bob", 0x2a, 3);
+        await signedIn("carol", 0x2b, 5);
+        expect(await keystore.forgetStaleKeys({ bob: 4, carol: 5 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual(["carol"]);
+        expect(await keystore.keepsAccountKey("bob")).toBe(false);
+        expect(await session.stateOf("bob")).toBe("locked");
+        // (What the vault keeps is still there, sealed: only the passkey opens it. And it was not its holder's lock.)
+        const bob = await store.load(await session.idOf("bob"));
+        expect(bob).toBeDefined();
+        expect(bob?.lockedAt).toBeUndefined();
+        expect(await keystore.keepsAccountKey("carol")).toBe(true);
+        expect(await session.stateOf("carol")).toBe("unlocked");
+    });
+
+    it("THE ACCOUNT'S PRESENT EPOCH CANNOT BE READ (no cookie for it): behind, and the same is done", async () => {
+        await signedIn("bob", 0x2a, 3);
+        await signedIn("carol", 0x2b, 5);
+        expect(await keystore.forgetStaleKeys({ carol: 5 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual(["carol"]);
+        expect(await session.stateOf("bob")).toBe("locked");
+    });
+
+    it("A KEY KEPT WITH NO EPOCH counts as behind, whatever the account's epoch is now", async () => {
+        await signedIn("bob", 0x2a);
+        await signedIn("carol", 0x2b, 1);
+        expect(await keystore.forgetStaleKeys({ bob: 1, carol: 1 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual(["carol"]);
+        expect(await session.stateOf("bob")).toBe("locked");
+        expect(await session.stateOf("carol")).toBe("unlocked");
+    });
+
+    it("ONLY ACCOUNTS' KEYS ON THIS CHAIN: a key a caller handed in (it names no account) and a key kept for another chain are not touched", async () => {
+        await signedIn("bob", 0x2a, 3);
+        const given = { id: "key:given", iv: new Uint8Array(12), data: new Uint8Array(4) };
+        const elsewhere = { id: "key:elsewhere", account: "bob", chain: OTHER_CHAIN, epoch: 1, iv: new Uint8Array(12), data: new Uint8Array(4) };
+        await store.putRecord(given);
+        await store.putRecord(elsewhere);
+        expect(await keystore.forgetStaleKeys({ bob: 9 })).toEqual(["bob"]);
+        expect(rows.get("key:given")).toEqual(given);
+        expect(rows.get("key:elsewhere")).toEqual(elsewhere);
+        expect(keysKept()).toEqual(["", "bob"]);
+    });
+
+    it("nothing is kept here: nobody is named, and the network is not asked which chain this is", async () => {
+        expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual([]);
+        expect(chainAsked).toBe(0);
+        expect(rows.size).toBe(0);
+    });
+});
