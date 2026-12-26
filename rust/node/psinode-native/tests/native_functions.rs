@@ -1832,31 +1832,45 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     assert_eq!(check(&chain, id_of(&opens)).as_deref(), Some(NO_DATABASE));
 
-    // ONE PROFILE. This checker returns true only where (a * b) + c of a
-    // relaxed multiply-add is computed in two steps, as the strict profile
-    // does: a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two
-    // steps and 2^-24 fused. Stored under the performance version only, it
-    // is still run strict.
+    // NO FLOAT AND NO VECTOR (doc/consensus/claims.md, section 7). This
+    // checker would return true only where (a * b) + c of a relaxed
+    // multiply-add is computed in two steps, as the strict profile does:
+    // a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two steps
+    // and 2^-24 fused. Only such code could tell by which float profile it
+    // is run, and the code a claim names holds none of it: it is refused
+    // where it is admitted for a claim, whatever version it is stored
+    // under.
     let strict_only = checker(
         "(if (i32.eqz (i32x4.extract_lane 0 (f32x4.relaxed_madd \
          (v128.const i32x4 0x3f800800 0 0 0) (v128.const i32x4 0x3f800800 0 0 0) \
          (v128.const i32x4 0xbf801000 0 0 0)))) \
          (then (call $setRetval (i32.const 0) (i32.const 1))))",
     );
-    let profiled = store(&mut chain, &strict_only, 1);
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    let telling = store(&mut chain, &strict_only, 1);
+    assert_eq!(
+        check(&chain, id_of(&telling)).as_deref(),
+        Some("the vector operator 0xfd 12: a claim's code may hold none")
+    );
+    // ONE BEHAVIOUR, WHATEVER VERSION THE ROW IS STORED UNDER: code stored
+    // under the performance version only is run by its id.
+    let of_version_1 = store(
+        &mut chain,
+        &checker("(drop (i32.const 7)) (call $setRetval (i32.const 0) (i32.const 1))"),
+        1,
+    );
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
 
     // THE COUNT of different codes one check may run is the number in the
     // limits for proofs, the claim's own code included: with room for one,
     // code that calls other code is refused; with room for two it is taken.
-    let through = store(&mut chain, &calls(id_of(&profiled), own), 0);
+    let through = store(&mut chain, &calls(id_of(&of_version_1), own), 0);
     let put_limits = |chain: &mut Chain, limits: &psibase::WasmConfigRow| {
         let put = native_put(&limits_key, &psio::to_pssz(limits));
         assert_eq!(chain.run(put).error_text(), None);
     };
     limits.numExecutionMemories = 1;
     put_limits(&mut chain, &limits);
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
     assert_eq!(
         check(&chain, id_of(&through)).as_deref(),
         Some("exceeded maximum number of running services")
@@ -1896,7 +1910,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         check(&chain, id_of(&large)).as_deref(),
         Some(NOT_ADMITTED_FOR_PROOFS)
     );
-    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(check(&chain, id_of(&of_version_1)), None);
     limits.vmOptions.max_pages = psibase::WasmConfigRow::default().vmOptions.max_pages;
     put_limits(&mut chain, &limits);
     assert_eq!(check(&chain, id_of(&large)), None);
@@ -1982,8 +1996,8 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     let _reading = database.start_read().unwrap();
     assert_eq!(
-        code_of_id(&database, id_of(&profiled)).unwrap(),
-        Some((profiled.codeHash, 1))
+        code_of_id(&database, id_of(&of_version_1)).unwrap(),
+        Some((of_version_1.codeHash, 1))
     );
     assert_eq!(
         code_of_id(&database, id_of(&large)).unwrap(),

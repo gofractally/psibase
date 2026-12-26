@@ -41,6 +41,7 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod claim;
 mod host;
 mod module;
 mod options;
@@ -142,7 +143,8 @@ pub enum Stage {
     /// The rules for a service: imports and entry points.
     Service,
     /// The rule for the code a claim names, asked of what the stages
-    /// above admitted ([`admit_for_a_claim`]).
+    /// above admitted ([`admit_for_a_claim`]): the module holds a float,
+    /// a vector or an atomic operator.
     Claim,
 }
 
@@ -205,18 +207,32 @@ pub fn admit_with(
     vm_version: u8,
     scope: Scope,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, scope, false)
+    run(wasm, options, vm_version, scope, false).map(|(admitted, _)| admitted)
 }
 
 /// [`admit_with`] FOR THE CODE A CLAIM NAMES, which is held to one rule
-/// more (`doc/consensus/claims.md`, section 7).
+/// more (`doc/consensus/claims.md`, section 7): it holds no float and no
+/// vector, in a type or in an operator, and no atomic operator. A claim's
+/// run is counted, and the count weighs none of them.
+///
+/// The rule is asked of what admission admitted: a module admission
+/// refuses is refused in admission's words, whatever else it holds. Its
+/// own refusal is of the stage [`Stage::Claim`], and says the first thing
+/// found, by its bytes, and that a claim's code may hold none.
 pub fn admit_for_a_claim(
     wasm: &[u8],
     options: &VmOptions,
     vm_version: u8,
     scope: Scope,
 ) -> Result<Admitted, Refusal> {
-    admit_with(wasm, options, vm_version, scope)
+    let (admitted, found) = run(wasm, options, vm_version, scope, false)?;
+    match found {
+        None => Ok(admitted),
+        Some(found) => Err(Refusal {
+            stage: Stage::Claim,
+            reason: format!("{found}: a claim's code may hold none"),
+        }),
+    }
 }
 
 /// `nativeBranchLocalPairs`: [`Scope::Module`] admission, except that
@@ -227,7 +243,7 @@ pub fn branch_local_pairs(
     options: &VmOptions,
     vm_version: u8,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, Scope::Module, true)
+    run(wasm, options, vm_version, Scope::Module, true).map(|(admitted, _)| admitted)
 }
 
 /// The parser's refusals for the limits the first pass leaves to it, by the
@@ -273,7 +289,7 @@ fn run(
     vm_version: u8,
     scope: Scope,
     measure_only: bool,
-) -> Result<Admitted, Refusal> {
+) -> Result<(Admitted, Option<claim::Found>), Refusal> {
     let refuse = |stage, reason: String| Refusal { stage, reason };
 
     let float_profile = check_configuration(options, vm_version)?;
@@ -290,6 +306,7 @@ fn run(
         ),
         Fail::Other(reason) => refuse(Stage::Parser, reason),
     })?;
+    let found = parser.notes.first();
     let module = parser.module;
 
     let mut entry_points = EntryPoints::default();
@@ -299,13 +316,14 @@ fn run(
         entry_points =
             host::entry_points(&module).map_err(|reason| refuse(Stage::Service, reason))?;
     }
-    Ok(Admitted {
+    let admitted = Admitted {
         costs: module.costs,
         entry_points,
         branch_local_pairs: module.pairs,
         imported_functions: module.imported_functions,
         float_profile,
-    })
+    };
+    Ok((admitted, found))
 }
 
 #[cfg(test)]

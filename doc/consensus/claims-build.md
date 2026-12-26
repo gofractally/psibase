@@ -340,10 +340,12 @@ the first that fails refusing the transaction:
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
   operator that an engine may compute in one step or in two (the relaxed multiply-add) is
-  computed: in two. For whoever writes a checker that is two things to know: its code is
-  judged and run under the limits for proofs, not those for transactions, and the same bytes
-  can answer differently as an ordinary service of version 1 or 2 (one step) and when they
-  are named by their id (two) (`tail-calls.md`, section 1, (b)). The rules of version 0 do
+  computed: in two. NO CODE NAMED BY ITS ID CAN SHOW THAT SINCE STEP 4: the operator is a
+  vector operator, and such code holds no vector and no float (`claims.md`, section 7; 4.3,
+  line 18a of the list), so bytes that would answer differently as a service of version 1
+  or 2 and by their id are refused by their id. For whoever writes a checker that leaves
+  one thing to know: its code is judged and run under the limits for proofs, not those for
+  transactions (`tail-calls.md`, section 1, (b)). The rules of version 0 do
   refuse one kind of code that a chain runs:
   code with a tail-call instruction in it, which a block stores under `vmVersion` 2 and
   under no other. It refuses every claim that names it and every claim whose code calls it,
@@ -3069,9 +3071,10 @@ Six are of the weights: loads of every width and the other integer loads (with t
 run), the integer division and remainder of 32 and of 64 bits, `popcnt`, `elem.drop`; a
 fill, a grow of memory and of a table, a `table.init` and a call through a table are in
 the cases that were there, at their weight. (NO CASE RUNS A LOAD OF A FLOAT OR OF A
-VECTOR, OR AN ATOMIC LOAD. No rule refuses floats, vectors or atomic operators in the
-code a claim names today: admission admits them, each such load counts 4 by the table,
-and what holds that is the table whole, below, and no run.)
+VECTOR, OR AN ATOMIC LOAD, and no counted run can: code named by its id holds no float,
+no vector and no atomic operator (`claims.md`, section 7; 4.3, line 18a of the list).
+Those entries of the table are 4 all the same, and what holds them is the table whole,
+below, and no run.)
 `limits` has four modules with what a call does for each amount of gas around what it uses,
 and `no_end` three that never end, wherever they loop (the start section's function, the
 export `start`, the call): each stops with nothing left, whatever it is given. The Rust
@@ -4695,6 +4698,7 @@ node asks them is below ("What a check costs a node").
   | 16 | the same, and lines 17 to 19 with it, only for a module this process has not yet compiled under these limits: the stored row of the code does not decode, or its bytes do not inflate to the stated size | `row does not decode:`, the library's words for stored code (`claims.md`, section 5) | the stored code | (ii): V4 |
   | 17 | admission, first stage (`check_configuration`) | `native WASM policy exceeds memory32 page limit`; `native WASM stack policy exceeds signed code-offset limit`; `vmVersion is not supported` | the limits for proofs | (i): B2c. NEVER here (the second by B2a, the third as line 12) |
   | 18 | admission, the rest: the declarations against the limits, the parser and validator (a tail call among what they refuse), the rules of a service's imports and entry points | admission's words; `code named by its id has a tail call: ...` | the code, and for its declarations the limits for proofs | (ii): V4. BUT UNDER SOME LIMITS A BLOCK MAY WRITE THIS REFUSES EVERY MODULE A CLAIM CAN NAME, and then the limits decide and not the code: OPEN (under the list, "Limits a block may write under which no claim is accepted") |
+  | 18a | what admission admitted holds a float, a vector or an atomic operator: the type f32, f64 or v128 wherever a value type is written, an operator of floats, any operator of the prefix 0xFD or 0xFE (`claims.md`, section 7; `admission::admit_for_a_claim`). Asked where a cache of the engines that count a claim's gas admits a module (`ModuleCache::obtain`), so of every code that runs counted and of no other; before a compiler is given the module | the first found, by its bytes, and `: a claim's code may hold none` | the code | (ii): V4 |
   | 19 | what admission admitted is refused where it is compiled (`compile_metered`): by the step that hands the compiler each function's cost of the stack (admission's costs are not one for each function of the module, or one is 2^31 or more), or by the compiler | `stack accounting: ` and that step's words; the compiler's words | the code, and admission's costs of it | (ii): V4 |
   | 20 | the draw of the pages the module declares (4.1, "Memory") | `a run is over the budget` | the code (the pages its memory declares) and what the budget left | (ii) |
   | 21 | `exec_called`: a caller that acts for another calls a node-local service | `on-chain service cannot sudo when calling a node-local service` | flags | NEVER: the check has no caller and code named by its id no flag |
@@ -5033,9 +5037,11 @@ lists that path whole.)
   by the same function.
 - THE DIFFERENCE IS DECLARED, AND A TEST HOLDS BOTH SIDES OF IT (4.8, 25a). A block
   whose claim's id is bound to bytes with a tail call in them, stored under code
-  version 2, and a block whose claim's code is made with more pages than its budget
-  leaves, are REFUSED by a node that checks, with nothing of the code run, and EXECUTED
-  by this node, with the section and without. So is a block with a claim on a chain
+  version 2, a block whose claim's id is bound to bytes with an operator of floats in
+  them (line 18a of the list), and a block whose claim's code is made with more pages
+  than its budget leaves, are REFUSED by a node that checks, with nothing of the code
+  run, and EXECUTED by this node, with the section and without. So is a block with a
+  claim on a chain
   whose limits for proofs hold the stack of the entry and no more, where the claim's
   code has a function that costs more (line 26b of the list). And so, as things are,
   is a block with a claim on a chain whose limits for proofs give a memory no page,
@@ -5634,7 +5640,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): sixty-five blocks, each made by a producer that did not check its
+    (4.3): sixty-six blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -5660,15 +5666,18 @@ pages of an instance not drawn, made with and grown by).
       checks. Two claims, the first never ending and the second naming no code: refused
       by all three, as V1 by the node that runs no code and as a run over the budget by
       the node that checks (the one kind of block whose words differ).
-    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, two blocks of their own kind. A
+    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, three blocks of their own kind. A
       claim whose id is bound to bytes with a tail call in them, stored under code
       version 2 (the module would accept, were it run): refused by the node that checks,
       in the words of the tail-call rule, which admission says before anything is
-      compiled. A claim whose code is made with three pages, where its budget leaves
+      compiled. A claim whose id is bound to bytes that would accept after an operator
+      of floats (a constant and a square root): refused by the node that checks in the
+      words of 4.3's line 18a, `the float operator 0x44: a claim's code may hold none`.
+      A claim whose code is made with three pages, where its budget leaves
       room for one, and whose start section's function aborts: refused by the node
       that checks as a run over the budget (had anything of the code run, the refusal
-      would be its abort's text). Both are applied by the node that runs no code, with
-      the section and without.
+      would be its abort's text). All three are applied by the node that runs no code,
+      with the section and without.
     - BLOCKS OF TWO TRANSACTIONS with the fault in the second (a budget and no claim;
       a claim that names no code; no claim and a change of the pair): refused by all
       three. With the second changing the pair by a claim, and with two within the
@@ -5755,7 +5764,9 @@ pages of an instance not drawn, made with and grown by).
     refuses, under 47 bytes, applied by the node that runs no code and refused by the
     node that checks in the words of the tail-call rule. The blocks under no page as
     first written, which expected all three nodes to apply them: refused by the node
-    that checks, two in admission's words and the third in its run's.)
+    that checks, two in admission's words and the third in its run's. The block of a
+    claim whose code holds an operator of floats, before the rule of line 18a was
+    built: applied by all three.)
 25a-2. `limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`
     (4.3, line 6 of the list): limits for proofs of one byte, put by the node's own
     hand. A transaction with a claim is refused by the check of a node that checks and
@@ -5893,11 +5904,82 @@ BUILT, a service's question under the budget (3.5; 4.3):
     drawing no `setup`: answered under a limit that does not hold it; and with the pages
     an instance is made with not drawn.)
 
+BUILT, what code named by its id may hold (`claims.md`, section 7; 4.3, line 18a of the
+list):
+
+30. `rust/node/psizam/tests/claim_code.rs`, the cases of the rule, each a module that
+    admission admits as code (every test asks that first, so a refusal is the rule's):
+    - `every_operator_of_floats_is_refused_and_no_other_numeric_operator`: every load
+      and store (0x28 to 0x3E), the four constants, every one-byte numeric operator
+      (0x45 to 0xC4) and 0xFC 0 to 7, each by its bytes between two `unreachable`, which
+      is sound whatever the operator takes and gives. One that the engine's validator
+      names as of floats is refused in words that give its bytes; every other is
+      admitted for a claim; the refused are 76. AND NONE IS LEFT OUT: every name of
+      floats in the engine's own list of its operators, the vectors apart, is among the
+      refused, so an operator of floats the engine gains fails the test until the rule
+      has it.
+    - `the_types_of_floats_and_vectors_are_refused_wherever_a_type_is_written`: sixteen
+      modules with no operator of floats or of vectors that could be what is found: a
+      parameter, a result, a type no function has, a local (of the second function
+      too), a global, the type of a block, of a loop and of an `if`, a `select` with a
+      type.
+    - `every_vector_operator_and_every_atomic_operator_is_refused`: fourteen operators
+      of the prefix 0xFD, one of each form the family has (two of the relaxed ones among
+      them), and eight of the prefix 0xFE.
+    - `the_first_found_is_said_and_code_with_none_is_admitted`: the order (types,
+      globals, the locals of every function, then the operators of every function), and
+      a module of the later operators of integers (the sign extensions, the bulk
+      operators of memory and of tables, the references), admitted for a claim.
+    - `what_admission_refuses_is_refused_in_its_own_words`: admission's refusal comes
+      first.
+    - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
+      both for every code, under each of its four rules. It is what the rule rests on
+      where it says neither, and it fails if admission ever admits one.
+
+    (Seen failing: the first five with the rule not built, each finding nothing. With
+    one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
+    the fourth, whose module has that operator. With the first pass made to admit a
+    shared memory: the last.)
+31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
+    of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
+    of floats by the rule's numbers exactly where the table generated from psizam's
+    parser says it takes or gives an f32 or an f64, or it is one of the two constants.
+    (Seen failing with 0xA7 among the rule's numbers.)
+32. `a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles`
+    (`rust/node/psizam/tests/engine.rs`): a module with a float is refused by a cache of
+    the engines that count a claim's gas, in the rule's words, and nothing is compiled;
+    the same module with an operator of integers in its place is compiled there; a
+    cache of the engines that count nothing, and one of the index threads' engines,
+    compile the module with the float. (Seen failing with the rule not built: the
+    module is compiled.)
+33. In the node: the block of 25a above; and three tests that were there, which had run
+    code that tells the float profiles apart (a relaxed multiply-add) as a claim's code
+    and now hold that it is refused by its id:
+    `a_transactions_claim_is_checked_by_the_code_its_id_names` (a claim that names it,
+    stored under version 1), and `verify_mode_makes_no_tail_call_by_account_or_by_id`
+    and `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled` of
+    `rust/node/psinode-native/tests/tail_calls.rs` (`tail-calls.md`, section 1). (Seen
+    failing with the rule built and the tests as they were: each refused in the rule's
+    words where it expected the claim accepted.)
+
+NOT SHOWN by a test: a vector operator or an atomic one for each of their numbers (the
+rule is of the prefix, and fourteen and eight of them are run); the three checkers of
+this chain that the node's tests store no module of, under the rule (`claims.md`,
+section 7: read, not run).
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
 step, from this text and the vector files:
 
+- WHAT CODE NAMED BY ITS ID MAY HOLD (`claims.md`, section 7; 4.3, line 18a of the list):
+  NOT BUILT there. That program runs by its id code that holds floats, vectors and atomic
+  operators. Until it is built a block with a claim whose code holds one is refused by the
+  Rust node program and taken by the other. Where it belongs: where that program admits a
+  module to run it by its id, after its admission and before a compiler is given the
+  module. Its cases are the tests of 4.8, 30 (`rust/node/psizam/tests/claim_code.rs`); NO
+  VECTOR FILE WAS MADE OF THEM, and the rule's numbers are in `claims.md`. The words of the
+  refusal are the Rust node program's own;
 - the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
   to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does, and to
   `vectors/claim-gas-costs.json`, the table whole: every entry of the table it gives the

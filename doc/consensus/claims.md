@@ -721,6 +721,46 @@ report, not a choice. (`vectors/claim-gas-unit.json`: 37 small modules, each wit
 count and how to make it by hand, four that show where the engine looks at the gas left,
 and three that never end.)
 
+WHAT THE COUNT DOES NOT WEIGH, THE CODE DOES NOT HOLD: NO FLOAT, NO VECTOR, NO ATOMIC
+OPERATOR. Code named by its id (the code a claim names, code that such code calls, the
+code a service asks to check a claim) is refused where a node loads it to run it so,
+before anything of it runs and before a compiler is given it, if its module holds any of
+these, reachable or not:
+
+- the value type f32 (the byte 0x7D), f64 (0x7C) or v128 (0x7B), wherever a value type is
+  written: a parameter or a result of a function type, whether or not a function has the
+  type; a global; a local; the type of a block, a loop or an `if`; the type of a `select`
+  that states one;
+- an operator of floats, which is every operator that takes or gives an f32 or an f64: the
+  one-byte operators 0x2A and 0x2B (the loads), 0x38 and 0x39 (the stores), 0x43 and 0x44
+  (the constants), 0x5B to 0x66 (the comparisons), 0x8B to 0xA6 (the arithmetic), 0xA8 to
+  0xAB and 0xAE to 0xBF (the conversions from a float and to one), and 0xFC followed by 0
+  to 7 (the truncations that do not trap): 76 operators;
+- any operator of the prefix 0xFD (the vectors, the relaxed ones among them) or of the
+  prefix 0xFE (the atomic ones).
+
+Why: the table weighs none of them. Each would count 1, the square root of a float like
+the sum of two integers, and the count is to stand for what a run costs a node. A chain
+may store such code and run it as a service; what is refused is running it by its id. The
+rule is asked of a module that is admitted as code under the limits for proofs, so a
+module those refuse is refused in their words. Its own refusal says the first thing
+found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
+claim's code may hold none`, `the type v128: ...`, `the vector operator 0xfd 12: ...`,
+`the atomic operator 0xfe 16: ...`): the words are the Rust node program's and no rule
+between nodes, the refusal is. With this rule nothing that code named by its id may hold
+can tell the engine's float profiles apart (section 6). A shared memory needs no word
+here: it is in no code at all, a claim's or another's, and nor is a global or a memory
+that a module imports; admission refuses them wherever code is stored or loaded. The
+table is of every operator the engine knows, so it has entries that no counted run
+reaches: the loads of floats, of vectors and the atomic loads at 4, like `i8x16.popcnt`
+at 1, are there for the table to be whole.
+
+Of this chain's own checkers, the four whose modules are stored with the node's tests
+(`VerifyK1`, `VerifyR1`, `VerifyBls`, `VerifyP384`) are run under the rule by those
+tests. The modules of the other three, as their packages build them (`VerifyBr1`,
+`VerifyFalcon`, `VerifyMlDsa`), were read for it by their disassembly, every operator and
+every type: they hold none of it, and were not run under the rule here.
+
 The count begins with the first operator the checker's code executes for the claim, and
 holds everything it executes: the function its start section names, its `start` export,
 the check itself, and the same of every code it calls. Nothing of a checker's code runs

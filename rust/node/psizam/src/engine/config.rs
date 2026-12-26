@@ -226,10 +226,14 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
         ($weight:expr; $($operator:ident)*) => { $( cost.$operator = $weight; )* };
     }
     // Every load the engine names, at one weight: of an integer, a float
-    // or a vector, atomic or not. (No rule refuses floats, vectors or
-    // atomic operators in the code a claim names today: admission admits
-    // them, so such code may hold these loads, and each counts 4. Of
-    // their other operators none is weighed: `i8x16.popcnt` counts 1.)
+    // or a vector, atomic or not. (The loads of floats, of vectors and the
+    // atomic ones are in no code this table counts: the code a claim names
+    // holds no float, no vector and no atomic operator, and is refused
+    // where it is admitted for a claim if it does,
+    // `admission::admit_for_a_claim`. They are loads all the same, and no
+    // entry is left to be thought of if that rule is ever changed. Of the
+    // other operators of those families none is weighed: `i8x16.popcnt`
+    // counts 1.)
     weigh!(LOAD;
         I32Load I64Load F32Load F64Load
         I32Load8S I32Load8U I32Load16S I32Load16U
@@ -516,8 +520,13 @@ impl EngineHandle {
 /// any code version (the costs of version 2's tail calls among them:
 /// `doc/consensus/tail-calls.md`, section 3) is such a change: a stored
 /// artifact holds the costs it was compiled with, and its key does not
-/// say them.
-const ARTIFACT_REVISION: u32 = 1;
+/// say them. So is a change of what is admitted at all: a module found in
+/// a store is loaded without being judged again
+/// (`doc/consensus/tail-calls.md`, section 1, (c)).
+///
+/// 2: the code a claim names holds no float, no vector and no atomic
+/// operator (`admission::admit_for_a_claim`).
+const ARTIFACT_REVISION: u32 = 2;
 
 /// Identifies what this build compiles a module into: the engine's source,
 /// this crate, and the target. Part of every key under which a compiled
