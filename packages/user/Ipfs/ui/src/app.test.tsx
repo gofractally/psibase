@@ -441,7 +441,13 @@ describe("the account's website: what its address shows, and Publish", () => {
         let answer = () => {};
         plugin.waits = new Promise<void>((done) => { answer = done; });
         await show(plugin, "/@alice/site/");
-        await press(publishButton());
+        // Two presses before the page has drawn again are one publish.
+        await act(async () => {
+            publishButton()!.click();
+            publishButton()!.click();
+        });
+        await settle();
+        expect(plugin.made("publish_site")).toHaveLength(1);
         // The person is being asked: the call has not ended.
         expect(publishButton()!.disabled).toBe(true);
         expect(publishButton()!.textContent).toBe("Publishing…");
