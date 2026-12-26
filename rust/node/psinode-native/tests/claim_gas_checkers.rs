@@ -496,24 +496,32 @@ fn what_the_stored_checkers_use() {
     println!("spread: {spread:?}");
     assert_eq!(spread, SPREAD);
 
-    // What the library tells a signer one signature check needs
-    // (PROVISIONAL there): it covers K1 and R1 with their one call to the
-    // node (500 and a byte). IT DOES NOT COVER BLS, whose check uses about
-    // six times as much; the figure is printed, and no constant is changed
-    // by this test.
-    let told = psibase::claim_gas::SIGNATURE_CHECK;
+    // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE THREE
+    // (`psibase::check_need`, the library's table of verifiers) covers the
+    // largest seen, with the one call to the node an accepted check makes
+    // (500 and a byte). A stored checker that is built again and uses more
+    // than its number fails here, before a signer states too little. (One
+    // figure for every check, as it was, does not cover BLS.)
     let need = |most: u64| most + 501;
-    assert!(
-        told >= need(spread[0].1) && told >= need(spread[1].1),
-        "{told}"
-    );
-    println!(
-        "a signature check is told as {told}: K1 needs {}, R1 {}, BLS {} ({:.1} times what is told)",
-        need(spread[0].1),
-        need(spread[1].1),
-        need(spread[2].1),
-        need(spread[2].1) as f64 / told as f64
-    );
+    for ((name, verifier), (_, most)) in [
+        ("K1", psibase::VERIFY_K1),
+        ("R1", psibase::VERIFY_R1),
+        ("BLS", psibase::VERIFY_BLS),
+    ]
+    .into_iter()
+    .zip(&spread)
+    {
+        let stated = psibase::check_need(verifier).unwrap();
+        let largest = need(*most);
+        assert!(
+            stated >= largest,
+            "{name}: a signer states {stated}, and a check used {largest}"
+        );
+        println!(
+            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}",
+            (stated - largest) as f64 * 100.0 / largest as f64
+        );
+    }
 }
 
 /// The least and the most an accepted `verifySys` used over the other

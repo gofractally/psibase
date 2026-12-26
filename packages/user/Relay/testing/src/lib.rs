@@ -818,7 +818,8 @@ impl TestChain {
             claims: keys.iter().map(|key| key.claim()).collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        trx.tapos.claimBudget = self.chain.signature_budget(keys.len());
+        let verifiers: Vec<_> = trx.claims.iter().map(|claim| claim.service).collect();
+        trx.tapos.claimBudget = self.chain.signature_budget(&verifiers);
         let packed = psio::to_pssz(&trx);
         // The keys sign for the block the header names (the head), by its
         // whole id (gofractally/psibase#3275)

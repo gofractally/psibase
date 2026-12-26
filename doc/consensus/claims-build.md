@@ -15,7 +15,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
-| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below). Built in Rust: the engine's count and its vectors, the standard checkers measured under it, the record of the pair (native table 32). To come: the check of a transaction's budget, the node's charges, billing; all of it in C++ |
+| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below). Built in Rust: the engine's count and its vectors, the standard checkers measured under it, the record of the pair (native table 32), what a signer states for a check by each measured verifier and the default pair (provisional defaults from measurement on one machine). Written, not built: the rule of the transaction that changes the pair. To come: the check of a transaction's budget, the node's charges, billing; all of it in C++ |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -114,10 +114,13 @@ signatures) are unchanged: they hand over what they hand over today.
 pages: read the head (`SigningHead`), build the header with a budget, sign `signedHash`. The
 order a signer works in is `claims.md`, section 8.
 
-Provisional numbers until the measurement of step 4 (constants of the libraries; a signer
-reads the pair from the head and takes what a proof needs from the library):
-`claimGasLimit` 4,294,967,296; `claimGasSetup` 100,000; what one signature check needs, for
-every standard checker, 50,000,000.
+The numbers are constants of the libraries: a signer reads the pair from the head and
+takes what a proof needs from its library. They are PROVISIONAL DEFAULTS FROM MEASUREMENT
+ON ONE MACHINE (4.1, "The numbers"). In the Rust library: `claimGasLimit` 4,294,967,296 and
+`claimGasSetup` 1,000,000 for a chain that has written no pair, and what a check needs as a
+number for each verifier. The C++, the TypeScript and the Python library, and the Rust
+signers that 4.1 lists as not moved, have the numbers of before step 4: a `claimGasSetup`
+of 100,000 (the C++ library's default) and 50,000,000 for every check.
 
 ### 2.7 Tests, failing first
 
@@ -1142,6 +1145,12 @@ writes as well as to the pair in force (4.2, G6). The library has the rule and t
 file its cases; no node asks it, because it is asked where the budget of the whole
 transaction is judged (4.3).
 
+THE NUMBERS ARE PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (4.1, "The numbers"):
+a `limit` of 4,294,967,296 and a `setup` of 1,000,000 for a chain that has written no pair
+of its own, and what a signer states for a check as a number for each verifier, in the
+library's table of verifiers. The first two are changed by writing table 32; the needs are
+a signer's statement and no rule between nodes.
+
 ### 4.1 The unit: what is counted in verify mode
 
 Gas is counted for the run of a claim's code named by id (3.2), and for nothing else of
@@ -1323,28 +1332,78 @@ So: a unit is 0.02 to 0.045 ns of one core here, and a K1 check about 0.18 ms, R
 0.4 ms, BLS 6.5 to 8 ms. Making an instance, entering its `start` and ending it take 11
 to 33 µs in the release build, which is what 250,000 to 1,300,000 units take to run.
 
-**What the measurement says about the numbers. PROPOSED; this step changes none of them**
-(`DEFAULT_LIMIT`, `DEFAULT_SETUP` and `SIGNATURE_CHECK` of the library are as they were,
-and still say PROVISIONAL).
+**The numbers. DECIDED: PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE** (BUILT in
+the Rust library; the C++, the TypeScript and the Python library have the numbers of
+before: 4.9). Each can change as is said with it.
 
-1. **What a signer is told a check needs: a number for each checker, not one for all.**
-   `SIGNATURE_CHECK` (50,000,000) covers K1 ten times over and R1 five times. IT DOES NOT
-   COVER BLS, which uses six times it. One number that covered BLS would have every K1
-   signer state, and be billed for, sixty times what its check uses. Proposed, for these
-   three codes as they are stored:
+1. **What a signer states for a check: a number for each verifier, in ONE place.** The
+   library's table of verifiers (`rust/psibase/src/verifier.rs`, where the verifiers
+   allowed for a type of key already are) has what a signer states for one check by a
+   verifier, beyond `setup`:
 
-   | Checker | Largest seen, with its call | Told to a signer | Above the largest seen |
+   | Verifier | Largest seen, with its call | A signer states | Above the largest seen |
    |---|---|---|---|
-   | K1 | 5,051,522 | 6,500,000 | 29% |
-   | R1 | 9,488,520 | 12,000,000 | 26% |
-   | BLS | 299,540,819 | 330,000,000 | 10% |
+   | `verify-k1` | 5,051,522 | 6,500,000 | 29% |
+   | `verify-r1` | 9,488,520 | 12,000,000 | 26% |
+   | `verify-bls` (`verifySys`, one key) | 299,540,819 | 330,000,000 | 10% |
 
-   The room is for what was not measured: the keys and hashes not tried (K1 and R1 moved
-   by one part in a hundred over 32 of them, BLS not at all over 8). It is NOT room for a
-   checker built again: that is other code, with another id, and is measured again. So a
-   need belongs to a code id, which is what a claim names (`claims.md`, section 9: "how
-   a wallet learns what a proof needs").
-2. **`setup`: 1,000,000**, ten times the provisional number. 100,000 units run in 2 to 4
+   `check_need(verifier)` is the number; `check_needs`, those of a transaction's claims in
+   their order; `signature_budget(pair, verifiers)`, the budget that covers them. One
+   figure for every check (50,000,000, as it was) covers K1 ten times over and R1 five
+   times AND DOES NOT COVER BLS, which uses six times it; one figure that covered BLS
+   would have every K1 signer state, and be billed for, sixty times what its check uses.
+
+   - **A signer's statement, not consensus.** A node holds a transaction to the budget
+     its header states, whatever its signer went by. These numbers change with the
+     library, and no rule between nodes changes with them.
+   - **The room** is for what was not measured: the keys and hashes not tried (K1 and R1
+     moved by one part in a hundred over 32 of them, BLS not at all over 8). It is NOT
+     room for a verifier built again: that is other code, with another id and another
+     count, and is measured again.
+   - **OPEN, and not solved here.** A number is of the code its verifier holds today. A
+     verifier whose code is replaced by costlier code makes the transactions that state
+     the old need fail (`a run is over the budget`) until the library's number follows
+     and the signers are built with it. That is the price of one table in a library. (A
+     need belongs to a code id, which is what a claim names; the table goes by the
+     verifier's account because that is what a signer's claim names until 3.4 is built.
+     `claims.md`, section 9: "how a wallet learns what a proof needs".)
+   - **Not measured, and given no number:** `verify-br1` (a C++ build only), and
+     `verify-384`, `verify-fn5`, `verify-mld` (Rust builds that are not among the modules
+     the Rust node's tests store; the last two are in no table of key types either). No
+     number is made up for them. The library's signer signs nothing with a key whose
+     claim names one of them: `what a check by verify-br1 needs is not measured yet`. For
+     an account that is no verifier it knows: `<account> is no verifier whose check has a
+     need stated`. SO THE `psibase` COMMAND LINE DOES NOT SIGN WITH A P-384 KEY, NOR WITH
+     A KEY GIVEN AS `verify-br1=KEY`, UNTIL THOSE CHECKS ARE MEASURED. A caller that knows
+     what its checks need states it itself (`sign_transaction_stating`).
+     TWO TESTS OF THE COMMAND LINE SIGN WITH A P-384 KEY AND FAIL ON THIS until
+     `verify-384` is measured: `test_sign_p384` and `test_p384_needs_its_verifier` of
+     `programs/psinode/tests/test_psibase.py` (the test `rust-node-sign-p384` of the
+     build). What measuring it takes: the Rust build of `verify-384` stored among the
+     modules of the Rust node's tests, and its line in `what_the_stored_checkers_use`.
+   - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
+     `sign_login`, and with them the `psibase` command line and the load tools), the
+     library's tester (`Chain::signature_budget(verifiers)`) and the six package tests
+     that state a budget for the keys they sign with.
+   - **Who does not yet.** These state one figure for every claim
+     (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
+     and `hash_tapos_for(count)`; the three are marked GOING in the library):
+     - the terminal (`rust/clpsi`: its vault and its driver). Several of its flows sign
+       for `verify-br1`, which has no number: asking the table would refuse them;
+     - Transact's browser plugins (`packages/system/Transact/plugin`: `shared`, `admin`,
+       `query-auth`), the relay's carrier and the bridge relayer. They state a budget for
+       a count of claims, among them claims that are no signature of a key in the table
+       (an app's evidence, a carried proof);
+     - the mining proxy (`rust/psibase_mining_proxy`) and the node's admin page
+       (`packages/local/XAdmin/ui/wasm`), which sign with one key and state the figure
+       for it;
+     - the TypeScript library (`SIGNATURE_CHECK_GAS`), the Python test library, and the
+       C++ library (`claim_gas::signatureCheck`) with its tester and the two node-local
+       signers: each has a copy of the figure.
+
+     What they state covers a check by `verify-k1` or `verify-r1` several times over, so
+     their senders are billed for more than their checks use; it covers no BLS claim.
+2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). 100,000 units run in 2 to 4
    µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
    (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
    measured: about what the most costly of the three instances took, and two to three
@@ -1353,14 +1412,18 @@ and still say PROVISIONAL).
    bound, not `setup`. It does not cover compiling a module the node has not run before
    (23 to 39 ms here, what a billion units take): that is once for each code a chain
    stores, and storing code is paid for by its size (`claims.md`, section 5).
-3. **`limit`: 4,294,967,296 (2^32), as it is.** BLS FITS: with the numbers above one BLS
-   claim is 331,000,000, 7.7% of the limit, and one transaction's limit holds 12 BLS
-   claims, 330 R1 or 572 K1. The least limit that holds one BLS claim at all is
-   331,000,000. The whole limit runs in a tenth to a fifth of a second of one core here.
-   The smallest step a budget can state is `limit / 1,048,512`, 4,096 units: under a
-   thousandth of a K1 check. Nothing measured asks for another number; what would is a
-   wish that no one transaction's proofs take more than some time on the slowest
+3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
+   numbers above one BLS claim is 331,000,000, 7.7% of the limit, and one transaction's
+   limit holds 12 BLS claims, 330 R1 or 572 K1. The least limit that holds one BLS claim
+   at all is 331,000,000. The whole limit runs in a tenth to a fifth of a second of one
+   core here. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
+   under a thousandth of a K1 check. Nothing measured asks for another number; what would
+   is a wish that no one transaction's proofs take more than some time on the slowest
    producer. A quarter of it (2^30) still holds 3 BLS claims or 143 K1.
+
+The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one, and a
+chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
+(4.2).
 
 These come from one machine, with other work going on. The counts are exact and the same
 everywhere; the times, and so `setup` and what the limit is worth in time, are to be
@@ -1380,12 +1443,13 @@ ClaimGasRow   = limit u64, setup u64,                        the pair in force
 ```
 
 One row, the record of `claims.md`, section 7. NO ROW is the record of a chain that never
-set a pair: the library's provisional pair as both pairs (`DEFAULT_LIMIT` 4,294,967,296,
-`DEFAULT_SETUP` 100,000) and `changeBlock` 0 (`claim_gas::DEFAULT_RECORD`, which is what
+set a pair: the library's default pair as both pairs (`DEFAULT_LIMIT` 4,294,967,296,
+`DEFAULT_SETUP` 1,000,000: PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE, 4.1, "The
+numbers") and `changeBlock` 0 (`claim_gas::DEFAULT_RECORD`, which is what
 `ClaimGasRow::default()` holds). The numbers stay settings: a chain changes them by writing
 the row, and nothing in the node holds them but that default. The default is a rule between
 nodes like any other: once chains run, changing it changes what every chain without a row
-is held to.
+is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
 
 - **Who writes it.** A service with a write handle to `native`, which only a privileged
   service can open. The node holds the row to the rule below when it is put, whether or
@@ -1699,7 +1763,21 @@ the tables of the tests make, so a count changes in both or the tests fail.
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
 4. `what_the_stored_checkers_use`: one accepted and one refused check of each stored
-   checker under the count, pinned (4.1, "Measured").
+   checker under the count, pinned (4.1, "Measured"); and what the library has a signer
+   state for a check by each of the three covers the largest seen, with its call.
+
+BUILT, what a signer states (4.1, "The numbers"). The library:
+
+4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the three
+    numbers; the four verifiers that are not measured, and an account that is no
+    verifier, each refused with its text; the needs of a transaction's claims in their
+    order; the budget, which is the smallest that covers them; 12 BLS claims within the
+    default limit and 13 not.
+4b. `the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more`
+    (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key and both.
+4c. `a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated` (the same
+    file): a key for `verify-br1`, alone and among others, as a transaction and as a
+    sign-in; the same keys with the needs stated by the caller.
 
 BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 
@@ -1786,7 +1864,11 @@ step, from this text and the vector files:
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
-  what a check by them needs.
+  what a check by them needs;
+- the numbers (4.1, "The numbers"): the C++ library's default `setup` is 100,000 where the
+  Rust library's is 1,000,000, so THE TWO LIBRARIES HOLD A CHAIN WITH NO ROW TO DIFFERENT
+  PAIRS until the C++ library follows; and its signers state one figure for every check
+  (`signatureCheck`) where they are to state the need of each claim's verifier.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

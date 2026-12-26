@@ -155,15 +155,29 @@ pub mod claim_gas {
     /// No block a transaction may name is this far behind the head.
     pub const REACH: u32 = 1 << 20;
 
-    /// PROVISIONAL, until the engines are measured: the pair a chain boots
-    /// with. A signer does not use these: it reads the pair in force from
-    /// the node ([`crate::SigningHead`]).
+    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE
+    /// (doc/consensus/claims-build.md, 4.1, "Measured"): the pair of a
+    /// chain that has not written one of its own. A chain changes it by
+    /// writing native table 32 ([`crate::ClaimGasRow`]). A signer does not
+    /// use these: it reads the pair in force from the node
+    /// ([`crate::SigningHead`]).
+    ///
+    /// The limit holds 12 checks of a BLS signature, 330 by verify-r1 or
+    /// 572 by verify-k1 as a signer states them ([`crate::check_need`]),
+    /// each with its setup. The setup is what making an instance of the
+    /// costliest of those three verifiers, starting it and ending it took,
+    /// in the units a run counts.
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
-    pub const DEFAULT_SETUP: u64 = 100_000;
+    pub const DEFAULT_SETUP: u64 = 1_000_000;
     pub const DEFAULT_PAIR: Pair = Pair { limit: DEFAULT_LIMIT, setup: DEFAULT_SETUP };
 
-    /// PROVISIONAL, until the engines are measured: what the check of one
-    /// signature may use beyond its setup, for every standard checker.
+    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what the signers state
+    /// that have not moved to the verifiers' own needs
+    /// ([`crate::check_need`]): the terminal's, the browser plugins' and
+    /// the node's admin page (doc/consensus/claims-build.md, 4.1, names
+    /// each and why it has not moved). No signer of this library uses it.
+    /// It covers a check by verify-k1 or verify-r1 several times over and
+    /// DOES NOT COVER one by verify-bls.
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
 
     /// The pattern a signer states for a transaction whose claims' runs
@@ -581,8 +595,10 @@ impl SigningHead {
         Tapos { expiration: self.headTime + Seconds::from_ticks(seconds), ..self.hash_tapos() }
     }
 
-    /// The pattern for a transaction with `signatures` claims, each the
-    /// check of one signature by a standard checker.
+    /// GOING, with [`claim_gas::SIGNATURE_CHECK`]: the pattern for a
+    /// transaction with `signatures` claims, one figure for each whatever
+    /// checks it. A signer that knows the verifier of each of its claims
+    /// states [`crate::signature_budget`] under [`pair`](Self::pair).
     pub fn signature_budget(&self, signatures: usize) -> Option<u16> {
         claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
     }
@@ -620,6 +636,7 @@ impl SigningHead {
         names_it.then(|| signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction)))
     }
 
+    /// GOING, with [`signature_budget`](Self::signature_budget):
     /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
     /// `claims` claims, each the check of one signature or of a proof that
     /// needs no more. `None` where the chain's limit does not cover them.

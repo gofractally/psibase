@@ -124,42 +124,144 @@ fn a_signature_is_for_one_block_and_no_other() {
     assert!(!verifies(&key, &signed_hash(&head.refBlockId, &id), &fork_proof));
 }
 
+/// A P-256 key in a file, as a tool is given one.
+fn an_r1_key(dir: &std::path::Path, name: &str) -> AnyPrivateKey {
+    let (_public, private) = generate_keypair().unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, private).unwrap();
+    AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap()
+}
+
+/// The budget a signer states: for each key a setup and what a check by
+/// the verifier its claim names needs (`psibase::check_need`), in the
+/// smallest pattern that covers them. (The faults: one figure for every
+/// verifier; a budget the keys' verifiers do not need.)
 #[test]
-fn the_budget_stated_covers_each_signature_and_no_more_than_needed() {
+fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     let head = head_at(&block_id(1_000, 0x33));
     let pair = head.pair();
-    for signatures in 0..4usize {
-        let keys: Vec<AnyPrivateKey> = (0..signatures).map(|_| a_key()).collect();
-        let signed = sign_transaction(a_transaction(&head), &head, &keys).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let k1 = a_key();
+    let r1 = an_r1_key(dir.path(), "r1.pem");
+    assert_eq!(k1.claim().service, VERIFY_K1);
+    assert_eq!(r1.claim().service, VERIFY_R1);
+    let pattern_of = |keys: &[AnyPrivateKey]| {
+        let signed = sign_transaction(a_transaction(&head), &head, keys).unwrap();
+        assert_eq!(signed.proofs.len(), keys.len());
         let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
-        let pattern = transaction.tapos.claimBudget;
-        assert_eq!(signed.proofs.len(), signatures);
-        if signatures == 0 {
-            // A transaction with no claim states 0
-            assert_eq!(pattern, 0);
-            continue;
-        }
-        // Every run may use what one signature check needs...
-        let run = claim_gas::run_limit(pair, pattern, signatures).unwrap();
-        assert!(run >= signatures as u64 * claim_gas::SIGNATURE_CHECK, "{signatures}: {run}");
-        let used = vec![claim_gas::SIGNATURE_CHECK; signatures];
-        assert!(claim_gas::settle(pair, pattern, &used).is_ok());
+        transaction.tapos.claimBudget
+    };
+    // A transaction with no claim states 0
+    assert_eq!(pattern_of(&[]), 0);
+    for (keys, needs) in [
+        (vec![k1.clone()], vec![VERIFY_K1_NEED]),
+        (vec![r1.clone()], vec![VERIFY_R1_NEED]),
+        (vec![k1.clone(), a_key(), a_key()], vec![VERIFY_K1_NEED; 3]),
+        (
+            vec![r1.clone(), k1.clone()],
+            vec![VERIFY_R1_NEED, VERIFY_K1_NEED],
+        ),
+        (
+            vec![k1.clone(), r1.clone(), an_r1_key(dir.path(), "other.pem")],
+            vec![VERIFY_K1_NEED, VERIFY_R1_NEED, VERIFY_R1_NEED],
+        ),
+    ] {
+        let pattern = pattern_of(&keys);
+        // Every run may use what a check by its verifier needs...
+        assert!(
+            claim_gas::settle(pair, pattern, &needs).is_ok(),
+            "{needs:?}"
+        );
         // ...and the next smaller pattern would not cover them.
-        assert!(claim_gas::settle(pair, pattern - 1, &used).is_err(), "{signatures}");
+        assert!(
+            claim_gas::settle(pair, pattern - 1, &needs).is_err(),
+            "{needs:?}"
+        );
+        assert_eq!(Some(pattern), claim_gas::budget(pair, &needs), "{needs:?}");
     }
+    // A check by verify-r1 is stated as more than one by verify-k1.
+    assert!(pattern_of(std::slice::from_ref(&r1)) > pattern_of(std::slice::from_ref(&k1)));
+
     // More signatures than the chain's whole limit pays for: refused here,
     // not signed with a budget the chain would refuse.
     let small = SigningHead {
-        claimGasLimit: 3 * claim_gas::SIGNATURE_CHECK,
+        claimGasLimit: 3 * VERIFY_K1_NEED,
         ..head
     };
     let keys: Vec<AnyPrivateKey> = (0..3).map(|_| a_key()).collect();
     assert!(sign_transaction(a_transaction(&small), &small, &keys[..2]).is_ok());
     let refused = sign_transaction(a_transaction(&small), &small, &keys).unwrap_err();
-    assert!(
-        refused.to_string().contains("more than the chain allows one transaction's proofs"),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        "3 signatures need more than the chain allows one transaction's proofs"
     );
+}
+
+/// A key whose verifier has no need stated in the library's table signs
+/// nothing: the signer says that the need is not measured yet, and guesses
+/// none. A caller that knows what its checks need states it itself.
+#[test]
+fn a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated() {
+    let head = head_at(&block_id(1_000, 0x33));
+    let pair = head.pair();
+    let dir = tempfile::tempdir().unwrap();
+    let k1 = a_key();
+    let r1 = an_r1_key(dir.path(), "r1.pem");
+    // The same P-256 key for an account that chose the second verifier
+    let br1 = r1.with_verifier(VERIFY_BR1).unwrap();
+    assert_eq!(br1.claim().service, VERIFY_BR1);
+    assert_eq!(br1.claim().rawData, r1.claim().rawData);
+    for keys in [
+        vec![br1.clone()],
+        vec![k1.clone(), br1.clone()],
+        vec![br1.clone(), r1.clone()],
+    ] {
+        let refused = sign_transaction(a_transaction(&head), &head, &keys).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "what a check by verify-br1 needs is not measured yet"
+        );
+        // A sign-in is signed by the same rule.
+        let refused = sign_login(a_transaction(&head), pair, &keys).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "what a check by verify-br1 needs is not measured yet"
+        );
+    }
+
+    // Stated by the caller, one need for each key in the keys' order: the
+    // budget covers those, and the table is not asked.
+    let keys = [k1.clone(), br1.clone()];
+    let needs = [VERIFY_K1_NEED, 20_000_000];
+    let signed = sign_transaction_stating(a_transaction(&head), &head, &keys, &needs).unwrap();
+    let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
+    assert_eq!(transaction.claims, vec![k1.claim(), br1.claim()]);
+    assert_eq!(
+        Some(transaction.tapos.claimBudget),
+        claim_gas::budget(pair, &needs)
+    );
+    assert_eq!(signed.proofs.len(), 2);
+    let id = sha256(signed.transaction.bytes());
+    let proof: Vec<u8> = signed.proofs[0].clone().into();
+    assert!(verifies(&k1, &head.signed_hash(&id), &proof));
+    // (not for a key that has a need there either)
+    let signed = sign_transaction_stating(a_transaction(&head), &head, &keys[..1], &[1]).unwrap();
+    let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
+    assert_eq!(
+        Some(transaction.tapos.claimBudget),
+        claim_gas::budget(pair, &[1])
+    );
+    assert!(claim_gas::budget(pair, &[1]) < claim_gas::budget(pair, &[VERIFY_K1_NEED]));
+
+    // Not one need for each key: nothing is signed.
+    for needs in [&[][..], &[1, 2, 3]] {
+        let refused =
+            sign_transaction_stating(a_transaction(&head), &head, &keys, needs).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("{} needs are stated for 2 keys", needs.len())
+        );
+    }
 }
 
 #[test]

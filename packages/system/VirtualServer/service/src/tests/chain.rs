@@ -1337,7 +1337,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
         }],
     };
     chain.fill_tapos(&mut trx, 2);
-    trx.tapos.claimBudget = chain.signature_budget(1);
+    trx.tapos.claimBudget = chain.signature_budget(&[trx.claims[0].service]);
     let tx_packed = psio::to_pssz(&trx);
     let signing_key =
         SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;

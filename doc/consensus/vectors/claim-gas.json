@@ -1045,16 +1045,16 @@
   }
  ],
  "table": {
-  "note": "where a node keeps the record: native table 32 of the database `native`, one row. Its key is the table (2 bytes, most significant first) and the index (1 byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4), least significant byte first: 36 bytes. A chain with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE PAIR IS PROVISIONAL; the cases below that have no row before are made with it). `puts` is what a service's put is held to, with `before` the row there (null: none) and `block` the number of the block the put is in, in the order form, key, the record. `changedBy` is what a put that CHANGES the pair is held to besides, by the transaction that makes it (written, and not built in any node): the transaction has a claim, and its own proofs are accepted under the pair it writes, `written`, as they were under the pair in force, `inForce`. For each of its claims `counted` is what the claim's run used but for the setup of the codes it called and `called` how many codes it called; a run used counted + called * setup under a pair (`usedInForce`, `usedWritten`), and `gasWritten` is what its claimBudget states under the pair written. `rows` is what a row of the table in a state delta is held to, in the order form, key: a refusal reads `state delta: native table 32: ` and the text. The row is never removed: a service's removal is refused with `removed`, a delta's with `state delta: native table 32: Unrecognized key in nativeConstrained`",
+  "note": "where a node keeps the record: native table 32 of the database `native`, one row. Its key is the table (2 bytes, most significant first) and the index (1 byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4), least significant byte first: 36 bytes. A chain with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below that have no row before are made with it). `puts` is what a service's put is held to, with `before` the row there (null: none) and `block` the number of the block the put is in, in the order form, key, the record. `changedBy` is what a put that CHANGES the pair is held to besides, by the transaction that makes it (written, and not built in any node): the transaction has a claim, and its own proofs are accepted under the pair it writes, `written`, as they were under the pair in force, `inForce`. For each of its claims `counted` is what the claim's run used but for the setup of the codes it called and `called` how many codes it called; a run used counted + called * setup under a pair (`usedInForce`, `usedWritten`), and `gasWritten` is what its claimBudget states under the pair written. `rows` is what a row of the table in a state delta is held to, in the order form, key: a refusal reads `state delta: native table 32: ` and the text. The row is never removed: a service's removal is refused with `removed`, a delta's with `state delta: native table 32: Unrecognized key in nativeConstrained`",
   "number": 32,
   "key": "002000",
   "default": {
    "limit": "4294967296",
-   "setup": "100000",
+   "setup": "1000000",
    "previousLimit": "4294967296",
-   "previousSetup": "100000",
+   "previousSetup": "1000000",
    "changeBlock": 0,
-   "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000"
+   "value": "000000000100000040420f0000000000000000000100000040420f000000000000000000"
   },
   "row": {
    "limit": "2000000000",
@@ -1071,7 +1071,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000",
+    "value": "000000000100000040420f0000000000000000000100000040420f000000000000000000",
     "outcome": "accepted"
    },
    {
@@ -1079,7 +1079,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000007000000",
     "outcome": "accepted"
    },
    {
@@ -1087,7 +1087,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "0000000001000000a0860100000000000000000001000000a08601000000000007000000",
+    "value": "000000000100000040420f0000000000000000000100000040420f000000000007000000",
     "outcome": "refused",
     "why": "ClaimGasRow changes its record without its pair"
    },
@@ -1096,7 +1096,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "0000000001000000a0860100000000000000000001000000a18601000000000000000000",
+    "value": "000000000100000040420f0000000000000000000100000041420f000000000000000000",
     "outcome": "refused",
     "why": "ClaimGasRow changes its record without its pair"
    },
@@ -1114,7 +1114,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000006000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000006000000",
     "outcome": "refused",
     "why": "ClaimGasRow does not record its change"
    },
@@ -1123,7 +1123,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000008000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000008000000",
     "outcome": "refused",
     "why": "ClaimGasRow does not record its change"
    },
@@ -1132,7 +1132,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000000000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000000000000",
     "outcome": "refused",
     "why": "ClaimGasRow does not record its change"
    },
@@ -1288,7 +1288,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "0a000000000000000b000000000000000000000001000000a08601000000000007000000",
+    "value": "0a000000000000000b00000000000000000000000100000040420f000000000007000000",
     "outcome": "accepted"
    },
    {
@@ -1296,7 +1296,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "000000000000000000000000000000000000000001000000a08601000000000007000000",
+    "value": "00000000000000000000000000000000000000000100000040420f000000000007000000",
     "outcome": "accepted"
    },
    {
@@ -1304,7 +1304,7 @@
     "before": null,
     "block": 4294967295,
     "key": "002000",
-    "value": "ffffffffffffffffffffffffffffffff0000000001000000a086010000000000ffffffff",
+    "value": "ffffffffffffffffffffffffffffffff000000000100000040420f0000000000ffffffff",
     "outcome": "accepted"
    },
    {
@@ -1312,7 +1312,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a086010000000000070000",
+    "value": "009435770000000060ea000000000000000000000100000040420f0000000000070000",
     "outcome": "refused",
     "why": "ClaimGasRow has invalid format"
    },
@@ -1321,7 +1321,7 @@
     "before": null,
     "block": 7,
     "key": "002000",
-    "value": "009435770000000060ea0000000000000000000001000000a0860100000000000700000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f00000000000700000000",
     "outcome": "refused",
     "why": "ClaimGasRow has invalid format"
    },
@@ -1339,7 +1339,7 @@
     "before": null,
     "block": 7,
     "key": "002001",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000007000000",
     "outcome": "refused",
     "why": "ClaimGasRow has incorrect key"
    },
@@ -1348,7 +1348,7 @@
     "before": null,
     "block": 7,
     "key": "00200000",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000007000000",
     "outcome": "refused",
     "why": "ClaimGasRow has incorrect key"
    },
@@ -1357,7 +1357,7 @@
     "before": null,
     "block": 7,
     "key": "0020",
-    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "value": "009435770000000060ea000000000000000000000100000040420f000000000007000000",
     "outcome": "refused",
     "why": "ClaimGasRow has incorrect key"
    },
@@ -1366,7 +1366,7 @@
     "before": null,
     "block": 7,
     "key": "00200000",
-    "value": "009435770000000060ea0000000000000000000001000000a086010000000000070000",
+    "value": "009435770000000060ea000000000000000000000100000040420f0000000000070000",
     "outcome": "refused",
     "why": "ClaimGasRow has invalid format"
    },
@@ -1730,7 +1730,7 @@
    {
     "name": "the default record as a row",
     "key": "002000",
-    "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000",
+    "value": "000000000100000040420f0000000000000000000100000040420f000000000000000000",
     "outcome": "accepted"
    },
    {

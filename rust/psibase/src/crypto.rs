@@ -1117,6 +1117,12 @@ impl FromStr for AnyPublicKey {
 /// block's whole id and the transaction's id. The header's other members
 /// (its expiration or sequence, its flags) are the caller's.
 ///
+/// THE BUDGET is the smallest that covers, for each key, a setup and what
+/// a check by the verifier its claim names needs ([`crate::check_need`]).
+/// A key whose verifier has no need there signs nothing: the error says
+/// that the need is not measured yet, and no figure is guessed
+/// ([`sign_transaction_stating`] is for a caller that knows one).
+///
 /// `head` is what the node the transaction goes to answered just before
 /// ([`crate::get_signing_head`]): a signature made for one block is not
 /// one for another.
@@ -1126,7 +1132,35 @@ pub fn sign_transaction(
     head: &crate::SigningHead,
     keys: &[AnyPrivateKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, head.refBlockIndex, &head.refBlockId, head.pair(), keys)
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        None,
+    )
+}
+
+/// [`sign_transaction`] by a caller that states itself what the check of
+/// each key's signature needs beyond its setup: `needs`, one for each key
+/// in the keys' order. For a key whose verifier the library's table has no
+/// need for; the table is not asked.
+#[cfg(not(target_family = "wasm"))]
+pub fn sign_transaction_stating(
+    trx: crate::Transaction,
+    head: &crate::SigningHead,
+    keys: &[AnyPrivateKey],
+    needs: &[u64],
+) -> Result<crate::SignedTransaction, K1Error> {
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        Some(needs),
+    )
 }
 
 /// Signs a SIGN-IN with `keys`: a transaction that is never put in a
@@ -1140,7 +1174,7 @@ pub fn sign_login(
     pair: crate::claim_gas::Pair,
     keys: &[AnyPrivateKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys)
+    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys, None)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1150,10 +1184,25 @@ fn sign_naming(
     block_id: &crate::Checksum256,
     pair: crate::claim_gas::Pair,
     keys: &[AnyPrivateKey],
+    stated: Option<&[u64]>,
 ) -> Result<crate::SignedTransaction, K1Error> {
     trx.claims = keys.iter().map(|k| k.key.get_claim()).collect();
     trx.tapos.refBlockIndex = ref_block_index;
-    let needs = vec![crate::claim_gas::SIGNATURE_CHECK; keys.len()];
+    // What the check of each key's signature needs: what the caller
+    // states, or else the need of the verifier the key's claim names.
+    let needs = match stated {
+        Some(needs) if needs.len() == keys.len() => needs.to_vec(),
+        Some(needs) => {
+            return Err(K1Error::Msg {
+                s: format!("{} needs are stated for {} keys", needs.len(), keys.len()),
+            })
+        }
+        None => {
+            let verifiers: Vec<AccountNumber> =
+                trx.claims.iter().map(|claim| claim.service).collect();
+            crate::check_needs(&verifiers).map_err(|why| K1Error::Msg { s: why.to_string() })?
+        }
+    };
     trx.tapos.claimBudget =
         crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
             s: format!(
