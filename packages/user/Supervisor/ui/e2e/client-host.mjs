@@ -1180,6 +1180,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         const grant = () => walletTab.evaluate((shop) => window.plugin.call("allow", { app: shop, token: 1, each: "1.0000", total: "4.0000", days: 1 }), SHOP);
         const charge = (memo) => pushedBy(() => shopTab.evaluate((memo) => window.plugin.call("shop_charge", { token: 1, amount: "0.5000", memo }), memo));
         const said = (result) => String(result.error).replace(/^.*ClientPluginError: /s, "").split("\n")[0];
+        /** A tuple (bool, String) as the test plugin's `call` answers it, checked and handed on: [made, the words]. */
+        const pair = (value, call) => {
+            expect(Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string", `${call} answered ${String(JSON.stringify(value)).slice(0, 200)}`);
+            return value;
+        };
         // A REQUEST ANOTHER APP'S PAGE MAKES OF THE WALLET (the steps "REQUEST" below, and one of STANDING).
         /** What a page of an app is told when its plugin recorded a request made for another app's page (src/host/host.ts, REQUEST_WAITING). */
         const REQUEST_WAITING = "host:request-waiting";
@@ -1409,7 +1414,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const allow = (tab, app, via, host, allowed = true) => hostFrame(tab).evaluate(([user, app, via, host, allowed]) => globalThis.outsideHosts.set(user, app, via, host, allowed), [A, app, via, host, allowed]);
                 const listed = (tab) => hostFrame(tab).evaluate((user) => globalThis.outsideHosts.list(user), A).then((rows) => rows.map((r) => `${r.app} ${r.via} ${r.host}`));
                 const outside = (tab, pathOf, method = "GET", contentType = "", body = "", host = OUT) =>
-                    tab.evaluate(([host, method, path, content_type, body]) => window.plugin.call("outside", { host, method, path, content_type, body }), [host, method, pathOf, contentType, body]).then(pair);
+                    tab.evaluate(([host, method, path, content_type, body]) => window.plugin.call("outside", { host, method, path, content_type, body }), [host, method, pathOf, contentType, body]).then((value) => pair(value, "outside"));
                 try {
                     await step(`OUTSIDE: a host that is not on the user's list is refused with a kind of its own that names the app and the host, and nothing reaches it`, async () => {
                         expect((await listed(shopTab)).length === 0, `the list is not empty: ${JSON.stringify(await listed(shopTab))}`);
@@ -1467,7 +1472,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const before = got.length;
                         const [own, whyOwn] = await outside(otherTab, "/proof");
                         expect(!own && whyOwn.startsWith(`not-allowed: ${OTHER} may not contact ${OUT}`), `${OTHER}'s own plugin: ${own} ${whyOwn}`);
-                        const through = () => otherTab.evaluate(([to, host]) => window.plugin.call("outside_through", { to, host, path: "/proof?through" }), [SHOP, OUT]).then(pair);
+                        const through = () => otherTab.evaluate(([to, host]) => window.plugin.call("outside_through", { to, host, path: "/proof?through" }), [SHOP, OUT]).then((value) => pair(value, "outside_through"));
                         const [passed, why] = await through();
                         expect(!passed && why.startsWith(`not-allowed: ${OTHER}, through ${SHOP}, may not contact ${OUT}`), `through the shop's plugin: ${passed} ${why}`);
                         expect(got.length === before, "the outside host was reached");
@@ -1710,7 +1715,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(!!otherTab, `the page of ${OTHER} was not opened`);
                 const { result, sent } = await proveWith({ with: SHOP, verify: SHOP });
                 expect(result.ok, `the call failed: ${said(result)}`);
-                const [, words_] = pair(result.value);
+                const [, words_] = pair(result.value, "prove_with");
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the plugin said: ${words_}`);
                 const [p] = sent;
                 expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
@@ -1735,7 +1740,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 ]) {
                     const { result, sent } = await proveWith(args);
                     expect(result.ok, `prove_with ${JSON.stringify(args)} failed as a call: ${said(result)}`);
-                    const [made, words_] = pair(result.value);
+                    const [made, words_] = pair(result.value, "prove_with");
                     expect(!made && sent.length === 0, `prove_with ${JSON.stringify(args)}: ${made ? "applied" : "not applied"}, pushed ${sent.length}: ${words_}`);
                     expect(why.test(words_), `prove_with ${JSON.stringify(args)}: refused, but with: ${words_}`);
                     refused.push(words_.slice(0, 80));
