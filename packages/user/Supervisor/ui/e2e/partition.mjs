@@ -52,7 +52,7 @@ import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
 // BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
 // here, with the reason (outside-page.mjs).
 const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
-const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, sessionSub, signOutEverywhere, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
+const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
@@ -3070,6 +3070,11 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
                     ? `NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and ${waits.length} request(s) of this window's own were unanswered at their end: ${waits.slice(0, 6).map((one) => `${one.what}, for ${one.ms} ms (${one.state})`).join(" | ")}${waits.length > 6 ? ` | and ${waits.length - 6} more, each asked later` : ""}`
                     : "NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and no request of this window's own was unanswered at their end",
             );
+            // (AND OF EACH OF THEM THAT IS OF KIND SCRIPT, the frame that asked for it fetches the same address itself, with
+            // 10 s to be answered: whether that frame has a way to the host while the script's own request stands, and
+            // which workers the browser library lists for its page. signin-lib.mjs `scriptsAskedAgain`; it fails nothing.)
+            const again = await scriptsAskedAgain(e);
+            if (again.length) told.push(`THE FRAME'S OWN FETCH, for each of them that is of kind script: ${again.join(" | ")}`);
         }
         check(asked, "the person was not left at a passkey question within 90 s");
         check(prompts(e).create === 0, "a passkey was to be MADE, not used");
