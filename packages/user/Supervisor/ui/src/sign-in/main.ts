@@ -64,6 +64,7 @@ import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshe
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
+import { notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -80,13 +81,13 @@ import {
     dropFromDevice,
     enteredHereAs,
     fetchRecord,
-    forgetAccount,
     heldAccounts,
     keptKeyReplaced,
     logoutFor,
     markSignedOut,
     openedHereBy,
     rememberChoice,
+    removeDoors,
     setCurrent,
     settleWayFor,
     signedOutAccounts,
@@ -594,7 +595,12 @@ const rememberApp = (app: string) => {
     window.localStorage.setItem(APPS_KEY, JSON.stringify([...apps]));
 };
 
-/** Ends the session everywhere this browser holds it, and drops its keys. */
+/**
+ * Ends the session everywhere this browser holds it, and drops its keys. WHERE ACCOUNTS STAYED THEY ARE THE ANSWER
+ * (remove-here.ts `signOutAll`): an account whose key the vault did not forget, or that the plugins could not sign out
+ * of one of its apps, is still on this browser's list, and then NOTHING OF THE PAGE'S OWN IS CLEARED: the page is still
+ * signed in, says who stayed, and the same press is there to do it again. No answer: this browser is signed out.
+ */
 const signOutEverywhere = async () => {
     const apps: unknown = JSON.parse(window.localStorage.getItem(APPS_KEY) ?? "[]");
     // Each app drops its own session, and with it the network-wide
@@ -611,13 +617,16 @@ const signOutEverywhere = async () => {
         ),
     );
     // The active keys leave the supervisor's key store too; the passkey
-    // brings them back at the next sign-in.
-    for (const account of loadDevice().accounts) {
-        await forgetAccount(account.name).catch((e) => console.warn(e));
-        // And whatever key the vault kept for it: the plugins forget the
-        // key the chain has now, and the vault's may be an older one.
-        await forgetVaultKey(account.name);
-    }
+    // brings them back at the next sign-in. For each account: whatever key
+    // the vault kept for it FIRST (the plugins forget the key the chain has
+    // now, and the vault's may be an older one), then the plugins' part; an
+    // account leaves this browser's list only where both were done.
+    const stayed = await signOutAll(
+        loadDevice().accounts.map((account) => account.name),
+        { ...removeDoors, forgetKey: forgetVaultKey },
+    );
+    // NOT SIGNED OUT YET: who stayed is the answer, and nothing below is done (the page's own records and its session stay).
+    if (stayed.length) return stayed;
     window.localStorage.removeItem(APPS_KEY);
     // Nor which apps switch account without asking: that was this visitor's word.
     clearFast();
@@ -1880,6 +1889,10 @@ const takeOverWith = async (
 let returnedForUnlock: Unlocked | undefined;
 // And what it was for, where the step carries that on by itself.
 let returnedAction: Carried | undefined;
+// How the accounts' list is shown again with something said above it, once that step has begun (manage.ts).
+let listAgain: ((say: string) => Promise<void>) | undefined;
+// And what it is to say when it has: a sign-out stopped before the step had begun.
+let listSays: string | undefined;
 
 const bytesToB64Url = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes))
@@ -1961,6 +1974,12 @@ const pageContext = (session: GuestSession): PageContext => ({
         await signIn();
     },
     go,
+    listed: (redraw) => {
+        listAgain = redraw;
+        const say = listSays;
+        listSays = undefined;
+        if (say) void redraw(say);
+    },
 });
 
 // Which network this browser's sign-in data belongs to. Accounts, the
@@ -2341,11 +2360,35 @@ const begin = async () => {
     }
 
     const forget = $("btn-forget");
-    forget.addEventListener("click", async () => {
+    const signOut = async () => {
         working("Signing out");
         const unused = loadDevice().accounts.length === 0;
         const credentialId = window.localStorage.getItem(HAS_PASSKEY_KEY);
-        await signOutEverywhere();
+        const stayed = await signOutEverywhere();
+        if (stayed) {
+            // NOT SIGNED OUT YET (remove-here.ts): an account's key is still in this browser, or it is still signed in
+            // to an app. The page is still signed in and SAYS WHO STAYED, IN PLACE, with the same press under it: no
+            // load, since the commonest cause is a network that cannot be reached, and a load would then put the
+            // browser's own error page where the sentence and the press are.
+            const said = notSignedOutWords(stayed, (app) => `${app === destination.app ? servedAt : app}.${rootName}`);
+            // (Who is in front may be one that went.)
+            const device = loadDevice();
+            const who = device.current ?? "No account yet";
+            $("foot-id").textContent = device.displayName ? `${device.displayName} · ${who}` : who;
+            // Above the accounts' list where that is this page's step (always so in the dock's frame): the accounts
+            // that went leave it. A step that has not begun yet says it when it has.
+            if (listAgain) return listAgain(said);
+            if (step === "manage") listSays = said;
+            if (inDock) return;
+            // On any other step: the page's one-sentence screen (as `showNoKey`), "Try again" being this press.
+            $("refused-title").textContent = said;
+            $("refused-detail").textContent = "";
+            $("refused-detail").hidden = true;
+            $("btn-refused-retry").textContent = "Try again";
+            $("btn-refused-retry").onclick = () => void signOut();
+            $("btn-refused-accounts").onclick = () => go("manage");
+            return show("refused");
+        }
         // (In the dock's frame: the dock's own page says what is so now. No sign-in is shown in a frame.)
         if (inDock) return leave(`${DOCK_ORIGIN}/`, true);
         forget.hidden = true;
@@ -2368,7 +2411,8 @@ const begin = async () => {
                 },
             });
         }
-    });
+    };
+    forget.addEventListener("click", () => void signOut());
 
     // The visitor is back from the vault's page: what they started on this
     // page carries on with what the passkey unlocked there.
