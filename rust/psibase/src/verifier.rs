@@ -1484,6 +1484,173 @@ mod tests {
         );
     }
 
+    /// THE LIBRARY'S OWN SIGNER STATES WHAT THE HEAD STATES. A transaction
+    /// signed by [`crate::sign_transaction`] for a head, and a sign-in
+    /// signed by [`crate::sign_login`] under a pair, carry the budget that
+    /// covers the costliest check measured for the key's type AS IT IS
+    /// CHARGED UNDER THAT PAIR: what the head states for the key
+    /// ([`crate::SigningHead::key_signature_budget`]). (The fault: the
+    /// signer asking the need with its pages at the default `setup`,
+    /// 250,000 a page, whatever the head's. Under a larger `setup` that is
+    /// less than the check is charged, and past the setups of the test
+    /// above a node refuses what the key signed; under a smaller one it is
+    /// more than the check needs.)
+    ///
+    /// UNDER THE DEFAULT PAIR EVERY BYTE IS WHAT IT WAS: the header, the
+    /// transaction's id and the proof (the key's signature, which is of
+    /// that id and the block's) are the ones the signer gave when it
+    /// asked the need by the default page.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup() {
+        use crate::claim_gas::{self, Pair, Refusal, DEFAULT_PAIR};
+        use std::str::FromStr;
+        // One key, one block, one transaction: nothing here is drawn, and
+        // a K1 signature is the same each time it is made.
+        let wif = crate::wif_encode(&[0x11; 32], true, crate::WifNetwork::Mainnet).unwrap();
+        let key = crate::AnyPrivateKey::from_str(&wif).unwrap();
+        let keys = [key.checked_by([0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21])];
+        let public = key.public_key();
+        assert_eq!(verifier_for(&public), Some(VERIFY_K1));
+        let head_under = |pair: Pair| {
+            crate::SigningHead::of_block(
+                77,
+                &[7; 32],
+                crate::TimePointSec::from_ticks(1_700_000_000),
+                pair,
+            )
+        };
+        let under = |setup: u64| Pair {
+            limit: claim_gas::DEFAULT_LIMIT,
+            setup,
+        };
+        let a_transaction = |tapos: crate::Tapos| crate::Transaction {
+            tapos,
+            actions: vec![crate::login_action(
+                "alice".parse().unwrap(),
+                "tokens".parse().unwrap(),
+                "any action",
+                0,
+            )],
+            claims: vec![],
+        };
+        // What was signed for a head that carries `pair`, as a transaction
+        // and as a sign-in: the packed transaction and the one proof.
+        let signed_under = |pair: Pair| {
+            let head = head_under(pair);
+            let sent = a_transaction(head.hash_tapos());
+            [
+                crate::sign_transaction(sent.clone(), &head, &keys).unwrap(),
+                crate::sign_login(sent, pair, &keys).unwrap(),
+            ]
+            .map(|signed| {
+                assert_eq!(signed.proofs.len(), 1);
+                let proof: Vec<u8> = signed.proofs[0].clone().into();
+                (signed.transaction.bytes().to_vec(), proof)
+            })
+        };
+        let header_of =
+            |packed: &[u8]| psio::from_pssz::<crate::Transaction>(packed).unwrap().tapos;
+        // The costliest run measured for a check by verify-k1, as a node
+        // charges it under a pair.
+        let run = check_measured_run(VERIFY_K1).unwrap();
+        let charged = |pair: Pair| u64::try_from(run.used(pair)).unwrap();
+
+        // UNDER THE DEFAULT PAIR EVERY BYTE IS WHAT IT WAS. The header:
+        // the head's, with the pattern of one K1 check.
+        let head = head_under(DEFAULT_PAIR);
+        let [(sent, proof), (login, login_proof)] = signed_under(DEFAULT_PAIR);
+        assert_eq!(
+            header_of(&sent),
+            crate::Tapos {
+                claimBudget: 1954,
+                ..head.hash_tapos()
+            }
+        );
+        assert_eq!(
+            header_of(&login),
+            crate::Tapos {
+                refBlockIndex: 0,
+                claimBudget: 1954,
+                ..head.hash_tapos()
+            }
+        );
+        // Its 13 bytes as they are packed, after the 4 of the size: the
+        // expiration, the flags, the index (77, and 0 in a sign-in) and
+        // the budget (1954).
+        let hex = |bytes: &[u8]| psio::to_hex_lower(bytes);
+        assert_eq!(hex(&sent[4..17]), "08f153650000000000004da207");
+        assert_eq!(hex(&login[4..17]), "08f1536500000000000000a207");
+        // The transaction's id, which with the block's id is all a key
+        // signs (the hash of the tag, the block's id and this id), and
+        // the proof: the key's signature of those bytes.
+        let id = crate::sha256(&sent);
+        assert_eq!(
+            hex(&id),
+            "ff1d30915bc91635a699acf4576beafbae1c06a28bbcff2171036e4b16e7ccea"
+        );
+        assert_eq!(
+            hex(&proof),
+            "7f714bd1a5e7f1de00b9553b68d5aa4313c7fc6ea352e3ffb8046fe133fe8477\
+             17cc7323f31274bdc385ca1a8b8c43db409ebbbb2dac888347cf3a042c0979c3"
+        );
+        // The sign-in: the same transaction but for the block it names,
+        // signed with no block in the block's place.
+        let login_id = crate::sha256(&login);
+        assert_eq!(
+            hex(&login_id),
+            "8dc25d53f0eb45666a6ad12a31a4fc2851d90ebb57645ad28cbec8dcb043e32f"
+        );
+        assert_eq!(
+            hex(&login_proof),
+            "c1320d997bfdb296bb3c401d31fb8e63618bd4e810c415cffce8a4724f737f65\
+             6cb125d99ee960f52bc3fb11b7d5650fb2df9a97cf7aa4b210ac98951cd58f27"
+        );
+
+        // UNDER A `setup` PAST THE ONES AT WHICH THE NEED BY THE DEFAULT
+        // PAGE STOPS HOLDING THE CHECK (the test above has the first):
+        // that statement is refused here, and what the signer states is
+        // not. It is what the head states for the key.
+        for setup in [8_000_000, 16_000_000, 400_000_000] {
+            let pair = under(setup);
+            let by_default = claim_gas::budget(pair, &[key_check_need(&public).unwrap()]).unwrap();
+            assert_eq!(
+                claim_gas::settle(pair, by_default, &[charged(pair)]),
+                Err(Refusal::RunOver),
+                "a setup of {setup}"
+            );
+            let stated = head_under(pair).key_signature_budget([&public]).unwrap();
+            for (packed, _) in signed_under(pair) {
+                let header = header_of(&packed);
+                assert!(
+                    claim_gas::settle(pair, header.claimBudget, &[charged(pair)]).is_ok(),
+                    "a setup of {setup}: {} is stated",
+                    header.claimBudget
+                );
+                assert_eq!(header.claimBudget, stated, "a setup of {setup}");
+            }
+        }
+        // Under a smaller `setup` a page costs less: the signer states
+        // what the head states, which is less than by the default page.
+        let pair = under(300_000);
+        let stated = head_under(pair).key_signature_budget([&public]).unwrap();
+        assert!(Some(stated) < claim_gas::budget(pair, &[key_check_need(&public).unwrap()]));
+        for (packed, _) in signed_under(pair) {
+            assert_eq!(header_of(&packed).claimBudget, stated);
+            assert!(claim_gas::settle(pair, stated, &[charged(pair)]).is_ok());
+        }
+        // A caller that states the need itself is taken at its word under
+        // every pair: the table is not asked, and nothing is added.
+        let pair = under(16_000_000);
+        let head = head_under(pair);
+        let sent = a_transaction(head.hash_tapos());
+        let signed = crate::sign_transaction_stating(sent, &head, &keys, &[7_000_000]).unwrap();
+        assert_eq!(
+            Some(header_of(signed.transaction.bytes()).claimBudget),
+            claim_gas::budget(pair, &[7_000_000])
+        );
+    }
+
     /// UNDER THE DEFAULT PAIR EVERY NEED IS WHAT IT WAS, to the unit: by
     /// a verifier, by a type, by a key, and through a head that carries
     /// the default pair. (The fault: a change to how the pages are stated
