@@ -69,35 +69,57 @@ namespace LocalService
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
-   /// HOW A SOCKET IS TOLD THAT THE NODE DOES NOT TAKE A TOKEN. The word
-   /// is the one a request is told the same thing with (`WWW-Authenticate:
-   /// Bearer error="invalid_token"`), and the client signs in again.
+   /// WHO A SOCKET IS, AND WHAT BECOMES OF A TOKEN: THE WHOLE RULE.
    ///
-   /// A MESSAGE WHOSE `token` IS NO SESSION IS REFUSED WHOLE. Nothing of it
-   /// is applied: the socket keeps whom it was signed in as and what it
-   /// was subscribed to, an `unsubscribe` or `subscribe` in the message is
-   /// not done, and no subscription is made for its query. Then:
-   /// - if the message carries a `query`, the query is answered in the
-   ///   ordinary answer frame (`QueryResult`): under the query's own
-   ///   `sub`, with the head block as any answer has, the status
-   ///   `tokenNotTakenStatus` and the body `tokenNotTakenReason`. The
-   ///   socket stays open. One socket serves every app of a page and each
-   ///   app's own token comes with that app's query: one app's ended
-   ///   token does not close the others' feed;
-   /// - if it carries no query, the socket is closed, with the close
-   ///   frame's code `tokenNotTakenCode` and reason `tokenNotTakenReason`.
-   ///   One code of this service's own, so that a client can tell this
-   ///   close from every other.
+   /// 1. A socket opens as nobody. Nothing of the request that opens it
+   ///    says who it is (see XEvents, below).
+   /// 2. A message whose `token` is EMPTY makes the socket nobody (signed
+   ///    out). It is never refused.
+   /// 3. A message whose `token` the node TAKES (a session, an account's
+   ///    or a guest's) makes that the socket's standing identity: the
+   ///    socket keeps the token, and what it asks from then on is read as
+   ///    the token's account (a guest's: as nobody, by somebody the node
+   ///    knows), until its next `token` message.
+   /// 4. A message whose `token` the node DOES NOT TAKE is refused whole.
+   ///    Nothing of it is applied: the socket keeps whom it was signed in
+   ///    as and what it was subscribed to, an `unsubscribe` or `subscribe`
+   ///    in the message is not done, and no subscription is made for its
+   ///    query. Then:
+   ///    - if the message carries a `query`, the query is answered in the
+   ///      ordinary answer frame (`QueryResult`): under the query's own
+   ///      `sub`, with the head block as any answer has, the status
+   ///      `tokenNotTakenStatus` and the body `tokenNotTakenReason`. The
+   ///      socket stays open. One socket serves every app of a page and
+   ///      each app's own token comes with that app's query: one app's
+   ///      ended token does not close the others' feed;
+   ///    - if it carries no query, the socket is closed, with the close
+   ///      frame's code `tokenNotTakenCode` and reason
+   ///      `tokenNotTakenReason`. One code of this service's own, so that
+   ///      a client can tell this close from every other.
+   /// 5. A message WITHOUT a token that carries a `subscribe` or a `query`,
+   ///    on a socket that keeps a token: THE KEPT TOKEN IS LOOKED AT AGAIN
+   ///    before anything of the message is applied. A sign-in can end
+   ///    while its socket is open (gofractally/psibase#2817: the account's
+   ///    keys change, the token is given up, or it expires). A kept token
+   ///    that is no session any more closes the socket as in 4
+   ///    (`tokenNotTakenCode`, `tokenNotTakenReason`), and nothing of the
+   ///    message is applied.
+   /// 6. A message without a token that carries an `unsubscribe` and
+   ///    neither of those is applied, with no look at the kept token.
    ///
-   /// A QUERY WITHOUT A TOKEN, on a socket whose own token was a session
-   /// and no longer is (gofractally/psibase#2817), closes the socket in
-   /// the same way: the socket's token is looked at again each time the
-   /// socket asks a query.
+   /// The word is the one a request is told the same thing with
+   /// (`WWW-Authenticate: Bearer error="invalid_token"`), and the client
+   /// signs in again.
    ///
    /// Where the socket is closed nothing else is said on it first. What
    /// comes before the token is looked at stays before it and closes the
    /// socket as it did: a message that is not this record, and a query
    /// over the sizes above.
+   ///
+   /// What is not looked at (gofractally/psibase#3381): a socket that
+   /// subscribed while its token was a session, and sends no message
+   /// afterwards that asks a subscribe or a query, goes on being sent
+   /// what it subscribed to.
    inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
    inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
@@ -117,19 +139,22 @@ namespace LocalService
       /// different one. An empty token: nobody (signed out). A token that
       /// does not check out refuses the whole message: its query is
       /// answered `tokenNotTakenStatus`, and a message without a query
-      /// closes the socket (`tokenNotTakenCode`).
+      /// closes the socket (`tokenNotTakenCode`). The whole rule is above
+      /// (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
       /// Services to receive events of, in addition to those already asked
       /// for. Naming a service again replaces what was asked of it. There
       /// may be many of these messages over the life of a socket, one as
-      /// each app's query is made.
+      /// each app's query is made. If the token the socket keeps is no
+      /// longer a session nothing is subscribed to: the socket is closed
+      /// (`tokenNotTakenCode`).
       std::optional<std::vector<EventFilterRequest>> subscribe;
       /// A query, and with it the subscription to what changes its answer.
       /// It replaces what the socket had subscribed to of that service.
-      /// If the socket's token is no longer a session the query is not
-      /// answered: the socket is closed (`tokenNotTakenCode`). If the
+      /// If the token the socket keeps is no longer a session the query is
+      /// not answered: the socket is closed (`tokenNotTakenCode`). If the
       /// message brings a token of its own that is no session, the query
       /// is answered `tokenNotTakenStatus` and starts no subscription.
       std::optional<EventQueryRequest> query;

@@ -188,18 +188,25 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       row->guest = !session.user;
       row->token = *request.token;
    }
-   else if (request.query && !row->token.empty())
+   else if ((request.subscribe || request.query) && !row->token.empty())
    {
       // A SIGN-IN CAN END WHILE ITS SOCKET IS OPEN (gofractally/psibase#2817):
-      // the account's keys change, or the token is given up. So the token
-      // the socket is signed in with is looked at again each time the
-      // socket asks a query, as it is on every request that carries one.
-      // (A message that brings a token itself has just had it looked at,
-      // above.) A token that is no longer a session closes the socket, as
-      // a refused token message without a query does, before anything
-      // else of this message is looked at. The query is not answered as
-      // nobody instead: the client believes it reads as the account, and
-      // could not tell that answer from the account's own.
+      // the account's keys change, the token is given up, or it expires.
+      // So the token the socket holds is looked at again each time the
+      // socket asks for something that is read as its account: a
+      // subscribe, whose filter carries the account, and a query. A
+      // request that carries a token has it looked at every time, and
+      // this is the same. (A message that brings a token itself has just
+      // had it looked at, above.) A token that is no longer a session
+      // closes the socket, as a refused token message without a query
+      // does, before anything else of this message is looked at: an
+      // unsubscribe in it is not done, and no filter is made. The query
+      // is not answered as nobody instead: the client believes it reads
+      // as the account, and could not tell that answer from the
+      // account's own.
+      //
+      // A message that only unsubscribes asks for nothing to be read as
+      // anybody. It gets no look, and is applied below.
       if (!sessionOf(row->host, row->token).identified())
       {
          closeTokenNotTaken(socket);
