@@ -12,6 +12,7 @@ import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
+import { adopting, loggingIn } from "./adopt-tries";
 import { bytesToHex, hexToBytes } from "./key-format";
 import {
     type ListedAccount,
@@ -500,24 +501,6 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
     params,
 });
 
-// The key store looks an account up through its own query path, which can
-// trail the node's view by a block, so "not found" is tried again.
-const adopting = async (adopt: () => Promise<unknown>) => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 8; ++attempt) {
-        try {
-            await adopt();
-            return;
-        } catch (e) {
-            lastError = e;
-            const text = String((e as Error)?.message ?? e).toLowerCase();
-            if (!text.includes("not found") && !text.includes("active key") && !text.includes("no key")) break;
-            await new Promise((r) => setTimeout(r, 700));
-        }
-    }
-    throw lastError;
-};
-
 /**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
@@ -525,7 +508,7 @@ const adopting = async (adopt: () => Promise<unknown>) => {
  * signs with it.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)));
+    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true);
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
@@ -540,21 +523,19 @@ export const adoptFromVault = async (
     keys: Pick<AccountKeys, "owner" | "active">,
 ) => {
     await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
+    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)), true);
 };
 
+/**
+ * Logs an account in to `app`. One this browser lists that the plugins here have not met is told to them on the
+ * way, and where the vault's frame here holds no key for it that is the answer at once (adopt-tries.ts `loggingIn`):
+ * a round nobody pressed for goes on to the vault's own page, a pressed one asks for the passkey.
+ */
 export const loginFor = async (app: string, account: string) => {
-    try {
-        return await callPlugin(loginAdmin("loginFor", app, account));
-    } catch (e) {
-        // An account this browser lists that the plugins HERE have not met: it was made on the
-        // vault's own page and came by none of these pages (arrived-list.ts), so only the frame
-        // under the app it was made for told its plugins. They are told now, as a sign-up on these
-        // pages told them; the sign-in is signed in the vault, which asks for the passkey where this
-        // page's frame of it holds no key for the account.
-        if (!/not known to this device/i.test(String((e as Error)?.message ?? e))) throw e;
-        return await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
-    }
+    return await loggingIn({
+        login: () => callPlugin(loginAdmin("loginFor", app, account)),
+        adopt: () => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)),
+    });
 };
 /**
  * The session `account` has for `app` on this browser, as `loginFor` left
