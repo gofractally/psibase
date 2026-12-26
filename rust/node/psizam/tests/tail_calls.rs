@@ -26,6 +26,8 @@ use support::{mutate, read_pack, Case};
 use wasmparser::{Validator, WasmFeatures};
 
 const NOT_ENABLED: &str = "tail calls not enabled: tail calls not enabled";
+/// What a call ends with where its fuel is used up.
+const OUT_OF_FUEL: &str = "wasm trap: all fuel consumed by WebAssembly";
 const OVERFLOW: &str = "trap:stack_overflow\tstack overflow";
 /// `psibase_alloc` itself did not fit in what the host function left it.
 const ALLOC_OVERFLOW: &str = "host\tpsibase_alloc: stack overflow";
@@ -1224,6 +1226,54 @@ macro_rules! refuse {
     };
 }
 
+/// Every host function but `getSequence`, refused.
+macro_rules! refuse_all_but_get_sequence {
+    () => {
+        refuse! {
+            abort_message(text: Span) -> ();
+            call(sender: u64, service: u64, method: u64, args: Span, flags: u64, dest: u32, dest_size: i32) -> i64;
+            get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
+            write_console(text: Span) -> ();
+            clock_time_get(id: u32, time: Ptr<u64>) -> i32;
+            get_random(dest: Span) -> ();
+            set_max_cpu_time(nanoseconds: u64) -> ();
+            set_retval(data: Span) -> ();
+            kv_open(db: u32, prefix: Span, mode: u32) -> u32;
+            kv_open_at(handle: u32, prefix: Span, mode: u32) -> u32;
+            kv_close(handle: u32) -> ();
+            export_handles(data: Span) -> ();
+            import_handles(dest: u32, dest_size: i32) -> i64;
+            kv_put(handle: u32, key: Span, value: Span, flags: u32) -> i64;
+            kv_remove(handle: u32, key: Span) -> ();
+            kv_remove_range(handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+            kv_get(handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
+            kv_scan(handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+            kv_get_storage_usage(dest: u32, dest_size: i32) -> i64;
+            checkout_subjective() -> ();
+            commit_subjective() -> bool;
+            abort_subjective() -> ();
+            socket_open(args: Span) -> i32;
+            socket_send(fd: i32, message: Span, flags: u32) -> i32;
+            socket_set_flags(fd: i32, mask: u32, value: u32) -> i32;
+            read_file(path: Span, dest: u32, dest_size: i32) -> i64;
+            emit_event(kind: u32, event: Span) -> ();
+            file_append(name: Span, data: Span) -> i32;
+            file_commit(pending: Span, name: Span) -> i32;
+            file_remove(name: Span, pending: u32) -> i32;
+            file_size(name: Span, pending: u32) -> i64;
+            file_read(name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
+            socket_subscribe(fd: i32, subscription: Span) -> i32;
+            events_region(region: Span) -> u32;
+            events_wait(region: Span, consumed: u32) -> u32;
+            vault(request: Span) -> u32;
+            index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+            index_set_root(root: Span) -> ();
+            index_gas_stated() -> u64;
+            sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
+        }
+    };
+}
+
 impl Host for Probe {
     #[inline(never)]
     fn get_sequence(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
@@ -1234,48 +1284,7 @@ impl Host for Probe {
         Ok(0)
     }
 
-    refuse! {
-        abort_message(text: Span) -> ();
-        call(sender: u64, service: u64, method: u64, args: Span, flags: u64, dest: u32, dest_size: i32) -> i64;
-        get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
-        write_console(text: Span) -> ();
-        clock_time_get(id: u32, time: Ptr<u64>) -> i32;
-        get_random(dest: Span) -> ();
-        set_max_cpu_time(nanoseconds: u64) -> ();
-        set_retval(data: Span) -> ();
-        kv_open(db: u32, prefix: Span, mode: u32) -> u32;
-        kv_open_at(handle: u32, prefix: Span, mode: u32) -> u32;
-        kv_close(handle: u32) -> ();
-        export_handles(data: Span) -> ();
-        import_handles(dest: u32, dest_size: i32) -> i64;
-        kv_put(handle: u32, key: Span, value: Span, flags: u32) -> i64;
-        kv_remove(handle: u32, key: Span) -> ();
-        kv_remove_range(handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
-        kv_get(handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
-        kv_scan(handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
-        kv_get_storage_usage(dest: u32, dest_size: i32) -> i64;
-        checkout_subjective() -> ();
-        commit_subjective() -> bool;
-        abort_subjective() -> ();
-        socket_open(args: Span) -> i32;
-        socket_send(fd: i32, message: Span, flags: u32) -> i32;
-        socket_set_flags(fd: i32, mask: u32, value: u32) -> i32;
-        read_file(path: Span, dest: u32, dest_size: i32) -> i64;
-        emit_event(kind: u32, event: Span) -> ();
-        file_append(name: Span, data: Span) -> i32;
-        file_commit(pending: Span, name: Span) -> i32;
-        file_remove(name: Span, pending: u32) -> i32;
-        file_size(name: Span, pending: u32) -> i64;
-        file_read(name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
-        socket_subscribe(fd: i32, subscription: Span) -> i32;
-        events_region(region: Span) -> u32;
-        events_wait(region: Span, consumed: u32) -> u32;
-        vault(request: Span) -> u32;
-        index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
-        index_set_root(root: Span) -> ();
-        index_gas_stated() -> u64;
-        sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
-    }
+    refuse_all_but_get_sequence!();
 }
 
 fn i64s(count: usize, what: &str) -> String {
@@ -1900,24 +1909,26 @@ fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// Where fuel is counted, a tail call counts one as a call does, and the
-/// count goes on in the function called: an endless chain of tail calls
-/// ends when the fuel does.
+/// Where fuel is counted, a tail call counts one as a call does, entering
+/// the function called counts one as entering any function does, and the
+/// count is compared with what was given where it always is: when a
+/// function is entered, however it is entered, and at the head of every
+/// turn of a loop. A function's own one is counted first: it runs if the
+/// count is then less than what was given, and runs to the next such place.
 #[test]
 fn fuel_is_counted_through_tail_calls() {
     let runtime = Runtime::<()>::new(version_2_engine().metered(), &[]).unwrap();
     let limits = InstanceLimits::of(&VmOptions::default());
-    let compile = |name: &str| {
-        let wasm = assemble(name);
-        let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+    let compile = |wasm: &[u8]| {
+        let costs = admit_with(wasm, &VmOptions::default(), 2, Scope::Module)
             .unwrap()
             .costs;
         runtime
             .engine()
-            .compile_metered(&wasm, &costs, None)
+            .compile_metered(wasm, &costs, None)
             .unwrap()
     };
-    let recursion = compile("recursion");
+    let recursion = compile(&assemble("recursion"));
     const AMPLE: u64 = 1 << 40;
     let used = |export: &str, n: i32| {
         let mut instance = runtime.instantiate(&recursion, (), limits).unwrap();
@@ -1934,10 +1945,306 @@ fn fuel_is_counted_through_tail_calls() {
     assert_eq!(used("down", 1000), 8 * 1000 + 5);
     assert_eq!(used("down_call", 1000), 8 * 1000 + 5);
 
-    let traps = compile("traps");
-    let mut instance = runtime.instantiate(&traps, (), limits).unwrap();
-    instance.init_without_start(1 << 20).unwrap();
-    instance.set_fuel(1_000_000);
-    let error = instance.call_dynamic("spin", &[Value::I64(0)]).unwrap_err();
-    assert!(error.to_string().contains("fuel"), "{error}");
+    // A chain of tail calls without end: each link notes that it began
+    // and counts 9 (one for entering it, global.get, i64.const, i64.add,
+    // global.set, local.get, i64.const, i64.add, return_call). With g
+    // given, link k (from 0) runs if the count with its own one, 9 k + 1,
+    // is less than g, and it then runs whole: with 1 there is no link,
+    // with 2 to 10 one, with 11 two.
+    let spin = compile(
+        &wat::parse_str(
+            r#"(module
+                 (global $links (mut i64) (i64.const 0))
+                 (func $spin (export "spin") (param $n i64) (result i64)
+                   (global.set $links (i64.add (global.get $links) (i64.const 1)))
+                   (return_call $spin (i64.add (local.get $n) (i64.const 1))))
+                 (func (export "links") (result i64)
+                   (global.get $links)))"#,
+        )
+        .unwrap(),
+    );
+    for given in [0u64, 1, 2, 9, 10, 11, 19, 20, 1_000_000] {
+        let mut instance = runtime.instantiate(&spin, (), limits).unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        instance.set_fuel(given);
+        let error = instance.call_dynamic("spin", &[Value::I64(0)]).unwrap_err();
+        assert_eq!(error.to_string(), OUT_OF_FUEL, "{given}");
+        assert_eq!(instance.fuel(), Some(0), "{given}");
+        instance.set_fuel(AMPLE);
+        let links = instance.call_dynamic("links", &[]).unwrap();
+        assert!(
+            matches!(links[..], [Value::I64(links)]
+                if links as u64 == given.saturating_sub(1).div_ceil(9)),
+            "{given}: {links:?}"
+        );
+    }
+}
+
+/// A host function that takes gas (`HostContext::charge_gas`) is charged
+/// alike by a call and by a tail call: what the instructions before it
+/// counted, the tail call itself among them, is in what it sees left.
+#[test]
+fn a_host_function_reached_by_a_tail_call_takes_gas_from_what_is_left() {
+    /// `getSequence` takes 1,000 of the gas and says what it took.
+    #[derive(Default)]
+    struct Taker {
+        taken: Vec<bool>,
+    }
+    impl Host for Taker {
+        fn get_sequence(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+            let taken = cx.charge_gas(1000);
+            cx.host_mut().taken.push(taken);
+            if taken {
+                Ok(7)
+            } else {
+                Err(HostError::msg("out of gas"))
+            }
+        }
+        refuse_all_but_get_sequence!();
+    }
+    let runtime = Runtime::new(
+        version_2_engine().metered(),
+        &host_imports::<Taker>().unwrap(),
+    )
+    .unwrap();
+    let wasm = wat::parse_str(
+        r#"(module
+             (import "env" "getSequence" (func $take (result i64)))
+             (func (export "by_call") (result i64)
+               (call $take))
+             (func (export "by_tail_call") (result i64)
+               (return_call $take))
+             (func $hop (param $n i32) (result i64)
+               (if (result i64) (i32.eqz (local.get $n))
+                 (then (return_call $take))
+                 (else (return_call $hop (i32.sub (local.get $n) (i32.const 1))))))
+             (func (export "by_three") (result i64)
+               (return_call $hop (i32.const 2))))"#,
+    )
+    .unwrap();
+    let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+        .unwrap()
+        .costs;
+    let module = runtime
+        .engine()
+        .compile_metered(&wasm, &costs, None)
+        .unwrap();
+    let limits = InstanceLimits::of(&VmOptions::default());
+    // What a call ends with, given so much: the gas left, or the failure;
+    // and what the host function said each time it was reached.
+    let run = |export: &str, given: u64| {
+        let mut instance = runtime
+            .instantiate(&module, Taker::default(), limits)
+            .unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        instance.set_fuel(given);
+        let outcome = instance
+            .call_dynamic(export, &[])
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        (
+            outcome,
+            instance.fuel().unwrap(),
+            instance.host().taken.clone(),
+        )
+    };
+    // One for entering the function, one for the call or the tail call,
+    // and the 1,000 the host function takes. Through `$hop` three times:
+    // by_three 1 + 2 (i32.const, return_call); two links of 1 + 7; the
+    // last of 1 + 4 (local.get, i32.eqz, if, return_call).
+    for (export, counted) in [
+        ("by_call", 2),
+        ("by_tail_call", 2),
+        ("by_three", 3 + 8 + 8 + 5),
+    ] {
+        let exact = counted + 1000;
+        assert_eq!(run(export, exact + 5), (Ok(()), 5, vec![true]), "{export}");
+        assert_eq!(run(export, exact), (Ok(()), 0, vec![true]), "{export}");
+        // One short: the host function is reached and finds too little.
+        let (outcome, left, taken) = run(export, exact - 1);
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.contains("out of gas")),
+            "{export}: {outcome:?}"
+        );
+        assert_eq!((left, taken), (0, vec![false]), "{export}");
+    }
+}
+
+/// The vectors of gas for code version 2: a module, a call, the gas it is
+/// given, and whether it ends and with how much left, on an engine of
+/// version 2 that counts fuel. They pin where along a chain of tail calls
+/// the engine compares the count with what is left: where a function is
+/// entered, as for a call.
+///
+/// The file is `tests/engine-data/gas-vectors-tail-calls.txt`, in the form
+/// of `gas-vectors.txt` beside it: one vector a line, fields separated by a
+/// tab: name, the module in hexadecimal, the export called (one i32
+/// parameter), its argument, the gas given, `ends` or `fails`, and the gas
+/// left when it ends. It is a file of its own because that form has no
+/// field for a code version, and the test that reads `gas-vectors.txt` in
+/// the node program written in C++ runs every line on an engine without
+/// tail calls. Written again with `PSIZAM_WRITE_GAS_VECTORS=1`.
+#[test]
+fn fuel_follows_the_gas_vectors_of_version_2() {
+    let modules: [(&str, &str, i32); 7] = [
+        // Counts down by a tail call: 8 a level and 5 at the bottom
+        (
+            "tail-down",
+            r#"(module (memory (export "memory") 1)
+                 (func $down (export "run") (param $n i32) (result i32)
+                   (if (result i32) (i32.eqz (local.get $n))
+                     (then (i32.const 7))
+                     (else (return_call $down (i32.sub (local.get $n) (i32.const 1)))))))"#,
+            100,
+        ),
+        // The same by a call: the same count at every amount
+        (
+            "call-down",
+            r#"(module (memory (export "memory") 1)
+                 (func $down (export "run") (param $n i32) (result i32)
+                   (if (result i32) (i32.eqz (local.get $n))
+                     (then (i32.const 7))
+                     (else (call $down (i32.sub (local.get $n) (i32.const 1)))))))"#,
+            100,
+        ),
+        // Through the table
+        (
+            "tail-indirect",
+            r#"(module (memory (export "memory") 1)
+                 (type $t (func (param i32) (result i32)))
+                 (table 1 funcref)
+                 (elem (i32.const 0) $down)
+                 (func $down (export "run") (type $t)
+                   (if (result i32) (i32.eqz (local.get 0))
+                     (then (i32.const 7))
+                     (else (return_call_indirect (type $t)
+                       (i32.sub (local.get 0) (i32.const 1)) (i32.const 0))))))"#,
+            100,
+        ),
+        // Two functions with different parameter lists, in turn
+        (
+            "tail-alternate",
+            r#"(module (memory (export "memory") 1)
+                 (func $narrow (export "run") (param $n i32) (result i32)
+                   (if (result i32) (i32.eqz (local.get $n))
+                     (then (i32.const 7))
+                     (else (return_call $wide (i32.sub (local.get $n) (i32.const 1))
+                       (i64.const 1) (i64.const 2) (i64.const 3)))))
+                 (func $wide (param $n i32) (param i64 i64 i64) (result i32)
+                   (if (result i32) (i32.eqz (local.get $n))
+                     (then (i32.const 8))
+                     (else (return_call $narrow (i32.sub (local.get $n) (i32.const 1)))))))"#,
+            101,
+        ),
+        // Into a function with a loop: compared when the function is
+        // entered, then at the head of each turn
+        (
+            "tail-into-loop",
+            r#"(module (memory (export "memory") 1)
+                 (func $loop (param $n i32) (result i32) (local $i i32)
+                   (block $done (loop $next
+                     (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                     (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                     (br $next)))
+                   (local.get $i))
+                 (func (export "run") (param $n i32) (result i32)
+                   (return_call $loop (local.get $n))))"#,
+            20,
+        ),
+        // A chain without end: it fails with any gas
+        (
+            "fails-endless-chain",
+            r#"(module (memory (export "memory") 1)
+                 (func $spin (export "run") (param $n i32) (result i32)
+                   (return_call $spin (i32.add (local.get $n) (i32.const 1)))))"#,
+            0,
+        ),
+        // A trap in a function entered by a tail call
+        (
+            "fails-trap-after-tail-call",
+            r#"(module (memory (export "memory") 1)
+                 (func $boom (param i32) (result i32) (unreachable))
+                 (func (export "run") (param $n i32) (result i32)
+                   (return_call $boom (local.get $n))))"#,
+            5,
+        ),
+    ];
+    let runtime = Runtime::<()>::new(version_2_engine().metered(), &[]).unwrap();
+    let limits = InstanceLimits::of(&VmOptions::default());
+    let mut lines = Vec::new();
+    let mut edges = 0;
+    let mut used = std::collections::BTreeMap::new();
+    for (name, text, argument) in modules {
+        let wasm = wat::parse_str(text).unwrap();
+        let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+            .unwrap()
+            .costs;
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
+        // (a new instance each time, as for `gas-vectors.txt`)
+        let run = |gas: u64| -> Option<u64> {
+            let mut instance = runtime.instantiate(&module, (), limits).unwrap();
+            instance.init_without_start(1 << 20).unwrap();
+            instance.set_fuel(gas);
+            instance
+                .call_dynamic("run", &[Value::I32(argument)])
+                .ok()
+                .map(|_| instance.fuel().unwrap())
+        };
+        let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
+        // These fail with any gas. (They are not given more than this: a
+        // chain without end is ended by nothing else here.)
+        if name.starts_with("fails-") {
+            for gas in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 16, 1000, 5000, 1_000_000] {
+                assert_eq!(run(gas), None, "{name} {gas}");
+                lines.push(format!("{name}\t{hex}\trun\t{argument}\t{gas}\tfails\t"));
+            }
+            continue;
+        }
+        let left = run(1 << 40).unwrap_or_else(|| panic!("{name} does not end"));
+        let uses = (1u64 << 40) - left;
+        used.insert(name, uses);
+        // From nothing to more than enough, and every amount within 24 of
+        // what it uses
+        let mut given: Vec<u64> = vec![0, 1, uses / 2, uses + 1, uses + 1000];
+        given.extend(uses.saturating_sub(24)..=uses);
+        given.sort_unstable();
+        given.dedup();
+        let mut ended_short = false;
+        for gas in given {
+            lines.push(match run(gas) {
+                Some(left) => {
+                    assert_eq!(left, gas.saturating_sub(uses), "{name} {gas}");
+                    ended_short |= gas < uses;
+                    format!("{name}\t{hex}\trun\t{argument}\t{gas}\tends\t{left}")
+                }
+                None => {
+                    assert!(gas < uses, "{name} {gas}");
+                    format!("{name}\t{hex}\trun\t{argument}\t{gas}\tfails\t")
+                }
+            });
+        }
+        // Every one of these ends with a little less than it uses (what
+        // follows the last place the count is compared) and fails within
+        // 24 of that: the vectors do pin the place.
+        assert!(ended_short, "{name}");
+        edges += 1;
+    }
+    assert_eq!(edges, 5);
+    // A tail call counts what a call counts.
+    assert_eq!(used["tail-down"], 8 * 100 + 5);
+    assert_eq!(used["tail-down"], used["call-down"]);
+    let text = lines.join("\n") + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/engine-data/gas-vectors-tail-calls.txt");
+    if std::env::var_os("PSIZAM_WRITE_GAS_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        recorded == text,
+        "the engine's gas under version 2 is not what the vectors say"
+    );
 }
