@@ -311,10 +311,13 @@ pub struct Host {
     /// over any other way (under a standing permission, with evidence, as
     /// a part of a shared one) is in `other`, by its method.
     pub submitted: Vec<Vec<host::Action>>,
+    /// How many transactions the plugin had the host submit, those a test
+    /// has taken out of `submitted` and those the node refused too.
+    handed: usize,
     /// What the node says to the next transactions, in turn: a refusal, as
     /// the host says one (`kind: sentence`). None left: a transaction is
     /// applied in the node's next block, and answered with that block and
-    /// with [`transaction_id`] of how many were submitted.
+    /// with [`transaction_id`] of how many were handed over until then.
     pub refusals: VecDeque<String>,
     /// The node does not say which block a transaction was applied in.
     pub says_no_block: bool,
@@ -480,13 +483,14 @@ impl Host {
                     (None, "submit") => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
                         self.submitted.push(a.actions);
+                        self.handed += 1;
                         if let Some(refusal) = self.refusals.pop_front() {
                             broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&refusal));
                             continue;
                         }
                         self.block += 1;
                         psio::to_pssz(&host::Applied {
-                            id: transaction_id(self.submitted.len()),
+                            id: transaction_id(self.handed),
                             block: match self.says_no_block {
                                 true => None,
                                 false => Host::stamp(self.block),
