@@ -16,6 +16,7 @@
 //! wasm build: the same policy code on every host.
 
 pub mod broker;
+mod installation;
 pub mod live;
 pub mod reflect;
 #[cfg(target_arch = "wasm32")]

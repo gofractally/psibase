@@ -391,3 +391,62 @@ describe("an app the store does not list (gofractally/psibase#3172)", () => {
         expect(seen).toEqual(tried.map((address) => ({ address, line: null, planted: false, words: false, cards: FRONT, asked: 0 })));
     });
 });
+
+// The downloaded files stop at the public release reader. No application
+// script, markdown link or external repository is ever opened automatically.
+const developerCid = "bafybei" + "a".repeat(52);
+const historicCid = "bafybei" + "c".repeat(51) + "a";
+vi.mock("../../../PsiDE/ide/store-read.mjs", () => ({
+    readDeveloper: async (_network: string, account: string, revision?: string) => {
+        if (account !== "todo") throw Error("Unexpected account");
+        const data = new TextEncoder();
+        const docs = revision === historicCid ? "Previous release" : "<img src=x onerror=alert(1)>";
+        return {
+            cid: revision || developerCid,
+            latest: developerCid,
+            history: [{ version: historicCid, label: "January", source: "appstore" }],
+            files: new Map([
+                ["source/README.md", data.encode(docs)],
+                ["source/main.ts", data.encode('throw Error("must never run")')],
+                ["schema/actions.json", data.encode('{"action":"example"}')],
+                ["appstore/developer.json", data.encode(JSON.stringify({ format: 1, repository: { commit: "a".repeat(40) } }))],
+            ]),
+        };
+    },
+}));
+
+describe("Developer tab", () => {
+    it("pins the selected revision, treats source as text and leaves the live listing unchanged", async () => {
+        const plugin = new FakePlugin("alice").lists(card("todo", "To do", { icon: "/listing/todo/icon?v=" + developerCid }));
+        await show(plugin, "/app/todo");
+        expect(find("developer-panel")).toBeNull();
+        await press(document.getElementById("app-tab-1"));
+        await settle();
+        const link = () => new URL(find<HTMLAnchorElement>("open-pside")!.href);
+        expect(link().hostname.split(".")[0]).toBe("pside");
+        expect(link().searchParams.get("explore")).toBe("todo");
+        expect(link().searchParams.get("revision")).toBe(developerCid);
+        expect(said("developer-panel")).toContain("a".repeat(40));
+        const select = async (label: string, value: string) => {
+            const menu = document.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+            await act(async () => {
+                menu.value = value;
+                menu.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            await settle();
+        };
+        await select("Documentation", "source/README.md");
+        expect(said("developer-panel")).toContain("<img src=x onerror=alert(1)>");
+        expect(find("developer-panel")?.querySelector("img")).toBeNull();
+        await select("Schemas", "schema/actions.json");
+        expect(said("developer-panel")).toContain("example");
+        await select("App revision", historicCid);
+        expect(link().searchParams.get("revision")).toBe(historicCid);
+        await select("Documentation", "source/README.md");
+        expect(said("developer-panel")).toContain("Previous release");
+        await press(document.getElementById("app-tab-0"));
+        expect(find("developer-panel")).toBeNull();
+        expect(said("add-app")).toBe("Add app");
+        expect(plugin.calls).toEqual([]);
+    });
+});

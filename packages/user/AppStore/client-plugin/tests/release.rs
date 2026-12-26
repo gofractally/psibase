@@ -452,3 +452,40 @@ fn invalid_listing_is_never_presented() {
     }
     assert!(h.presented.is_empty() && h.added.is_empty());
 }
+
+#[test]
+fn install_requires_its_own_one_time_signature_for_the_exact_modules() {
+    use appstore_client_plugin::api::{Installation, Modules};
+    use psibase::{AccountNumber, ToServiceSchema};
+    let mut h = Host::new();
+    let module = |user: &str| {
+        let mut schema = psibase::services::common_api::Wrapper::actions_schema();
+        schema.service = AccountNumber::from_exact(user).unwrap();
+        serde_json::to_string(&schema).unwrap()
+    };
+    let request = |hash: u8| psio::to_pssz(&(TX, NAME.to_string(), cid(), None::<Listing>, Modules {
+        hashes: vec![[1; 32], [hash; 32]],
+        schemas: vec![module("alice"), module("alice+1")],
+    }));
+    let err = h.call(APP, APP, "request_install", request(2)).unwrap_err(); assert!(err.starts_with("needs-user:"),"{err}");
+    let old = h.presented.last().unwrap().clone();
+    assert!(h.decide(&old, true).is_err());
+    assert!(h.call("appstore", VIEW, "answer_listing", psio::to_pssz(&(old.clone(), true))).is_err());
+    let info: Installation = psio::from_pssz(&h.call("appstore", VIEW, "installation_request", psio::to_pssz(&(old.clone(),))).unwrap()).unwrap();
+    assert_eq!(info.hashes, ["01".repeat(32), "02".repeat(32)]);
+    h.call("appstore", VIEW, "answer_install", psio::to_pssz(&(old.clone(), true))).unwrap();
+    // Even with the same CID, changing a module starts a new decision.
+    assert!(h.call(APP, APP, "request_install", request(3)).unwrap_err().starts_with("needs-user:"));
+    assert!(h.added.is_empty());
+    let id = h.presented.last().unwrap().clone();
+    assert_ne!(old, id);
+    h.call("appstore", VIEW, "answer_install", psio::to_pssz(&(id, true))).unwrap();
+    h.call(APP, APP, "request_install", request(3)).unwrap();
+    assert_eq!(h.added.len(), 1);
+    assert_eq!(h.added[0].method, "installBundle");
+    let data: Vec<Vec<u8>> = psio::from_pssz(&h.added[0].data).unwrap();
+    assert_eq!(data.len(), 10);
+    assert_eq!(psibase::MethodNumber::from_name("setSchema").value, 7909976915048398848);
+    assert!(h.call(APP, APP, "request_install", request(3)).unwrap_err().starts_with("needs-user:"));
+    assert_eq!(h.added.len(), 1);
+}

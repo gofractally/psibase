@@ -117,7 +117,20 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
         ));
     }
     if path == "server" || path.starts_with("server/") {
-        return Err(Error::new("App Store publishes sites only."));
+        match path {
+            "server/service.wasm" | "server/query.wasm" if bytes.starts_with(b"\0asm\x01\0\0\0") => {},
+            "server/service.schema.json" | "server/query.schema.json" => {
+                let schema: psibase::ServiceSchema = serde_json::from_slice(bytes)
+                    .map_err(|_| Error::new("Invalid service schema."))?;
+                let target = psibase::AccountNumber::from_exact(account)
+                    .map_err(|_| Error::new("Invalid account."))?
+                    .with_subaccount(psibase::Subaccount(path.contains("query") as u8));
+                if schema.service != target {
+                    return Err(Error::new("Wrong account in service schema."));
+                }
+            }
+            _ => return Err(Error::new("Use the service and query Wasm and schema files in server/.")),
+        }
     }
     if path == ipfs_core::APP_MANIFEST {
         let manifest: serde_json::Value =
@@ -126,8 +139,11 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
             return Err(Error::new("Check the target account in psibase.json."));
         }
         if let Some(code) = manifest.get("code") {
-            if !matches!(code.as_object(), Some(map) if map.is_empty()) {
-                return Err(Error::new("App Store publishes sites only."));
+            if code != &serde_json::json!({})
+                && code != &serde_json::json!({"server/service.wasm": ""})
+                && code != &serde_json::json!({"server/service.wasm": "", "server/query.wasm": "+1"})
+            {
+                return Err(Error::new("Only this account’s service and +1 query can be installed."));
             }
         }
     }
@@ -407,6 +423,37 @@ impl ApiHandler for PsiDE {
     }
 }
 
+// Each read is bound to this device's reviewed build. A different folder
+// during staging, approval or after a retry cannot substitute its contents.
+async fn installation(build: &Build) -> Result<Option<appstore_client_api::Modules>> {
+    let n = build.files.iter().filter(|f| f.path.starts_with("server/")).count();
+    if n == 0 { return Ok(None) }
+    if n != 2 && n != 4 { return Err(Error::new("Incomplete service files.")); }
+    let file = |path: &str| build.files.iter().find(|f| f.path == path)
+        .ok_or_else(|| Error::new("Incomplete service deployment."));
+    async fn read(build: &Build, f: &File) -> Result<String> {
+        let bytes = files().app_read(format!("{}/{}", build.name, f.path)).await?
+            .filter(|bytes| ipfs_core::sha256(bytes) == f.digest)
+            .ok_or_else(|| Error::new("The staged release changed."))?;
+        String::from_utf8(bytes).map_err(|_| Error::new("Expected UTF-8 deployment metadata."))
+    }
+    let manifest: serde_json::Value = serde_json::from_str(&read(build, file("psibase.json")?).await?)
+        .map_err(|_| Error::new("Invalid psibase.json."))?;
+    if manifest["code"].as_object().map(|code| code.len()) != Some(n / 2) {
+        return Err(Error::new("Service files differ from psibase.json."));
+    }
+    let mut modules = appstore_client_api::Modules::default();
+    for role in ["service", "query"].into_iter().take(n / 2) {
+        let path = format!("server/{role}.wasm");
+        if manifest["code"][&path].as_str() != Some(if role == "service" {""} else {"+1"}) {
+            return Err(Error::new("Invalid service mapping."));
+        }
+        modules.hashes.push(file(&path)?.digest);
+        modules.schemas.push(read(build, file(&format!("server/{role}.schema.json"))?).await?);
+    }
+    Ok(Some(modules))
+}
+
 async fn activate(account: String, name: String, listing: Option<Listing>) -> Result<String> {
     check_target(&account, &name)?;
     let build = Table::<Build>::new()
@@ -450,17 +497,20 @@ async fn activate(account: String, name: String, listing: Option<Listing>) -> Re
             ));
         }
     }
+    let modules = installation(&build).await?;
     let cid = expected.to_string();
     let tx = host::open_transaction().await?;
     let store = appstore_client_api::api::Proxy(Remote::new("appstore"));
-    let decision = match listing {
+    let decision = if let Some(modules) = modules {
+        store.request_install(tx.handle(), name, cid.clone(), listing, modules).await
+    } else { match listing {
         Some(card) => {
             store
                 .request_listing(tx.handle(), name, cid.clone(), card)
                 .await
         }
         None => store.request_release(tx.handle(), name, cid.clone()).await,
-    };
+    }};
     if let Err(error) = decision {
         let _ = tx.drop().await;
         return Err(error);

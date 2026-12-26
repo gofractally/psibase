@@ -11,6 +11,7 @@ import { Button } from "@shared/shadcn/ui/button";
 import { AccountName } from "./account-name";
 import { CardRating } from "./app-card";
 import { AppIcon, ControlMark } from "./app-icon";
+import { Developer } from "./developer";
 import { Markdown } from "./markdown";
 import { Ratings, type ReviewsProps } from "./reviews";
 
@@ -48,6 +49,8 @@ const OutsideLink = ({ label, href }: { label: string; href: string }) => (
 
 export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, onTerms, reviews }: AppViewProps) => {
     const { card } = page;
+    const [explore, setExplore] = useState("");
+    const developer = explore === card.account;
     const [told, setTold] = useState(false);
     return (
         <article className="mx-auto w-full max-w-3xl px-4 pb-20 sm:px-6" data-testid="app-page" data-app={card.account}>
@@ -141,6 +144,32 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                 </div>
             </dl>
 
+            <div className="mb-4 flex gap-5 border-b" role="tablist" aria-label="App information">
+                {["Overview", "Developer"].map((name, index) => (
+                    <button
+                        key={name}
+                        type="button"
+                        role="tab"
+                        id={"app-tab-" + index}
+                        aria-controls="app-information"
+                        aria-selected={index === Number(developer)}
+                        tabIndex={index === Number(developer) ? 0 : -1}
+                        className="text-muted-foreground aria-selected:text-foreground aria-selected:border-primary min-h-11 border-b-2 border-transparent px-1 text-sm font-semibold"
+                        onClick={() => setExplore(index ? card.account : "")}
+                        onKeyDown={(event) => {
+                            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                            event.preventDefault();
+                            const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index;
+                            setExplore(next ? card.account : "");
+                            document.getElementById("app-tab-" + next)?.focus();
+                        }}
+                    >
+                        {name}
+                    </button>
+                ))}
+            </div>
+            <div role="tabpanel" id="app-information" aria-labelledby={"app-tab-" + Number(developer)}>
+            {developer ? <Developer key={[card.account, card.updated, card.icon, card.banner].join("/")} page={page} /> : <>
             {page.shots.length > 0 && (
                 <div className="-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-6" data-testid="shots">
                     {page.shots.map((shot, i) => (
@@ -195,6 +224,8 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                     </ul>
                 </Section>
             )}
+            </>}
+            </div>
         </article>
     );
 };

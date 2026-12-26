@@ -2679,3 +2679,70 @@ fn release_from_app_storage_still_needs_the_owners_exact_approval(
     assert!(row(&chain, owner).is_none());
     Ok(())
 }
+
+#[psibase::test_case(packages("AppStore", "AuthDelegate"))]
+fn atomic_install_and_update_with_an_owned_query(chain: Chain) -> Result<(), psibase::Error> {
+    use psibase::services::{auth_delegate, http_server, packages};
+    let app = apps(&chain, &["myapp"])[0];
+    let query = app.with_subaccount(Subaccount(1));
+    let text = |target| {
+        let mut schema = psibase::services::common_api::Wrapper::actions_schema();
+        schema.service = target;
+        serde_json::to_string(&schema).unwrap()
+    };
+    let schemas = vec![text(app), text(query)];
+    let submit = |actions: Vec<Action>| {
+        let mut tx = Transaction { actions, ..Default::default() };
+        chain.fill_tapos(&mut tx, 2);
+        chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&tx).unwrap(),
+            proofs: vec![],
+            subjectiveData: None,
+        }).error_text()
+    };
+    let mut prev = None;
+    for (i, delegated) in [true, false, true].into_iter().enumerate() {
+        let folder = format!("/build-{i}");
+        // The psizam admission fixture with a one-byte custom section name.
+        let wasm = |n: u8| [
+            0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 1, 96, 5, 126, 126, 126, 127, 127, 0,
+            3, 2, 1, 0, 7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0,
+            10, 4, 1, 2, 0, 11, 0, 2, 1, n,
+        ];
+        let service = wasm(b'a' + i as u8);
+        let query_code = wasm(b'd' + i as u8);
+        let hashes = [core::sha256(&service), core::sha256(&query_code)];
+        let cid = upload(&chain, app, &folder, &[
+            ("site/index.html", folder.as_bytes()),
+            ("server/service.wasm", &service),
+            ("server/query.wasm", &query_code),
+            ("server/service.schema.json", schemas[0].as_bytes()),
+            ("server/query.schema.json", schemas[1].as_bytes()),
+        ]);
+        for bytes in [service, query_code] {
+            ipfs::Wrapper::push_from(&chain, app).putChunks(
+                vec![ipfs::ChunkIn { hash: core::sha256(&bytes), data: bytes.to_vec() }],
+                core::OBJECTIVE,
+            ).get()?;
+        }
+        let check_code = |target| chain.kv_get::<CodeRow, _>(CodeRow::DB, &code_key(target)).unwrap().map(|r| r.codeHash);
+        let actions = crate::install::actions(app, &folder, &cid, &hashes, &schemas, delegated).unwrap();
+        let mut bad = actions.clone();
+        let mut changed = schemas.clone();
+        changed[1].push(' ');
+        bad[8] = Wrapper::pack_from(app).install(folder.clone(), cid.clone(), changed);
+        assert!(submit(bad).is_some());
+        assert_eq!(check_code(app), prev);
+        assert_eq!(chain.kv_get::<CodeRow, _>(CodeRow::DB, &code_key(query)).unwrap().is_some(), i > 0);
+        assert_eq!(submit(actions), None);
+        chain.finish_block();
+        prev = Some(hashes[0]);
+        assert_eq!(check_code(app), prev);
+        assert_eq!(check_code(query), Some(hashes[1]));
+        assert_eq!(http_server::Wrapper::push(&chain).getServer(app).get()?, Some(query));
+        assert_eq!(auth_delegate::Wrapper::push(&chain).getOwner(query).get()?, Some(app));
+        assert_eq!(packages::Wrapper::push(&chain).getSchema(query).get()?.unwrap().service, query);
+        assert_eq!(r_ipfs::Wrapper::push(&chain).resolve(app,"site".into(),"".into()).get()?.unwrap().handle, cid);
+    }
+    Ok(())
+}

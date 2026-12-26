@@ -18,6 +18,8 @@ import {
   selectImplementation,
 } from "./app-view.mjs";
 import { homeShell } from "./home-shell.mjs";
+import { selfPreview } from "./self-preview.mjs";
+import { attachDeveloper } from "./developer-view.mjs";
 import { verification } from "./verify-panel.mjs";
 import { playground } from "./playground.mjs";
 import { upgradeExample, ticketsBuildNote } from "./example-upgrade.mjs";
@@ -1117,8 +1119,10 @@ function cancel() {
   $("deploy").disabled = !files.has("pside.json");
   $("build").disabled = false;
 }
-let pendingPreviewCheck;
+let pendingPreviewCheck, stopSelfPreview;
 function stopCheck() {
+  stopSelfPreview?.();
+  stopSelfPreview = null;
   if (pendingPreviewCheck) pendingPreviewCheck();
   pendingPreviewCheck = null;
 }
@@ -1333,6 +1337,16 @@ function present(result, test = false) {
   const frame = node("iframe", "");
   frame.setAttribute("sandbox", "allow-scripts allow-forms");
   frame.title = "App preview";
+  const recipe = files.has("pside.json") && JSON.parse(text(files.get("pside.json"))).selfHost?.app;
+  if (recipe) {
+    const fail = message => { box("Preview unavailable", message); say("Preview  " + message); };
+    $("ui-test").hidden = true;
+    $("stats").textContent = "Sandbox · in-memory demo only. No Home, Vault or network access. Use sample data.";
+    $("frame").replaceChildren(homeShell({frame, account:result.account, name:result.account}));
+    try { stopSelfPreview = selfPreview(frame, result, recipe, b64, fail); }
+    catch (error) { fail(error.message); }
+    return;
+  }
   const code = b64(result.preview ?? result.files.get("site/app.js")),
     css = b64(result.files.get("site/app.css") || new Uint8Array());
   const raw = text(result.files.get("site/index.html"));
@@ -1461,7 +1475,7 @@ $("rerun").onclick = () => built && present(built);
 $("clear").onclick = () => {
   $("log").textContent = "";
 };
-async function activate(key, sourceFiles, reset = false, updatedRepo) {
+async function activate(key, sourceFiles, reset = false, updatedRepo, deferBuild = false) {
   const turn = ++loading;
   $("dependencies")?.close();
   document.querySelector(".api-writer")?.close();
@@ -1512,7 +1526,7 @@ async function activate(key, sourceFiles, reset = false, updatedRepo) {
   await refreshBranch();
   if (key.startsWith("user-")) await stored("lastProject", key).catch(() => {});
   else await stored("lastProject", "examples").catch(() => {});
-  if (updatedRepo || turn !== loading || revision !== opened) return;
+  if (deferBuild || updatedRepo || turn !== loading || revision !== opened) return;
   if (pristine && item?.folder === "headcount") run(false);
   if (item?.folder === "tickets") run(false);
 }
@@ -1581,7 +1595,7 @@ $("save").onclick = () => download(files, projectName() + "-source");
 $("export").onclick = () =>
   built && download(built.files, built.account + "-" + built.hash.slice(0, 12));
 document.onkeydown = (e) => {
-  if ($("review").open || $("ai-dialog").open || $("repository").open) return;
+  if ($("developer").open || $("dev-import").open || $("review").open || $("ai-dialog").open || $("repository").open) return;
   if (e.metaKey || e.ctrlKey) {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -1658,4 +1672,6 @@ if (
   select.value = recent;
 select.onchange = () => activate(select.value).catch((e) => say(e.message));
 catalog = await apiCatalog();
-await activate(select.value);
+const exploreOnOpen = new URLSearchParams(location.search).has("explore");
+await activate(select.value, undefined, false, undefined, exploreOnOpen);
+attachDeveloper({ network: () => bridge.network, open: addWorkspace });

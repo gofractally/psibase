@@ -11,7 +11,7 @@ if (process.env.PSIDE_GIT_CLIENTS || accounts.git) {
   const release = process.env.PSIDE_GIT_CLIENTS
     ? JSON.parse(await readFile(process.env.PSIDE_GIT_CLIENTS, "utf8"))
     : await json("git-clients.lock.json");
-  for (const [key, name] of [["git","Git"], ["github","Github"], ["pside","PsiDE"]]) {
+  for (const [key, name] of [["git","Git"], ["github","Github"], ["pside","PsiDE"], ...(release.appstore ? [["appstore","AppStore"]] : [])]) {
     pins[key]=[name,release[key].sha256];
   }
 }

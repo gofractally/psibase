@@ -80,7 +80,7 @@ async function candidate(path) {
   if (!meta.isDirectory())
     throw Error("Choose an app ZIP or folder without links.");
   const result = new Map();
-  let remaining = maxBytes,
+  let remaining = maxBytes, sdkBudget = 512 * 1024 * 1024,
     count = 0;
   async function visit(folder, prefix) {
     for await (const entry of await opendir(folder)) {
@@ -93,8 +93,10 @@ async function candidate(path) {
       } else {
         if (!entry.isFile() || result.has(key) || result.size >= 4096)
           throw Error("Expected up to 4,096 distinct regular files.");
-        const bytes = await checkedRead(file, remaining);
-        remaining -= bytes.length;
+        const sdk = key.startsWith("site/sdk/");
+        const bytes = await checkedRead(file, sdk ? sdkBudget : remaining);
+        if (sdk) sdkBudget -= bytes.length;
+        else remaining -= bytes.length;
         result.set(key, bytes);
       }
     }
@@ -172,7 +174,7 @@ const usage = `PsiDE   Psi Development Environment
   pside edit DIR FILE
   pside build DIR [--out NEW_DIR] [--release] [--clean] [--clear-cache]
   pside deps list|check|add|update|remove|bindings|export|vendor DIR [--account NAME] [--methods NAMES] [--network ORIGIN | --source DIR] [--out NEW_DIR]
-  pside deploy RELEASE_DIR --node URL --account NAME [--sign KEYFILE] [--apply]
+  pside deploy RELEASE_DIR --node URL --account NAME [--sign KEYFILE] [--list] [--apply]
 Locked builds and agent checks share a compiler cache. Set PSIDE_CACHE_DIR to an absolute path to override its location.
 Use --clean to bypass the cache or --clear-cache to empty it before building. Verify always builds clean.
 Build output includes the complete source/ snapshot. --release also records a clean, SDK-locked Git version when available. Deploy validates locally unless --apply is present.
@@ -205,7 +207,7 @@ async function main() {
       "out",
     ].map((k) => [k, { type: "string" }]),
   );
-  for (const k of ["allow-deploy", "help", "apply", "release", "clean", "clear-cache"])
+  for (const k of ["allow-deploy", "help", "apply", "list", "release", "clean", "clear-cache"])
     opt[k] = { type: "boolean" };
   const {
     values: v,
@@ -265,6 +267,13 @@ async function main() {
     if (!files.has("psibase.json"))
       throw Error("Choose the built release folder.");
     console.log("Release " + hash);
+    if (v.apply && files.has("source/pside.json")) {
+      const { verifyBundle } = await toolchain(files);
+      const result = await verifyBundle(files, console.log);
+      if (!result.ok || !result.locked)
+        throw Error("Only a matching locked source snapshot can be published. " + result.summary);
+      console.log("Verified " + result.counts.matched + " files before publication.");
+    }
     const r = await publish(files, { ...v, dryRun: !v.apply }, hash);
     console.log(
       (r.dryRun ? "Validated locally · no upload" : "Deployed via App Store") +

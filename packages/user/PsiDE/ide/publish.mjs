@@ -1,5 +1,6 @@
 // Only the editor can call this module. A preview runs in an opaque sandbox
 // and has neither a Home session nor access to the local signing bridge.
+import { accountNumber, accountName } from "./sdk/account-codec.mjs";
 import { byteCount, fingerprint } from "./files.mjs";
 import { checkReleaseDependencies } from "./interface-project.mjs";
 
@@ -18,6 +19,41 @@ function field(value, max) {
     new TextEncoder().encode(value).length <= max
   );
 }
+// The owner signs only for its primary service and its delegated +1
+// query. In particular a second primary (e.g. a verifier) needs its own release.
+export function serviceModules(files, account) {
+  const app = parse(files, "psibase.json");
+  const code = app.code === undefined ? {} : app.code;
+  const paths = [...files.keys()].filter((p) => p === "server" || p.startsWith("server/"));
+  if (!code || typeof code !== "object" || Array.isArray(code))
+    throw Error("Invalid service mapping in psibase.json.");
+  const n = Object.keys(code).length;
+  if (n === 0 && !paths.length) return [];
+  if (n < 1 || n > 2 || app.account !== account || paths.length !== n * 2)
+    throw Error("Declare the service and optional +1 query in psibase.json and include their matching Wasm and schema files.");
+  const owner = accountNumber(account);
+  if (!owner || owner & 255n) throw Error("Select a primary app account.");
+  let schemas = 0;
+  return ["service", "query"].slice(0, n).map((role, sub) => {
+    const stem = "server/" + role;
+    const name = stem + ".wasm";
+    const wasm = files.get(name);
+    const text = files.get(stem + ".schema.json");
+    if (code[name] !== (sub ? "+1" : "") || !wasm || !text ||
+      ![0,97,115,109,1,0,0,0].every((b, i) => wasm[i] === b))
+      throw Error("Check " + name + ", its schema and account mapping.");
+    if ((schemas += text.length) > 256 * 1024)
+      throw Error("Combined service schemas must fit in 256 KiB.");
+    const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(text);
+    const schema = JSON.parse(source);
+    const suffix = sub ? "+1" : "";
+    if (![account + suffix, accountName(owner) + suffix].includes(schema?.service)
+      || !schema.types || !schema.actions || (sub && !schema.actions.serveSys))
+      throw Error("Check the account and actions in " + stem + ".schema.json.");
+    return { sub, name, wasm, source, target: account + (sub ? "+1" : "") };
+  });
+}
+
 export function listing(files, account) {
   if (!account || parse(files, "psibase.json").account !== account)
     throw Error("Rebuild the project for the selected account.");
@@ -39,14 +75,18 @@ export function listing(files, account) {
     ].includes(category)
   )
     throw Error("Choose a valid App Store category in the listing profile.");
-  if (
-    [...files.keys()].some((p) => p.startsWith("server/")) ||
-    Object.keys(parse(files, "psibase.json").code ?? {}).length
-  )
-    throw Error(
-      "This network requires separate installation of chain services. No files were staged.",
-    );
+  serviceModules(files, account);
   return { title, summary, category };
+}
+
+// Files' app grant currently accepts one raw chunk per file. Check the
+// complete release before requesting storage permission or uploading bytes.
+export function browserUploadIssue(files) {
+  for (const [path, bytes] of files) {
+    if (bytes.length > 1048576 || path.endsWith(".br"))
+      return "Use clpsi pside deploy for this release. Browser uploads support uncompressed files up to 1 MiB each. Check " + path + ".";
+  }
+  return "";
 }
 
 // Pin every call to the chosen principal and snapshot. Files computes the
@@ -66,13 +106,10 @@ export async function publishWithHome(
   const card = listing(files, account);
   if (hash !== (await fingerprint(files)))
     throw Error("The release changed. Rebuild before publishing.");
+  const issue = browserUploadIssue(files);
+  if (issue) throw Error(issue);
   const checked = await checkReleaseDependencies(files,network);
   check();
-  for (const [path, data] of files)
-    if (data.length > 1048576)
-      throw Error(
-        path + " exceeds the 1 MiB limit for an individual file in Files.",
-      );
   const total = String(byteCount(files)),
     name = "r-" + hash;
   let i = 0;
@@ -90,7 +127,11 @@ export async function publishWithHome(
   check();
   if(checked) await checkReleaseDependencies(files,network,checked);
   check();
-  progress("Approve the listing and site in the App Store…");
+  if (hash !== (await fingerprint(files))) throw Error("The release changed. Review it again.");
+  check();
+  progress(files.has("server/service.wasm")
+    ? "Review the service code, schemas and listing in the App Store…"
+    : "Approve the listing and site in the App Store…");
   const cid = await plugin.callAs(account, "publishListing", {
     account,
     name,
@@ -134,7 +175,7 @@ export function homePublisher({
         manage: true,
         canCreate: !!user && !acting,
         acting,
-        siteOnly: true,
+        siteOnly: false,
       };
     },
     async create() {
@@ -213,7 +254,7 @@ export async function publisher({ onChange = () => {} } = {}) {
         accounts: target ? [target.account] : [],
         canCreate: false,
         local: !!target,
-        siteOnly: true,
+        siteOnly: false,
       };
     },
     async publish(result, { confirm, current }) {

@@ -2488,3 +2488,102 @@ p.debug-hint {margin:8px 0 0}
 #git-account label{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;margin:0}
 #git-account input{width:auto;vertical-align:middle;margin:0;accent-color:#63d7ab}
 #git-account p{margin:8px 0 0}
+
+/* App Store releases open outside the editable project. Keep the revision,
+   file path and fork controls visible while inspecting long source files. */
+#explore { padding: 3px 8px; color: var(--accent); }
+#developer {
+  width: min(1060px,96vw);
+  max-height: 94dvh;
+  overflow: auto;
+  padding: 21px;
+}
+#developer h2 { margin: 0; }
+.dev-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.dev-tag {
+  color: var(--accent);
+  background: #1f3935;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+#dev-close { margin-left: auto; }
+#dev-form { margin: 18px 0 10px; }
+#dev-account, #dev-history { min-width: 0; flex: 1 1 210px; margin: 0; }
+#dev-history { flex: 2 1 325px; max-width: 100%; }
+#dev-status { margin: 9px 0 16px; font-size: 13px; }
+#dev-cid { flex: 1 1 320px; font-size: 12px; letter-spacing:.1px; }
+#dev-views {
+  margin: 14px 0 0;
+  gap: 4px;
+  padding: 5px 0;
+  border-top: 1px solid #32404d;
+}
+#dev-views button, #dev-list button {
+  background: transparent;
+  border: none;
+  color: #c5cfdb;
+  padding: 7px 9px;
+}
+#dev-views button:hover:not(:disabled), #dev-list button:hover { background: #253340; }
+#dev-views button[aria-pressed=true], #dev-list button[aria-pressed=true] {
+  color: var(--accent);
+  background: #263e40;
+}
+#dev-browser {
+  display: grid;
+  grid-template-columns: minmax(180px,28%) minmax(0,1fr);
+  background: var(--deep);
+  border: 1px solid #34404b;
+  border-radius: 8px;
+  height: clamp(230px,54dvh,650px);
+  overflow: hidden;
+}
+#dev-list {
+  padding: 7px;
+  overflow: auto;
+  border-right: 1px solid #34404b;
+}
+#dev-list button {
+  width: 100%;
+  display: block;
+  font: 12px/1.5 ui-monospace,monospace;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#dev-file { display: flex; flex-direction: column; min-height: 0; }
+#dev-path {
+  color: var(--muted);
+  font: 12px/1.4 ui-monospace,monospace;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--edge);
+  max-height: 85px;
+  overflow: auto;
+}
+#dev-text {
+  color: var(--text);
+  white-space: pre;
+  overflow: auto;
+  padding: 12px 16px;
+  margin: 0;
+  font: var(--code);
+  tab-size: 4;
+}
+#dev-text.dev-prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+#dev-git { background: var(--deep); border-radius: 8px; padding: 12px 20px; }
+#dev-git code { color: var(--accent); display: block; margin-bottom: 12px; }
+#fork-error { color: #ffbb9b; }
+#fork-form .dev-line { justify-content: flex-end; }
+@media(max-width:900px) {
+  footer { gap: 6px; overflow-x: auto; }
+  footer button { white-space: nowrap; }
+}
+@media(max-width:640px) {
+  #developer { padding: 14px; }
+  #developer h2 { font-size: 17px; }
+  #dev-views { gap: 1px; }
+  #dev-views button { padding-inline: 6px; font-size:12px; }
+  #dev-browser { grid-template-columns: minmax(0,1fr); grid-template-rows: 98px 1fr; height: clamp(230px, 94dvh - 366px, 590px); }
+  #dev-list { border-right: none; border-bottom: 1px solid #34404b; }
+  #dev-text { font-size:12px; }
+}

@@ -20,7 +20,7 @@ function failed(error) {
 
 async function openRequest() {
     if (!id || !/^[0-9a-f]{32}$/.test(id)) throw new Error("No pending release request.");
-    const { release: row, listing } = await plugin.call("publication_request", { id });
+    const { publication: { release: row, listing }, hashes, schemas } = await plugin.call("installation_request", { id });
     if (!active) return;
     if (row.id !== id || (user && row.account !== user))
         throw new Error("Open this request with the account that started it.");
@@ -38,11 +38,31 @@ async function openRequest() {
         el("allow").textContent = "Publish and list";
     }
 
+    if (hashes.length) {
+        if (hashes.length > 2 || hashes.length !== schemas.length) throw new Error("Invalid module list.");
+        el("question").textContent = "Install on-chain software?";
+        el("scope").textContent = "This installs or replaces the service code and schema for @" + row.account +
+            (hashes.length === 2 ? " and its query on @" + row.account + "+1. That account must belong to this app. It will be created if needed and will serve this site." : ".") +
+            (listing ? " The App Store listing also changes." : "");
+        const details = el("modules");
+        for (let i = 0; i < hashes.length; i++) {
+            for (const [label, hash] of [["Wasm", hashes[i]], ["Schema", schemas[i]]]) {
+                const dt = document.createElement("dt"), dd = document.createElement("dd");
+                dt.textContent = "@" + row.account + (i ? "+1" : "") + " · " + label + " SHA-256";
+                dd.textContent = hash;
+                details.append(dt, dd);
+            }
+        }
+        details.hidden = false;
+        el("warning").textContent = "Approve only code you trust. It can change this app’s data. This one-time decision applies to these exact files.";
+        el("allow").textContent = "Install and publish";
+    }
+
     async function decide(allow) {
         if (!active || el("allow").disabled) return;
         el("allow").disabled = el("deny").disabled = true;
         el("status").textContent = "Saving your decision…";
-        await plugin.callAs(row.account, listing ? "answer_listing" : "answer_release", { id, allow });
+        await plugin.callAs(row.account, hashes.length ? "answer_install" : listing ? "answer_listing" : "answer_release", { id, allow });
         if (active) finish(allow ? "Approved once. Return to the requesting app to check publication." : "Declined.");
     }
     el("deny").onclick = () => decide(false).catch(failed);

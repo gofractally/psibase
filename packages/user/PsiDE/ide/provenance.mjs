@@ -6,6 +6,7 @@ const readJson = (b) =>
   JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(b));
 export function profile(files) {
   const m = readJson(files.get("pside.json"));
+  if (m.selfHost !== undefined) return "self";
   if (m.cargo !== undefined) return "cargo";
   if (m.rust && m.cpp) throw Error("Use one module language per project.");
   return m.rust ? "rust" : m.cpp ? "cpp" : "web";

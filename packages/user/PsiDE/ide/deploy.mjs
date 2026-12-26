@@ -1,6 +1,7 @@
 // Node 22+. Only deploy a finished, dedicated release directory. Keep signing
 // keys outside it. The CLI reads PSIBASE_TOKEN from its environment.
-import { listing } from "./publish.mjs";
+import { createHash } from "node:crypto";
+import { listing, serviceModules } from "./publish.mjs";
 import { spawn } from "node:child_process";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
@@ -54,10 +55,6 @@ async function inspect(root, account) {
         "Release must contain only regular files and directories, without links.",
       );
       check(!name.startsWith("."), "Remove hidden files before deploying.");
-      check(
-        prefix || name !== "server",
-        "App Store release supports sites only. Remove server/.",
-      );
       if (stat.isDirectory()) await walk(file, prefix + name + "/");
       else {
         files.add(prefix + name);
@@ -90,18 +87,37 @@ async function inspect(root, account) {
   const app = await metadata("psibase.json");
   await metadata("profile.json");
   check(
-    app.code === undefined ||
-      (app.code &&
-        typeof app.code === "object" &&
-        !Array.isArray(app.code) &&
-        !Object.keys(app.code).length),
-    "App Store release supports sites only. Remove server code from psibase.json.",
-  );
-  check(
     app.account === undefined || app.account === account,
     "The selected account does not match psibase.json.",
   );
-  return { files: files.size, bytes };
+  const meta = new Map();
+  for (const path of files)
+    if (path === "psibase.json" || path === "profile.json" || path === "server" || path.startsWith("server/"))
+      meta.set(path, await readFile(join(root, path)));
+  const modules = serviceModules(meta, account).map(({ wasm, ...part }) => ({
+    ...part, codeHash: createHash("sha256").update(wasm).digest("hex"),
+  }));
+  return { files: files.size, bytes, modules, meta };
+}
+
+export function installationActions(account, folder, expected, modules) {
+  if (!modules.length) return [];
+  const actions = [];
+  const add = (service, method, data, sender = account) =>
+    actions.push({ sender, service, method, data });
+  if (modules.length === 2) {
+    const name = account + "+1";
+    add("accounts", "preapproveAcc", { name });
+    add("auth-delg", "newAccount", { name, owner: account, mode: "matchExisting" });
+    add("http", "registerServer", { server: name });
+  }
+  for (const { target, codeHash } of modules)
+    add("setcode", "authCode", { service: target, codeHash, vmType: 0, vmVersion: 0 });
+  add("ipfs", "deploy", { folder, code: modules.map(({sub, name}) => ({sub, name})), site: false });
+  for (const { target, source } of modules)
+    add("packages", "setSchema", { schema: JSON.parse(source) }, target);
+  add("appstore", "install", { folder, expected, schemas: modules.map(m => m.source) });
+  return actions;
 }
 
 // Never forward raw output or child-process errors, which may include key
@@ -219,21 +235,22 @@ export async function deploy(
     );
     args.push("--sign", path);
   }
+  const { modules, meta, ...totals } = await inspect(root, account);
   const report = {
     dryRun,
     account,
     folder,
-    steps: ["upload", "appstore.release"],
+    steps: ["upload", ...(modules.length ? ["appstore.install"] : []), "appstore.release"],
+    ...(modules.length && {
+      services: modules.map(({ target, codeHash }) => ({ account: target, codeHash })),
+    }),
     scope: dryRun
-      ? "Local site checks only. No CID, permissions, network or signing checks."
+      ? modules.length ? "Local service, schema and site checks only. No upload or signature." : "Local site checks only. No CID, permissions, network or signing checks."
       : "Site staged in Files and released through App Store.",
-    ...(await inspect(root, account)),
+    ...totals,
   };
   let card;
   if (list) {
-    const meta = new Map();
-    for (const name of ["profile.json", "psibase.json"])
-      meta.set(name, await readFile(join(root, name)));
     const { title, summary, category } = listing(meta, account);
     card = {
       sender: account,
@@ -256,7 +273,10 @@ export async function deploy(
     root,
   ]);
   const cid = stagedCid(upload, root, report);
-  await inspect(root, account);
+  const again = await inspect(root, account);
+  check(again.files === totals.files && again.bytes === totals.bytes &&
+    again.meta.size === meta.size && [...meta].every(([path, bytes]) => again.meta.get(path)?.equals(bytes)),
+    "The release changed during upload. No installation was requested.");
   await beforeRelease?.();
   const action = {
     sender: account,
@@ -268,7 +288,7 @@ export async function deploy(
     psibase,
     "appstore.release",
     ["push", ...args, "-"],
-    JSON.stringify(card ? [action, card] : [action]),
+    JSON.stringify([...installationActions(account, folder, cid, modules), action, ...(card ? [card] : [])]),
   );
   return { ...report, cid };
 }

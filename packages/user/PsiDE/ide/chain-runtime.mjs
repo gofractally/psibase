@@ -10,6 +10,10 @@ export async function createRuntime(get = bytes, observer) {
       observer(site,reg,bits,new DataView(instance.exports.memory.buffer, ptr>>>0, len>>>0));
     }},
     wasi_snapshot_preview1: {
+      // The Wasm Rust standard library probes for preopened directories.
+      // This runner has no filesystem. Return WASI EBADF for every fd.
+      fd_prestat_get: () => 8,
+      fd_prestat_dir_name: () => 8,
       fd_write: () => 8,
       environ_sizes_get(a, b) {
         const v = new DataView(instance.exports.memory.buffer);

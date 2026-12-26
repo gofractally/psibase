@@ -259,9 +259,57 @@
           <path d="M6 8v8m12-7c0 5-12 1-12 7" /></svg
         ><span id="branch">Git</span></button
       ><button class="plain" id="github-view" title="Browse GitHub branches and revision history">GitHub</button
+      ><button class="plain" id="explore" aria-haspopup="dialog" aria-controls="developer" title="Explore an App Store release">Explore</button
       ><button class="plain" id="verify" title="Rebuild a release from source">Verify</button><span class="spacer"></span><span id="cursor"></span
       ><span id="target"></span>
     </footer>
+    <dialog id="developer" aria-labelledby="developer-title">
+      <div class="dev-line">
+        <h2 id="developer-title">Explore the App Store</h2>
+        <span class="dev-tag">Read only</span>
+        <button class="icon" id="dev-close" aria-label="Close explorer">×</button>
+      </div>
+      <form class="dev-line" id="dev-form">
+        <input id="dev-account" aria-label="App account" placeholder="@account" maxlength="25" required autocapitalize="off" spellcheck="false" />
+        <button id="dev-read">Explore</button>
+        <select id="dev-history" aria-label="Release history" hidden></select>
+      </form>
+      <p role="status" id="dev-status">Enter an app account to inspect its current release.</p>
+      <section id="dev-content" hidden>
+        <div class="dev-line">
+          <code id="dev-cid"></code>
+          <button id="dev-verify" title="Open a clean rebuild of this release for review">Verify…</button>
+          <button id="dev-fork" class="primary">Fork locally…</button>
+        </div>
+        <div id="dev-views" class="dev-line" role="group" aria-label="Release information">
+          <button data-view="paths">Source</button>
+          <button data-view="docs">Docs</button>
+          <button data-view="schemas">Schemas</button>
+          <button data-view="metadata">Release</button>
+          <button data-view="git">Git</button>
+        </div>
+        <section id="dev-browser">
+          <div id="dev-list" aria-label="Files"></div>
+          <div id="dev-file"><strong id="dev-path"></strong><pre tabindex="0" id="dev-text"></pre></div>
+        </section>
+        <div id="dev-git" hidden></div>
+      </section>
+    </dialog>
+    <dialog id="dev-import" aria-labelledby="fork-title">
+      <h2 id="fork-title">Fork locally</h2>
+      <p id="fork-source"></p>
+      <form id="fork-form">
+        <label for="fork-account">New app account</label>
+        <input id="fork-account" required maxlength="24" autocapitalize="off" spellcheck="false" placeholder="myapp" />
+        <p>The fork gets its own local Git repository, starting with the released snapshot. Earlier upstream commits are not included. Review account references in service code before building.</p>
+        <p>No account will be registered and nothing will be published.</p>
+        <p id="fork-error" role="alert"></p>
+        <div class="dev-line">
+          <button type="button" id="fork-cancel">Cancel</button>
+          <button class="primary" id="fork-create">Create fork</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="verification" aria-labelledby="verify-title">
       <button id="verify-close" class="plain" aria-label="Close verification">×</button>
       <h2 id="verify-title">Verify a release</h2>

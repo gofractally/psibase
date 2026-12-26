@@ -222,7 +222,7 @@ impl ApiHandler for Store {
     }
 
     async fn request_release(&self, tx: u64, name: String, expected: String) -> Result<()> {
-        release::request_release(tx, name, expected, None).await
+        release::request_release(tx, name, expected, None, None).await
     }
 
     async fn release_request(&self, id: String) -> Result<api::ReleaseRequest> {
@@ -232,7 +232,7 @@ impl ApiHandler for Store {
     }
 
     async fn answer_release(&self, id: String, allow: bool) -> Result<()> {
-        release::answer(id, allow, false).await
+        release::answer(id, allow, Some(false)).await
     }
 
     async fn request_listing(
@@ -242,11 +242,12 @@ impl ApiHandler for Store {
         expected: String,
         listing: api::Listing,
     ) -> Result<()> {
-        release::request_release(tx, name, expected, Some(listing)).await
+        release::request_release(tx, name, expected, Some(listing), None).await
     }
 
     async fn publication_request(&self, id: String) -> Result<api::Publication> {
         let row = release::pending(&id).await?;
+        row.check_scope(row.listing.is_some())?;
         Ok(api::Publication {
             release: row.request,
             listing: row.listing,
@@ -254,7 +255,26 @@ impl ApiHandler for Store {
     }
 
     async fn answer_listing(&self, id: String, allow: bool) -> Result<()> {
-        release::answer(id, allow, true).await
+        release::answer(id, allow, Some(true)).await
+    }
+
+    async fn request_install(&self, tx: u64, name: String, expected: String, listing: Option<api::Listing>, modules: api::Modules) -> Result<()> {
+        release::request_release(tx, name, expected, listing, Some(modules)).await
+    }
+
+    async fn installation_request(&self, id: String) -> Result<api::Installation> {
+        let row = release::pending(&id).await?;
+        let hex = |h: &[u8; 32]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let modules = row.modules.unwrap_or_default();
+        Ok(api::Installation {
+            publication: api::Publication {release: row.request, listing: row.listing},
+            hashes: modules.hashes.iter().map(hex).collect(),
+            schemas: modules.schemas.iter().map(|s| hex(&psibase::files_format::sha256(s.as_bytes()))).collect(),
+        })
+    }
+
+    async fn answer_install(&self, id: String, allow: bool) -> Result<()> {
+        release::answer(id, allow, None).await
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {

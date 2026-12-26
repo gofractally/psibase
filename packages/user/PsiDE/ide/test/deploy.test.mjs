@@ -34,6 +34,27 @@ async function setup(t, variant) {
     "/fixture",
     dir,
   );
+  if (variant === "service") {
+    await mkdir(join(dir, "server"));
+    let bytes = 196 - (await stat(join(dir, "psibase.json"))).size;
+    const code = {};
+    for (const [role, suffix] of [["service", ""], ["query", "+1"]]) {
+      const name = "server/" + role;
+      code[name + ".wasm"] = suffix;
+      const schema = JSON.stringify({
+        service: "headcount" + suffix,
+        types: {},
+        actions: suffix ? {serveSys: {}} : {count: {}},
+      });
+      const wasm = Buffer.from([0,97,115,109,1,0,0,0]);
+      await writeFile(join(dir, name + ".wasm"), wasm);
+      await writeFile(join(dir, name + ".schema.json"), schema);
+      bytes += wasm.length + schema.length;
+    }
+    const manifest = JSON.stringify({ account: "headcount", code });
+    await writeFile(join(dir, "psibase.json"), manifest);
+    staged = staged.replace("3 files, 196 bytes", "7 files, " + (bytes + manifest.length) + " bytes");
+  }
   if (variant === "missing") staged = staged.split("\n").slice(1).join("\n");
   if (variant === "wrong-size")
     staged = staged.replace("196 bytes", "197 bytes");
@@ -203,7 +224,7 @@ for (const variant of [
         : [["files", "upload"]],
     );
   });
-test("reject any server files and any declared server code even if absent", async (t) => {
+test("reject undeclared server files and missing declared modules", async (t) => {
   const { dir, opts, history } = await setup(t);
   const attempt = () => deploy(dir, { ...opts, dryRun: false });
   await mkdir(join(dir, "server"));
@@ -211,7 +232,7 @@ test("reject any server files and any declared server code even if absent", asyn
     join(dir, "server/service.wasm"),
     Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
   );
-  await assert.rejects(attempt(), /sites only/);
+  await assert.rejects(attempt(), /matching Wasm and schema/);
   await rm(join(dir, "server"), { recursive: true });
   await writeFile(
     join(dir, "psibase.json"),
@@ -220,6 +241,26 @@ test("reject any server files and any declared server code even if absent", asyn
       code: { "server/service.wasm": "" },
     }),
   );
-  await assert.rejects(attempt(), /sites only/);
+  await assert.rejects(attempt(), /matching Wasm and schema/);
   await assert.rejects(stat(history));
+});
+
+test("only owner and +1, with compatible ownership and both schemas in one release", async t => {
+  const { dir, input, opts, history } = await setup(t, "service");
+  const plan = await deploy(dir, { ...opts, list: true });
+  assert.deepEqual(plan.services.map(s => s.account), ["headcount", "headcount+1"]);
+  await assert.rejects(stat(history));
+  await deploy(dir, {...opts, dryRun: false, list: true});
+  const tx = JSON.parse(await readFile(input));
+  assert.deepEqual(tx.map(a => a.service + "." + a.method), [
+    "accounts.preapproveAcc", "auth-delg.newAccount", "http.registerServer",
+    "setcode.authCode", "setcode.authCode", "ipfs.deploy", "packages.setSchema",
+    "packages.setSchema", "appstore.install", "appstore.release", "appstore.list",
+  ]);
+  assert.deepEqual(tx[1].data,{name:"headcount+1",owner:"headcount",mode:"matchExisting"});
+  assert.equal(tx[5].data.site, false);
+  assert.equal(tx[7].sender,"headcount+1");
+  assert.equal(tx[8].data.expected,cid);
+  assert.deepEqual(tx[8].data.schemas.map(s=>JSON.parse(s)),[tx[6].data.schema,tx[7].data.schema]);
+  assert.deepEqual(tx[9].data, {folder, expected:cid});
 });

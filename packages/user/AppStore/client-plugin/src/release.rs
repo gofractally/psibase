@@ -1,7 +1,7 @@
 //! The broker delivers the asking plugin's call again after the owner
 //! decides. Only the exact request may use the decision, and only once.
 use crate::{
-    api::{Listing, ReleaseRequest},
+    api::{Listing, Modules, ReleaseRequest},
     Service,
 };
 use psibase::{files_format::Cid, services::ipfs, ServiceWrapper};
@@ -17,19 +17,20 @@ const LIFETIME_MS: u64 = 5 * 60 * 1000;
 pub struct Approval {
     pub request: ReleaseRequest,
     pub listing: Option<Listing>,
+    pub modules: Option<Modules>,
     chain: String,
     created: u64,
     choice: Option<bool>,
 }
 // Old pending approvals carried no listing fields. Re-prompt after an upgrade.
-table!(Approval as "PublicationApproval", persistent, String, |row| row
+table!(Approval as "VersionedPublicationApproval", persistent, String, |row| row
     .request
     .account
     .clone());
 
 impl Approval {
     pub fn check_scope(&self, listing: bool) -> Result<()> {
-        if self.listing.is_some() != listing {
+        if self.modules.is_some() || self.listing.is_some() != listing {
             return Err(unavailable());
         }
         Ok(())
@@ -73,9 +74,13 @@ pub async fn pending(id: &str) -> Result<Approval> {
         .ok_or_else(unavailable)
 }
 
-pub async fn answer(id: String, allow: bool, listing: bool) -> Result<()> {
+pub async fn answer(id: String, allow: bool, listing: Option<bool>) -> Result<()> {
     let old = pending(&id).await?;
-    old.check_scope(listing)?;
+    if let Some(with_card) = listing {
+        old.check_scope(with_card)?;
+    } else if old.modules.is_none() {
+        return Err(unavailable());
+    }
     let next = Approval {
         choice: Some(allow),
         ..old.clone()
@@ -104,6 +109,7 @@ pub async fn request_release(
     name: String,
     expected: String,
     listing: Option<Listing>,
+    modules: Option<Modules>,
 ) -> Result<()> {
     let app = host::sender();
     if host::service() != STORE
@@ -137,6 +143,12 @@ pub async fn request_release(
             ));
         }
     }
+    let install = modules.as_ref().map(|inputs| {
+        let owner = psibase::AccountNumber::from_exact(&account)
+            .map_err(|_| Error::new("Invalid installation account."))?;
+        appstore::install::actions(owner, &folder, &expected, &inputs.hashes, &inputs.schemas, true)
+            .map_err(Error::new)
+    }).transpose()?;
     let table = Table::<Approval>::new();
     let previous = table.get(&account).await?;
     let mut request = ReleaseRequest {
@@ -148,7 +160,7 @@ pub async fn request_release(
     };
     if let Some(row) = previous.as_ref() {
         request.id.clone_from(&row.request.id);
-        if row.current() && row.request == request && row.listing == listing {
+        if row.current() && row.request == request && row.listing == listing && row.modules == modules {
             let Some(allow) = row.choice else {
                 return present(&request).await;
             };
@@ -175,6 +187,19 @@ pub async fn request_release(
                     data: list.rawData,
                 });
             }
+            if let Some(mut plan) = install {
+                // The broker admits these argument bytes only in a dedicated
+                // one-time App Store approval. It supplies all method/service
+                // names itself. Older brokers have no such on-chain method.
+                let mut data: Vec<Vec<u8>> = plan.drain(..).map(|a| a.rawData).collect();
+                if actions.len() == 2 {
+                    data.push(actions.pop().unwrap().data);
+                }
+                actions = vec![host::Action {
+                    method: "installBundle".into(),
+                    data: psio::to_pssz(&data),
+                }];
+            }
             return host::proxy()
                 .tx_add_allowed(tx, actions, host::Allowed::Once as u8)
                 .await;
@@ -184,6 +209,7 @@ pub async fn request_release(
     let next = Approval {
         request,
         listing,
+        modules,
         chain: pcp::rt::chain(),
         created: pcp::now_ms(),
         choice: None,

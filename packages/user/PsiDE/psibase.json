@@ -1,0 +1,24 @@
+{
+  "account": "pside",
+  "site": {
+    "single-page": false,
+    "content-policy": "default-src 'self';script-src 'self' data: 'wasm-unsafe-eval';worker-src 'self';connect-src 'self' https: http://*.localhost:*;style-src 'self' data: 'unsafe-inline';img-src 'self' data:;frame-src 'self' supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
+  },
+  "dependencies": {
+    "git": {
+      "reason": "Share selected repositories and sign Git commits with your Vault."
+    },
+    "github": {
+      "reason": "Connect to the GitHub repositories you approve."
+    },
+    "ai": {
+      "reason": "Use a model you connect in AI for approved assistant requests."
+    },
+    "ipfs": {
+      "reason": "Store the reviewed release in your Files."
+    },
+    "appstore": {
+      "reason": "Approve the exact release before making it live."
+    }
+  }
+}

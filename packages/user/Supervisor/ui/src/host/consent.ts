@@ -283,6 +283,7 @@
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { OwnKeys } from "./app-keys";
+import { approvedInstallation } from "./installation";
 import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
@@ -868,7 +869,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (front) return no(`${front.service} has no client plugin of its own: the plugin of ${ownerOf(front.service)} builds its actions, and it is ${ownerOf(front.service)} that joins`);
             const named = new Set([number(page), ...joined.map((j) => number(j.service))]);
             const stray = rest.find((a) => !named.has(ownerNumber(a.service)));
-            if (stray) return no(`an action of a service that is neither ${page} nor one whose plugin said the user allowed it is not signed for a page of ${page}`);
+            // A dedicated install has just one joined plugin and no other
+            // actions or evidence. Keep all other guarded services closed.
+            const installing = stray && joined.length === 1 && joined[0].service === "appstore" &&
+                joined[0].how === "once" && !evidence.length && approvedInstallation(rest, sender);
+            if (stray && !installing) return no(`an action of a service that is neither ${page} nor one whose plugin said the user allowed it is not signed for a page of ${page}`);
             for (const j of joined) {
                 if (!rest.some((a) => ownerNumber(a.service) === number(j.service))) return no(`${j.service} is said to have joined, and no action is its`);
                 if (denied(j.service) && !JOINABLE_GUARDED.has(j.service)) return no(`an action of ${j.service} is sent from its own page only, never from another app's`);

@@ -159,3 +159,25 @@ test("cached Tickets v1 moves edits, custom files and new filenames atomically",
   assert(!old.has("service/src/lib.rs"));
   assert.equal(parse(old.get("pside.json")).implementation, "rust");
 });
+
+test("Home stages a canonical service and query and rejects foreign or incomplete modules", async () => {
+  const {r, calls, plugin} = await setup();
+  const files = r.files;
+  files.set("psibase.json", json({account:"fair",code:{"server/service.wasm":"","server/query.wasm":"+1"}}));
+  for (const role of ["service","query"]) {
+    files.set("server/" + role + ".wasm", Uint8Array.of(0,97,115,109,1,0,0,0));
+    files.set("server/" + role + ".schema.json", json({service:role==="service"?"fair":"fair+1",types:{},actions:{serveSys:{}}}));
+  }
+  for (const [path,bytes] of [
+    ["server/query.schema.json", json({service:"other+1",types:{},actions:{serveSys:{}}})],
+    ["server/query.wasm",encode("not wasm")],
+    ["server/verify-tkt.wasm",files.get("server/service.wasm")],
+  ]) {
+    const invalid = new Map(files).set(path, bytes);
+    await assert.rejects(publishWithHome(plugin,{...r, files:invalid,hash:await fingerprint(invalid)},{current:()=>true}));
+  }
+  assert.equal(calls.length,0);
+  const receipt=await publishWithHome(plugin,{...r,hash:await fingerprint(files)},{current:()=>true});
+  assert.equal(receipt.cid,"cid");
+  assert.equal(calls.length,files.size + 1);
+});

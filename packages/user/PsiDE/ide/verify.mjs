@@ -43,6 +43,7 @@ const fields = new Set([
   "cargo",
   "components",
   "implementation",
+  "selfHost",
 ]);
 const schemaFiles = new Set(schemaNames);
 const equal = (a, b) =>
@@ -85,11 +86,13 @@ function copyTree(tree, copy = true) {
   check(tree.size <= 4096, "A verification folder exceeds 4,096 files.");
   const out = new Map(),
     aliases = new Map();
-  let bytes = 0;
+  let bytes = 0, sdkBytes = 0;
   for (const [path, data] of tree) {
     const parts = pathOf(path).split("/");
     check(data instanceof Uint8Array, "Expected file bytes at " + path);
-    bytes += data.length;
+    if (path.startsWith("site/sdk/")) sdkBytes += data.length;
+    else bytes += data.length;
+    check(sdkBytes <= 512 * 1024 * 1024, "SDK assets exceed the 512 MiB package budget.");
     check(bytes <= 64 * 1024 * 1024, "A verification folder exceeds 64 MiB.");
     let parent = "";
     for (const [index, part] of parts.entries()) {
@@ -124,7 +127,8 @@ function split(tree) {
   return { source, release };
 }
 export function extractSource(bundle) {
-  return split(copyTree(bundle)).source;
+  // Avoid copying the complete compiler payload to return only source.
+  return copyTree(split(copyTree(bundle, false)).source);
 }
 function sourcePath(path) {
   check(
@@ -137,7 +141,7 @@ function sourcePath(path) {
   );
 }
 export function withSource(source, release) {
-  const out = copyTree(release);
+  const out = copyTree(release, false);
   for (const path of out.keys())
     check(!reserved(path), "The release already contains a source/ snapshot.");
   for (const [path, bytes] of copyTree(source)) {
@@ -213,6 +217,11 @@ function recipe(project) {
       !app.account.startsWith("x-"),
     "Invalid app account.",
   );
+  if (m.selfHost !== undefined) {
+    metadata(project, "release/appstore/developer.json");
+    metadata(project, "release/profile.json");
+    return m;
+  }
   checkComponents(project, m, app.account);
   check(
     m.implementation === undefined || m.cargo !== undefined,
@@ -285,6 +294,12 @@ function recipe(project) {
 // Shared by publication and independent verification. Artifact names are
 // literal outputs. Compilers accept source text only and a fixed SDK.
 async function compile(project, manifest, log, previewCache, cache) {
+  if (manifest.selfHost !== undefined) {
+    const { buildHosted } = await import("./self-host.mjs");
+    const result = await buildHosted(project, manifest, log);
+    result.files = copyTree(result.files, false);
+    return result;
+  }
   const { build } = await import("./engine.mjs");
   const { generated: bindings, imports } = await resolveInterfaces(project);
   const libraries = await libraryPlan(project);
@@ -665,9 +680,13 @@ async function run(source, release, log, compareEmbedded) {
     for (const path of [...paths].sort()) {
       const expected = built.files.get(path),
         actual = outputs.get(path);
-      const copied = inputs.has("release/" + path);
+      const copied = inputs.has("release/" + path) &&
+        !(manifest.selfHost && path === "appstore/developer.json");
+      const pinned = manifest.selfHost?.app === "pside" && path.startsWith("site/sdk/") &&
+        !/^site\/sdk\/(?:test-chain\.wasm|debug-service\.wasm|(?:rust|web|cpp|cargo|self)\.lock)(?:\.br)?$/.test(path);
       const kind = !expected
         ? "unknown"
+        : pinned ? "sdk"
         : !copied
           ? "generated"
           : simpleAsset(path, expected)

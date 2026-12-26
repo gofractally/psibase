@@ -1074,3 +1074,38 @@ describe("the pinned memo is the resource app's client plugin's ONE constant", (
         expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\s*\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
     });
 });
+
+// AppStore's Rust packers for alice and alice+1. Omit the contents of the
+// schemas (the service checks them) while retaining the complete envelope.
+describe("App Store service installations", () => {
+    const install = () => [
+        act("accounts", "preapproveAcc", fromHex("0801000000008F1709")),
+        act("auth-delg", "newAccount", fromHex("1101000000008F170900000000008F170901")),
+        act("http", "registerServer", fromHex("0801000000008F1709")),
+        act("setcode", "authCode", fromHex("2A00000000008F170901010101010101010101010101010101010101010101010101010101010101010000")),
+        act("setcode", "authCode", fromHex("2A01000000008F170901010101010101010101010101010101010101010101010101010101010101010000")),
+        act("ipfs", "deploy", fromHex("090000000900000019000000002F617070732F70736964652F722D343208000000240000000500000000050000007365727665722F736572766963652E7761736D0500000001050000007365727665722F71756572792E7761736D")),
+        act("packages", "setSchema", fromHex("01")),
+        act("auth-delg", "actAs", fromHex("0C00000001000000008F17090C000000040000001C00000001000000008F170900000058FB7BEE600000006B18E2C56D1C00000001")),
+        act("appstore", "install", fromHex("0C0000000C0000001C000000570000002F617070732F70736964652F722D34326261667962656961626165617163616962616561716361696261656171636169626165617163616962616561716361696261656171636169626165080000000A0000007B7D7B7D")),
+        act("appstore", "release", fromHex("0800000008000000180000002F617070732F70736964652F722D34326261667962656961626165617163616962616561716361696261656171636169626165617163616962616561716361696261656171636169626165")),
+    ];
+    const joined = [{service: "appstore", how: "once"}];
+    it("accepts only a dedicated, one-time decision", async () => {
+        expect(await check(install(), {joined})).toBe("joined");
+        expect(await check(install(), {joined: [{service:"appstore", how:"standing"}]})).not.toBe("joined");
+        expect(await check([...install(), act("shop")], {joined})).not.toBe("joined");
+        expect(await check(install().slice(0, -1), {joined})).not.toBe("joined");
+        expect(await check(install(), {joined: [{service:"other", how:"once"}]})).not.toBe("joined");
+    });
+    it("rejects a foreign owner, a new route, or another query operation", async () => {
+        for (const index of [0,1,2,3,4,5,7,8,9]) {
+            const tx = install();
+            tx[index].data[1] ^= 2;
+            expect(await check(tx, {joined})).not.toBe("joined");
+        }
+        const tx = install();
+        tx[7].data[tx[7].data.length - 8] ^= 2;
+        expect(await check(tx, {joined})).not.toBe("joined");
+    });
+});

@@ -2391,7 +2391,24 @@ impl Broker {
                         }
                     }
                 }
-                let handed = self.hand_to_driver(call, tx.actions, false, evidence);
+                let install = tx.actions.iter().any(|a|
+                    a.service == "appstore" && a.method == "installBundle");
+                let actions = if install {
+                    // This cannot ride another operation, use a standing grant,
+                    // add evidence, or be approved by any other plugin.
+                    if !evidence.is_empty() || tx.actions.len() != 1 ||
+                        call.asker != Asker::OwnView || call.joined.len() != 1 ||
+                        call.joined[0].service != "appstore" ||
+                        call.joined[0].how != Allowed::Once.word()
+                    {
+                        self.evidence_by.remove(&id);
+                        return Err("App Store installation needs its own one-time approval".into());
+                    }
+                    crate::installation::expand(&self.user, &tx.actions[0].data)?
+                } else {
+                    tx.actions
+                };
+                let handed = self.hand_to_driver(call, actions, false, evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
                 }

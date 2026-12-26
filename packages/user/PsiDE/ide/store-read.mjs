@@ -42,10 +42,11 @@ function endpoint(network) {
   const host = (app) => url.protocol + "//" + app + "." + url.host;
   // A same-network app can read through its own public data proxy, even
   // when the returned folder listing lacks cross-origin headers.
-  const local = globalThis.location?.origin === host("pside");
+  const here = globalThis.location?.origin;
+  const local = here === host("pside") || here === host("appstore");
   return {
     local,
-    base: (app) => (local ? host("pside") + "/proxy/" + app : host(app)),
+    base: (app) => (local ? here + "/proxy/" + app : host(app)),
   };
 }
 
@@ -207,6 +208,14 @@ function reader(network, token) {
   return {
     query,
     listed,
+    async history(user) {
+      // Account names are restricted before interpolation. No user SQL or
+      // arbitrary event query is accepted by this API.
+      check(/^[a-z0-9-]{1,24}$/.test(user), "Invalid App Store account.");
+      const sql = 'SELECT folder_id, updated FROM "history.appstore.listed" WHERE app=\'' +
+        user + "\' ORDER BY ROWID DESC LIMIT 100";
+      return json(await ask("events", "/sql", 128 * 1024, text(sql), "application/sql"));
+    },
     page,
     file: (id, size) => ask("ipfs", "/ipfs/" + id, size),
     contract: (account) =>
@@ -374,6 +383,43 @@ function linkName(entry) {
 // Returns stored files by their canonical UnixFS names. In particular, an
 // encoded page is returned as page.br, with the exact compressed bytes.
 export async function readStore(network, account, log = () => {}) {
+  return readTree(network, account, log, false);
+}
+
+// Selective proof for the Developer view. Omitted siblings still participate
+// in their parent UnixFS hash. Never use this path for a release verification.
+function skippedLink(entry, size) {
+  const raw = [];
+  let bits = 0, value = 0;
+  for (const c of entry.handle.slice(1)) {
+    value = (value << 5) | alphabet.indexOf(c);
+    bits += 5;
+    if (bits >= 8) raw.push((value >>> (bits -= 8)) & 255);
+  }
+  const cid = new Uint8Array(raw);
+  check(cid.length === 36 && base32(cid) === entry.handle, "Invalid sibling CID.");
+  let tsize = size;
+  if (entry.kind === "file" && size > MiB) {
+    check(size <= 1024 * MiB, "Unexpected sibling size.");
+    const meta = [8, 2, 24, ...varint(size)];
+    for (let i = 0; i < size; i += MiB) {
+      const chunk = Math.min(MiB, size - i);
+      tsize += link({cid, tsize:chunk}, []).length;
+      meta.push(32, ...varint(chunk));
+    }
+    tsize += field(10, meta).length;
+  }
+  return { cid, tsize };
+}
+
+function developerPath(path, folder) {
+  if (folder && ["source", "schema", "server", "appstore", "interfaces"].includes(path)) return true;
+  return /^(source|schema|interfaces)\//.test(path) ||
+    /^server\/[^/]+\.schema\.json$/.test(path) ||
+    ["psibase.json", "profile.json", "appstore/developer.json"].includes(path);
+}
+
+async function readTree(network, account, log, developer) {
   const target = String(account).trim();
   const direct = directory(target);
   const user = direct ? "" : target.replace(/^@/, "");
@@ -385,7 +431,7 @@ export async function readStore(network, account, log = () => {}) {
   const cid = direct ? target : await listed(user);
   log("Read  " + (user ? "@" + user + " · " : "") + cid);
   const files = new Map();
-  let bytes = 0,
+  let bytes = 0, sdkBytes = 0,
     total = 0,
     entries = 0;
   async function walk(id, path, depth) {
@@ -429,12 +475,16 @@ export async function readStore(network, account, log = () => {}) {
         check(!names.has(entry.name), "Duplicate folder entry.");
         names.add(entry.name);
         const dest = path + stored;
-        if (entry.kind === "folder") {
+        if (developer && !developerPath(dest, entry.kind === "folder")) {
+          children.push({ ...skippedLink(entry, size), name: text(stored) });
+        } else if (entry.kind === "folder") {
           const sub = await walk(entry.handle, dest + "/", depth + 1);
           check(sub.tsize === size, "Unexpected folder size at " + dest);
           children.push({ ...sub, name: text(stored) });
         } else {
-          bytes += size;
+          if (dest.startsWith("site/sdk/")) sdkBytes += size;
+          else bytes += size;
+          check(sdkBytes <= 512 * MiB, "SDK assets exceed the 512 MiB package budget.");
           check(
             ++total <= maxFiles && bytes <= maxBytes,
             "Verification supports up to 4,096 files and 64 MiB.",
@@ -493,11 +543,57 @@ export async function readStore(network, account, log = () => {}) {
       "The App Store changed during this read. Retry verification.",
     );
   }
-  log("Checked  " + files.size + " files · " + bytes + " bytes · " + cid);
+  log("Checked  " + files.size + " files · " + (bytes + sdkBytes) + " bytes · " + cid);
   return {
     files: new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     cid,
   };
+}
+
+// A historical CID must either be in the account's listing events or in
+// its authenticated current developer document. Never follow arbitrary URLs.
+export async function readDeveloper(network, account, revision, log = () => {}) {
+  const user = String(account).replace(/^@/, "");
+  check(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(user) && user.length <= 24, "Invalid App Store account.");
+  const r = reader(network);
+  const current = await readTree(network, user, log, true);
+  const latest = current.cid;
+  const history = [], seen = new Set();
+  function add(version, label, source) {
+    if (!directory(version) || seen.has(version) || history.length >= 100) return;
+    seen.add(version);
+    history.push({ version, label, source });
+  }
+  add(latest, "Current release", "appstore");
+  try {
+    for (const row of await r.history(user)) {
+      const stamp = Number(row.updated);
+      if (Number.isSafeInteger(stamp) && stamp >= 0 && stamp < 1e11)
+        add(row.folder_id, new Date(1000 * stamp).toISOString(), "appstore");
+    }
+  } catch {
+    log("Network event history unavailable. Showing the published release information.");
+  }
+  const metadata = current.files.get("appstore/developer.json");
+  if (metadata && metadata.length <= 262144) {
+    try {
+      const doc = json(metadata);
+      if (doc?.format === 1 && Array.isArray(doc.releases))
+        for (const item of doc.releases.slice(0,100)) {
+          if (item && typeof item.label === "string")
+            add(item.version, item.label.slice(0,100), "publisher");
+        }
+    } catch { log("Invalid optional developer information."); }
+  }
+  const chosen = revision || latest;
+  check(seen.has(chosen), "This revision is not in the selected app's release history.");
+  const view = chosen === latest ? current : await readTree(network, chosen, log, true);
+  const manifest = view.files.get("psibase.json");
+  if (manifest) {
+    check(manifest.length <= 262144 && json(manifest).account === user,
+      "The release belongs to a different account.");
+  } else if (chosen !== latest) throw Error("The historical release has no account manifest.");
+  return { ...view, latest, history };
 }
 
 // Same-origin public App Store data only. Never send model-supplied queries.

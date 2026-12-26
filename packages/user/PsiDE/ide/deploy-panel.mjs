@@ -1,5 +1,6 @@
 // Account choice is separate from publication. Always rebuild the source
 // snapshot after changing its address; never edit a compiled release.
+import { browserUploadIssue, serviceModules } from "./publish.mjs";
 import { markdown } from "./doc-markdown.mjs";
 import { byteCount } from "./files.mjs";
 const decoder = new TextDecoder();
@@ -182,7 +183,15 @@ export function deployment({
   function display() {
     const selected = accounts.value;
     const signedIn = state?.user;
-    const unsupported = state?.siteOnly && locked;
+    let unavailable;
+    let modules = [];
+    try {
+      modules = serviceModules(release.files, release.account);
+      if (state && !state.local) unavailable = browserUploadIssue(release.files);
+      if (state?.siteOnly && modules.length) unavailable = "This publisher accepts site releases only.";
+    } catch (error) {
+      unavailable = error.message;
+    }
     const mismatch = selected !== release.account;
     let message;
     for (const id of ["switch-account", "rebind", "confirm"])
@@ -202,14 +211,10 @@ export function deployment({
       message = locked
         ? "The services in this build are bound to @" +
           release.account +
-          ". They need separate installation on a live network. You can review this build and save its Release ZIP from Preview."
+          ". Open PsiDE in Home or connect a clpsi signer to install them."
         : "Live deployment needs PsiDE in Home or a connected clpsi signer. You can still review this build and save its Release ZIP from Preview.";
     else if (!state) message = "Checking available accounts…";
-    else if (unsupported)
-      message =
-        "This build includes services bound to @" +
-        release.account +
-        ". This network’s App Store accepts site releases only. Changing the account cannot deploy those services.";
+    else if (unavailable) message = unavailable;
     else if (state.acting)
       message =
         "You’re acting as @" +
@@ -237,7 +242,11 @@ export function deployment({
       message =
         "The App Store will publish all files, including source, and replace any live app at @" +
         selected +
-        ". Check for secrets before signing.";
+        ". " +
+        (modules.length ? "This installs on-chain code and schemas for " +
+          modules.map(m => "@" + m.target).join(" and ") +
+          (modules.length === 2 ? ". The +1 account must belong to this app and will be created if needed to serve queries. " : ". ") : "") +
+        "Check for secrets before signing.";
       $("confirm").hidden = false;
       $("confirmLabel").hidden = !state.local;
       $("match").required = !!state.local;

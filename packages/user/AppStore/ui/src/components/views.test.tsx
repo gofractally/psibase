@@ -123,7 +123,7 @@ describe("an app's page", () => {
     it("shows everything about the app, and Add app", () => {
         const markup = view(page());
         expect(words(markup)).toBe(
-            "To do A list of things to do by To Do Makers @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
+            "To do A list of things to do by To Do Makers @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Overview Developer About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
         );
         expect(markup).toContain('data-testid="add-app"');
         expect((markup.match(/<img /g) ?? []).length).toBe(3);
@@ -159,7 +159,7 @@ describe("an app's page", () => {
 
     it("leaves out what a listing does not have: no empty section", () => {
         const bare = view(page({ card: card({ icon: "", line: "" }), developer_name: "", about: "", shots: [], works_with: [], source: "", terms: "" }));
-        expect(words(bare)).toBe("T To do by @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
+        expect(words(bare)).toBe("T To do by @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Overview Developer Ratings and reviews No reviews yet. Add this app to write a review");
         expect(bare).not.toMatch(/About|Works with|Links/);
     });
 

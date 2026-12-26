@@ -184,7 +184,11 @@ function validate(data) {
 async function checkProfiles(files, staged) {
   const read = async (path) =>
     JSON.parse(await readFile(staged.get(path) ?? join(root, path), "utf8"));
-  for (const profile of profiles) {
+  const all = files.has("sdk/self.lock") || files.has("sdk/self-inputs.json")
+    ? [...profiles, "self"] : profiles;
+  for (const profile of all) {
+    assert(files.has("sdk/" + profile + ".lock") && files.has("sdk/" + profile + "-inputs.json"),
+      "Missing SDK profile " + profile);
     const lock = await read("sdk/" + profile + ".lock");
     const names = await read("sdk/" + profile + "-inputs.json");
     assert(
@@ -407,7 +411,7 @@ async function setup() {
       count +
       " files (" +
       bytes +
-      " bytes) and all four SDK locks. Installed " +
+      " bytes) and all included SDK locks. Installed " +
       staged.size +
       " files.",
   );

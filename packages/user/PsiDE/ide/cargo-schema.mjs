@@ -110,7 +110,7 @@ export function generateBindingSchemas(generator, services) {
       throw Error("Invalid binding schema for " + services[i]);
   });
 }
-async function generateSchemas(generator, indexPaths, account, check = validate) {
+export async function generateSchemas(generator, indexPaths, account, check = validate) {
   const mod = await WebAssembly.compile(generator);
   const wasi = Object.create(null);
   let memory;

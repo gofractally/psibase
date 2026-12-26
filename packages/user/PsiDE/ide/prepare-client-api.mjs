@@ -54,7 +54,7 @@ if (gitRelease) {
     match(entry?.account === account && entry.package === pkg && entry.sha256 === digest, "Unreviewed baseline plugin for @" + account);
     entries[account] = entry;
   }
-  for (const [account, name] of [["git","Git"],["github","Github"],["pside","PsiDE"]]) {
+  for (const [account, name] of [["git","Git"],["github","Github"],["pside","PsiDE"], ...(inputs.appstore ? [["appstore","AppStore"]] : [])]) {
     const wasm = checked(account);
     const {version, sha256} = inputs[account];
     match(typeof version === "string" && /^\d+\.\d+\.\d+([-+][A-Za-z0-9.-]+)?$/.test(version), "Missing release version for @" + account);

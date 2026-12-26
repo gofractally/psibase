@@ -495,6 +495,19 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
   const account=settings.cargo===nativeProfile ? nativeName(settings.components.find(c=>c.role==="service").account) : settings.cargo===fundingProfile?"give":"tickets";
   const funding=account!=="tickets";
   const projectRoot = funding ? "/work/"+account[0].toUpperCase()+account.slice(1) : root;
+  return lockedDriver({
+    project, projectRoot, graph, units, tools, log, attempt, cache, debugCrates, account,
+  });
+}
+
+// Use the same sandbox, toolchain verification, proc-macro host and linker
+// for additional SDK profiles. The trusted profile resolves the unit graph
+// and selects the files visible to rustc before calling this entry point.
+export async function lockedDriver({
+  project, projectRoot, graph, units, tools, log, attempt = {}, cache, debugCrates,
+  account, source = isCargoSource,
+}) {
+  const funding = account !== "tickets";
   const fs = volume();
   const count = attempt.prefetch
     ? graph.files.filter(f => attempt.prefetch.has(f.sha256)).length
@@ -516,7 +529,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
   ])[0].workspace;
   const version = workspace.package.version;
   for (const [name, data] of project)
-    if (isCargoSource(name)) fs.writeFile(projectRoot + "/" + safePath(name), data);
+    if (source(name)) fs.writeFile(projectRoot + "/" + safePath(name), data);
   const externs = new Map();
   const dependencies = new Map();
   async function rustc({
@@ -528,9 +541,12 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
     deps = {},
     cfg = [],
     description = "",
+    edition = "2021",
+    pkgVersion = version,
+    outDir = "/out",
   }) {
     const crate = name.replaceAll("-", "_");
-    const parts = version.split(".");
+    const parts = pkgVersion.split(".");
     const kv = {
       RUST_SYSROOT: "/sysroot",
       TMPDIR: "/tmp",
@@ -545,7 +561,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
       CARGO_MANIFEST_DIR: dir,
       CARGO_MANIFEST_PATH: dir + "/Cargo.toml",
       CARGO_PKG_NAME: name,
-      CARGO_PKG_VERSION: version,
+      CARGO_PKG_VERSION: pkgVersion,
       CARGO_PKG_DESCRIPTION: description,
       CARGO_PKG_VERSION_MAJOR: parts[0],
       CARGO_PKG_VERSION_MINOR: parts[1],
@@ -554,7 +570,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
       CARGO_PKG_AUTHORS: "",
       CARGO_PKG_REPOSITORY: workspace.package.repository ?? "",
       SOURCE_DATE_EPOCH: "946684800",
-      OUT_DIR: "/out",
+      OUT_DIR: outDir,
       TARGET: target,
       HOST: target,
       PROFILE: "release",
@@ -564,7 +580,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
       "rustc",
       "--sysroot",
       "/sysroot",
-      "--edition=2021",
+      "--edition=" + edition,
       "--target=" + target,
       "-Zwasm-proc-macros",
       "--crate-name",
@@ -648,6 +664,9 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
         entry: projectRoot + "/" + unit.entry,
         type,
         description: unit.package.description,
+        edition: unit.edition,
+        pkgVersion: unit.pkgVersion,
+        outDir: unit.outDir,
         deps: unit.externs,
         cfg: unit.cfg,
         output:

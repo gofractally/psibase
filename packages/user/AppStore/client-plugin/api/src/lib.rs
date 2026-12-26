@@ -220,6 +220,22 @@ pub struct Publication {
     pub listing: Option<Listing>,
 }
 
+/// These inputs are part of the one-time decision. Index 0 is the
+/// primary service and index 1, if present, is its +1 query.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Modules {
+    pub hashes: Vec<[u8; 32]>,
+    pub schemas: Vec<String>,
+}
+
+/// Public review information only. Never display executable inputs as HTML.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Installation {
+    pub publication: Publication,
+    pub hashes: Vec<String>,
+    pub schemas: Vec<String>,
+}
+
 interface! {
     pub trait Api = "appstore" {
         fn login(user: String, service: String, chain: String);
@@ -235,6 +251,11 @@ interface! {
         /// Review all fields. A legacy site-only approval cannot authorize a listing.
         fn publication_request(id: String) -> Publication;
         fn answer_listing(id: String, allow: bool);
+
+        /// Explicit install approval is distinct from a site or listing approval.
+        fn request_install(tx: u64, name: String, expected: String, listing: Option<Listing>, modules: Modules);
+        fn installation_request(id: String) -> Installation;
+        fn answer_install(id: String, allow: bool);
 
         /// A LIVE QUERY of this app's own view (the dock speaks as it):
         /// `query` is a request prepared against the schema this plugin

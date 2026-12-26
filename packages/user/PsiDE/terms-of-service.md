@@ -1,0 +1,1 @@
+Projects are saved in this browser. Export source to keep a backup. Publishing uploads public files and can replace your live site. Review the complete release and keep keys and private data outside your project.

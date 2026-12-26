@@ -23,6 +23,8 @@
 //! reviewing and deploying do.
 #![allow(non_snake_case)]
 
+pub mod install;
+
 /// The categories, in the order the store shows them. An app is in one.
 /// A category's number is its place here: never reorder, only append.
 pub const CATEGORIES: &[&str] = &[
@@ -597,6 +599,15 @@ pub mod service {
             table.put(&row).unwrap();
         }
         row.added
+    }
+
+    /// Validate the signed module, schema and routing changes against the
+    /// exact staged app. A mismatch aborts everything, including the site.
+    #[action]
+    fn install(folder: String, expected: String, schemas: Vec<String>) {
+        if let Err(error) = crate::install::check_install(get_sender(), &folder, &expected, &schemas) {
+            abort_message(error);
+        }
     }
 
     /// Publish a staged folder in the sender's own Files as its site.
