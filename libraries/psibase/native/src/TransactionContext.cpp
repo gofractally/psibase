@@ -389,7 +389,10 @@ namespace psibase
          }
          for (auto& service : data.services)
          {
-            check(service.service.value, "account 0 is reserved");
+            // An account whose primary is 0 is no account: the numbers 0 to 255
+            // (verifyCodeRowAccount, NativeFunctions.cpp).
+            check(service.service.base().value != 0,
+                  "an account whose primary is 0 is no account");
             check(!db.kvGet<CodeRow>(CodeRow::db, codeKey(service.service)),
                   "account already created");
             CodeRow account{

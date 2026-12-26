@@ -1452,6 +1452,8 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
         header.blockNum += 1000;
         header.previous = [7; 32];
         header.consensusState = validator.state_hash;
+        // (a header a node takes has a root; which one is not asked here)
+        header.deploymentRoot = Some(psibase::deployments::empty());
         harness.recv(7, header_message(header, None).0).unwrap();
         assert!(
             harness.disconnected.is_empty(),

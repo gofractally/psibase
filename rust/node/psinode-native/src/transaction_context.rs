@@ -740,7 +740,12 @@ impl TransactionContext {
                 }
             }
             for service in &data.services {
-                check(service.service.value != 0, "account 0 is reserved")?;
+                // An account whose primary is 0 is no account: the
+                // numbers 0 to 255 (`native_functions::CODE_ROW_OF_NO_ACCOUNT`).
+                check(
+                    service.service.base().value != 0,
+                    "an account whose primary is 0 is no account",
+                )?;
                 check(
                     db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service.service))?
                         .is_none(),
