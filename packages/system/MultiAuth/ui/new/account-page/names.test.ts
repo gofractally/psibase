@@ -1,4 +1,4 @@
-// THE SHARED ACCOUNT'S HOOKS MODULE (../../site/hooks.js) AND WHAT ACCOUNTS ARE CALLED (long names,
+// THE SHARED ACCOUNT'S HOOKS MODULE (../src/account-hooks.js) AND WHAT ACCOUNTS ARE CALLED (long names,
 // gofractally/psibase#2608, #2718 item 8). The service's plugin says an account of an action's packed arguments
 // (`describe`) as the text of its number, which is no name where the name does not fit the number: `#` and 13
 // characters. The module asks the client plugin for names (`names`: one call, each account answered by its name, and
@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
 
-const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
+const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
 
 /** The accounts the host can name, by the text of their numbers. */
 const NAMES: Record<string, string> = { "#nocuqinptieqa": "tkpklnzl", "#kqeh35ftkuwaa": "our-team-of-2026-treasur", "#lahl5g6q6hxia": "tkbznonku", "#mmmmmmmmmmmma": "late-team-2026" };

@@ -92,6 +92,8 @@ const hooksOf = (open: any[], over: Record<string, any> = {}) => ({
     reject: vi.fn(async () => {}),
     withdraw: vi.fn(async () => {}),
     nameOf: (account: string) => account,
+    // (What waits is watched while the tab is shown; here the watch tells nothing: waiting-live.test.ts.)
+    onWaitingChanged: () => () => {},
     ...over,
 });
 
@@ -122,8 +124,6 @@ const show = async (hooks: Record<string, any>, hash = `#/${ACCOUNT}/waiting`) =
 const said = () => q("#said");
 
 beforeAll(async () => {
-    // (The page asks nothing by the clock in a test: its two re-reads are the walk's to see.)
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     document.body.innerHTML = `<div class="frame"><div class="acct-page tabbed" id="page"></div></div>`;
     await import("../../../../AuthSig/ui/site/main.js" as string);
     await settle();

@@ -231,7 +231,7 @@ export const SPEC: SpecRow[] = [
         where: "a summary line that an auth service answers for an account",
         needs: "One query every auth service answers, `summary(account) -> String` (a person's words, made by the service: Accounts shows it as it is and reads nothing else). None has it: `roles::RoleInfo` says only public / waiting / ready. The parts exist per service (auth-sig `account(name)`: keys and partner; auth-multi `record(account)`: members and approvalsNeeded, hidden from non-members unless public; auth-delg `owner(account)`), but Accounts must not know each service's records.",
         hooks: ["watchSlots"],
-        evidence: ["packages/system/Roles/service/src/lib.rs:76-88 (RoleInfo: public, waiting, ready)", "packages/system/AuthSig/src/RAuthSig.cpp:100-115 (account(name))", `${MULTI_QUERY}:80-104 (record)`, `${DELG_QUERY}:24-25 (owner)`],
+        evidence: ["packages/system/Roles/service/src/lib.rs:76-88 (RoleInfo: public, waiting, ready)", "packages/system/AuthSig/src/RAuthSig.cpp:287-293 (account(name))", `${MULTI_QUERY}:80-104 (record)`, `${DELG_QUERY}:24-25 (owner)`],
     },
     {
         id: "slot.panel",
@@ -355,7 +355,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its panel page)",
         needs: "The record has exactly two keys (owner, active), each `{verifier, key, seq}`; the auth-sig plugin's `status(account)` answers both (`owner`, `sign_in`). The list has one row a side today. THE NETWORK KEEPS NO DEVICE: no device name, no \"passkey\", no day a key was added, no count of devices (one key comes from the passkey, and every device with it makes the same key), so the panel draws none of it.",
         hooks: [],
-        evidence: [`${AUTHSIG_HPP}:65-76 (AuthKey: verifier, key, seq), 176-204 (AuthRecord: owner, active, partner, pauseSeconds, freezeSeconds, state, pending, priorOwners)`, `${AUTHSIG_API}:21-28 (KeyInfo: verifier, sequence, ending), 69 (status)`],
+        evidence: [`${AUTHSIG_HPP}:65-76 (AuthKey: verifier, key, seq), 176-204 (AuthRecord: owner, active, partner, pauseSeconds, freezeSeconds, state, pending, priorOwners)`, `${AUTHSIG_API}:19-40 (KeyInfo: checker, checker_account, sequence, ending), 83 (status)`],
     },
     {
         id: "keys.format",
@@ -432,7 +432,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its plugin and its panel page)",
         needs: "A new format is a NEW KEY of that format made from the same passkey (the type seed of that format), which replaces the public key on chain. The actions exist: the manager side is `setActive(active)`; the owner side is `requestOwnerChange(owner, active)` (it waits for the recovery partner or the wait, and the old owner key stays among the prior owners for its freeze window). The auth-sig client plugin \"changes nothing yet\": it needs both writes, at passkey freshness 0, the prompt being Home's (panel.prompts).",
         hooks: [],
-        evidence: [`${AUTHSIG_HPP}:352-363 (setKeys, setActive, requestOwnerChange)`, `${AUTHSIG_API}:9-12 ("It changes nothing yet")`, `${AUTHSIG_HPP}:81-93 (PriorOwnerKey)`],
+        evidence: [`${AUTHSIG_HPP}:360-371 (setKeys, setActive, requestOwnerChange)`, `${AUTHSIG_API}:9-12 ("It changes nothing yet")`, `${AUTHSIG_HPP}:81-93 (PriorOwnerKey)`],
     },
     {
         id: "keys.public",
@@ -443,7 +443,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its panel page)",
         needs: "`status(account)` answers the key's `ending` (its last characters); the whole key for Copy is in the service's query `account(name)`.",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:21-28 (KeyInfo.ending)`, "packages/system/AuthSig/src/RAuthSig.cpp:100-115 (account(name))"],
+        evidence: [`${AUTHSIG_API}:38-39 (KeyInfo.ending)`, "packages/system/AuthSig/src/RAuthSig.cpp:287-293 (account(name))"],
     },
     {
         id: "keys.recovery",
@@ -454,7 +454,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its plugin and its panel page)",
         needs: "Read: `status(account)`: `partner`, `pause_seconds`, `freeze_seconds`. Change: the plugin's writes for `requestPartnerChange` and `requestDelays` (it has none).",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:46-63 (Status)`, `${AUTHSIG_HPP}:367-371 (requestPartnerChange, requestDelays)`],
+        evidence: [`${AUTHSIG_API}:56-77 (Status)`, `${AUTHSIG_HPP}:375-379 (requestPartnerChange, requestDelays)`],
     },
     {
         id: "keys.state",
@@ -463,9 +463,9 @@ export const SPEC: SpecRow[] = [
         item: "Keys panel (owner side): the state (normal, paused, frozen) and a change that is pending",
         class: "b",
         where: "auth-sig (its panel page)",
-        needs: "`status(account)`: `state`, `until`, `pending`, `recovery_requests`. The earlier owner keys (up to three, each with the end of its window) are in the record and not in `status`: the mock does not draw them.",
+        needs: "`status(account)`: `state`, `until`, `pending`. HOW MANY SETS OF NEW KEYS WAIT (`recovery_requests`) IS NOT READ BY `status`: the member is an option, `status` answers none, and none is not 0, so the panel claims nothing of it; only an entry of `waiting` (what a recovery partner is told) has the count. The earlier owner keys (up to three, each with the end of its window) are in the record and not in `status`: the mock does not draw them.",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:46-63 (Status: state, until, pending, recovery_requests)`, `${AUTHSIG_HPP}:95-104 (AccountState: normal, paused, frozen)`],
+        evidence: [`${AUTHSIG_API}:56-77 (Status: state, until, pending; recovery_requests, an option: none from \`status\`, a count in an entry of \`waiting\`), 83-89 (status, waiting)`, `${AUTHSIG_HPP}:95-104 (AccountState: normal, paused, frozen)`],
     },
     {
         id: "keys.device",

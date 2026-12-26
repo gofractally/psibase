@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recordRequest } from "../auth-record";
+import { recordRequest, requestsRequest } from "../auth-record";
 import { type DeviceEntry, type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
 import { keyKeptNow, onceMore, refusedWords, sentBack } from "./once-more";
 
@@ -94,16 +94,32 @@ describe("from the record to what the page does: a kept key that was replaced, a
 // THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR IT: an account's key record is the auth service's
 // own packed answer for it (the bytes of packages/system/AuthSig/test/vectors/record-pql.json, read, not copied:
 // each was written by the running service), given to the prepared query at the service's `/pql` for the account
-// asked (`recordRequest`); no recovery request waits. So what the network names now is the file's, and a row says
-// what this browser's record has beside it (`made`, from the file's two numbers).
-// THE NODE ANSWERS BY DOOR: the record at the service's `/pql`, the recovery requests at its `/graphql`, and nothing
-// anywhere else. A request to any other address fails with words that name the address, and is noted (`strays`):
-// the accounts' check takes a read that failed as "could not ask" and leaves the entry, so every test also holds
-// that no request went astray. Without that, a read at the wrong address would pass for "not replaced".
+// asked (`recordRequest`); no recovery request waits, and that too is the file's packed answer, given to the query
+// for the requests that wait (`requestsRequest`). So what the network names now is the file's, and a row says what
+// this browser's record has beside it (`made`, from the file's two numbers).
+// THE NODE HAS ONE DOOR, the service's `/pql`, where it answers those two questions for an account of the file and
+// no other question (404; the last test below holds the stand-in to that), and nothing anywhere else. A request to
+// any other address fails with words that name the address, and is noted (`strays`): the accounts' check takes a
+// read that failed as "could not ask" and leaves the entry, so every test also holds that no request went astray.
+// Without that, a read at the wrong address would pass for "not replaced".
 type Case = { account: string; answer: string; record: null | { owner: { seq: number }; active: { seq: number } } };
-const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+type RequestsCase = { ids: number[] | null; answer: string };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[]; recovery: { requests: { cases: RequestsCase[] } } };
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+/**
+ * The file's packed answer to the question for the recovery requests that wait, in the case whose stored ids are
+ * `ids` (null: no record). Such an answer names no account, so it stands for any account's whose requests are those.
+ */
+const waiting = (ids: number[] | null) => file.recovery.requests.cases.find((each) => JSON.stringify(each.ids) === JSON.stringify(ids))!.answer;
+/**
+ * The answer to `asked` (a question's bytes as hex) where it is the question for the recovery requests that wait of
+ * an account of the file: none waits (and of the account the file has no record of: no record). Else nothing.
+ */
+const requestsAnswer = (asked: string) => {
+    const of = file.cases.find((each) => hex(requestsRequest(each.account)) === asked);
+    return of && waiting(of.record ? [] : null);
+};
 
 const ROWS: { name: string; what: string; made: (owner: number, active: number) => [number, number]; replaced: boolean }[] = [
     { name: "alice", what: "the same two", made: (owner, active) => [owner, active], replaced: false },
@@ -140,10 +156,9 @@ const standIn = (source?: "imported") => {
         vi.fn(async (url: string, init: { body: Uint8Array | string }) => {
             if (url === `${AUTH}/pql`) {
                 const asked = typeof init.body === "string" ? "" : hex(init.body);
-                const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
-                return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+                const answer = file.cases.find((each) => hex(recordRequest(each.account)) === asked)?.answer ?? requestsAnswer(asked);
+                return { ok: answer !== undefined, status: answer === undefined ? 404 : 200, arrayBuffer: async () => bytesOf(answer ?? "").slice().buffer };
             }
-            if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
             strays.push(url);
             throw new Error(`The stand-in for the node has no door at ${url}.`);
         }),
@@ -187,5 +202,18 @@ describe('ONE PREDICATE, of a key that was brought in: neither place says "repla
             const record = await fetchRecord(AUTH, row.name, "t");
             expect(sentBack(false, true, keptKeyReplaced(true, accounts, row.name, record)), row.what).toBe("anew");
         }
+    });
+});
+
+// THE STAND-IN ITSELF. The tests above are worth what the node's stand-in refuses: were any question answered at its
+// door, a page that asked another question than the two it has would be answered too, and pass.
+describe("the stand-in for the node, at its one door", () => {
+    beforeEach(() => standIn());
+    afterEach(noStrays);
+
+    it("A QUESTION THAT IS NEITHER OF THE TWO FOR AN ACCOUNT OF THE FILE IS NOT ANSWERED: the record's and the requests' for an account the file does not have, and a question asked as text", async () => {
+        const questions = [recordRequest("unlisted"), requestsRequest("unlisted"), "query { account }"];
+        const answers = await Promise.all(questions.map((body) => fetch(`${AUTH}/pql`, { method: "POST", body: body as BodyInit })));
+        expect(answers.map((answer) => `${answer.ok} ${answer.status}`)).toEqual(["false 404", "false 404", "false 404"]);
     });
 });
