@@ -62,6 +62,21 @@ program and the Rust builds of the key services on its own branch, and is not he
 and the budget is stated but not metered or billed (step 4).
 `doc/consensus/claims-build.md` has the steps.
 
+**New in this tip: tail calls, for code stored under code version 2** (#2260;
+`doc/consensus/tail-calls.md`, vectors in `doc/consensus/vectors/tail-calls.json` and
+`vectors/tail-calls/`). They are ON in the Rust node program. Only code stored under code
+version 2 may use the tail-call operators; code stored under versions 0 and 1 is admitted,
+compiled and run as before, so nothing a chain holds today changes. Verify code cannot be of
+version 2: the node refuses such a code row. Every engine, of every version, now has one
+limit of native stack for one entry, 160 MiB (it was 128), and a thread maps 288 MiB. What
+that limit rests on and what is not shown (ordinary frames within 8 native bytes for a byte
+of the budget, #2279; the host's own frames; one guard page) is said plainly in section 5
+of the rule text. Read twice by a second reader against the code. Run on macOS: the whole
+test set of the Rust node, 1259 passed, the four tests of the old captures red as named
+below. The stack measurements ran on aarch64 and on x86_64 Linux and gave the figures the
+rule text predicts. NOT run: a whole build with it on the Linux build machine, a chain
+that holds code of version 2.
+
 **What the node program written in C++ lacks on this branch.** Stored code is built in it,
 and its tests of stored code pass (the vector file, and the count of a code row written
 and written again). New in this tip: the one fault that was known is mended. Where a code row
@@ -79,6 +94,13 @@ tests of the Rust node that read them are expected red here
 `test_consensus-deltas` (the fallback vector), until the captures are taken again; the
 Rust test `psio_twins` is red until the C++ list of twins is written again with the new
 member. Tracked in #3275.
+
+The node program written in C++ does NOT have tail calls: nothing of section 10 of
+`doc/consensus/tail-calls.md` is built in it. It does not admit code of version 2, so it
+cannot follow a chain from the first block that stores such code. Its limit of native
+stack for one entry is still 128 MiB where the Rust node program's is 160: the two differ
+only for a run that meets 128 MiB of native stack before its budget ends, which needs
+frames beyond the margin of #2279. Tracked in #2260.
 
 **Where this tip stands.** The code of this tip (`1ba28b891d`; the commit after it changes
 this page only) was built as a whole on the Linux build machine on 25 December (both node
@@ -127,6 +149,7 @@ program written in C++.
 | A signer takes a stored key's checker from the account's record: sign-in pages, terminal client | #3311, #3316 | #3275 | whole |
 | Home's quiet return after a restart; the sign-in pages' carried key | #3308 | #3208 | whole |
 | A plugin's answers through the real broker module and the real host (a test) | #3305 | #3303 | whole |
+| Tail calls for code stored under code version 2 | to come | #2260 | whole on the Rust node program; not in the node program written in C++ |
 | Claims by code id | to come | #3275 | not yet (built in Rust on its own branch) |
 | The budget metered and billed | to come | #3275 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
@@ -146,6 +169,7 @@ program written in C++.
 | + the two hosts fill the answers | whole, Linux, warnings denied (inside `01e6cd7189`) | see below |
 | + code stored compressed | whole, Linux, warnings denied (`01e6cd7189`) | see below |
 | + the count mend in the node program written in C++, three test mends, the checker from the record, the restart return | whole, Linux, warnings denied (`1ba28b891d`) | see below |
+| + tail calls for code stored under code version 2 | the Rust node, macOS; NOT yet in a whole build on the Linux build machine | the whole test set of the Rust node: 1259 passed, the four tests of the old captures red; the stack measurements on aarch64 and on x86_64 Linux: passed, the figures the rule text predicts |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
