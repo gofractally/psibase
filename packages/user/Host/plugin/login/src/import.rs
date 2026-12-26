@@ -5,7 +5,7 @@ use crate::bindings::exports::host::login::admin::Credential;
 use crate::bindings::host::accounts::admin as HostAccounts;
 use crate::bindings::host::types::types::Error;
 use crate::errors::ErrorType::{
-    AccountNotFound, AuthorizationFailed, UnknownAccount, UnsupportedAuthService,
+    AccountNotFound, AuthorizationFailed, NotAnApp, UnknownAccount, UnsupportedAuthService,
 };
 use crate::helpers::HOST_APP;
 use crate::session;
@@ -55,6 +55,10 @@ impl adopt::Host for Plugins {
 
     fn add_connected_app(&mut self, account: &str, app: &str) {
         HostAccounts::add_connected_app(account, app);
+    }
+
+    fn not_an_app(&mut self, words: String) -> Error {
+        NotAnApp(words).into()
     }
 }
 

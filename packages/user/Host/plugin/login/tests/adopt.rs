@@ -1,13 +1,21 @@
 //! An adoption of an account for an app and the log-in of a known account
-//! (src/adopt.rs): ONE played world in the plugins' place. EVERY DOOR OF IT
-//! WRITES DOWN THAT IT WAS ASKED, so what was asked and done, and in which
+//! (src/adopt.rs), and that none of them, nor the log-in itself
+//! (src/kept_token.rs), is done for one of the node's own services
+//! (src/node_own.rs): ONE played world in the plugins' place. EVERY DOOR OF
+//! IT WRITES DOWN THAT IT WAS ASKED, so what was asked and done, and in which
 //! order, is read from what it wrote.
 //!
 //! THE PLAYED WORLD: the network has the account alice, whose key is
 //! `alices`, and this device knows alice; it has no carol and knows none.
+//! For the log-in itself: nobody is logged in anywhere and no token is kept;
+//! a sign-in makes the token `new`, which every cookie door takes.
 
 #[path = "../src/adopt.rs"]
 mod adopt;
+#[path = "../src/kept_token.rs"]
+mod kept_token;
+#[path = "../src/node_own.rs"]
+mod node_own;
 
 const ALICE: &str = "alice";
 /// An account the network does not have and this device does not know.
@@ -120,6 +128,10 @@ impl adopt::Host for Played {
 
     fn add_connected_app(&mut self, account: &str, app: &str) {
         self.done.push(format!("{app} is among {account}'s apps"));
+    }
+
+    fn not_an_app(&mut self, words: String) -> String {
+        words
     }
 }
 
@@ -350,5 +362,158 @@ fn a_known_account_whose_log_in_fails_records_no_app() {
                 "a log-in of alice to shop fails",
             ]
         )
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ONE OF THE NODE'S OWN SERVICES (gofractally/psibase#3386)
+//
+// THE FAULT: `x-events`, one of the node's own services, was taken for an
+// app. An account was logged in to it (a token signed for it, and its
+// host's cookie door asked to set that token), and an adoption for it
+// imported the key and recorded the app.
+// ---------------------------------------------------------------------------
+
+/// The log-in itself (kept_token.rs), over the same played world: every door
+/// writes down that it was asked.
+impl kept_token::Host for Played {
+    type Failed = String;
+
+    fn current_user(&mut self, app: &str) -> Option<String> {
+        self.done
+            .push(format!("who is logged in to {app} is asked"));
+        None
+    }
+
+    fn kept_token(&mut self, app: &str, user: &str) -> Option<String> {
+        self.done
+            .push(format!("the token kept for {user} at {app} is asked for"));
+        None
+    }
+
+    fn sign_in(&mut self, app: &str, user: &str) -> Result<String, String> {
+        self.done
+            .push(format!("a sign-in of {user} to {app} is asked for"));
+        Ok("new".to_string())
+    }
+
+    fn set_session(&mut self, user: &str, app: &str, token: &str) -> Result<bool, String> {
+        self.done.push(format!(
+            "{app}'s cookie door is asked to set {token} for {user}"
+        ));
+        Ok(true)
+    }
+
+    fn retire_user_token(&mut self, user: &str, app: &str) {
+        self.done
+            .push(format!("the token kept for {user} at {app} is retired"));
+    }
+
+    fn set_current_user(&mut self, user: &str, app: &str) {
+        self.done.push(format!("{user} is {app}'s user"));
+    }
+
+    fn connect(&mut self, user: &str, app: &str) {
+        self.done.push(format!("{user} is connected to {app}"));
+    }
+
+    fn new_token_refused(&mut self, words: String) -> String {
+        words
+    }
+
+    fn not_an_app(&mut self, words: String) -> String {
+        words
+    }
+}
+
+/// REFUSED FOR `app`: the words, and no door of the played world asked.
+fn refused(app: &str) -> After {
+    failed(
+        &format!("{app} is not an app an account can sign in to. Nothing was changed."),
+        &[],
+    )
+}
+
+/// A log-in of alice to `app` (kept_token.rs).
+fn log_in(app: &str) -> After {
+    let mut played = world();
+    let answer = kept_token::login(&mut played, ALICE, app);
+    After {
+        answer,
+        done: played.done,
+    }
+}
+
+/// A first log-in of alice to `app` that went its whole way.
+fn logged_in(app: &str) -> After {
+    After {
+        answer: Ok(()),
+        done: vec![
+            format!("who is logged in to {app} is asked"),
+            format!("the token kept for alice at {app} is asked for"),
+            format!("a sign-in of alice to {app} is asked for"),
+            format!("{app}'s cookie door is asked to set new for alice"),
+            format!("alice is {app}'s user"),
+            format!("alice is connected to {app}"),
+        ],
+    }
+}
+
+/// THE FAULT: the log-in went its whole way for one of the node's own
+/// services: a sign-in asked for (a signature), the cookie door of that host
+/// asked to set its token, and the account recorded as its user.
+#[test]
+fn no_account_is_logged_in_to_one_of_the_nodes_own_services() {
+    assert_eq!(
+        ["x-events", "x-admin"].map(log_in),
+        ["x-events", "x-admin"].map(refused)
+    );
+}
+
+/// THE FAULT: the rule asks whether the name HAS `x-` in it.
+#[test]
+fn a_name_that_only_has_x_hyphen_in_it_is_an_apps() {
+    assert_eq!(log_in("ax-b"), logged_in("ax-b"));
+}
+
+/// THE FAULT: the rule asks whether the name begins with `x`.
+#[test]
+fn a_name_that_begins_with_x_and_no_hyphen_is_an_apps() {
+    assert_eq!(
+        ["xevents", "x"].map(log_in),
+        ["xevents", "x"].map(logged_in)
+    );
+}
+
+/// THE FAULT: the adoption went on for one of the node's own services. With
+/// the log-in's own refusal alone, the network asked, THE KEY IMPORTED and
+/// the account made known before the refusal; with none, the app recorded
+/// as one the account was entered into.
+#[test]
+fn an_adoption_with_a_key_for_one_of_the_nodes_own_services_asks_and_stores_nothing() {
+    assert_eq!(
+        ["x-events", "x-admin"].map(|app| adopt_with_key(world(), ALICE, KEY, app)),
+        ["x-events", "x-admin"].map(refused)
+    );
+}
+
+/// THE FAULT: the adoption went on for one of the node's own services: the
+/// network asked and a log-in tried, and with no refusal there the account
+/// made known and the app recorded.
+#[test]
+fn an_adoption_from_the_vault_for_one_of_the_nodes_own_services_asks_and_stores_nothing() {
+    assert_eq!(
+        ["x-events", "x-admin"].map(|app| adopt_from_vault(world(), ALICE, app)),
+        ["x-events", "x-admin"].map(refused)
+    );
+}
+
+/// THE FAULT: the log-in of a known account went on for one of the node's
+/// own services, and the app was recorded.
+#[test]
+fn a_known_account_is_not_logged_in_to_one_of_the_nodes_own_services() {
+    assert_eq!(
+        ["x-events", "x-admin"].map(|app| log_in_known(world(), ALICE, app)),
+        ["x-events", "x-admin"].map(refused)
     );
 }
