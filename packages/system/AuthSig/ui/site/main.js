@@ -119,7 +119,12 @@ const shell = (body, sample) => {
     const badge = () => waitingCount > 0 && h("span", { class: "n", text: String(waitingCount) });
     const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => (location.hash = at(k)) }, label, k === "waiting" && badge())));
     const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => (location.hash = at(k)) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
-    page.replaceChildren(h("div", { class: "acct-top" }, face(subject(), config.shared ? "lg sq" : "lg"), h("div", {}, h("h1", { text: subject(), data: { account: subject() } }), h("p", { class: "dim", text: config.shared ? "Shared account" : "Your account" }))), top, h("div", { id: "tab", data: { tab } }, body, dataNote(sample)), bottom);
+    // Home already identifies the person. A shared account is the subject of the page and may be different.
+    const parts = [];
+    if (config.shared || ownsTab()) {
+        parts.push(h("div", { class: "acct-top" }, face(subject(), config.shared ? "lg sq" : "lg"), h("div", {}, h("h1", { text: subject(), data: { account: subject() } }), h("p", { class: "dim", text: config.shared ? "Shared account" : "Your account" }))));
+    }
+    page.replaceChildren(...parts, top, h("div", { id: "tab", data: { tab, account: subject() } }, body, dataNote(sample)), bottom);
 };
 
 /**
@@ -797,8 +802,6 @@ const width = () => (document.body.dataset.width = window.innerWidth <= 700 ? "n
 width();
 window.addEventListener("resize", width);
 window.addEventListener("hashchange", () => void draw());
-// At its own address the page draws its own top; in the dock the dock's one bar is the only one, and this page has none anyway.
-document.documentElement.toggleAttribute("data-own-tab", ownsTab());
 
 // The people of the account shown changed, whoever changed them: what is shown is read again (not while the person
 // is in the middle of changing them here).

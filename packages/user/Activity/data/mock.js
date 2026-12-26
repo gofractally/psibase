@@ -64,7 +64,6 @@
         return new Promise((resolve) => setTimeout(() => resolve({ rows: older.slice(0, 6), more: older.length > 6 }), 120));
     };
     window.ActivityData = {
-        who: () => Promise.resolve("alice"),
         rows,
         row: (at, name) => Promise.resolve(Object.assign({}, all.concat(hostile).find((r) => r.at === at && r.name === name) || null, { bytes: state === "hostile" ? MARKUP : hex(240, at & 0xff) })),
     };

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { account as signIn, siblingUrl } from "@psibase/common-lib";
+import { account as signIn, ownsTab, siblingUrl } from "@psibase/common-lib";
 
 import { AccountLink } from "@/components/account-link";
 import { CopyIcon } from "@/components/hash";
@@ -105,6 +105,7 @@ const Dashboard = ({ user }: { user: string }) => {
     const { data: networkName } = useQuery({
         queryKey: ["branding", "name"],
         queryFn: fetchNetworkName,
+        enabled: ownsTab(),
         staleTime: Infinity,
     });
     const profile = useProfile(user);
@@ -160,7 +161,7 @@ const Dashboard = ({ user }: { user: string }) => {
                             style={{ borderColor: colorFor(user) }}
                         />
                         <div className="min-w-0 flex-1">
-                            <div className="text-muted-foreground text-[11px] font-medium uppercase tracking-[0.2em]">
+                            <div data-dock-hide="" className="text-muted-foreground text-[11px] font-medium tracking-[0.2em] uppercase">
                                 {networkName || "psibase"} · signed in as
                             </div>
                             <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-3xl font-semibold tracking-tight">

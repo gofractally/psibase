@@ -9,6 +9,7 @@ import {
   modelOptions,
   selectedModels,
 } from "./providers.js";
+if (window.top === window) document.querySelector("header")?.removeAttribute("hidden");
 const plugin = clientPlugin();
 const $ = (id) => document.getElementById(id);
 const say = (message) => {

@@ -19,7 +19,7 @@ h3,
 p {
   margin: 0;
 }
-header {
+header:not([hidden]) {
   display: flex;
   gap: 12px;
   align-items: center;
@@ -40,7 +40,7 @@ small {
 }
 main {
   width: min(1180px, 90%);
-  margin: 40px auto;
+  margin: clamp(16px, 3vw, 32px) auto;
 }
 .line {
   display: flex;

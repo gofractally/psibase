@@ -110,6 +110,9 @@ async function join(device) {
             await text(store, "Add app").click();
             const app = frame(home, "tickets");
             await text(app, "Explore events").waitFor();
+            assert.equal(await app.locator("header .brand").isVisible(), false);
+            assert.equal(await app.locator("header .user").isVisible(), false);
+            assert.equal(await app.locator('nav a[href="#mine"]').isVisible(), true);
             console.log(device, "added Tickets from the App Store");
             return { name, context, home, app };
         }

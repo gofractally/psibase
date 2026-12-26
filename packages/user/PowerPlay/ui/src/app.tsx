@@ -270,12 +270,14 @@ export function App({ plugin, signIn, accountMenu }: Props) {
         dialog.current?.showModal();
     }
     return (
-        <main className="arcade">
+        <main aria-label="PoWer Play" className="arcade">
             <header className="mast">
-                <h1>
-                    <img src={cube} width="29" height="32" alt="" />
-                    PoWer Play
-                </h1>
+                {window.top === window && (
+                    <h1>
+                        <img src={cube} width="29" height="32" alt="" />
+                        PoWer Play
+                    </h1>
+                )}
                 <span className="mode">{m.localOnly ? "Local" : "Live"}</span>
                 <nav aria-label="Machine">
                     <button aria-label="How to play" onClick={() => open("How to play")}><CircleHelp /><span>How to play</span></button>

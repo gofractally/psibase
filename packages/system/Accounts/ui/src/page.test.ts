@@ -1307,6 +1307,8 @@ describe("the page in Home: an app is used in Home, never at its own address", (
     it("INSIDE HOME THE PAGE STARTS NO SIGN-IN OF ITS OWN: nobody signed in, its one action asks Home, and no link leads to a sign-in page", async () => {
         const { dummy, press } = await open({ user: "", insideHome: true });
         expect(primaries()).toEqual(["sign-in"]);
+        expect(at("path")!.hasAttribute("data-dock-hide")).toBe(true);
+        expect(at("signed-out")!.querySelector("h2")).toBeNull();
         expect(at("sign-in")!.tagName).toBe("BUTTON");
         expect(at("sign-in")!.textContent).toBe("Sign in");
         expect(document.querySelector("#page a")).toBeNull();
@@ -1316,6 +1318,7 @@ describe("the page in Home: an app is used in Home, never at its own address", (
     });
     it("not inside Home (the mock, a page with no network above it): the sign-in page's own link, and Home is asked nothing", async () => {
         const { dummy } = await open({ user: "" });
+        expect(at("signed-out")!.querySelector("h2")?.textContent).toBe("Accounts");
         expect(at("sign-in")!.tagName).toBe("A");
         expect(at("sign-in")!.getAttribute("href")).toBe("#sign-in");
         expect(dummy.did).toEqual([]);

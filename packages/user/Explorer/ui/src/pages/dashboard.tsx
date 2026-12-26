@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
+import { ownsTab } from "@psibase/common-lib";
+
 import {
     formatBytes,
     formatDuration,
@@ -44,6 +46,7 @@ export const DashboardPage = () => {
     const { data: networkName } = useQuery({
         queryKey: ["branding", "name"],
         queryFn: fetchNetworkName,
+        enabled: ownsTab(),
         staleTime: Infinity,
     });
 
@@ -61,7 +64,7 @@ export const DashboardPage = () => {
             <div className="grid-bg -mx-4 -mt-4 px-4 pt-6 pb-2 md:-mx-6 md:-mt-6 md:px-6">
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                     <div>
-                        <div className="text-muted-foreground text-[11px] font-medium tracking-[0.2em] uppercase">
+                        <div data-dock-hide="" className="text-muted-foreground text-[11px] font-medium tracking-[0.2em] uppercase">
                             {networkName || "psibase"} · live explorer
                         </div>
                         <h1 className="text-3xl font-semibold tracking-tight">

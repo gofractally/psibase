@@ -203,6 +203,8 @@ try {
     .locator("#ready")
     .filter({ hasText: "Ready for offline use" })
     .waitFor();
+  assert.equal(await online.locator("header").isVisible(), false);
+  assert.equal(await online.locator("h1").innerText(), "My repositories");
   await page.waitForFunction(() =>
     JSON.parse(
       localStorage.getItem("home.offline.logins.v1") || "{}",
@@ -227,6 +229,8 @@ try {
     await tile.click();
     const f = page.frameLocator("dialog.offline-app iframe");
     await f.locator("#name").waitFor();
+    assert.equal(await f.locator("header").isVisible(), false);
+    assert.equal(await f.locator("h1").innerText(), "Offline copies");
     assert.equal(
       await f
         .locator("body")

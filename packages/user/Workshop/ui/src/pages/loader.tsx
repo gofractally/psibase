@@ -4,7 +4,6 @@ import { useNavigate } from "react-router-dom";
 
 import { useTrackedApps } from "@/hooks/use-tracked-apps";
 
-import { useBranding } from "@shared/hooks/use-branding";
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
@@ -31,14 +30,12 @@ export const Loader = () => {
         }
     }, [apps, navigate, currentUser]);
 
-    const { data: networkName } = useBranding();
-
     const isLoggedIn = typeof currentUser === "string";
 
     const [showModal, setShowModal] = useState<boolean>(false);
 
     return (
-        <Card className="mx-auto mt-4 w-[350px]">
+        <Card className="mx-auto mt-4 w-full max-w-[350px]">
             <CreateAppModal
                 show={showModal}
                 openChange={(e) => {
@@ -46,20 +43,14 @@ export const Loader = () => {
                 }}
             />
             <CardHeader>
-                <div className="mx-auto">
+                <div data-dock-hide="" className="mx-auto">
                     <Terminal className="h-12 w-12" />
                 </div>
-                <CardTitle>Workshop</CardTitle>
-                <CardDescription>
-                    {`The workshop app allows developers to deploy apps on the ${
-                        networkName ? `${networkName} ` : ""
-                    }network.`}
-                </CardDescription>
-
+                <CardTitle>Manage deployed apps</CardTitle>
                 <CardDescription>
                     {isLoggedIn
-                        ? "Add an app to continue"
-                        : "Login to continue"}
+                        ? "Add an app to edit its files and settings."
+                        : "Sign in to add an app or update its files and settings."}
                 </CardDescription>
                 <CardFooter className="flex justify-end">
                     {isLoggedIn ? (

@@ -40,19 +40,17 @@ export const Layout = () => {
                         />
                         <Breadcrumb>
                             <BreadcrumbList>
-                                <BreadcrumbItem className="hidden md:block">
-                                    <BreadcrumbLink asChild>
-                                        <Link to="/">Evaluations</Link>
-                                    </BreadcrumbLink>
-                                </BreadcrumbItem>
                                 {isHome ? (
-                                    <>
-                                        <BreadcrumbSeparator className="hidden md:block" />
-                                        <BreadcrumbItem>
-                                            <BreadcrumbPage>Home</BreadcrumbPage>
-                                        </BreadcrumbItem>
-                                    </>
-                                ) : null}
+                                    <BreadcrumbItem>
+                                        <BreadcrumbPage>All evaluations</BreadcrumbPage>
+                                    </BreadcrumbItem>
+                                ) : (
+                                    <BreadcrumbItem className="hidden md:block">
+                                        <BreadcrumbLink asChild>
+                                            <Link to="/">All evaluations</Link>
+                                        </BreadcrumbLink>
+                                    </BreadcrumbItem>
+                                )}
                                 {isEvaluationPage ? (
                                     <>
                                         <BreadcrumbSeparator className="hidden md:block" />

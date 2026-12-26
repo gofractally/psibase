@@ -1104,9 +1104,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         if (!session.ready) parts.push(el("p", "Connecting", "empty", "connecting"));
         else if (!session.user) {
             const card = el("section", undefined, undefined, "signed-out");
-            card.append(el("h2", "Accounts"), el("p", "Sign in to see your account."));
+            const inHome = hooks.home.inside();
+            if (!inHome) card.append(el("h2", "Accounts"));
+            card.append(el("p", "Sign in to see your account."));
             // INSIDE HOME THE PAGE HAS NO SIGN-IN OF ITS OWN: Home is asked, and signs the person in for every app.
-            card.append(actions(hooks.home.inside() ? button("Sign in", "sign-in", () => hooks.home.askSignIn(), true) : link("Sign in", hooks.links.signIn(), "sign-in")));
+            card.append(actions(inHome ? button("Sign in", "sign-in", () => hooks.home.askSignIn(), true) : link("Sign in", hooks.links.signIn(), "sign-in")));
             parts.push(card);
         } else if (requests.length) {
             // A request waits: it is the one thing on the page until it is answered.

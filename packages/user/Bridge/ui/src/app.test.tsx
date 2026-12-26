@@ -657,6 +657,9 @@ describe("in the dock the page does not mount the account menu", () => {
         document.body.innerHTML = "";
         await show(new FakePlugin("alice"), "/", true);
         expect(one("account-menu")).toBeNull();
+        expect(one("to-front")).toBeNull();
+        expect(one("nav-send")).toBeTruthy();
+        expect(one("nav-history")).toBeTruthy();
         // (Who is signed in is still known to the page; the dock hides the name it shows itself.)
         expect(words(one("whoami"))).toBe("alice");
     });

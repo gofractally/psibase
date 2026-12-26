@@ -43,6 +43,17 @@ main {
   max-width: 1180px;
   padding: 24px clamp(15px, 4vw, 52px);
 }
+.view-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+#message:empty + #content > #manage:first-child > section:first-child {
+  margin-top: 0;
+}
 header {
   padding-bottom: 1.25rem;
   border-bottom: 1px solid var(--line);
@@ -561,7 +572,7 @@ footer {
   header #user {
     order: 0;
   }
-  #settings-toggle {
+  header #settings-toggle {
     flex-basis: 100%;
   }
   .repo-row {

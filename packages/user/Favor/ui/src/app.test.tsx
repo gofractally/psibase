@@ -184,6 +184,7 @@ test("signed out in the dock: where to sign in, and no button of the page's own"
     plugin.user = null;
     const html = await drawn(plugin);
     assert.match(text(html), /Sign in at the top right\./);
+    assert.doesNotMatch(text(html), /\bFavor\b/);
     assert.ok(!html.includes('data-testid="sign-in"'));
     assert.ok((await drawn(plugin, "/", true)).includes('data-testid="sign-in"'));
 });

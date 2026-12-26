@@ -21,12 +21,14 @@ export const SignInCard = ({ inDock = false }: { inDock?: boolean }) => {
     const { mutate: login, isPending } = useConnectAccount();
 
     return (
-        <Card className="mx-auto mt-8 w-[350px]">
+        <Card className="mx-auto mt-8 w-full max-w-[350px]">
             <CardHeader>
-                <div className="mx-auto">
-                    <Wallet className="h-12 w-12" />
-                </div>
-                <CardTitle>Wallet</CardTitle>
+                {!inDock && (
+                    <div className="mx-auto">
+                        <Wallet className="h-12 w-12" />
+                    </div>
+                )}
+                <CardTitle>Manage your tokens</CardTitle>
                 <CardDescription>
                     Hold, send and receive tokens, and create your own.
                 </CardDescription>

@@ -605,7 +605,7 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
     else if (!snapshot.user)
         body = (
             <div className="card empty" data-testid="signed-out">
-                <h2>Favor</h2>
+                <h2>Your favors</h2>
                 <p>Sign in to see the favors you have given and been shown.</p>
                 {ownTab ? (
                     <button type="button" className="btn primary" onClick={signIn} data-testid="sign-in">
@@ -638,7 +638,6 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
             )}
             <div className="columns">
                 <aside className="side" data-testid="sidebar">
-                    <div className="side-title">Favor</div>
                     <Nav here={route.place} go={go} className="side-nav" testid="sidenav" />
                 </aside>
                 <main>{body}</main>

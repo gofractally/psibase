@@ -31,8 +31,6 @@ const read = async (query) => {
 };
 
 window.ActivityData = {
-    /** Who the rows are of: the account Home is signed in as. */
-    who: () => started.then((at) => (at.ask ? at.account : null)),
     /**
      * Rows, newest first: `{ rows, more }`. `before` (ms): only those sent earlier. `how.pressed`: this reading
      * follows the person's press on "Ask me again" (and ONLY then is it said: Home may then ask them once more).

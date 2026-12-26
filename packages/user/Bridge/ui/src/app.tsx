@@ -772,11 +772,13 @@ export const App = ({
     return (
         <div className="bg-background text-foreground min-h-dvh">
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-                <h1 className="text-base font-semibold">
-                    <a href="/" data-testid="to-front">
-                        {P.TITLE}
-                    </a>
-                </h1>
+                {!framed && (
+                    <h1 className="text-base font-semibold">
+                        <a href="/" data-testid="to-front">
+                            {P.TITLE}
+                        </a>
+                    </h1>
+                )}
                 <nav className="flex gap-3 text-sm" aria-label={P.TITLE}>
                     <a href="/" aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
                         Send

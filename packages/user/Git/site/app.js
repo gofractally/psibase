@@ -800,7 +800,10 @@ function renderRequests(list, policy) {
     box.append(entry);
   }
 }
+// Offline copies run without the dock stylesheet or a Home session.
+if (window.top === window) document.querySelector("header")?.removeAttribute("hidden");
 if (offline) {
+  document.querySelector("h1")?.replaceChildren("Offline copies");
   $("who").textContent = "Offline";
   // Home does not give a disconnected frame forms, modals, wallet or broker.
   for (const id of ["new", "save-form"]) {

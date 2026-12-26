@@ -61,6 +61,7 @@
     font-weight: 700;
     letter-spacing: .11em;
 }
+.mode:first-child { margin-left: 0 }
 .mode::before {
     content: "";
     margin-right: 8px;

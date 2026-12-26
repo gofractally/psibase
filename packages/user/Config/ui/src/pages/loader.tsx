@@ -27,13 +27,13 @@ export const Loader = () => {
     }, [currentUser, navigate]);
 
     return (
-        <Card className="mx-auto mt-4 w-[350px]">
+        <Card className="mx-auto mt-4 w-full max-w-[350px]">
             <CardHeader>
-                <div className="mx-auto">
+                <div data-dock-hide="" className="mx-auto">
                     <Terminal className="h-12 w-12" />
                 </div>
-                <CardTitle>Config</CardTitle>
-                <CardDescription>Live network administration.</CardDescription>
+                <CardTitle>Network administration</CardTitle>
+                <CardDescription>Manage block production, branding and resources.</CardDescription>
                 <CardFooter className="flex min-h-10 items-center">
                     {isPending ? (
                         <div className="flex flex-1 justify-center">

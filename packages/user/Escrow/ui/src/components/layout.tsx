@@ -30,15 +30,14 @@ const SignInCard = () => {
     return (
         <Card className="mx-auto mt-8 w-[350px]" data-testid="sign-in">
             <CardHeader>
-                <div className="mx-auto">
+                <div data-dock-hide="" className="mx-auto">
                     <Handshake className="h-12 w-12" />
                 </div>
-                <CardTitle>Escrow</CardTitle>
+                <CardTitle>Sign in to manage deals</CardTitle>
                 <CardDescription>
                     A buyer&apos;s payment, held for a seller until it is
                     released, refunded, settled or resolved by an agent.
                 </CardDescription>
-                <CardDescription>Log in to continue</CardDescription>
             </CardHeader>
             <CardFooter className="flex justify-end">
                 <Button disabled={isPending} onClick={() => login()}>
@@ -58,10 +57,11 @@ const Pages = ({ user }: { user: string }) => {
                 className="text-muted-foreground mb-4 flex items-center justify-between text-xs"
                 data-testid="whoami"
             >
-                <span>
+                <span data-dock-hide="">
                     Signed in as <AccountName name={user} />
                 </span>
                 <span
+                    className="ml-auto"
                     data-testid="live"
                     data-live={live}
                     title={
@@ -82,9 +82,12 @@ export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
     return (
         <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col px-4">
-            <header className="flex h-14 items-center justify-between gap-4">
+            <header
+                data-dock-hide={user ? undefined : ""}
+                className="flex h-14 items-center justify-between gap-4"
+            >
                 <div className="flex items-center gap-4">
-                    <span className="flex items-center gap-2 font-semibold">
+                    <span data-dock-hide="" className="flex items-center gap-2 font-semibold">
                         <Handshake className="size-5" /> Escrow
                     </span>
                     {user && (

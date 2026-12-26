@@ -35,18 +35,18 @@ The exact plugin source, schema and API documentation are in this package. The d
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="pside-host" content="psibase"><meta name="psibase-plugins" content="host-only">
 <title>PsiDE for Mac</title><link rel="stylesheet" href="/desktop.css"><script type="module" src="/desktop.js"></script></head>
-<body><main><img src="/mark.svg" width="52" height="52" alt=""><p class="label">PSIDE FOR MAC</p>
+<body><main>
 <h1 id="title">Connecting to Home…</h1>
 <p id="state" role="status">Keep this window open while your editor connects.</p>
 <button id="manage" disabled>Manage models</button></main></body></html>`);
-  put("site/desktop.css",`*{box-sizing:border-box}body{margin:0;background:#10171d;color:#eef5f9;font:16px/1.55 system-ui,sans-serif;display:grid;min-height:85vh;place-items:center}main{width:min(90vw,520px);padding:28px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em;line-height:1.15;margin:8px 0}.label{color:#8dedc6;font:600 12px ui-monospace,monospace;letter-spacing:.12em;margin-top:24px}p{color:#b8cad6}button{cursor:pointer;font:600 15px system-ui;background:#8dedc6;color:#0e2721;border:0;border-radius:9px;padding:12px 18px;margin-top:8px}button:disabled{opacity:.5}`);
+  put("site/desktop.css",`*{box-sizing:border-box}body{margin:0;background:#10171d;color:#eef5f9;font:16px/1.55 system-ui,sans-serif;display:grid;min-height:85vh;place-items:center}main{width:min(90vw,520px);padding:28px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em;line-height:1.15;margin:8px 0}p{color:#b8cad6}button{cursor:pointer;font:600 15px system-ui;background:#8dedc6;color:#0e2721;border:0;border-radius:9px;padding:12px 18px;margin-top:8px}button:disabled{opacity:.5}`);
   put("site/sdk/deps/common-lib.js", 'export {clientPlugin, dock} from "/common/common-lib.js";\n');
   put("site/desktop.js",`import {clientPlugin, dock} from "/sdk/deps/common-lib.js";
 const client=clientPlugin(), by=id=>document.getElementById(id);
 function display({user,status}) {
   const ready=!!user && status==="live";
   by("title").textContent=ready ? "Your editor is connected" : "Connecting to Home…";
-  by("state").textContent=ready ? "Signed in as @"+user+". Continue in the PsiDE editor. Home will ask here when a model needs your permission." : "Sign in to Local Home to use AI with your project.";
+  by("state").textContent=ready ? "Continue in the PsiDE editor. Home will ask here when a model needs your permission." : "Sign in to Local Home to use AI with your project.";
   by("manage").disabled=!ready;
 }
 by("manage").onclick=()=>dock.open("ai","/?share=pside");

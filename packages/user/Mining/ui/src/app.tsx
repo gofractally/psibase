@@ -49,8 +49,8 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
     const most = Math.max(1, navigator.hardwareConcurrency || 4);
 
     return (
-        <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-5 p-4">
-            <header className="flex items-center justify-between gap-2">
+        <main aria-label="Mining" className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-5 p-4">
+            <header data-dock-hide="" className="flex items-center justify-between gap-2">
                 <h1 className="flex items-center gap-2 text-xl font-semibold">
                     <Pickaxe className="size-5" aria-hidden /> Mining
                 </h1>
@@ -219,6 +219,6 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                     )}
                 </>
             )}
-        </div>
+        </main>
     );
 };

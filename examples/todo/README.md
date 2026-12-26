@@ -362,7 +362,9 @@ first account's list to the second, whatever page asks
 **In the network's home page (the dock).** `https://home.mynet.localhost:8911/`
 shows the network's apps in frames beside a list. The page is written to run
 there: its content policy allows the frame, it reaches its plugin through
-the page library, and it hides its own account line (`data-dock-hide`).
+the page library, and it marks the entire header `data-dock-hide`. Home
+already shows the app name and active account, so the frame starts with
+the list controls. At its own address the page keeps its header.
 But today the home page shows only the apps of the network's own list
 (`rust/psibase_client_plugin/apps.txt` in the psibase checkout), and an app
 you deploy is not on it. For any other account it says, for example,

@@ -99,6 +99,7 @@ $("verify").addEventListener("click", async () => {
 });
 
 plugin.onState((state) => {
+    $("who").hidden = Boolean(state.user) && !ownsTab();
     say("who", state.user ? `Signed in as ${state.user}.` : state.status === "starting" ? "Starting…" : "Nobody is signed in.");
     document.body.dataset.user = state.user ?? "";
     document.body.dataset.status = state.status ?? "";

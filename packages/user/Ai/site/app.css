@@ -19,9 +19,9 @@ body {
 main {
   width: min(700px, 100%);
   margin: auto;
-  padding: clamp(20px, 5vw, 44px) 20px 40px;
+  padding: clamp(16px, 3vw, 32px) 20px 40px;
 }
-header,
+header:not([hidden]),
 .row,
 .topline,
 .options {

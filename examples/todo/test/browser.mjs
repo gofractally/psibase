@@ -55,6 +55,7 @@ const openApp = async (p, who) => {
     await p.page.goto(`${SITE}/`);
     await carryOn(p, who, async () => new URL(p.page.url()).host === `${APP}.${root}` && (await p.page.locator("#add").isVisible()), 90000);
     await p.page.waitForFunction((name) => document.querySelector("#who .account")?.textContent === `@${name}`, who, { timeout: T });
+    check((await p.page.locator("header h1").isVisible()) && (await p.page.locator("#who").isVisible()), "the app at its own address needs the title and account");
 };
 
 const a = await person({ width: 900, height: 700 });
@@ -109,7 +110,7 @@ await step(a, "an empty text is not sent, and a refusal is shown in words", asyn
 
 const inDock = await step(
     a,
-    "the same page inside the network's home page (the dock): the list, the page's own account line hidden, an item added there",
+    "the same page inside the network's home page (the dock): the list, the page's own header hidden, an item added there",
     async () => {
         await a.page.goto(`${HOME}/@${APP}/`);
         const atHome = async () => new URL(a.page.url()).host === `home.${root}` && (await a.page.evaluate(() => window.__home?.account)) === alice;
@@ -134,7 +135,7 @@ const inDock = await step(
             await a.page.waitForTimeout(200);
         }
         await shows(frame, ["[x] Buy milk"]);
-        check(!(await frame.locator("#who").isVisible()), "the page's own account line is shown inside the dock, which shows the account itself");
+        check(!(await frame.locator("header").isVisible()), "the page repeated the app and account already shown by Home");
         await add(frame, "Water the plants");
         await shows(frame, ["[x] Buy milk", "[ ] Water the plants"]);
         await shot(a, "06-dock");

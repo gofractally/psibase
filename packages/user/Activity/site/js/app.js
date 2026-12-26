@@ -5,7 +5,6 @@
     const ways = window.ActivityWays;
     const app = document.getElementById("app");
     let data = null;
-    let who = null;
     let rows = [];
     let more = false;
     let shown = null; // what is shown in place of the list: { sentence, more?, detail?, leave? }
@@ -84,7 +83,7 @@
         if (asking) return sayView(ways.ASKING);
         if (shown) return sayView(shown);
         if (!rows.length && loading) return el("section", { class: "say quiet" }, [el("p", { text: "Reading…" })]);
-        const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this browser" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
+        const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this browser" }), tip("head")])]);
         if (!rows.length)
             return el("section", {}, [head, el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
         const t = ways.tally(rows, now);
@@ -222,10 +221,6 @@
     const start = () => {
         if (data || !window.ActivityData) return;
         data = window.ActivityData;
-        data.who().then((account) => {
-            who = account;
-            draw();
-        }, () => undefined);
         load(false);
     };
     window.addEventListener("activity-data", start);

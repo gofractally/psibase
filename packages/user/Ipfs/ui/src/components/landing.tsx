@@ -15,7 +15,7 @@ export const Landing = ({
     const [name, setName] = useState("");
     return (
         <div className="bg-card mx-auto mt-10 w-full max-w-md space-y-5 rounded-xl border p-6" data-testid="landing">
-            <h2 className="text-lg font-semibold">Files</h2>
+            <h2 className="text-lg font-semibold">Browse files</h2>
             <p className="text-muted-foreground text-sm">Keep files and a website on the network.</p>
             <p className="flex items-center gap-3 text-sm">
                 <Button onClick={onSignIn} data-testid="sign-in">Sign in</Button>

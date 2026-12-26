@@ -130,6 +130,12 @@ for (const engine of ["chromium", "webkit"]) {
     await page.route("**/*", async (r) => {
       const { origin, pathname } = new URL(r.request().url());
       if (origin === "https://avatars.githubusercontent.com") return r.abort();
+      if (origin === "https://home.test")
+        return r.fulfill({
+          contentType: "text/html",
+          body: '<iframe style="border:0;width:100%;height:700px" src="https://github.test/' +
+            (pathname === "/connected" ? "?connected" : "") + '"></iframe>',
+        });
       assert.equal(origin, "https://github.test");
       const assets = {
         "/": "site/index.html",
@@ -164,10 +170,30 @@ for (const engine of ["chromium", "webkit"]) {
       });
     });
     const el = (id) => page.locator("#" + id);
+    for (const width of [360, 1060]) {
+      await page.setViewportSize({ width, height: 805 });
+      const app = page.frameLocator("iframe");
+      await page.goto("https://home.test/setup");
+      await app.getByRole("heading", { name: "Connect GitHub", level: 1 }).waitFor();
+      assert.equal(await app.locator("header, #user, #subtitle").count(), 0);
+      assert(await app.locator("#connect").isEnabled());
+      await page.goto("https://home.test/connected");
+      const toggle = app.locator("#settings-toggle");
+      await toggle.waitFor();
+      assert.equal(await app.locator("#user, #subtitle").count(), 0);
+      assert.equal(await app.locator("h1").textContent(), "Repositories");
+      await toggle.click();
+      await app.locator("#manage").waitFor();
+      assert.equal(await app.locator("h1").textContent(), "Repository access");
+      assert(await app.locator("body").evaluate((el) => el.scrollWidth <= el.ownerDocument.documentElement.clientWidth));
+      await toggle.click();
+      await app.locator(".workspace").waitFor();
+    }
     await page.goto(
       "https://github.test/?request=" + "a".repeat(32) + "&app=impersonator&repo=other/org",
     );
     await el("question").waitFor();
+    assert.equal(await el("user").textContent(), "@alice");
     assert.match(await el("question").textContent(), /@pside .*studio\/tickets/);
     assert.equal(await el("repo").inputValue(), "studio/tickets");
     assert(await el("allow").isDisabled());

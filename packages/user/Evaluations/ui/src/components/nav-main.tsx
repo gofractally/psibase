@@ -16,17 +16,17 @@ export function NavMain() {
 
     return (
         <SidebarGroup>
-            <SidebarGroupLabel>Evaluations</SidebarGroupLabel>
+            <SidebarGroupLabel data-dock-hide="">Evaluations</SidebarGroupLabel>
             <SidebarMenu>
                 <SidebarMenuItem>
                     <SidebarMenuButton
                         asChild
                         isActive={isHomeActive}
-                        tooltip="Home"
+                        tooltip="All evaluations"
                     >
                         <NavLink to="/" end>
                             <LayoutList />
-                            <span>Home</span>
+                            <span>All evaluations</span>
                         </NavLink>
                     </SidebarMenuButton>
                 </SidebarMenuItem>

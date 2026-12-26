@@ -61,8 +61,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .columns { flex: 1; display: grid; grid-template-columns: 232px minmax(0, 1fr); }
 .side { border-right: 1px solid var(--line); background: color-mix(in srgb, var(--soft) 45%, var(--bg)); }
 .side > * { position: sticky; }
-.side-title { top: 0; padding: 18px 20px 8px; font-size: 0.8em; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
-.side-nav { top: 46px; display: grid; gap: 2px; padding: 0 12px 12px; }
+.side-nav { top: 0; display: grid; gap: 2px; padding: 12px; }
 .side-nav a { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 9px; color: var(--dim); }
 .side-nav a:hover, .side-nav a[aria-current] { background: var(--soft); color: var(--text); }
 .side-nav a[aria-current] { font-weight: 650; }

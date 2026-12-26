@@ -81,10 +81,10 @@ export const Layout = () => {
                             >
                                 {crumbs.length ? (
                                     <BreadcrumbLink asChild>
-                                        <Link to="/">Explorer</Link>
+                                        <Link to="/">Dashboard</Link>
                                     </BreadcrumbLink>
                                 ) : (
-                                    <BreadcrumbPage>Explorer</BreadcrumbPage>
+                                    <BreadcrumbPage>Dashboard</BreadcrumbPage>
                                 )}
                             </BreadcrumbItem>
                             {crumbs.map((c, i) => (

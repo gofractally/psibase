@@ -70,14 +70,9 @@ p {
 a {
     color: inherit;
 }
-.s,
-.sub {
+.s {
     font-size: 12.5px;
     color: var(--muted);
-}
-.sub b {
-    color: var(--fg);
-    font-weight: 600;
 }
 .mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

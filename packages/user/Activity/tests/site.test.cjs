@@ -125,8 +125,8 @@ test("the preview is the page itself, with made-up rows in place of the data lay
     assert.ok(!/\brm\b/.test(tool), "the tool deletes nothing");
     // The made-up layer answers the same calls as the real one.
     const calls = (source) => [...source.slice(source.indexOf("window.ActivityData = {")).matchAll(/^\s{4,8}(who|rows|row)\b/gm)].map((m) => m[1]);
-    assert.deepEqual(calls(read("data", "mock.js")), ["who", "rows", "row"]);
-    assert.deepEqual(calls(read("site", "js", "data.js")), ["who", "rows", "row"]);
+    assert.deepEqual(calls(read("data", "mock.js")), ["rows", "row"]);
+    assert.deepEqual(calls(read("site", "js", "data.js")), ["rows", "row"]);
     // And it is not part of the site.
     assert.ok(!filesOf("site").some((file) => /mock/.test(file)));
 });

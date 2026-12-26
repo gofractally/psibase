@@ -23,7 +23,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
     return (
         <Sidebar variant="inset" collapsible="icon" {...props}>
-            <SidebarHeader>
+            <SidebarHeader data-dock-hide="">
                 <Link to={siblingUrl()}>
                     <SidebarMenuButton size="lg" asChild>
                         <NetworkLogo logoHash={logoHash ?? undefined} />
@@ -33,7 +33,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             <SidebarContent>
                 <NavMain />
             </SidebarContent>
-            <SidebarFooter>
+            <SidebarFooter data-dock-hide="">
                 <UserSidebarNavFooter />
             </SidebarFooter>
             <SidebarRail />

@@ -1,5 +1,6 @@
-header a {
-  margin-left: auto;
+.back {
+  display: inline-block;
+  margin-bottom: 1rem;
   font-size: 14px;
 }
 a, #switch-ollama {

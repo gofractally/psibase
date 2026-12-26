@@ -69,7 +69,10 @@ const pageOf = async (p, who, tab = "security") => {
     await p.page.waitForFunction(([app, root]) => [...document.querySelectorAll("iframe")].some((f) => f.src.includes(`//${app}.${root}`)), [APP, root], { timeout: T });
     for (const end = Date.now() + T; ; ) {
         const f = frameOf(p.page, APP);
-        if (f && (await f.locator(`#tab[data-tab="${tab}"]`).count().catch(() => 0)) && (await f.locator(`h1[data-account="${who}"]`).count().catch(() => 0))) return f;
+        if (f && (await f.locator(`#tab[data-tab="${tab}"][data-account="${who}"]`).count().catch(() => 0))) {
+            check(!(await f.locator(".acct-top").count()), "The page repeated Home's account heading.");
+            return f;
+        }
         if (Date.now() > end) throw new Error(`the account page did not show ${tab} for ${who}: ${f ? (await f.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300) : "no frame"}`);
         await p.page.waitForTimeout(250);
     }

@@ -8,9 +8,8 @@
 
     The same page runs in two places without knowing which: at the top of
     its own host, and in a frame of the network's home page (the dock). The
-    page library handles the difference. The one thing the page does for the
-    dock is mark its own account line `data-dock-hide`: the dock shows the
-    account itself, so the library hides anything marked so there.
+    page library hides the header marked `data-dock-hide` in Home, where
+    the app name and active account already appear in the network bar.
 -->
 <html lang="en">
     <head>
@@ -23,10 +22,10 @@
         <link rel="modulepreload" href="/common/common-lib.js" />
     </head>
     <body>
-        <main>
-            <header>
+        <main aria-label="To do">
+            <header data-dock-hide>
                 <h1>To do</h1>
-                <p id="who" data-dock-hide></p>
+                <p id="who"></p>
             </header>
 
             <!-- Signed in: the invitation to act. -->

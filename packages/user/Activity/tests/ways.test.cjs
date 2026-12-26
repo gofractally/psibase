@@ -222,7 +222,6 @@ const shownOf = (promise) => promise.then(() => assert.fail("it was read"), (err
 test("in Home and signed in: the log is asked of the supervisor for that account, fifty rows at a time", async () => {
     const { data, asked, made } = await run({ answer: (query) => Promise.resolve(query.name ? { rows: [{ at: 5, name: "ab", bytes: "00" }], more: false } : { rows: [{ at: 9, name: "x" }], more: true }) });
     assert.deepEqual(made.events, ["activity-data"]);
-    assert.equal(await data.who(), "alice");
     assert.deepEqual(plain(await data.rows()), { rows: [{ at: 9, name: "x" }], more: true });
     await data.rows(1234);
     assert.deepEqual(plain(await data.row(5, "ab")), { at: 5, name: "ab", bytes: "00" });
@@ -276,7 +275,6 @@ test("not signed in, or Home not carrying: the supervisor is not asked, and the 
         [null, "Activity opens inside Home."],
     ]) {
         const { data, asked, made } = await run({ hello });
-        assert.equal(await data.who(), null);
         assert.deepEqual(await shownOf(data.rows()), { sentence });
         assert.deepEqual(asked, []);
         assert.equal(made.plugin, 0);
