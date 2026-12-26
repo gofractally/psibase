@@ -127,6 +127,13 @@ shared by all chains of a process, as in the C++.
   test library's (`TestChain::startBlock` in the wasm), not the host's.
   **`finishBlock`** writes the revision with an empty proof (`NullProver`),
   makes it the head and irreversible, and logs "Produced block".
+  THE TWO TEST LIBRARIES PASS ANOTHER `commitNum` (not mended; for the tester's owner):
+  - the C++ library the head the block is built on (block n names n - 1), the Rust library
+    the block before that head (n - 2). A test sees it only in the headers of a chain of
+    more than one producer: on a chain of one the node writes the block's own number;
+  - `push_stored_block` leaves the Rust library's kept status as it was (the C++ library
+    reads it again): `signing_head` and `fill_tapos` name the head from before the pushed
+    block until `finish_block` or `start_block`, and the next `commitNum` is counted from it.
 * **`pushTransaction`** needs a block being built ("Not building a block").
   It verifies every proof in a read-only context on the state at the start
   of the block, at the block's time, then runs the transaction with undo
