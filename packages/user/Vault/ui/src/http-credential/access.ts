@@ -15,6 +15,8 @@ export interface Policy {
     auth: "bearer" | "x-api-key" | "none";
     delegated: boolean;
     routes: { method: "POST" | "GET" | "PATCH" | "PUT" | "DELETE"; path: string; prefix?: boolean }[];
+    // Optional format for a prefixed token, supplied by the trusted transport.
+    token?: { label: string; prefix: string };
     expires?: number;
     maxCalls?: number;
 }
@@ -55,6 +57,7 @@ export interface RecordRow extends Scope {
     sealed?: Uint8Array;
 }
 interface Grant {
+    addedRead?: boolean;
     version: string;
     policy: Policy;
     remaining?: number;
@@ -106,6 +109,10 @@ function checkPolicy(p: Policy) {
         p.routes.length > 32
     )
         invalid();
+    if (p.token !== undefined && (
+        p.auth === "none" || !p.token || typeof p.token.prefix !== "string" || !/^[a-zA-Z0-9_]{1,32}$/.test(p.token.prefix) ||
+        typeof p.token.label !== "string" || !p.token.label.trim() || p.token.label.length > 64 || /[\p{Cc}\p{Cf}]/u.test(p.token.label)
+    )) invalid();
     let url: URL;
     try {
         url = new URL(p.origin);
@@ -153,15 +160,38 @@ async function open(key: Uint8Array, row: Scope, sealed: Uint8Array) {
     }
 }
 
-// A saved credential can be reused only to add an exact model-list GET
-// to the existing AI slot. Never accept a destination, authentication,
-// delegation, route prefix or quota change from the proposed upgrade.
+// Only the trusted transport supplies a token format. A grant made
+// before formats were recorded must still match the entire format.
+function tokenMatches(token: NonNullable<Policy["token"]>, secret: string) {
+    return secret.startsWith(token.prefix) && /^[a-zA-Z0-9_]{1,256}$/.test(secret.slice(token.prefix.length));
+}
+
+// The private sheet must approve one exact additional GET. Keep all
+// other fields from the sealed grant, including any limits set by the user.
 function checkDiscovery(app: string, saved: Grant, proposal: Policy) {
     const { policy: old, remaining } = saved;
+    if (proposal.token) {
+        const last = proposal.routes.at(-1);
+        if (saved.addedRead || !tokenMatches(proposal.token, saved.secret) ||
+            (old.token && (old.token.label !== proposal.token.label || old.token.prefix !== proposal.token.prefix)) ||
+            old.origin !== proposal.origin || old.auth !== proposal.auth || old.delegated !== proposal.delegated ||
+            proposal.expires !== undefined || proposal.maxCalls !== undefined ||
+            proposal.routes.length !== old.routes.length + 1 ||
+            !old.routes.every((route, i) => {
+                const next = proposal.routes[i];
+                return route.method === next.method && route.path === next.path && !!route.prefix === !!next.prefix;
+            }) ||
+            last?.method !== "GET" || last.prefix || !/^\/[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*$/.test(last.path) ||
+            old.routes.some((r) => r.method === "GET" && (r.path === last.path || (r.prefix && last.path.startsWith(r.path.replace(/\/$/, "") + "/")))) ||
+            (old.expires ?? Infinity) <= Date.now() || remaining === 0
+        ) invalid("Cannot add this request to the saved connection. Check the destination, permissions and limits.");
+        return;
+    }
     const path = old.origin === "https://generativelanguage.googleapis.com" ? "/v1beta/openai/models" : "/v1/models";
     const route = proposal.routes.at(-1);
     if (
         app !== "ai" ||
+        old.token ||
         old.origin !== proposal.origin ||
         old.auth !== proposal.auth ||
         old.delegated !== proposal.delegated ||
@@ -302,11 +332,15 @@ export async function decide(request: Decision, getKey: Key, store = stored) {
                 const grant = await open(key, row, row.sealed);
                 if (grant.version !== reuseVersion) return invalid("The saved connection changed. Try again.");
                 checkDiscovery(app, grant, policy);
-                const next = { ...grant.policy, routes: policy.routes };
+                const added = policy.routes.at(-1)!;
+                const next = { ...grant.policy, routes: [...grant.policy.routes, { method: added.method, path: added.path }] };
                 if (request.action === "show") {
-                    return { account, app, name, nonce, policy: next, replace: false, reuse: true, remaining: grant.remaining };
+                    return { account, app, name, nonce, policy: next, replace: false, reuse: true, addedRead: !!policy.token, remaining: grant.remaining };
                 }
-                const sealed = await seal(key, row, { ...grant, version: token(), policy: next });
+                // The owner-only read preserves existing delegated access.
+                // Model discovery retains its original version rotation.
+                const nextGrant = policy.token ? { ...grant, addedRead: true } : { ...grant, version: token() };
+                const sealed = await seal(key, row, { ...nextGrant, policy: next });
                 await db.put({ ...row, prompt: undefined, sealed });
                 return { done: true };
             } finally {
@@ -322,13 +356,8 @@ export async function decide(request: Decision, getKey: Key, store = stored) {
         if ((expires ?? Infinity) <= Date.now()) invalid("The requested access has expired.");
         if (typeof secret !== "string" || (policy.auth === "none" ? secret !== "" : !/^[\x21-\x7e]{1,4096}$/.test(secret)))
             invalid("Enter a valid credential without spaces.");
-        if (
-            policy.origin === "https://api.github.com" &&
-            (app === "pside" || app === "github") &&
-            name.startsWith("github-") &&
-            !/^github_pat_[a-zA-Z0-9_]{1,256}$/.test(secret)
-        )
-            invalid("Enter a fine-grained GitHub personal access token.");
+        if (policy.token && !tokenMatches(policy.token, secret))
+            invalid("Enter a valid " + policy.token.label + " beginning with " + policy.token.prefix + ".");
         const key = await getKey(account, app);
         try {
             const grant: Grant = { version: token(), policy: { ...policy, expires, maxCalls }, remaining: maxCalls, secret };

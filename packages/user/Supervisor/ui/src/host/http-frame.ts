@@ -1,3 +1,4 @@
+import { profileRequest, scopePolicy } from "./github-policy";
 import { onDevice } from "./on-device";
 import type { OutsideFor } from "./outside-client";
 import type { VaultAnswer } from "../vault-client";
@@ -64,7 +65,7 @@ export function makeCredentialDoor({ vault, show, send, device = onDevice }: Tru
             });
         if (action === "setup") {
             if (!owner || !validId(ticket) || (req.reuse !== undefined && typeof req.reuse !== "boolean")) return denied();
-            const result = await ask({ action, ticket, policy: checkedPolicy(req.policy), ...(req.reuse ? { reuse: true } : {}) });
+            const result = await ask({ action, ticket, policy: scopePolicy(who.via, name, checkedPolicy(req.policy), !!req.reuse), ...(req.reuse ? { reuse: true } : {}) });
             if (result.state === "pending") await show(who, ticket);
             return status(result);
         }
@@ -102,8 +103,12 @@ export function makeCredentialDoor({ vault, show, send, device = onDevice }: Tru
             const before = await ask({ action: "status" });
             if (before.state !== "ready" || before.version !== version) return denied();
             const policy = checkedPolicy(before.policy);
+            scopePolicy(who.via, name, policy);
             if (!owner && !policy.delegated) return denied();
             const input = checkedInput(policy, req);
+            // Account identity stays with the connector, even when a
+            // repository grant allows other apps to fetch or push.
+            if (profileRequest(policy, input) && (!owner || who.via !== "github" || !name.startsWith("github-"))) return denied();
             bound.throwIfAborted();
             const grant = await ask({ action: "use", version });
             if (

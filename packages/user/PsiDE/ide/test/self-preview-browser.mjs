@@ -20,6 +20,9 @@ async function assets(app) {
   if(app==="git"&&!root){
     for(const file of ["git.mjs","git-store.mjs","git-diff.mjs","git-exchange.mjs","files.mjs"])await add(file,home);
   }
+  if(app==="github"&&!root){
+    for(const file of ["files","git","git-exchange","github","github-full","github-vault"])await add(file+".mjs",home);
+  }
   return [...files];
 }
 async function run(engine){
@@ -60,11 +63,13 @@ async function run(engine){
      assert.match(await f.locator("#changes pre").innerText(),/local/);
     }else if(app==="github"){
      await f.locator("#user").filter({hasText:"demo"}).waitFor();
+     await f.locator("#settings-toggle").click();
+     await f.locator("#coverage").selectOption("one");
      await f.locator("#repo").fill("demo/example");
      await f.locator("#connect").click();
-     await f.locator("#count").filter({hasText:"2"}).waitFor();
-     await f.getByRole("button",{name:"Branches",exact:true}).first().click();
-     await f.locator("li").filter({hasText:"main"}).waitFor();
+     await f.locator("#count").filter({hasText:"2"}).waitFor({state:"attached"});
+     await f.locator(".repo-title").filter({hasText:"example"}).click();
+     await f.locator(".markdown").filter({hasText:"Sandbox preview"}).waitFor();
     }else{
      await f.locator("#source").waitFor();
      await f.locator("#source").filter({visible:true}).waitFor();

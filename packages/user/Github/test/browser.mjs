@@ -10,10 +10,10 @@ const pw = createRequire(
     : import.meta.url,
 )("playwright-core");
 const root = new URL("../", import.meta.url);
-const mock = `
+const mock = String.raw`
 const state={user:"alice",session:1,service:"github",status:"live"};
 const id="a".repeat(32);
-let repos=[{repo:"studio/maps",write:false,grants:[{app:"git",write:false}]}];
+let repos=location.search? [{repo:"studio/maps",write:false,grants:[{app:"git",write:false}]}]:[];
 window.seen=[];
 let listener;
 window.switchAccount=()=>{repos=[];listener(Object.assign(state,{user:"bob",session:2}))};
@@ -25,19 +25,51 @@ export const clientPlugin=()=>({
   switch(method){
    case "settings":return JSON.stringify({user:who,repos});
    case "request":
+    if(args.id==="b".repeat(32)) return JSON.stringify({user:who,app:"contacts",kind:"identity",identity:{login:"octocat",id:"72"},usable:true});
     if(args.id!==id||who!=="alice")throw Error();
     return JSON.stringify({user:who,app:"pside",repo:"studio/tickets",write:true,usable:repos.some(r=>r.repo==="studio/tickets")});
    case "connect":
     if(!args.ticket)return JSON.stringify({pending:true,ticket:id});
-    if(args.ticket!==id||args.repo!=="studio/tickets"||!args.write)throw Error();
-    repos.push({repo:args.repo,write:true,grants:[]});
+    if(args.ticket!==id || !["studio/tickets","studio/hello","*"].includes(args.repo)) throw Error();
+    repos.push({repo:args.repo,write:args.write,grants:args.repo==="*"?
+      [{app:"pside",repo:"*",write:false},{app:"git",repo:"studio/tickets",write:false}]:[]});
     return JSON.stringify({ready:true});
    case "decide":
+    if(args.id==="b".repeat(32))return;
     if(args.id!==id||!args.allow)throw Error();
     repos[1].grants.push({app:"pside",write:true});
     return;
-   case "branches":return JSON.stringify({status:200,body:JSON.stringify([{name:"main",commit:{sha:"abcde".repeat(8)},protected:true}])});
-   case "revoke":repos.find(r=>r.repo===args.repo).grants=[];return;
+   case "profile":return JSON.stringify(window.legacy?{state:"upgrade"}:{state:"ready",profile:{name:"Alex Morgan",login:"octocat",id:"72",followers:41,following:16,bio:"Developer tooling and open source.",location:"Austin, TX",company:"Studio"}});
+   case "extend_profile":window.legacy=false;return JSON.stringify({ready:true});
+   case "browse":{
+     const o=JSON.parse(args.operation);
+     const sha=n=>String(n).repeat(40);
+     const data=body=>JSON.stringify({status:200,body:JSON.stringify(body)});
+     if(o.op==="repositories"){
+       if(window.expired) return JSON.stringify({status:401});
+       if(window.delay)await new Promise(resolve=>setTimeout(resolve,250));
+       return data([
+        {full_name:"studio/tickets",organization:true,description:"Issue, transfer and check in event tickets with offline QR codes.",language:"Rust",pushed_at:"2026-12-15",private:true,stargazers_count:18,default_branch:"dev"},
+        {full_name:"octocat/samples",description:"A collection of tiny examples to get started with Psibase.",language:"TypeScript",pushed_at:"2026-12-07",private:false,stargazers_count:5},
+        {full_name:"studio/ledger",organization:true,description:"Explore transactions across services.",language:"C++",pushed_at:"2026-11-28",private:false,stargazers_count:39},
+        {full_name:"studio/shares",organization:true,description:"A starter project for creating shared resources.",language:"JavaScript",pushed_at:"2026-11-09",private:false,stargazers_count:2},
+        {full_name:"<img>"}
+       ]);
+     }
+     if(o.op==="branches")return data([{name:"dev",commit:{sha:sha(1)}},{name:"main",commit:{sha:sha(2)},protected:true}]);
+     if(o.op==="commit")return data({tree:{sha:sha(4)},message:o.sha===sha(1)?"Add booking form":o.sha===sha(2)?"Publish preview":"First commit",author:{name:"Alex",date:"2026-12-15"}});
+     if(o.op==="tree")return data({tree:o.sha===sha(4)?[{path:"src",type:"tree",sha:sha(5)},{path:"README.md",type:"blob",size:500,sha:sha(6)}]:[{path:"app.ts",type:"blob",sha:sha(7),size:126}]});
+     if(o.op==="blob")return data({encoding:"base64",content:btoa(o.sha===sha(6)?"# Tickets\n\n**Offline** QR codes.\n\n- Create events\n- Transfer tickets\n\n<img src=x onerror=alert(1)>":"export const offline = true;")});
+     if(o.op==="history")return data([{sha:sha(3),commit:{message:"First commit",author:{name:"Alex",date:"2026-12-01"}}}]);
+     throw Error("Unknown operation");
+   }
+   case "branches":
+     if(args.repo==="*") return JSON.stringify({status:200,body:JSON.stringify([
+       {full_name:"Studio/Tickets",private:true},{full_name:"Studio/Samples"},{full_name:"<img>"}])});
+     return JSON.stringify({status:200,body:JSON.stringify([{name:"main",commit:{sha:"abcde".repeat(8)},protected:true}])});
+   case "revoke":
+     for (const row of repos) row.grants=row.grants.filter(g=>g.app!==args.app||(g.repo||row.repo)!==args.repo);
+     return;
    case "disconnect":repos=repos.filter(r=>r.repo!==args.repo);return;
    default:throw Error("Unknown action");
   }
@@ -63,10 +95,24 @@ for (const engine of ["chromium", "webkit"]) {
     page.setDefaultTimeout(5000);
     await page.route("**/*", async (r) => {
       const { origin, pathname } = new URL(r.request().url());
+      if (origin === "https://avatars.githubusercontent.com") return r.abort();
       assert.equal(origin, "https://github.test");
       const assets = {
         "/": "site/index.html",
+        "/explore.css": "site/explore.css",
+        "/explore.js": "site/explore.js",
         "/app.css": "site/app.css",
+        "/clone.js": "site/clone.js",
+        ...Object.fromEntries(
+          [
+            "files",
+            "git",
+            "git-exchange",
+            "github",
+            "github-full",
+            "github-vault",
+          ].map((n) => ["/" + n + ".mjs", "../PsiDE/ide/" + n + ".mjs"]),
+        ),
         "/app.js": "site/app.js",
         "/icon.svg": "appstore/img/icon.svg",
       };
@@ -95,15 +141,9 @@ for (const engine of ["chromium", "webkit"]) {
     await page.locator("#allow:enabled").click();
     await el("back").click();
     assert.deepEqual(await page.evaluate(() => window.opened), ["pside", "/"]);
+    await el("settings-toggle").click();
     const card = page.locator("article").filter({ hasText: "studio/tickets" });
     await card.locator(".grant").waitFor();
-    await card.getByText("Branches", { exact: true }).click();
-    await card.getByText("main", { exact: false }).waitFor();
-    if (engine === "chromium" && process.argv.includes("--screenshot"))
-      await page.screenshot({
-        path: fileURLToPath(new URL("appstore/img/screenshot-1.png", root)),
-        fullPage: true,
-      });
     await page.setViewportSize({ width: 350, height: 700 });
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     await card.getByText("Revoke").click();
@@ -129,6 +169,154 @@ for (const engine of ["chromium", "webkit"]) {
     await el("review").waitFor({ state: "hidden" });
     await el("empty").waitFor();
     assert.equal(await page.locator("article").count(), 0);
+    await page.goto("https://github.test/");
+    await el("connect").waitFor();
+    assert.equal(await el("coverage").inputValue(), "all");
+    assert.equal(await el("connect").innerText(), "Add token in Vault");
+    assert.equal(await el("scope-select").inputValue(), "read");
+    assert(await el("repo-field").isHidden());
+    assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    if (process.env.PSIDE_SCREENSHOTS)
+      await page.screenshot({
+        path: resolve(
+          process.env.PSIDE_SCREENSHOTS,
+          engine + "-setup-mobile.png",
+        ),
+        fullPage: true,
+      });
+    await page.setViewportSize({ width: 1160, height: 846 });
+    if (process.env.PSIDE_SCREENSHOTS)
+      await page.screenshot({
+        path: resolve(process.env.PSIDE_SCREENSHOTS, engine + "-setup.png"),
+      });
+    await el("connect").click();
+    assert.match(await el("review-detail").innerText(), /private and future/);
+    await el("cancel").click();
+    assert.equal(
+      await page.evaluate(
+        () => window.seen.filter(([k]) => k === "connect").length,
+      ),
+      0,
+    );
+    await el("connect").click();
+    await el("proceed").click();
+    const shot = async (name) => {
+      if (process.env.PSIDE_SCREENSHOTS)
+        await page.screenshot({
+          path: resolve(
+            process.env.PSIDE_SCREENSHOTS,
+            engine + "-" + name + ".png",
+          ),
+          fullPage: true,
+        });
+    };
+    await el("explore").getByText("@octocat").waitFor();
+    assert.equal(await page.locator(".repo-title").count(), 4);
+    await shot("repos");
+    if (engine === "chromium" && process.argv.includes("--screenshot"))
+      await page.screenshot({
+        path: fileURLToPath(new URL("appstore/img/screenshot-1.png", root)),
+        fullPage: true,
+      });
+    await page.locator(".owner").filter({ hasText: "studio" }).click();
+    assert.equal(await page.locator(".repo-title").count(), 3);
+    await el("repo-search").fill("tickets");
+    assert.equal(await page.locator(".repo-title").count(), 1);
+    await page.locator(".repo-title").click();
+    await page
+      .locator(".markdown strong")
+      .filter({ hasText: "Offline" })
+      .waitFor();
+    assert.equal(await page.locator(".markdown img").count(), 0);
+    await shot("tree");
+    await page.getByRole("button", { name: "Clone to Git" }).click();
+    assert.equal(
+      await page.locator(".clone input").inputValue(),
+      "studio-tickets",
+    );
+    await page.locator(".clone button").filter({ hasText: "Cancel" }).click();
+    await page.getByLabel("Branch", { exact: true }).selectOption("main");
+    await page.getByText("Publish preview").waitFor();
+    await page.locator(".entry").filter({ hasText: "src" }).click();
+    await page.locator(".entry").filter({ hasText: "app.ts" }).click();
+    await page
+      .locator(".source code")
+      .filter({ hasText: "offline = true" })
+      .waitFor();
+    await page.getByText("History", { exact: true }).click();
+    await page.locator(".revision").first().click();
+    await page.getByText("First commit").waitFor();
+    await page.locator(".workbench button.link").first().click();
+    await el("repo-search").fill("");
+    await page.setViewportSize({ width: 350, height: 795 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot("repos-mobile");
+    assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    await page.evaluate(() => {
+      window.expired = true;
+      window.legacy = true;
+    });
+    await page.getByText("Refresh", { exact: true }).click();
+    await page.getByText(/GitHub rejected this/).waitFor();
+    await page.evaluate(() => {
+      window.expired = false;
+    });
+    await page.getByText("Retry", { exact: true }).click();
+    await page.locator(".repo-title").first().waitFor();
+    await el("explore").getByText("Connect profile", { exact: true }).click();
+    await el("explore").getByText("@octocat").waitFor();
+    await el("settings-toggle").click();
+    const all = page
+      .locator("article")
+      .filter({ hasText: "All accessible repositories" });
+    await all
+      .locator(".grant")
+      .filter({ hasText: "@git" })
+      .getByText("Revoke")
+      .click();
+    await all
+      .locator(".grant")
+      .filter({ hasText: "@git" })
+      .waitFor({ state: "detached" });
+    assert.equal(await all.locator(".grant").count(), 1);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.seen.filter(([k]) => k === "revoke").at(-1),
+      ),
+      ["revoke", { app: "git", repo: "studio/tickets" }],
+    );
+    await el("coverage").selectOption("one");
+    await el("repo").fill("https://github.com.evil.test/owner/app");
+    assert(await el("connect").isDisabled());
+    await el("repo").fill("https://github.com/Studio/Hello.git");
+    await el("connect").click();
+    await el("explore").waitFor();
+    await el("settings-toggle").click();
+    await page.locator("article").filter({ hasText: "studio/hello" }).waitFor();
+    await page.evaluate(() => {
+      window.delay = true;
+    });
+    await el("settings-toggle").click();
+    await page.evaluate(() => window.switchAccount());
+    await el("empty").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator(".repo-title").count(), 0);
+    assert(
+      !(await page
+        .locator("body")
+        .innerText()
+        .then((v) => v.includes("octocat"))),
+    );
+    await page.goto("https://github.test/?request=" + "b".repeat(32));
+    await el("question").filter({ hasText: "@contacts" }).waitFor();
+    assert.match(await el("permission-source").textContent(), /octocat.*72/);
+    assert(await el("manage").isHidden());
+    await el("allow").click();
+    await el("back").waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => window.seen.find(([k]) => k === "decide")),
+      ["decide", { id: "b".repeat(32), allow: true }],
+    );
     assert.deepEqual(errors, []);
     console.log(engine, "GitHub owner and permission controls passed");
   } finally {

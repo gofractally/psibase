@@ -41,7 +41,7 @@ const mock = `
       window.seen??=[];window.seen.push(cmd);
       if(cmd.action==="authorize"){pending=cmd;return "f".repeat(32)}
       if(cmd.action==="poll"&&pending&&cmd.id==="f".repeat(32)){
-        grant={ready:true,state:"ready",grant:"d".repeat(32),write:pending.write};
+        grant={ready:true,state:"ready",grant:"d".repeat(32),write:pending.write,scope:pending.repo};
         pending=null;
         return JSON.stringify(grant);
       }
@@ -50,6 +50,7 @@ const mock = `
         if(!grant||cmd.grant!==grant.grant)throw Error("Missing grant");
         const sha="1".repeat(40),tree="2".repeat(40);
         const data={
+          repositories:[{full_name:"Team/Archive",private:true}],
           ref:{ref:"refs/heads/main",object:{type:"commit",sha}},
           commit:{sha,parents:[],tree:{sha:tree}},
           tree:{sha:tree,truncated:false,tree:[]},
@@ -151,6 +152,23 @@ for (const engine of ["chromium", "webkit"]) {
     await el("gh-confirm").click();
     await el("gh-status").filter({ hasText: "Removed" }).waitFor();
     assert(await el("gh-forget").isHidden());
+    await el("gh-repo").fill("");
+    await el("gh-permission").selectOption("all");
+    await el("gh-connect").click();
+    await el("gh-discover").click();
+    await el("gh-pick").selectOption("team/archive");
+    assert.equal(await el("gh-repo").inputValue(), "team/archive");
+    assert.equal(await el("gh-branch").inputValue(), "");
+    await el("gh-vault-note").filter({hasText:"All repositories"}).waitFor();
+    await el("gh-forget").click();
+    assert.match(await el("gh-detail").innerText(), /all repositories/);
+    await el("gh-confirm").click();
+    await el("gh-status").filter({hasText:"Removed"}).waitFor();
+    const more = await el("gh-vault").evaluate(() => window.seen);
+    assert.equal(more.filter(c => c.action === "release").at(-1).repo, "*");
+    assert.deepEqual(JSON.parse(more.filter(c=>c.repo==="*" && c.action==="execute")[0].operation),
+      {op:"repositories",page:1});
+    assert.equal(direct.length,1);
     assert.deepEqual(errors, []);
     console.log(engine, "installed GitHub view passed");
   } finally {

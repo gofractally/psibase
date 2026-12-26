@@ -12,6 +12,9 @@ import {
 } from "../../../vite.shared";
 
 const appDirectory = path.resolve(__dirname);
+const promptPath = "/src/http-credential/prompt.css";
+const promptCSS = fs.readFileSync(path.join(appDirectory, promptPath));
+const promptAsset = contentName("connection", ".css", promptCSS);
 verifyViteCache(appDirectory);
 
 // The vault's origin runs a small fixed set of its own files and nothing
@@ -25,6 +28,24 @@ export default defineConfig((config) => ({
         // What a signed-in visitor's browser may fetch ahead (/warm.json):
         // a list of this build's files, read by Supervisor.
         warmList(),
+        {
+            // The common multi-page build concatenates global rules from
+            // unrelated Vault pages. Keep that bundle unchanged for them.
+            // The credential sheet gets exactly one dedicated local file.
+            name: "vault-connection-styles",
+            enforce: "post",
+            buildStart() {
+                if (config.command === "build") this.emitFile({ type: "asset", fileName: promptAsset, source: promptCSS });
+            },
+            transformIndexHtml: {
+                order: "post",
+                handler(html, ctx) {
+                    if (!ctx.filename.endsWith("http-credential.html")) return html;
+                    const href = config.command === "build" ? "/" + promptAsset : promptPath;
+                    return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "").replace("</head>", '<link rel="stylesheet" href="' + href + '">\n    </head>');
+                },
+            },
+        },
         {
             // The frame loads what the sign-in page asks of it by address
             // (frame.ts PASSKEY_OPS), so that the frame itself is one small

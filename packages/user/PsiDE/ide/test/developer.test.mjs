@@ -83,3 +83,38 @@ test("retargets only the fork's own host and service guards",async()=>{
     assert.equal(decode.decode(release.source.get("ui/"+file)),before);
   }
 });
+
+import {releaseMethods, releaseTypes} from "../developer-reader.mjs";
+test("release API combines raw service ABI, documentation, queries and clients",()=>{
+  const ref = name => ({value:{Type:{type:name}}});
+  const schema = {
+    service:"git",
+    types:{types:[
+      {name:"@0",type:{value:{Object:{members:[{name:"key",type:ref("Key")}]}}}},
+      {name:"Key",type:{value:{Int:{bits:32}}}}
+    ]},
+    actions:{register:{params:ref("@0"),result:ref("Key")}}
+  };
+  const release = published("git", {
+    "schema/git.json":encode(schema),
+    "server/service.schema.json":encode(schema),
+    "source/service/src/lib.rs":data.encode("/// Attach this signing key.\n#[action]\nfn register(key: Key) {}"),
+    "schema/client-api.json":encode({methods:[{name:"send",args:[],result:"String"}]}),
+    "schema/schema.graphql":data.encode('type Query { "Look up a key" key(id: Int!): String }'),
+  });
+  const methods=releaseMethods(release);
+  assert.deepEqual(methods.map(row=>row.name),["register","send","key"]);
+  assert.equal(methods[0].description,"Attach this signing key.");
+  assert.equal(methods[0].parameters[0].type,"Key");
+  assert.equal(methods[2].parameters[0].type,"Int!");
+  assert.equal(methods[2].result,"String");
+  assert.equal(releaseTypes(release)[0].name,"Key");
+});
+test("recursive anonymous references fall back to raw schemas without hiding other APIs",()=>{
+  const alias = {value:{Type:{type:"@0"}}};
+  const release=published("git",{
+    "schema/git.json":encode({service:"git",types:{types:[{name:"@0",type:alias}]},actions:{loop:{params:alias}}}),
+    "schema/client-api.json":encode({methods:[{name:"safe",args:[],description:"<b>text only</b>"}]}),
+  });
+  assert.deepEqual(releaseMethods(release).map(row=>row.name),["safe"]);
+});

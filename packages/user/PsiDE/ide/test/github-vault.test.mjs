@@ -471,3 +471,19 @@ test("Home adapter translates branch, comparison and pagination fields and refus
   assert.throws(() => githubOperation("/issues", "GET"));
   assert.throws(() => githubOperation("/git/refs/heads/main", "DELETE"));
 });
+
+test("wildcard grants permit typed repository discovery only",async()=>{
+  const f=fixture(), vault=await f.start();
+  await assert.rejects(vault.connection("*"),/owner\/repository/);
+  await assert.rejects(vault.repositories(0),/Invalid page/);
+  f.plugin.answer=()=>grant(true);
+  await assert.rejects(vault.repositories(1),/Request access/);
+  f.plugin.answer=cmd=>cmd.action==="status"? {...grant(false),scope:"*"} :
+    {status:200,body:JSON.stringify([{full_name:"Team/Docs",private:true}])};
+  assert.deepEqual(await vault.repositories(2),[{repo:"team/docs",private:true}]);
+  const exec=f.calls.at(-1);
+  assert.equal(exec.repo,"*");
+  assert.deepEqual(JSON.parse(exec.operation),{op:"repositories",page:2});
+  const link=await vault.connection("team/docs");
+  await assert.rejects(link.request({repo:"team/code",path:"",method:"GET"}),/changed/);
+});

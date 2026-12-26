@@ -400,7 +400,7 @@ vi.mock("../../../PsiDE/ide/store-read.mjs", () => ({
     readDeveloper: async (_network: string, account: string, revision?: string) => {
         if (account !== "todo") throw Error("Unexpected account");
         const data = new TextEncoder();
-        const docs = revision === historicCid ? "Previous release" : "<img src=x onerror=alert(1)>";
+        const docs = revision === historicCid ? "Previous release" : "## Getting started\n\n**Welcome** <img src=x onerror=alert(1)>";
         return {
             cid: revision || developerCid,
             latest: developerCid,
@@ -409,6 +409,10 @@ vi.mock("../../../PsiDE/ide/store-read.mjs", () => ({
                 ["source/README.md", data.encode(docs)],
                 ["source/main.ts", data.encode('throw Error("must never run")')],
                 ["schema/actions.json", data.encode('{"action":"example"}')],
+                ["schema/client-api.json", data.encode(JSON.stringify({methods: [
+                    {interface: "todo", name: "addTask", args:[{name:"title",type:"String"}], result: "Receipt", description: "Add a task."},
+                    {interface: "todo", name: "removeTask", args:[], result: "()", description: "Remove a task."},
+                ],types:[{name:"Receipt",signature:"{ task: u32 }"}]}))],
                 ["appstore/developer.json", data.encode(JSON.stringify({ format: 1, repository: { commit: "a".repeat(40) } }))],
             ]),
         };
@@ -426,23 +430,21 @@ describe("Developer tab", () => {
         expect(link().hostname.split(".")[0]).toBe("pside");
         expect(link().searchParams.get("explore")).toBe("todo");
         expect(link().searchParams.get("revision")).toBe(developerCid);
-        expect(said("developer-panel")).toContain("a".repeat(40));
-        const select = async (label: string, value: string) => {
-            const menu = document.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
-            await act(async () => {
-                menu.value = value;
-                menu.dispatchEvent(new Event("change", { bubbles: true }));
-            });
-            await settle();
-        };
-        await select("Documentation", "source/README.md");
+        expect(find("developer-panel")?.querySelector("article strong")?.textContent).toBe("Welcome");
         expect(said("developer-panel")).toContain("<img src=x onerror=alert(1)>");
         expect(find("developer-panel")?.querySelector("img")).toBeNull();
-        await select("Schemas", "schema/actions.json");
-        expect(said("developer-panel")).toContain("example");
-        await select("App revision", historicCid);
+        await press(find("dev-1"));
+        expect(said("developer-panel")).toContain("addTask");
+        expect(said("developer-panel")).toContain("title");
+        expect(said("developer-panel")).toContain("Add a task.");
+        expect(said("developer-panel")).toContain("Raw schemas");
+        await press(find("dev-3"));
+        expect(said("developer-panel")).toContain("a".repeat(40));
+        expect(said("developer-panel")).toContain("main.ts");
+        await press(find("dev-2"));
+        await press(find("release-1"));
+        await settle();
         expect(link().searchParams.get("revision")).toBe(historicCid);
-        await select("Documentation", "source/README.md");
         expect(said("developer-panel")).toContain("Previous release");
         await press(document.getElementById("app-tab-0"));
         expect(find("developer-panel")).toBeNull();

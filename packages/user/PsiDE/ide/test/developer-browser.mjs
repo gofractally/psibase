@@ -18,7 +18,7 @@ const source = new Map(Object.entries({
   "pside.json": '{"entry":"ui/index.js","selfHost":{"format":1,"app":"git"}}',
   "release/psibase.json": '{"account":"git","version":"1.0.0"}',
   "ui/index.js": 'throw Error("Do not run untrusted code")',
-  "README.md": '<img src="https://malicious.invalid/stop">\nRelease docs',
+  "README.md": '# Guide\n\n## Overview\n\n**Read this first** and use `register`.\n\n<img src="https://malicious.invalid/stop">\nRelease docs',
   "LICENSE": "Nonstandard file",
 }).map(([path,text])=>[path,new TextEncoder().encode(text)]));
 const snapshot = await releaseIdentity(source);
@@ -28,6 +28,10 @@ files["appstore/developer.json"] = JSON.stringify({
   documentation:"README.md",
 });
 files["server/git.schema.json"] = '{"name":"register"}';
+files["schema/client-api.json"] = JSON.stringify({methods:[
+  {name:"register",args:[{name:"key",type:"PublicKey"}],result:"bool",description:"Register **one** signing key."},
+  {name:"revoke",args:[],result:"()",description:"Retire an existing key."}
+],types:[{name:"PublicKey",signature:"PublicKey = String"}]});
 const mock = `
 export async function readDeveloper(network,account,revision){
  if(account!=="git") throw Error("Unknown app");
@@ -77,6 +81,20 @@ async function run(engine) {
       await page.locator('[data-view="docs"]').click();
       assert.match(await loc("dev-text").textContent(),/malicious.invalid/);
       assert.equal(await loc("dev-text").locator("img").count(),0);
+      assert.equal(await loc("dev-text").locator("h3").innerText(), "Guide");
+      assert.equal(await loc("dev-text").locator("strong").innerText(), "Read this first");
+      await page.locator("#dev-list .dev-toc button").filter({hasText:"Overview"}).click();
+      await shot("guide");
+      await page.locator('[data-view="methods"]').click();
+      await loc("dev-search").fill("retire");
+      assert.equal(await loc("dev-text").locator("h3").innerText(),"revoke");
+      await loc("dev-search").fill("publickey");
+      assert.match(await loc("dev-text").innerText(),/Returns\s+bool/);
+      await shot("method");
+      await loc("dev-text").locator("button").filter({hasText:"PublicKey"}).click();
+      assert.match(await loc("dev-text").innerText(),/PublicKey = String/);
+      await click("dev-original");
+      assert.equal(await loc("dev-path").innerText(),"schema/client-api.json");
       await page.locator('[data-view="schemas"]').click();
       assert.match(await loc("dev-text").textContent(),/register/);
       await page.locator('[data-view="git"]').click();

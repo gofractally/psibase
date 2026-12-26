@@ -2,13 +2,35 @@
 
 The `github` app owns GitHub.com credentials. Its view lets you connect repositories in Vault, inspect branches and manage access. Its client plugin implements a closed set of Git operations usable from other installed applications even when the GitHub page is closed. No service, companion process or local token file is required.
 
-## Connect a repository
+## Connect once
 
-In Home, open **GitHub**, enter `owner/repository`, choose fetch or fetch and push, then select **Connect in Vault**. Create a fine-grained token on GitHub restricted to this repository, with the matching Contents permission. Enter it only in Vault. Use **Branches** to check it. Only the owner view can create, replace or disconnect a credential.
+Choose **All repositories this token can access** or **One repository only**. To limit the connection to one repository, enter its GitHub URL or `owner/repository`. Select **Fetch only** or **Fetch and push**, then **Add token in Vault**. Review the request and paste your fine-grained token only in Vault. The connection cannot expand the permissions GitHub gave the token.
+
+The repository list shows what this connection can access. An all-repositories grant also follows future changes in the token’s coverage. Keep the connection broad and approve a single repository at a time if you prefer. Each app needs its own grant. Removing one repository grant leaves an independently approved all-repositories grant in place.
 
 When an app requests access, Home opens GitHub. Verify the requesting account, repository and scope before granting access. Choose **Return** to continue. Later use **Revoke** for one app or **Disconnect** for everyone on this device. Previously transmitted requests may still complete. Revoke the original token on GitHub to invalidate it everywhere.
 
 Existing PsiDE-owned credentials cannot transfer between owners. Issue a separate repository token for this app and revoke the old token on GitHub when no longer needed. Public GitHub access and temporary credentials in the standalone local editor are unaffected.
+
+## Explore your repositories
+
+After Vault closes, the owner view loads the first 100 repositories. Use **Load more repositories** to continue. Choose an organization or personal owner, filter by visibility or language, and select a repository. The branch menu, folder trail and **History** let you read files at a specific revision. Text previews are limited to 1 MiB. README previews render a safe Markdown subset without loading external images or executing embedded HTML.
+
+Previously saved repository credentials still work. **Connect profile** asks Vault to permit one additional authenticated GET to GitHub's user endpoint. The same credential and existing app permissions stay in place. GitHub shows the identity of the account connection, or the first saved single-repository connection if there is no account connection. Only the numeric account ID is used to request the public avatar from GitHub's avatar host, without a referrer.
+
+## Clone to local Git
+
+Open a repository, choose a branch, then choose **Clone to Git** and confirm a new local name. The first clone may require **Request access in Git**. Approve repository creation for GitHub, return and choose **Clone**. The Git app stores the branch under the GitHub app’s namespace for this Home user, network and browser. Existing branches cannot be overwritten. The clone uses Git objects verified against their original IDs and includes history reachable from the selected branch.
+
+GitHub REST can omit original commit bytes. The importer stops on incomplete history, unsupported file modes or transfer limits (512 commits, 12,000 objects, 96 MiB, 4,500 requests). Use a native Git checkout or exact Git bundle for those repositories.
+
+## Confirm a GitHub identity
+
+1. In the initiating client plugin, call `provider().authorize_identity()` in response to a user action. Open `dock.open("github", "/?request=" + id)` in your view.
+2. GitHub reads the authenticated profile directly from [GitHub](https://docs.github.com/en/rest/users/users#get-the-authenticated-user), displays the exact login and numeric ID, and asks to share them once. The user may decline.
+3. In the same plugin, use `provider().poll(id)` until the request is complete. For a successful answer inspect `identity.provider`, `identity.id` (decimal string), `identity.login`, `identity.checkedAt` (milliseconds), `account` (Home user), and `audience` (your app). Use the provider and numeric ID as your account reference. Logins can change.
+
+A successful poll consumes the answer. Requests expire after five minutes. Signing out or changing credentials invalidates the review. The answer is an authenticated client-plugin response within this Home session. A copied response is unsuitable for proving identity to an external server or smart contract. No access to repositories, private email, tokens or future lookups follows from sharing an identity.
 
 ## Integration
 
@@ -19,12 +41,17 @@ Declare `github` as a dependency and import [github-client-api](client-plugin/ap
 3. `poll(id)` returns a JSON string containing `pending: true`, a denial, or a ready grant. Requests expire after ten minutes and are discarded at sign-in. The caller may also refresh via `status`. A ready reply includes `write` and an opaque app grant. Each grant is specific to this Home user, device, app, repository and Vault version. Replacing the credential invalidates all grants for it.
 4. `execute(repo, grant, job, operation)` takes a fresh 32-digit lowercase hexadecimal job id and a JSON-encoded operation. The result contains HTTP status, selected pagination headers and the successful response body as a string. Non-success response bodies are withheld. `cancel(repo, job)` targets only this caller’s pending job. `release(repo)` removes only its own grant.
 
+### Repository discovery
+
+Request `authorize("*", false)` for read access across the connected repositories. After approval, call `execute` with that grant, `"*"` and the operation `{"op":"repositories","page":1}`. Use a concrete repository for file, history and branch operations. Use the exact repository name in the initial request when you need only one.
+
 ### Operations
 
 The [decoder](client-plugin/src/operation.rs) rejects unknown operations and fields. Each operation carries an `op` string, for example `{"op":"branches","page":1}`. Object identifiers are 40 lowercase hexadecimal digits. Pages start at 1.
 
 | Operation | Additional fields |
 | --- | --- |
+| `repositories` | `page` (all-repositories grant) |
 | `repository` | None |
 | `branches` | `page` (100 per page) |
 | `branch`, `ref` | `branch` |
@@ -48,6 +75,15 @@ The last five operations require push access. Branch updates always set `force` 
 - App permissions persist across sessions on this device. The browser page must stay open until the Vault setup result has been recorded. If interrupted, reconnect in the GitHub app. Revoking access cannot stop a GitHub request that already left the browser.
 
 ## Build and test
+
+Open this release in PsiDE and choose Verify for an independent rebuild. In a terminal, use the SDK selected by `pside.lock` from the root of the extracted source.
+
+```sh
+clpsi pside build . --sdk /path/to/sdk --clean --out ../release
+clpsi pside verify ../release --sdk /path/to/sdk
+```
+
+### Platform maintainer tests
 
 From the user package workspace with the matching Psibase toolchain, run the following commands.
 

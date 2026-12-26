@@ -175,21 +175,18 @@ describe("Vault HTTP credentials", () => {
         await expect(approve(nonce, "private\r\nother")).rejects.toThrow();
         await expect(approve(nonce, "abc ".repeat(2000))).rejects.toThrow();
     });
-    it.each(["pside", "github"])("requires a fine-grained GitHub token for %s", async (app) => {
-        await send({ ...setup, name: "github-project", policy: { ...policy, origin: "https://api.github.com" } }, app, "alice", app);
+    it("enforces the transport token format without selecting the provider", async () => {
+        const token = { prefix: "example_", label: "Example access token" };
+        for (const bad of [{ prefix: "" }, { prefix: ".*" }, { label: "fake\nlabel" }, { prefix: "x".repeat(33) }]) {
+            await expect(send({ ...setup, policy: { ...policy, token: { ...token, ...bad } } })).rejects.toThrow();
+        }
+        await expect(send({ ...setup, policy: { ...policy, token, auth: "none" } })).rejects.toThrow();
+        await send({ ...setup, policy: { ...policy, token } });
         const nonce = await show(ticket);
-        await expect(approve(nonce)).rejects.toThrow(/fine-grained/);
-        await expect(approve(nonce, "ghp_SyntheticClassicToken")).rejects.toThrow(/fine-grained/);
-        await expect(approve(nonce, "github_pat_")).rejects.toThrow(/fine-grained/);
-        expect(await approve(nonce, "github_pat_TestOnly123")).toEqual({ done: true });
-    });
-    it.each([
-        ["github", "github-project", "https://example.org"],
-        ["github", "other", "https://api.github.com"],
-        ["other", "github-project", "https://api.github.com"],
-    ])("keeps the GitHub token rule scoped to app, credential and origin (%s, %s, %s)", async (app, name, origin) => {
-        await send({ ...setup, name, policy: { ...policy, origin } }, app, "alice", app);
-        expect(await approve(await show(ticket))).toEqual({ done: true });
+        for (const secret of [fake, "example_", "example_invalid!", "example_" + "a".repeat(257)])
+            await expect(approve(nonce, secret)).rejects.toThrow(/Example access token/);
+        expect(await approve(nonce, "example_TestOnly_123")).toEqual({ done: true });
+        expect((await send(status)).policy?.token).toEqual(token);
     });
     it("accepts a keyless localhost service with explicit approval", async () => {
         await send({ ...setup, policy: { ...policy, origin: "http://localhost:11765", auth: "none" } });
@@ -281,5 +278,53 @@ describe("Vault discovery upgrade", () => {
             expect(await extend(await show(next))).toEqual({ done: true });
             expect((await send(status)).policy?.routes.at(-1)).toEqual({ ...get, path });
         }
+    });
+});
+
+describe("Adding an owner read to a saved token", () => {
+    const next = "b".repeat(32);
+    const token = { prefix: "test_", label: "Test token" };
+    const get = { method: "GET", path: "/profile" } as const;
+    const original: Policy = { ...policy, token, routes: [...policy.routes, { method: "GET", path: "/items", prefix: true }] };
+    const proposal: Policy = { ...original, routes: [...original.routes, get] };
+    const ask = { ...setup, ticket: next, policy: proposal, reuse: true };
+    const saved = "test_SyntheticOnly";
+    const extend = (nonce: string) => decide({ action: "extend", ticket: next, nonce }, key, storage);
+
+    it.each([false, true])("preserves version, limits, entry and delegated scope, including pre-format tokens (%s)", async (legacy) => {
+        const expires = Date.now() + 60000;
+        const initial = legacy ? { ...original, token: undefined } : original;
+        await send({ ...setup, policy: initial });
+        await approve(await show(ticket), saved, 3, expires);
+        const old = await send(status);
+        expect(await send(ask)).toMatchObject({ state: "pending" });
+        const review = await decide({ action: "show", ticket: next }, key, storage);
+        expect(review).toMatchObject({ addedRead: true, reuse: true, remaining: 3, policy: { origin: initial.origin, routes: proposal.routes } });
+        expect(JSON.stringify(review)).not.toContain(saved);
+        expect(await send(status)).toEqual(old);
+        const use = { action: "use", name, version: old.version! } as const;
+        await send(use);
+        expect(await extend(await show(next))).toEqual({ done: true });
+        const updated = await send(status);
+        expect(updated).toEqual({ ...old, remaining: 2, policy: { ...old.policy, routes: proposal.routes } });
+        expect(await send(use)).toMatchObject({ remaining: 1, secret: saved });
+        await expect(send({ ...ask, ticket, policy: { ...proposal, routes: [...proposal.routes, { ...get, path: "/another" }] } })).rejects.toThrow();
+    });
+
+    it("rejects wildcard or extra reads and any change to existing authority", async () => {
+        await send({ ...setup, policy: original });
+        await approve(await show(ticket), saved);
+        const initial = await send(status);
+        for (const patch of [
+            { delegated: false }, { auth: "x-api-key" }, { origin: "https://other.example" }, { expires: Date.now() + 1000 },
+            { maxCalls: 1 }, { token: { ...token, prefix: "t" } }, { token: { ...token, label: "Another" } },
+            { routes: [...original.routes, get, { ...get, path: "/extra" }] },
+            { routes: [{ ...original.routes[0], prefix: true }, ...original.routes.slice(1), get] },
+            ...[{ prefix: true }, { method: "POST" }, { path: "/profile/*" }, { path: "/:dynamic" }, { path: "/items/one" }]
+                .map((change) => ({ routes: [...original.routes, { ...get, ...change }] })),
+        ]) await expect(send({ ...ask, policy: { ...proposal, ...patch } as Policy })).rejects.toThrow();
+        await send(ask);
+        await decide({ action: "decline", ticket: next, nonce: await show(next) }, key, storage);
+        expect(await send(status)).toEqual(initial);
     });
 });

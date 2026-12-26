@@ -8,12 +8,23 @@ psibase_client_plugin::interface! {
         fn login(user: String, service: String, chain: String);
         fn status(repo: String) -> String;
         fn authorize(repo: String, write: bool) -> String;
+        /// Ask once for the authenticated GitHub login and numeric user ID.
+        /// Open /?request=<id> in @github. Only the initiating app may poll.
+        fn authorize_identity() -> String;
         fn poll(id: String) -> String;
         fn release(repo: String);
         /// A JSON-encoded Operation, never a URL, arbitrary body or headers.
         fn execute(repo: String, grant: String, job: String, operation: String) -> String;
         fn cancel(repo: String, job: String);
         // Only github/view can call these methods.
+        /// GitHub view only. Read a repository without any write operation.
+        fn browse(repo: String, operation: String) -> String;
+        /// GitHub view only. Look up the current token owner on GitHub.
+        fn profile(repo: String) -> String;
+        /// GitHub view only. Ask Vault to approve profile lookup on a saved token.
+        fn extend_profile(repo: String, ticket: String) -> String;
+        /// GitHub view only. Create local Git clones with the user's permission.
+        fn git_repo(request: String) -> String;
         fn settings() -> String;
         fn request(id: String) -> String;
         fn decide(id: String, allow: bool);

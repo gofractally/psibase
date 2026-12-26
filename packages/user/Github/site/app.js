@@ -1,3 +1,4 @@
+import { explorer } from "./explore.js";
 import { clientPlugin, dock } from "/common/common-lib.js";
 const plugin = clientPlugin();
 const $ = (id) => document.getElementById(id);
@@ -14,29 +15,63 @@ const scope = (write) => (write ? "Fetch and push" : "Fetch only");
 const request = new URLSearchParams(location.search).get("request");
 let current;
 
-function repoName() {
-  const repo = $("repo").value.trim().toLowerCase();
+const scopeName = (repo) =>
+  repo === "*" ? "all repositories this token can access" : repo;
+function normalize(value, allowUrl = false) {
+  if (typeof value !== "string") return "";
+  const raw = value.trim().toLowerCase();
+  const match =
+    allowUrl &&
+    /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/?$/.exec(raw);
+  const repo = match ? match[1].replace(/\.git$/, "") : raw;
   return /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9_.-]{1,100}$/.test(
     repo,
-  ) && !/\/\.{1,2}$|github_pat_/.test(repo)
+  ) && !/\/\.{1,2}$|github_pat_|gh[pousr]_/.test(repo)
     ? repo
     : "";
+}
+function repoName() {
+  return $("coverage").value === "all" ? "*" : normalize($("repo").value, true);
 }
 function form() {
   const repo = repoName(),
     write = $("scope-select").value === "write";
-  $("connect").disabled = !repo || !!current?.busy;
+  const broad = repo === "*";
+  $("repo-field").hidden = broad;
+  $("heading").textContent = current?.repos.length
+    ? "Add or replace a connection"
+    : "Connect GitHub";
+  $("connect").disabled = !repo || !current || current.busy;
   $("token").href =
     "https://github.com/settings/personal-access-tokens/new?name=Psibase&expires_in=7&contents=" +
     (write ? "write" : "read");
   $("contents").textContent = write ? "Read and write" : "Read-only";
+  $("hint").textContent = broad
+    ? "Includes repositories the token gains access to later. Each app still needs your approval."
+    : repo
+      ? "This connection is limited to " + repo + "."
+      : "Enter owner/repository or a GitHub repository URL. Enter the token only in Vault.";
+  $("repo-tip").textContent = broad
+    ? "Choose All repositories or select a subset."
+    : "Choose Only select repositories and select " +
+      (repo || "your repository") +
+      ".";
   const replacing = current?.repos.some((r) => r.repo === repo);
   $("warning").hidden = !replacing;
   $("connect").textContent = replacing
-    ? "Replace in Vault"
-    : "Connect in Vault";
+    ? "Replace token in Vault"
+    : "Add token in Vault";
 }
-$("repo").oninput = $("scope-select").onchange = form;
+$("repo").oninput = () => {
+  if (/github_pat_|gh[pousr]_/i.test($("repo").value)) {
+    $("repo").value = "";
+    say(
+      "Enter tokens only in Vault. This field is for a repository name or URL.",
+    );
+  }
+  form();
+};
+$("coverage").onchange = $("scope-select").onchange = form;
 
 function check(ctx) {
   const s = plugin.state();
@@ -81,9 +116,12 @@ $("cancel").onclick = () => review.close("cancel");
 $("proceed").onclick = () => review.close("approve");
 async function confirmChange(ctx, action, repo, detail) {
   check(ctx);
-  $("review-title").textContent = action + (action === "Disconnect" ? " " : " for ") + repo + "?";
+  $("review-title").textContent =
+    action + (action === "Disconnect" ? " " : " for ") + scopeName(repo) + "?";
   $("review-detail").textContent = detail;
   $("proceed").textContent = action;
+  $("proceed").className =
+    action === "Continue to Vault" ? "primary" : "danger";
   review.returnValue = "";
   review.showModal();
   await new Promise((resolve) =>
@@ -108,57 +146,15 @@ async function list(ctx) {
     const { repo, write, grants } = saved;
     const card = element("article"),
       row = element("div", "", "row"),
-      name = element("strong", repo);
+      name = element(
+        "strong",
+        repo === "*" ? "All accessible repositories" : repo,
+      );
     name.append(element("small", scope(write)));
-    const branches = element("ul");
-    branches.hidden = true;
-    let page = 1;
-    async function show() {
-      const reply = await call(ctx, "branches", { repo, page });
-      if (reply.status !== 200) {
-        say(
-          "GitHub could not list these branches. Check the repository, token and API limits.",
-        );
-        return;
-      }
-      const rows = JSON.parse(reply.body);
-      branches.hidden = false;
-      for (const r of rows)
-        branches.append(
-          element(
-            "li",
-            r.name +
-              " · " +
-              r.commit.sha.slice(0, 10) +
-              (r.protected ? " · protected" : ""),
-          ),
-        );
-      if (!rows.length)
-        branches.append(
-          element("li", page === 1 ? "No branches yet." : "No more branches."),
-        );
-      page++;
-      if (rows.length === 100) {
-        const more = button(ctx, "More branches", async () => {
-          more.remove();
-          await show();
-        });
-        branches.append(more);
-      }
-      browse.textContent = "Hide branches";
-    }
-    const browse = button(ctx, "Branches", async () => {
-      if (branches.hidden) await show();
-      else {
-        branches.hidden = true;
-        branches.replaceChildren();
-        page = 1;
-        browse.textContent = "Branches";
-      }
-    });
+
     row.append(
       name,
-      browse,
+
       button(
         ctx,
         "Disconnect",
@@ -181,15 +177,22 @@ async function list(ctx) {
         "danger",
       ),
     );
-    card.append(row, branches);
-    for (const { app, write } of grants) {
+    card.append(row);
+    for (const { app, write, repo: allowed = repo } of grants) {
       const grant = element("div", "", "row grant");
       grant.append(
-        element("span", "@" + app + " · " + scope(write)),
+        element(
+          "span",
+          "@" + app + " · " + scopeName(allowed) + " · " + scope(write),
+        ),
         button(ctx, "Revoke", async () => {
-          await call(ctx, "revoke", { repo, app });
+          await call(ctx, "revoke", { repo: allowed, app });
           await refresh(ctx);
-          say("Removed @" + app + "’s access to " + repo + ".");
+          say(
+            "Removed this permission for @" +
+              app +
+              ". Other grants may still provide access.",
+          );
         }),
       );
       card.append(grant);
@@ -199,12 +202,43 @@ async function list(ctx) {
 }
 async function refresh(ctx) {
   await list(ctx);
-  if (!ctx.pending) return;
+  if (!ctx.pending) return show(ctx, ctx.manage);
+  $("settings-toggle").hidden = $("explore").hidden = true;
+  $("manage").hidden = false;
   const r = await call(ctx, "request", { id: request });
   if (r.user !== ctx.user) throw Error();
   ctx.ask = r;
   $("approval").hidden = false;
-  $("question").textContent = "Allow @" + r.app + " to access " + r.repo + "?";
+  const identity = r.kind === "identity";
+  $("lifetime").hidden = identity;
+  $("upgrade").hidden = !identity || r.state !== "upgrade";
+  if (identity) {
+    $("question").textContent =
+      "Share your GitHub identity with @" + r.app + "?";
+    $("permission-source").textContent = r.usable
+      ? "@" + r.identity.login + " · GitHub ID " + r.identity.id
+      : r.state === "upgrade"
+        ? "Allow profile lookup in Vault first."
+        : r.state === "missing"
+          ? "Connect a GitHub account to continue."
+          : "Couldn’t confirm this identity with GitHub.";
+    $("scope").textContent =
+      "Share this username and ID once, with the time checked. This gives no repository or token access.";
+    $("allow").disabled = !r.usable;
+    $("allow").textContent = "Share once";
+    $("manage").hidden = r.state !== "missing";
+    return;
+  }
+  $("question").textContent =
+    "Allow @" + r.app + " to access " + scopeName(r.repo) + "?";
+  $("permission-source").textContent =
+    r.repo === "*"
+      ? "This includes private repositories and any repositories the token gains access to later."
+      : r.connection === "*"
+        ? "This request covers only " +
+          r.repo +
+          ", using your existing shared token."
+        : "This request covers one repository.";
   $("scope").textContent = r.write
     ? "This app can read all files and history, upload objects, create branches and push fast-forward updates. Pushing code can trigger automated workflows."
     : "This app can read all files, branches and commit history, including deleted files.";
@@ -213,12 +247,15 @@ async function refresh(ctx) {
     ? "Allow fetch and push"
     : "Allow fetch only";
   $("connection").hidden = r.usable;
-  $("repo").value = r.repo;
+  $("manage").hidden = r.usable;
+  $("coverage").value = r.repo === "*" ? "all" : "one";
+  $("coverage").disabled = r.repo === "*" || r.connection === r.repo;
+  $("repo").value = r.repo === "*" ? "" : r.repo;
   $("repo").readOnly = true;
   $("scope-select").value = r.write ? "write" : "read";
   $("scope-select").disabled = true;
   if (!r.usable)
-    say("Connect this repository in Vault before granting access.");
+    say("Add a token in Vault below, then review the app request.");
 }
 async function decide(ctx, allow) {
   const app = ctx.ask.app;
@@ -229,9 +266,14 @@ async function decide(ctx, allow) {
   $("back").onclick = () => dock.open(app, "/");
   $("back").hidden = false;
   $("connection").hidden = false;
-  $("repo").readOnly = $("scope-select").disabled = false;
+  $("coverage").disabled =
+    $("repo").readOnly =
+    $("scope-select").disabled =
+      false;
+  $("scope-select").value = "read";
   $("repo").value = "";
   await list(ctx);
+  show(ctx, false);
   say(
     allow
       ? "Access granted. Return to @" + app + " to continue."
@@ -245,35 +287,98 @@ $("connect").onclick = () =>
     const repo = repoName(),
       write = $("scope-select").value === "write";
     if (!repo) return;
+    const replacing = ctx.repos.some((r) => r.repo === repo);
     if (
-      ctx.repos.some((r) => r.repo === repo) &&
+      repo === "*" &&
+      !replacing &&
+      !(await confirmChange(
+        ctx,
+        "Continue to Vault",
+        repo,
+        "Use this token for " +
+          (write ? "fetch and push" : "fetch only") +
+          " across all its repositories, including private and future ones. GitHub will also show your profile. Each app still needs your permission.",
+      ))
+    )
+      return;
+    if (
+      replacing &&
       !(await confirmChange(
         ctx,
         "Replace token",
         repo,
-        "Replacing this token removes every app’s access to the repository. You can grant access again after saving the new token.",
+        "Replacing this token removes all permissions granted through this connection. Review app requests again after saving the new token.",
       ))
     )
       return;
     say("Enter your fine-grained token only in Vault.");
-    let ticket = "",
-      result;
-    const until = Date.now() + 300000;
-    do {
-      if (ticket) await new Promise((resolve) => setTimeout(resolve, 500));
-      if (Date.now() > until) throw Error();
-      result = await call(ctx, "connect", { repo, write, ticket });
-      ticket = result.ticket;
-    } while (result.pending);
+    const result = await setup(ctx, "connect", { repo, write });
     if (!result.ready) return say("Vault setup declined.");
-    if (!ctx.pending) $("repo").value = "";
+    if (!ctx.pending) {
+      $("repo").value = "";
+      $("scope-select").value = "read";
+    }
+    ctx.manage = false;
     await refresh(ctx);
     say(
       ctx.pending
-        ? "Connected. Review the app request above."
-        : "Connected " + repo + ". Select Branches to check access.",
+        ? "Connected. Review the app request below."
+        : "Connected to GitHub. Your token is stored in Vault.",
+    );
+    window.scrollTo(0, 0);
+  });
+async function setup(ctx, method, args) {
+  let ticket = "",
+    result;
+  const until = Date.now() + 300000;
+  do {
+    if (ticket) await new Promise((resolve) => setTimeout(resolve, 500));
+    if (Date.now() > until) throw Error();
+    result = await call(ctx, method, { ...args, ticket });
+    ticket = result.ticket;
+  } while (result.pending);
+  return result;
+}
+function upgrade(ctx, repo) {
+  return run(ctx, async () => {
+    say(
+      "Review the additional profile lookup in Vault. Your token stays saved.",
+    );
+    const result = await setup(ctx, "extend_profile", { repo });
+    if (result.ready) await refresh(ctx);
+    say(
+      result.ready
+        ? "Profile lookup enabled."
+        : "Repository access is unchanged.",
     );
   });
+}
+$("upgrade").onclick = () => upgrade(current, current.ask.connection);
+function show(ctx, manage) {
+  const connected = !!ctx.repos.length;
+  ctx.manage = !!manage && connected;
+  $("settings-toggle").hidden = !connected;
+  $("settings-toggle").textContent = ctx.manage
+    ? "View repositories"
+    : "Manage access";
+  $("subtitle").textContent = connected ? "Repositories" : "Repository access";
+  $("manage").hidden = connected && !ctx.manage;
+  $("explore").hidden = !$("manage").hidden;
+  $("explore").replaceChildren();
+  if (!$("explore").hidden)
+    explorer(
+      $("explore"),
+      ctx.repos,
+      (method, args) => call(ctx, method, args),
+      (repo) => upgrade(ctx, repo),
+    );
+}
+$("settings-toggle").onclick = () => {
+  if (!current || current.busy || current.pending) return;
+  say("");
+  show(current, !current.manage);
+  form();
+};
 plugin.onState((state) => {
   if (
     current &&
@@ -283,6 +388,11 @@ plugin.onState((state) => {
   )
     return;
   current = undefined;
+  $("settings-toggle").hidden = $("explore").hidden = true;
+  $("explore").replaceChildren();
+  $("manage").hidden = false;
+  $("subtitle").textContent = "Repository access";
+  $("upgrade").hidden = true;
   if (review.open) review.close("cancel");
   $("review-title").textContent = $("review-detail").textContent = "";
   $("content").hidden = $("back").hidden = $("approval").hidden = true;
@@ -291,6 +401,9 @@ plugin.onState((state) => {
     $("repo").readOnly =
       false;
   $("repo").value = $("question").textContent = $("scope").textContent = "";
+  $("permission-source").textContent = $("hint").textContent = "";
+  $("coverage").value = "all";
+  $("coverage").disabled = false;
   $("scope-select").value = "read";
   $("list").replaceChildren();
   $("user").textContent = "Home";

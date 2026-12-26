@@ -14,9 +14,21 @@ function simulation(role,service) {
   const remote = new Map([["demo/project", {
     repo:"demo/project", write:false, grants:[{app:"pside",write:false}],
   }]]);
-  function github(method,{repo,write,app}) {
+  function github(method,{repo,write,app,operation}) {
     switch (method) {
       case "settings": return {user:state.user,repos:[...remote.values()]};
+      case "profile": return {state:"ready",profile:{login:"demo",name:"Demo user",bio:"Local preview. No GitHub account connected."}};
+      case "browse": {
+        const {op}=JSON.parse(operation);
+        const reply=body=>({status:200,body:JSON.stringify(body)});
+        if(op==="repositories")return reply([{full_name:"demo/project",default_branch:"main",private:true}]);
+        if(op==="branches")return github("branches",{});
+        if(op==="commit")return reply({message:"Start project",tree:{sha:"3".repeat(40)}});
+        if(op==="tree")return reply({tree:[{path:"README.md",type:"blob",size:28,sha:"4".repeat(40)}]});
+        if(op==="blob")return reply({encoding:"base64",content:btoa("# Project\n\nSandbox preview")});
+        if(op==="history")return reply([{sha:"1".repeat(40),commit:{message:"Start project"}}]);
+        throw Error("Unavailable in preview.");
+      }
       case "branches": return {status:200,body:JSON.stringify(["main","feature"].map((name,i)=>({
         name,commit:{sha:String(i+1).repeat(40)},protected:i===0,
       })))};
