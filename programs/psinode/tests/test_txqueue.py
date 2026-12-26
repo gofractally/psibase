@@ -87,16 +87,21 @@ class TestTransactionQueue(unittest.TestCase):
         testutil.boot_with_producers(prods[:3], packages=['Minimal', 'Explorer', 'AuthSig', 'TestUsers'])
         (a, b, c, d) = prods
 
-        auth_a = Transact(a).login('alice')
-        auth_b = Transact(b).login('alice')
-        auth_c = Transact(c).login('alice')
-        auth_d = Transact(d).login('alice')
-
         tokens = Tokens(a)
 
         key = PrivateKey()
         AuthSig(a).set_key('alice', key)
-        a.wait(new_block())
+        pred = new_block()
+        # alice signs in on each node once the node has her key: a sign-in
+        # is given under the account's keys as they are, and one made
+        # before the key was set ends with that change
+        # (gofractally/psibase#2817).
+        for node in (a, b, c, d):
+            node.wait(pred)
+        auth_a = Transact(a).login('alice', keys=[key])
+        auth_b = Transact(b).login('alice', keys=[key])
+        auth_c = Transact(c).login('alice', keys=[key])
+        auth_d = Transact(d).login('alice', keys=[key])
 
         txqueue = Transact(c)
         old_balance = tokens.balance('alice', token=1, token_auth=auth_a)
