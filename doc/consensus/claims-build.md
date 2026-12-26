@@ -1753,9 +1753,10 @@ table has it with the count taken out).
 
 WRITTEN OUT, AND BUILT IN PART, in the Rust node only: the engine's setting of 4.1 with its
 vectors (the engine crate), the measurement of the standard checkers under it (4.1,
-"Measured"), and the record of the pair, native table 32 (4.2). NO TRANSACTION IS HELD TO A
-BUDGET YET: nothing runs a claim under the count, and nothing reads the record. Each part
-below says BUILT or NOT BUILT.
+"Measured"), the order in which a counted run enters code and the gas that goes with a call
+(4.4, "The order of calls"), and the record of the pair, native table 32 (4.2). NO
+TRANSACTION IS HELD TO A BUDGET YET: nothing runs a claim under the count, and nothing reads
+the record. Each part below says BUILT or NOT BUILT.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -1781,10 +1782,12 @@ a signer's statement and no rule between nodes.
 
 Gas is counted for the run of a claim's code named by id (3.2), and for nothing else of
 the node: not for a transaction's actions, not for a producer's claim (a listed verify
-service), not for a query. It is counted from the moment the claim's code is entered (its
-start function, if it has one) to the end of the check, across every code the check
-enters. Making an instance (its memory, its data segments, its tables, its globals) is not
-counted: that is what `setup` is charged for.
+service), not for a query. EVERYTHING THE CODE ITSELF EXECUTES FOR A CLAIM IS COUNTED, from
+the first operator it runs (the function its start section names, if it has one; then its
+`start` export) to the end of the check, across every code the check enters. Making an
+instance (its memory, its data segments, its tables, its globals) is not counted: that is
+what `setup` is charged for, and it is bounded by the module's size and the limits for
+proofs. The order that holds the two apart is 4.4's, "The order of calls".
 
 **What the engine counts** (the engine is the one both native node programs link; gas is
 its fuel, with the cost of each operator set by the node; BUILT as the engine setting
@@ -1814,9 +1817,16 @@ would have to make them alike, which is where they drift. (The engine's own tabl
 the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
 `unreachable`. It is NOT used for claims.)
 
-**The vectors of the unit** are `vectors/claim-gas-unit.json`: 26 modules small enough to
+**The vectors of the unit** are `vectors/claim-gas-unit.json`: 31 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
-called with, what the call has used when it ends, and the count spelled out. The Rust
+called with, what the call has used when it ends, and the count spelled out. A case is run
+in the order a node enters a claim's code (4.4): the instance is made, then given its gas,
+then the function its start section names runs, then its export `start`, then `run`. Five
+of the 31 are of that order: a start section, an export `start`, both (the count tells
+which ran first), an active data segment and an active table segment (nothing for either).
+`limits` has four modules with what a call does for each amount of gas around what it uses,
+and `no_end` three that never end, wherever they loop (the start section's function, the
+export `start`, the call): each stops with nothing left, whatever it is given. The Rust
 node's engine crate runs the file's bytes and makes the file from its own tables
 (`what_each_cost_table_counts`); the native node program written in C++ is to run the
 same file.
@@ -1929,13 +1939,21 @@ nothing for the node's calls, which are not built: an accepted check makes one
 - With its one call to the node (501), the largest seen: K1 5,051,522, R1 9,488,520, BLS
   299,540,819.
 
-What the engine tells apart: IT COUNTS NOTHING FOR MAKING AN INSTANCE. The memory, the data
-segments, the tables and the globals are set up by the engine's own code, which executes
-no operator of the module. The one part of getting an instance ready that is in the count
-is the module's `start` export (the setup of the Rust runtime: 1,587 units, the same for
-the three), and by this section it is drawn from the run, not from `setup`. So what
-`setup` stands for can be told in time only. The test prints it (the median of 21 runs
-each; one arm64 desktop machine with other work going on; NOT PINNED, and no rule):
+MAKING AN INSTANCE IS IN NO COUNT, AND IT IS THE NODE'S ORDER OF CALLS THAT KEEPS IT OUT,
+NOT THE ENGINE. The engine does count while it makes an instance: the code by which it
+sets a module up counts the initialisers of the globals, the elements of the active table
+segments, and the bytes of the active data segments where it copies them. Where the host
+maps a data segment in place of copying it, nothing is counted for it: that number differs
+from host to host. The node throws the whole of it away. An instance is made before it is
+given its gas, and the gas it is then given is the run's (4.4, "The order of calls"), so no
+number that hangs on a host is in what a run used. (This section said before that the
+engine counts nothing there. Found wrong by the second reading; the counts were right, the
+reason given for them was not.) The parts of getting an instance ready that ARE in the
+count are those the module itself executes: the function its start section names, and its
+`start` export (for these three the setup of the Rust runtime: 1,587 units, the same for
+each). By this section they are drawn from the run, not from `setup`. So what `setup`
+stands for can be told in time only. The test prints it (the median of 21 runs each; one
+arm64 desktop machine with other work going on; NOT PINNED, and no rule):
 
 | Check | Build of the node | Make the instance | Its `start` | End the instance | The three | The rest of the check | For each unit |
 |---|---|---|---|---|---|---|---|
@@ -2272,7 +2290,7 @@ G6).
   `gas / setup`. That is the price of "side by side" in section 7; a node's own
   pre-check (4.6) is where such a transaction is turned away early.
 
-### 4.4 The limit of one run, held exactly (NOT BUILT; the engine's part is tested)
+### 4.4 The limit of one run, held exactly (the engine's part and the order of calls BUILT; no transaction is held to it yet)
 
 `used` is what a run counted by 4.1, from its entry to its end, the `setup` of each code
 it called included and its own `setup` not. A run is over where `used > R`.
@@ -2306,6 +2324,63 @@ check, also a trap in code the checker called (3.2: only a code's own abort is g
 its caller), so no run goes on with a count that a trap left short. An abort is a call to
 the node, where the count is exact: an abort after `R` is passed is
 `a run is over the budget`.
+
+**The order of calls. DECIDED** (BUILT in the Rust node for every run that is counted:
+`ExecutionContext::run` and `call_impl`; `what_a_claims_code_runs_while_it_starts_is_counted`
+and `what_a_callee_runs_is_counted_in_the_callers_run` of `tests/native_functions.rs`, and
+the unit's vectors, which are run in this order). NOTHING A CLAIM'S CODE CAN MAKE LONG RUNS
+BEFORE THE RUN HAS ITS GAS. For each code a check enters, the claim's own and each code it
+calls, the first time the check enters it:
+
+1. The code is found and admitted (3.2: V1 to V4; for a called code V2 to V4). For a
+   called code `setup` is drawn from the run here (4.1; NOT BUILT).
+2. THE INSTANCE IS MADE: its memory, its tables, its globals with their initialisers, its
+   active data segments and its active table segments. NOTHING OF THE MODULE RUNS in this
+   step: the function a start section names is held back. Nothing of this step is counted;
+   an engine that counts something while it does it has that count thrown away.
+3. THE INSTANCE IS GIVEN THE GAS: `R + 1` for the claim's own code; for a called code what
+   its caller has left at the `call`.
+4. The function the module's start section names runs, if the module has a start section.
+5. The module's export `start` is entered with the number the code was entered under (its
+   id), if the module has that export.
+6. Where the action has arguments, the module's export `psibase_alloc` is entered with
+   their size, and the node writes them at the address it returns.
+7. `called` is entered.
+
+Steps 4 to 7 run on the one gas of step 3, each function the node enters at the 1 of a
+function that begins (4.1). A failure in any of them, for gas too, is the failure of the
+run. A later entry of an instance the check already has (a second call to a code, a code
+that calls its own id or is called back) is steps 6 and 7 alone, on what the run has left.
+When an entry of a called code ends, in whatever way, what is left goes back to its
+caller: one count for the whole check, and a callee that never ends stops the whole run
+with nothing left.
+
+Steps 1 and 2 are the node's and the engine's own work. A module cannot make them long:
+they are bounded by the module's size and by the limits for proofs, and they are what
+`setup` stands for (4.1, "The numbers": what the largest instance the limits allow takes
+is not measured yet).
+
+**A start section runs, and is counted. DECIDED** (the simpler of two: the other was to
+refuse code that has a start section where it is entered for a claim). It is step 4, and
+nothing else is said of it: no refusal with a text of its own, no rule for telling code
+"entered for a claim" from the same code entered as a service's, and one order for every
+module. The count of a start section's function is of its operators, like any function's,
+and so the same on every host: the bytes of a segment and the initialiser of a global are
+step 2's and in no count. What it asks of an implementation: the engine must be able to
+make an instance WITHOUT running the function its start section names, so that the gas
+can be given in between. (An engine that can only run it while it makes the instance
+would run it uncounted, which is the hole this order closes.) The vectors: `a start
+section: its function runs first, on the call's gas`, `a start section, then the export
+start` (the count tells the order), `what a start section's function uses is the call's`
+(`limits`), and `a start section whose function loops for ever` (`no_end`).
+
+What the Rust node did before this order was written down. On the one path that counted
+(the measurement) a claim's own code was entered in this order. The harness of the unit's
+vectors was not: it ran the start section's function before it gave the gas, and no
+vector had one (found by the second reading). And the gas did not go with a call: a
+called code was given the whole amount again, and what it used was lost when its caller
+ended, so a run could have used any multiple of its limit through the codes it called
+(this section had the rule, and nothing built it). Both are mended with this text.
 
 Gas is carried from code to code: when verify code calls other code the callee goes on
 with what the caller has left, and the caller with what the callee left, whether the
@@ -2392,26 +2467,44 @@ What is missing, exactly:
 
 BUILT, the engine crate (`cargo test -p psizam --features engine --lib`):
 
-The three read `vectors/claim-gas-unit.json` and run the bytes it holds; the file is what
-the tables of the tests make, so a count changes in both or the tests fail.
+The four read `vectors/claim-gas-unit.json` and run the bytes it holds, in the order of
+4.4 ("The order of calls"); the file is what the tables of the tests make, so a count
+changes in both or the tests fail.
 
-1. `what_each_cost_table_counts`: the 26 modules of `counts`, each using exactly what
+1. `what_each_cost_table_counts`: the 31 modules of `counts`, each using exactly what
    the file says: one operator; `nop`, `drop` and `block`; `return`; a function called
    and one entered through a table; `if` with either arm; operators that are not
    reached; a loop of 100 turns and of none; `memory.fill` (a size read and a constant
    size), `memory.copy`, `memory.init`; `memory.grow` granted and refused, with the
    number of pages read, a constant, and a constant read from a local in straight code
    and in a loop; `table.fill`, `table.copy`, `table.init`; `table.grow` granted and
-   refused; every grow the operator's 1 and no more. Beside the file: what the engine's
-   own table gives for seven of them, and that the count is written down before an
-   `unreachable` traps.
-2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 26 under both
+   refused; every grow the operator's 1 and no more; a start section, an export `start`,
+   both in their order; an active data segment and an active table segment, each nothing.
+   Beside the file: what the engine's own table gives for seven of them, and that the
+   count is written down before an `unreachable` traps.
+2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 31 under both
    profiles, with service debugging, and in a pool.
-3. `a_limit_is_exact_when_the_call_is_given_one_more`: the three modules of `limits`
-   (the head of a loop's turn, where a function begins, after a bulk operator). A run of
-   908 units ends when it is given 904 to 907: the engine does not look after 903. For
-   every limit the file has, "given one more, failed or nothing left" is exactly "used
-   more than the limit".
+3. `a_limit_is_exact_when_the_call_is_given_one_more`: the four modules of `limits`
+   (the head of a loop's turn, where a function begins, after a bulk operator, and a
+   start section's function whose use is the call's). A run of 908 units ends when it is
+   given 904 to 907: the engine does not look after 903. For every limit the file has,
+   "given one more, failed or nothing left" is exactly "used more than the limit".
+3a. `code_that_never_ends_stops_when_its_gas_is_used`: the three modules of `no_end`
+    (a loop in the start section's function, in the export `start`, in the call), each
+    with four amounts: it fails and nothing is left.
+
+BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
+claim's code is run, on the engines that count a claim's gas, the counts by hand):
+
+3b. `what_a_claims_code_runs_while_it_starts_is_counted`: `called` alone, with an export
+    `start`, with a start section, with both; a limit held to the unit across the three;
+    code that loops for ever in each of the three places stops with nothing left. (Seen
+    failing with the gas given after the start: 6 counted for 10.)
+3c. `what_a_callee_runs_is_counted_in_the_callers_run`: a code called once and twice (its
+    `start` once), one with a start section, a call through two codes, a code that calls
+    its own id; a limit of the whole run, with the gas running out in the callee; a callee
+    that loops for ever in each of the three places stops the whole run with nothing left.
+    (Seen failing before the gas went with the call: 14 counted for 24.)
 
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
@@ -2485,7 +2578,8 @@ tests unless said):
 21. Two claims whose runs are each within `R` and together over; a run over and a sum
     over (refused for the run).
 22. A checker that calls a second code: the callee's `setup` drawn once, also when it is
-    called twice; a call to its own id draws nothing.
+    called twice; a call to its own id draws nothing. (What the callee RUNS is counted in
+    its caller's run: built, test 3c.)
 23. The same verdict and `used` with a token and without; a token whose `used` is not the
     run's is not taken; a run that called other code is run again.
 24. The same verdict and text with the claims in either order.
@@ -2506,6 +2600,16 @@ step, from this text and the vector files:
 
 - the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
   to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does;
+- THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
+  time the check enters it: (1) make the instance, with its segments and its globals,
+  running nothing of the module and counting nothing; (2) give it the gas, `R + 1` or what
+  the caller has left; (3) run the function its start section names, if it has one; (4)
+  enter its export `start`, if it has one; (5) enter `psibase_alloc` where there are
+  arguments; (6) enter `called`. Steps 3 to 6 on the one gas. What a callee leaves goes
+  back to its caller, however the call ended. An engine that runs a start section's
+  function while it makes the instance has to be made to hold it back. The vector file's
+  cases are run in this order (its `about`), and `no_end` is what shows a module that is
+  entered before it has its gas: it does not come back;
 - table 32 (4.2): the row and its key; G1 to G5 on a put, with `before` the default
   record where there is no row and `block` the block the put is in; the removal refused;
   the delta's check of the row and of its removal; held to `table` of

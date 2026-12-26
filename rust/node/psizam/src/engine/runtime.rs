@@ -1063,6 +1063,19 @@ impl<'a, T: 'static> HostContext<'a, T> {
         }
     }
 
+    /// The gas the call into wasm that led here has left; `None` in an
+    /// engine that counts none.
+    pub fn fuel(&self) -> Option<u64> {
+        self.caller.get_fuel().ok()
+    }
+
+    /// What the call into wasm that led here has left from now on: a host
+    /// function that ran other code on this gas hands back what that code
+    /// left. Nothing in an engine that counts none.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        let _ = self.caller.set_fuel(fuel);
+    }
+
     pub fn host_mut(&mut self) -> &mut T {
         &mut self.caller.data_mut().host
     }

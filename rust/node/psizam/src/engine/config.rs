@@ -555,10 +555,16 @@ mod tests {
         plain.call_dynamic("work", &[I32(1000)]).unwrap();
     }
 
+    /// What a vector's export `start` is called with (in a node: the number
+    /// the code is entered under).
+    const START_ARGUMENT: u64 = 1;
+
     /// What a call of `run` with `argument` does in an engine made with
     /// `options`, for each amount of gas in `given`: whether it ended, and
     /// the gas the store has left afterwards (also after a call that
-    /// failed).
+    /// failed). What the module runs before the call (the function of its
+    /// start section, its export `start`) runs on the same gas, and a
+    /// module that fails there has not ended.
     fn gas_runs(
         options: EngineOptions,
         wasm: &[u8],
@@ -588,9 +594,13 @@ mod tests {
                 let mut instance = runtime
                     .instantiate(&module, (), InstanceLimits::of(&limits))
                     .unwrap();
-                instance.init_without_start(1 << 20).unwrap();
+                // THE NODE'S ORDER (claims-build.md, 4.4): the instance is
+                // made, then given its gas, and only then does anything of
+                // the module run: the function its start section names,
+                // its export `start`, the call.
                 instance.set_fuel(gas);
-                let ended = instance.call_dynamic("run", &[I32(argument)]).is_ok();
+                let ended = instance.init(1 << 20, START_ARGUMENT).is_ok()
+                    && instance.call_dynamic("run", &[I32(argument)]).is_ok();
                 (ended, instance.fuel().unwrap())
             })
             .collect()
@@ -894,6 +904,67 @@ mod tests {
                 gas: 1 + 3,
                 count: "1 the function; 3: ref.null i32.const table.grow; nothing for the element",
             },
+            // WHAT A MODULE RUNS BEFORE THE CALL, AND WHAT IS DONE FOR IT
+            // WHEN ITS INSTANCE IS MADE (claims-build.md, 4.4, "The order
+            // of calls")
+            Count {
+                name: "a start section: its function runs first, on the call's gas",
+                text: r#"(module (memory (export "memory") 1)
+                    (global $g (mut i32) (i32.const 0))
+                    (func $begin (global.set $g (i32.const 5)))
+                    (start $begin)
+                    (func (export "run") (param i32) (result i32) (global.get $g)))"#,
+                argument: 0,
+                gas: 3 + 2,
+                count: "3 before the call: the start section's function, its i32.const and its global.set; then 1 the function, 1 global.get. Nothing for the global's initialiser",
+            },
+            Count {
+                name: "an export start: it runs before the call, on the call's gas",
+                text: r#"(module (memory (export "memory") 1)
+                    (global $g (mut i64) (i64.const 0))
+                    (func (export "start") (param $service i64)
+                      (global.set $g (local.get $service)))
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+                argument: 0,
+                gas: 3 + 2,
+                count: "3 before the call: the function start, its local.get and its global.set; then 1 the function, 1 i32.const",
+            },
+            Count {
+                name: "a start section, then the export start",
+                text: r#"(module (memory (export "memory") 1)
+                    (global $g (mut i32) (i32.const 0))
+                    (func $begin (global.set $g (i32.const 1)))
+                    (start $begin)
+                    (func (export "start") (param i64)
+                      (if (global.get $g) (then nop nop nop)))
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+                argument: 0,
+                gas: 3 + 6 + 2,
+                count: "3: the start section's function, i32.const, global.set; 6: the function start, global.get, if, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const",
+            },
+            Count {
+                name: "an active data segment",
+                text: r#"(module (memory (export "memory") 1)
+                    (data (i32.const 16) "0123456789abcdef")
+                    (func (export "run") (param i32) (result i32)
+                      (i32.load8_u (i32.const 16))))"#,
+                argument: 0,
+                gas: 1 + 2,
+                count: "1 the function; 2: i32.const i32.load8_u. Nothing for the 16 bytes the segment places when the instance is made",
+            },
+            Count {
+                name: "an active table segment",
+                text: r#"(module (memory (export "memory") 1)
+                    (type $t (func (result i32)))
+                    (table 4 funcref)
+                    (elem (i32.const 0) $leaf $leaf $leaf $leaf)
+                    (func $leaf (result i32) (i32.const 7))
+                    (func (export "run") (param i32) (result i32)
+                      (call_indirect (type $t) (i32.const 3))))"#,
+                argument: 0,
+                gas: 1 + 2 + 2,
+                count: "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made",
+            },
         ]
     }
 
@@ -935,6 +1006,51 @@ mod tests {
                 fails_with: 4101,
                 looks: "the last look is after the fill, with 4101 used; 1 more follows it",
             },
+            Limit {
+                name: "what a start section's function uses is the call's",
+                text: r#"(module (memory (export "memory") 1)
+                    (func $begin nop nop nop nop nop nop nop nop)
+                    (start $begin)
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+                argument: 0,
+                gas: 11,
+                fails_with: 10,
+                looks: "the start section's function has used 9 when it ends; the last look is where run begins, with 10 used; 1 more follows it",
+            },
+        ]
+    }
+
+    /// One vector of code that never ends: a module, and what in it loops
+    /// for ever. Whatever gas it is given, it stops when that is used.
+    struct NoEnd {
+        name: &'static str,
+        text: &'static str,
+    }
+
+    /// The amounts each [`NoEnd`] is given.
+    const NO_END_GIVEN: [u64; 4] = [1, 2, 1000, 1_000_000];
+
+    fn no_ends() -> Vec<NoEnd> {
+        vec![
+            NoEnd {
+                name: "a start section whose function loops for ever",
+                text: r#"(module (memory (export "memory") 1)
+                    (func $begin (loop $again (br $again)))
+                    (start $begin)
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+            },
+            NoEnd {
+                name: "an export start that loops for ever",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "start") (param i64) (loop $again (br $again)))
+                    (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
+            },
+            NoEnd {
+                name: "a call that loops for ever",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (loop $again (br $again)) (i32.const 0)))"#,
+            },
         ]
     }
 
@@ -966,7 +1082,7 @@ mod tests {
 
     /// The vector file as the tables above make it.
     fn unit_vector_text() -> String {
-        let about = "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run by making an instance of `module` (the bytes, as hex; `text` is the same module as text), giving it gas and calling `run` with `argument`. In `counts`, `gas` is what the call has used when it ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left.";
+        let about = "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run IN THE ORDER A NODE ENTERS A CLAIM'S CODE: an instance of `module` is made (the bytes, as hex; `text` is the same module as text), which places its active segments and its globals and runs nothing of the module; THEN it is given its gas; then the function its start section names is run, if it has one; then its export `start` is called with the i64 1, if it has one; then `run` is called with `argument`. In `counts`, `gas` is what all of that has used when the call ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left. In `no_end` the module never ends: with each amount of `given` it fails, wherever in that order it loops, and nothing is left.";
         let rule = [
             "1 for each operator executed, but else and end, which are nothing",
             "1 more for each function of the module that begins to run, called by the module or entered from outside",
@@ -975,6 +1091,8 @@ mod tests {
             "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
             "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
             "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
+            "everything the module itself runs is counted, in this order: the function its start section names, its export start, the call. The gas is given after the instance is made and before any of them",
+            "nothing for making the instance: the bytes of an active data segment, the elements of an active table segment and the initialiser of a global are placed before the gas is given, and are no part of any count",
         ];
         let mut out = String::from("{\n");
         out += &format!("  \"about\": {},\n", quoted(about));
@@ -1027,6 +1145,21 @@ mod tests {
                 }
             }
             out += "      ]\n";
+            out += &format!("    }}{comma}\n");
+        }
+        out += "  ],\n  \"no_end\": [\n";
+        let no_ends = no_ends();
+        let given: Vec<String> = NO_END_GIVEN.iter().map(u64::to_string).collect();
+        for (i, case) in no_ends.iter().enumerate() {
+            let comma = if i + 1 < no_ends.len() { "," } else { "" };
+            out += "    {\n";
+            out += &format!("      \"name\": {},\n", quoted(case.name));
+            out += &format!("      \"text\": {},\n", quoted(&one_line(case.text)));
+            out += &format!(
+                "      \"module\": {},\n",
+                quoted(&hex_of(&wat::parse_str(case.text).unwrap()))
+            );
+            out += &format!("      \"given\": [{}]\n", given.join(", "));
             out += &format!("    }}{comma}\n");
         }
         out += "  ]\n}\n";
@@ -1345,6 +1478,33 @@ mod tests {
                 said.contains_key(&uses) && said.contains_key(&(uses + 2)),
                 "{name}"
             );
+        }
+    }
+
+    /// CODE THAT NEVER ENDS STOPS WHEN ITS GAS IS USED, WHEREVER IT LOOPS:
+    /// in the function its start section names, in its export `start`, in
+    /// the call. Each case of `no_end` in the vector file, with each
+    /// amount the file gives: it fails, and nothing is left. (Run in the
+    /// order of [`gas_runs`]: a module entered before it is given its gas
+    /// would loop here for ever.)
+    #[test]
+    fn code_that_never_ends_stops_when_its_gas_is_used() {
+        let vectors = unit_vectors();
+        let cases = vectors.member("no_end").list();
+        assert_eq!(cases.len(), no_ends().len());
+        for case in cases {
+            let name = case.member("name").text();
+            let wasm = bytes_of(case.member("module").text());
+            let given = case.member("given").list();
+            assert_eq!(given.len(), NO_END_GIVEN.len());
+            for given in given {
+                let given = given.number();
+                assert_eq!(
+                    gas_runs(every_operator(), &wasm, 0, &[given]),
+                    [(false, 0)],
+                    "{name}, given {given}"
+                );
+            }
         }
     }
 

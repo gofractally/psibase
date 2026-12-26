@@ -5482,3 +5482,244 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
         Ok((1, [vec![0], vec![0xEE; 7]].concat()))
     );
 }
+
+/// One run of the code `id` names, as a claim's code is run (verify mode
+/// by id, a context of its own, no arguments), on the engines that count a
+/// claim's gas and given `gas`: what it failed with, and the gas left
+/// afterwards.
+fn counted_outcome(chain: &Chain, id: u64, gas: u64) -> (Result<(), String>, u64) {
+    let counting = Rc::new(SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::for_claims(16, None).unwrap(),
+    ));
+    let bc = BlockContext::new(
+        &counting,
+        chain.revision.clone(),
+        chain.writer.clone(),
+        true,
+    )
+    .unwrap();
+    bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    tc.fuel.set(Some(gas));
+    let result = tc.exec_non_trx_action(
+        0,
+        Action {
+            sender: AccountNumber::default(),
+            service: AccountNumber::new(id),
+            method: MethodNumber::from("verifySys"),
+            rawData: Vec::new(),
+        },
+    );
+    if result.is_err() {
+        tc.set_failed();
+    }
+    (
+        result.map_err(|e| e.what()),
+        tc.fuel.get().expect("gas is counted"),
+    )
+}
+
+/// [`counted_outcome`]: whether the run ended, and the gas left.
+fn counted_run(chain: &Chain, id: u64, gas: u64) -> (bool, u64) {
+    let (outcome, left) = counted_outcome(chain, id, gas);
+    (outcome.is_ok(), left)
+}
+
+/// What a run uses, given far more than it needs.
+fn counted(chain: &Chain, id: u64) -> u64 {
+    const AMPLE: u64 = 1 << 30;
+    let (outcome, left) = counted_outcome(chain, id, AMPLE);
+    assert_eq!(outcome, Ok(()));
+    AMPLE - left
+}
+
+/// Stores a checker ([`checker_with`]) as code the chain runs: its id.
+/// Its `called` is `body` and then the three operators by which it accepts
+/// (`i32.const`, `i32.const`, the call of `setRetval` with the byte 01).
+fn stored_checker(chain: &mut Chain, items: &str, body: &str) -> u64 {
+    let body = format!("{body} (call $setRetval (i32.const 0) (i32.const 1))");
+    id_number(&store_code(chain, &checker_with(items, &body), 0))
+}
+
+/// A function body of `n` operators and nothing else.
+fn nops(n: usize) -> String {
+    "nop ".repeat(n)
+}
+
+/// `call` of the code `callee` names, as the caller itself, with this
+/// method and no arguments, the answer dropped: ten operators (eight
+/// arguments, `call`, `drop`).
+fn call_and_drop(callee: &str, method: &str) -> String {
+    format!(
+        "(drop (call $call (local.get $service) {callee} {method} (i32.const 0) (i32.const 0) \
+         (i64.const 0) (i32.const 512) (i32.const 16)))"
+    )
+}
+
+/// EVERYTHING A CLAIM'S CODE ITSELF RUNS IS COUNTED, FROM ITS FIRST
+/// OPERATOR (doc/consensus/claims-build.md, 4.4, "The order of calls").
+/// The gas is given after the instance is made and before anything of the
+/// module runs: the function its start section names, its export `start`,
+/// then `called`. So what the code does while it starts is the run's, and
+/// code that never ends stops when the gas is used, wherever it loops.
+/// What is done to make the instance (an active data segment: every
+/// module here has one) is in no count.
+///
+/// The counts are by hand: one for each operator, one for each function
+/// of the module that begins to run. Every `called` here is 6 with two
+/// `nop`: the function, the two, and the three by which it accepts.
+#[test]
+fn what_a_claims_code_runs_while_it_starts_is_counted() {
+    let mut chain = Chain::new("claim-gas-start");
+    chain.set_privileged(true);
+    let mut stored = |items: &str, body: &str| stored_checker(&mut chain, items, body);
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let plain = stored("", &nops(2));
+    let with_export = stored(&export, &nops(2));
+    let with_section = stored(&section, &nops(2));
+    let with_both = stored(&format!("{section} {export}"), &nops(2));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    let export_for_ever = stored(
+        &format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+        &nops(2),
+    );
+    let section_for_ever = stored(
+        &format!("(func $begin {FOR_EVER}) (start $begin)"),
+        &nops(2),
+    );
+    let called_for_ever = stored("", FOR_EVER);
+
+    // `called` alone
+    assert_eq!(counted(&chain, plain), 6);
+    // The export `start` before it: the function, and its three
+    assert_eq!(counted(&chain, with_export), 4 + 6);
+    // The function of the start section before it: the function, its four
+    assert_eq!(counted(&chain, with_section), 5 + 6);
+    // Both, the start section's first
+    assert_eq!(counted(&chain, with_both), 5 + 4 + 6);
+
+    // A limit is held as for any run (4.4): given one more than the limit,
+    // over is nothing left. What `with_both` uses, 15, to the unit.
+    assert_eq!(counted_run(&chain, with_both, 15 + 1), (true, 1));
+    assert_eq!(counted_run(&chain, with_both, 14 + 1), (true, 0));
+    for limit in [0, 4, 5, 8, 9, 10, 13] {
+        let (_, left) = counted_run(&chain, with_both, limit + 1);
+        assert_eq!(left, 0, "a limit of {limit}");
+    }
+
+    // CODE THAT NEVER ENDS: it stops with nothing left, whatever it is
+    // given and wherever it loops
+    for (name, id) in [
+        ("the export start", export_for_ever),
+        ("the start section's function", section_for_ever),
+        ("called", called_for_ever),
+    ] {
+        for gas in [1, 2, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, id, gas),
+                (false, 0),
+                "{name}, given {gas}"
+            );
+        }
+    }
+}
+
+/// WHAT THE CODE A CLAIM'S CODE CALLS RUNS IS THE SAME RUN'S: the gas goes
+/// with the call and comes back with what is left (4.4, "The order of
+/// calls"). One count for the whole check, across every code it enters: a
+/// callee is given no gas of its own, what it uses while it starts and in
+/// `called` is counted, and a callee that never ends stops the whole run
+/// with nothing left.
+///
+/// (What a call to the node costs besides its operator, 4.1, is not built:
+/// these counts have the operators only.)
+#[test]
+fn what_a_callee_runs_is_counted_in_the_callers_run() {
+    let mut chain = Chain::new("claim-gas-callee");
+    chain.set_privileged(true);
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    const METHOD: &str = "(local.get $method)";
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+
+    // A callee by itself: its export `start` (4), `called` (6)
+    let callee = stored_checker(&mut chain, &export, &nops(2));
+    assert_eq!(counted(&chain, callee), 4 + 6);
+    // Called once: the caller's function, the ten operators of the call
+    // and the three by which it accepts; and the callee's ten
+    let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
+    assert_eq!(counted(&chain, once), 14 + 10);
+    // Called twice: the callee has one instance for the whole check, so
+    // its `start` runs once
+    let twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(callee), METHOD),
+            call_and_drop(&id_of(callee), METHOD)
+        ),
+    );
+    assert_eq!(counted(&chain, twice), 24 + 10 + 6);
+    // A callee with a start section (5), then `called` (6)
+    let with_section = stored_checker(&mut chain, &section, &nops(2));
+    let calls_section =
+        stored_checker(&mut chain, "", &call_and_drop(&id_of(with_section), METHOD));
+    assert_eq!(counted(&chain, calls_section), 14 + 11);
+    // Through two codes: each caller's fourteen, and the last callee's ten
+    let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
+    assert_eq!(counted(&chain, through), 14 + 14 + 10);
+    // A code that calls its own id: the same instance is entered again.
+    // The first entry: the function, four operators that look at the
+    // method, the ten of the call, the three by which it accepts. The
+    // second: the function, the four, and `nop nop return`.
+    let own = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "(if (i64.eq (local.get $method) (i64.const 1)) (then nop nop (return))) {}",
+            call_and_drop("(local.get $service)", "(i64.const 1)")
+        ),
+    );
+    assert_eq!(counted(&chain, own), 18 + 8);
+
+    // THE LIMIT IS OF THE WHOLE RUN: `once` uses 24, of which the callee
+    // uses 10 (the eleventh to the twentieth). Given one more than a limit
+    // under 24 it is over (nothing left), wherever the gas ran out; given
+    // one more than 24 it is not.
+    assert_eq!(counted_run(&chain, once, 24 + 1), (true, 1));
+    for limit in [9, 10, 11, 14, 15, 19, 20, 23] {
+        let (_, left) = counted_run(&chain, once, limit + 1);
+        assert_eq!(left, 0, "a limit of {limit}");
+    }
+
+    // A CALLEE THAT NEVER ENDS stops the whole run, with nothing left:
+    // in its export `start`, in its start section's function, in `called`
+    for (name, items, body) in [
+        (
+            "the export start",
+            format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+            nops(2),
+        ),
+        (
+            "the start section's function",
+            format!("(func $begin {FOR_EVER}) (start $begin)"),
+            nops(2),
+        ),
+        ("called", String::new(), FOR_EVER.to_string()),
+    ] {
+        let endless = stored_checker(&mut chain, &items, &body);
+        let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(endless), METHOD));
+        for gas in [15, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, calls, gas),
+                (false, 0),
+                "a callee that loops in {name}, given {gas}"
+            );
+        }
+    }
+}

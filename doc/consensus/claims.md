@@ -626,9 +626,18 @@ budget does not depend on a machine's speed. A run of a checker counts:
 
 An operator that is not executed counts nothing. This is what the engine both native node
 programs link counts, under a cost table the node sets; it is written here so that another
-engine could count the same. (`vectors/claim-gas-unit.json`: 26 small modules, each with its
-count and how to make it by hand, and three that show where the engine looks at the gas
-left.)
+engine could count the same. (`vectors/claim-gas-unit.json`: 31 small modules, each with its
+count and how to make it by hand, four that show where the engine looks at the gas left,
+and three that never end.)
+
+The count begins with the first operator the checker's code executes for the claim, and
+holds everything it executes: the function its start section names, its `start` export,
+the check itself, and the same of every code it calls. Nothing of a checker's code runs
+before the run has its gas, so code that never ends stops when the gas is used, wherever
+it loops. Making an instance of a code (its memory, its tables, its globals, its
+segments) is no part of the count: it is bounded by the code's size and by the limits the
+code of a proof is held to, and belongs to `setup`. So a node makes the instance first,
+then gives it the gas, then enters it (`claims-build.md`, 4.4, "The order of calls").
 
 Why a grow costs nothing by its size: what an instance may grow to is bounded by the
 limits the code of a proof is held to (its pages, its table elements), once for each
@@ -828,7 +837,7 @@ ever carries. Checks of producers' signatures are not metered.
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
-| `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 26 small modules, and where it looks at the gas left |
+| `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 31 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 

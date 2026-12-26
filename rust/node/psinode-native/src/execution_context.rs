@@ -372,6 +372,13 @@ impl ExecutionContext {
             // While the nested wasm runs, no host function is suspended at
             // this level; one that calls out again sets its own context.
             self.active.set(std::ptr::null_mut());
+            // The instance entered again is the one whose call is
+            // suspended. In a run that is counted its gas went with that
+            // call (`call_impl`): it is given what the run has left, and
+            // what it leaves is the run's.
+            if let Some(fuel) = tc.fuel.get() {
+                cx.set_fuel(fuel);
+            }
             let outcome = cx.run(stack, |cx| match name {
                 Some(name) => cx.call_void(name),
                 None => {
@@ -399,6 +406,9 @@ impl ExecutionContext {
                     cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
                 }
             });
+            if tc.fuel.get().is_some() {
+                tc.fuel.set(cx.fuel());
+            }
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
             (ac, outcome.map_err(Error::from))
@@ -442,9 +452,17 @@ impl ExecutionContext {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
+                            // THE ORDER (doc/consensus/claims-build.md,
+                            // 4.4): the instance is made, THEN given the
+                            // gas, and only then does anything of the
+                            // module run (`init`: the function its start
+                            // section names, its `start` export). What a
+                            // module runs while it starts is the action's
+                            // too, and code that never ends there stops
+                            // when the gas is used. What the engine counted
+                            // while it made the instance is thrown away
+                            // here: it is in no count.
                             if let Some(fuel) = tc.fuel.get() {
-                                // (the module's start function and its
-                                // `start` export are the action's too)
                                 instance.set_fuel(fuel);
                             }
                             instance.host_mut().act_stack.push(ac);

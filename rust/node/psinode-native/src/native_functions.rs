@@ -1513,9 +1513,22 @@ fn call_impl(
     // that only returned after something below it had aborted ends the run.
     let (trace, aborted) = {
         tc.service_abort.set(false);
+        // THE GAS GOES WITH THE CALL (doc/consensus/claims-build.md, 4.4,
+        // "The order of calls"): a run that is counted has one count,
+        // across every code it enters. What the caller has left is what
+        // the callee is given, from the first operator it runs, and what
+        // the callee leaves is the caller's again, however the call ended
+        // (a callee that used it all leaves the caller none).
+        let counted = tc.fuel.get().is_some();
+        if counted {
+            tc.fuel.set(cx.fuel());
+        }
         let (trace, outcome) = nested(cx, || {
             tc.exec_called_action_with_flags(caller_flags, act, flags_raw)
         });
+        if let (true, Some(left)) = (counted, tc.fuel.get()) {
+            cx.set_fuel(left);
+        }
         let aborted = match outcome {
             Err(Error::Timeout) => Err(Error::Timeout),
             Err(error) => {

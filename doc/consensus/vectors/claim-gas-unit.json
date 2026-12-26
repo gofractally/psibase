@@ -1,5 +1,5 @@
 {
-  "about": "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run by making an instance of `module` (the bytes, as hex; `text` is the same module as text), giving it gas and calling `run` with `argument`. In `counts`, `gas` is what the call has used when it ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left.",
+  "about": "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run IN THE ORDER A NODE ENTERS A CLAIM'S CODE: an instance of `module` is made (the bytes, as hex; `text` is the same module as text), which places its active segments and its globals and runs nothing of the module; THEN it is given its gas; then the function its start section names is run, if it has one; then its export `start` is called with the i64 1, if it has one; then `run` is called with `argument`. In `counts`, `gas` is what all of that has used when the call ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left. In `no_end` the module never ends: with each amount of `given` it fails, wherever in that order it loops, and nothing is left.",
   "rule": [
     "1 for each operator executed, but else and end, which are nothing",
     "1 more for each function of the module that begins to run, called by the module or entered from outside",
@@ -7,7 +7,9 @@
     "1 more for each element of a table.fill, table.copy or table.init",
     "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
     "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
-    "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left"
+    "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
+    "everything the module itself runs is counted, in this order: the function its start section names, its export start, the call. The gas is given after the instance is made and before any of them",
+    "nothing for making the instance: the bytes of an active data segment, the elements of an active table segment and the initialiser of a global are placed before the gas is given, and are no part of any count"
   ],
   "counts": [
     {
@@ -217,6 +219,46 @@
       "argument": 0,
       "gas": 4,
       "count": "1 the function; 3: ref.null i32.const table.grow; nothing for the element"
+    },
+    {
+      "name": "a start section: its function runs first, on the call's gas",
+      "text": "(module (memory (export \"memory\") 1) (global $g (mut i32) (i32.const 0)) (func $begin (global.set $g (i32.const 5))) (start $begin) (func (export \"run\") (param i32) (result i32) (global.get $g)))",
+      "module": "0061736d0100000001090260000060017f017f030302000105030100010606017f0141000b071002066d656d6f727902000372756e00010801000a0d020600410524000b040023000b0015046e616d650108010005626567696e070401000167",
+      "argument": 0,
+      "gas": 5,
+      "count": "3 before the call: the start section's function, its i32.const and its global.set; then 1 the function, 1 global.get. Nothing for the global's initialiser"
+    },
+    {
+      "name": "an export start: it runs before the call, on the call's gas",
+      "text": "(module (memory (export \"memory\") 1) (global $g (mut i64) (i64.const 0)) (func (export \"start\") (param $service i64) (global.set $g (local.get $service))) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
+      "module": "0061736d01000000010a0260017e0060017f017f030302000105030100010606017e0142000b071803066d656d6f7279020005737461727400000372756e00010a0d020600200024000b040041000b0019046e616d65020c010001000773657276696365070401000167",
+      "argument": 0,
+      "gas": 5,
+      "count": "3 before the call: the function start, its local.get and its global.set; then 1 the function, 1 i32.const"
+    },
+    {
+      "name": "a start section, then the export start",
+      "text": "(module (memory (export \"memory\") 1) (global $g (mut i32) (i32.const 0)) (func $begin (global.set $g (i32.const 1))) (start $begin) (func (export \"start\") (param i64) (if (global.get $g) (then nop nop nop))) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
+      "module": "0061736d01000000010d0360000060017e0060017f017f03040300010205030100010606017f0141000b071803066d656d6f7279020005737461727400010372756e00020801000a18030600410124000b0a00230004400101010b0b040041000b0015046e616d650108010005626567696e070401000167",
+      "argument": 0,
+      "gas": 11,
+      "count": "3: the start section's function, i32.const, global.set; 6: the function start, global.get, if, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const"
+    },
+    {
+      "name": "an active data segment",
+      "text": "(module (memory (export \"memory\") 1) (data (i32.const 16) \"0123456789abcdef\") (func (export \"run\") (param i32) (result i32) (i32.load8_u (i32.const 16))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0901070041102d00000b0b16010041100b1030313233343536373839616263646566",
+      "argument": 0,
+      "gas": 3,
+      "count": "1 the function; 2: i32.const i32.load8_u. Nothing for the 16 bytes the segment places when the instance is made"
+    },
+    {
+      "name": "an active table segment",
+      "text": "(module (memory (export \"memory\") 1) (type $t (func (result i32))) (table 4 funcref) (elem (i32.const 0) $leaf $leaf $leaf $leaf) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (call_indirect (type $t) (i32.const 3))))",
+      "module": "0061736d01000000010a026000017f60017f017f03030200010404017000040503010001071002066d656d6f727902000372756e0001090a010041000b04000000000a0e02040041070b070041031100000b0014046e616d6501070100046c656166040401000174",
+      "argument": 0,
+      "gas": 5,
+      "count": "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made"
     }
   ],
   "limits": [
@@ -289,6 +331,50 @@
         {"gas": 4104, "ends": true, "left": 2},
         {"gas": 4105, "ends": true, "left": 3}
       ]
+    },
+    {
+      "name": "what a start section's function uses is the call's",
+      "text": "(module (memory (export \"memory\") 1) (func $begin nop nop nop nop nop nop nop nop) (start $begin) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
+      "module": "0061736d0100000001090260000060017f017f03030200010503010001071002066d656d6f727902000372756e00010801000a11020a0001010101010101010b040041000b000f046e616d650108010005626567696e",
+      "argument": 0,
+      "gas": 11,
+      "looks": "the start section's function has used 9 when it ends; the last look is where run begins, with 10 used; 1 more follows it",
+      "given": [
+        {"gas": 1, "ends": false},
+        {"gas": 2, "ends": false},
+        {"gas": 3, "ends": false},
+        {"gas": 4, "ends": false},
+        {"gas": 5, "ends": false},
+        {"gas": 6, "ends": false},
+        {"gas": 7, "ends": false},
+        {"gas": 8, "ends": false},
+        {"gas": 9, "ends": false},
+        {"gas": 10, "ends": false},
+        {"gas": 11, "ends": true, "left": 0},
+        {"gas": 12, "ends": true, "left": 1},
+        {"gas": 13, "ends": true, "left": 2},
+        {"gas": 14, "ends": true, "left": 3}
+      ]
+    }
+  ],
+  "no_end": [
+    {
+      "name": "a start section whose function loops for ever",
+      "text": "(module (memory (export \"memory\") 1) (func $begin (loop $again (br $again))) (start $begin) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
+      "module": "0061736d0100000001090260000060017f017f03030200010503010001071002066d656d6f727902000372756e00010801000a0e02070003400c000b0b040041000b001b046e616d650108010005626567696e030a0100010005616761696e",
+      "given": [1, 2, 1000, 1000000]
+    },
+    {
+      "name": "an export start that loops for ever",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"start\") (param i64) (loop $again (br $again))) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
+      "module": "0061736d01000000010a0260017e0060017f017f03030200010503010001071803066d656d6f7279020005737461727400000372756e00010a0e02070003400c000b0b040041000b0011046e616d65030a0100010005616761696e",
+      "given": [1, 2, 1000, 1000000]
+    },
+    {
+      "name": "a call that loops for ever",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (loop $again (br $again)) (i32.const 0)))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0b01090003400c000b41000b0011046e616d65030a0100010005616761696e",
+      "given": [1, 2, 1000, 1000000]
     }
   ]
 }
