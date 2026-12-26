@@ -171,10 +171,11 @@ asks an auth service, and those are the chain's rules: the account itself and th
 account of a shared account that is a sub-account, through `transact::runAs`, and a
 service with the privilege.) A
 rejection found by a walk is one seat's as well: it counts only where a member that is an
-account rejected, and is weighed against every approving seat of the record, its keys
-included. The account's own rejection is final, whatever the action. A question that
-names no action asks about every action: it is answered at the larger of the two numbers,
-and the account's own word is not taken for it. A key that a definer service answers
+account and may approve rejected, and is weighed against every approving seat of the
+record, its keys included. The account's own rejection is final, whatever the action. A
+question that names no action asks about every action: it is answered at the larger of
+the two numbers, and the account's own word is not taken as an acceptance of it (its own
+rejection is taken, as always). A key that a definer service answers
 for a shared account was never stored by `auth-multi`: it counts only while the id it is
 answered with is that of the code a standard checker for its type of key holds then.
 
