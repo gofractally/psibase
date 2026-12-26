@@ -207,7 +207,8 @@ fn text_file() -> Chosen {
         handle: 6,
         name: "notes.txt".into(),
         size: 20,
-        code_hash: "cd".repeat(32),
+        // (No program, so no code: there is no hash.)
+        code_hash: String::new(),
         problem: "This file is not a WebAssembly program (magic header not detected).".into(),
     }
 }
@@ -339,7 +340,7 @@ fn a_file_that_is_no_program_is_refused_in_plain_words_and_cannot_be_sent() {
     );
     let opened = open.press("i").text();
     assert!(
-        opened.contains("    What the check said          This file is not a WebAssembly program (magic header not detected)."),
+        opened.contains("    What the check said   This file is not a WebAssembly program (magic header not detected)."),
         "{opened}"
     );
     open.press("i");
@@ -367,6 +368,34 @@ fn a_file_that_is_no_program_is_refused_in_plain_words_and_cannot_be_sent() {
     assert!(open.model.press("Enter").is_empty());
 }
 
+/// OF A FILE LONGER THAN ANY PROGRAM the plugin reads one byte past the most
+/// and no further, and counts what it read. That count is not the file's
+/// length: the size is shown as more than the most, never as a number that
+/// reads like the length of the file.
+#[test]
+fn the_size_of_a_file_longer_than_any_program_is_shown_as_more_than_the_most() {
+    let huge = Chosen {
+        handle: 8,
+        name: "huge.wasm".into(),
+        size: accounts_client_api::MAX_CODE as u64 + 1,
+        code_hash: String::new(),
+        problem: "The file is too large: no network takes a program of more than 15728640 bytes."
+            .into(),
+    };
+    let mut open = Open::new(
+        "alice",
+        Dummy {
+            picks: vec![huge],
+            ..Dummy::default()
+        },
+    );
+    let opened = open.press("Enter").press("i").text();
+    assert!(
+        opened.contains("    File   huge.wasm\n    Size   more than 15.0 MB (15728640 bytes)\n"),
+        "{opened}"
+    );
+}
+
 #[test]
 fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     let mut open = Open::new(
@@ -389,13 +418,14 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     );
     // The technical facts are in Details, closed, and nowhere else.
     assert!(
-        !text.contains("93a4") && !text.contains("bytes") && !text.contains("fingerprint"),
+        !text.contains("93a4") && !text.contains("bytes") && !text.contains("hash"),
         "{text}"
     );
-    // Which hash it is: the file's own. Every value starts in one column.
+    // Which hash it is: the chain's, of the code the file is sent as, under the name a request's hash has
+    // (so the two are compared like with like). Every value starts in one column.
     let opened = open.press("i").text();
     assert!(
-        opened.contains("  ▾ Details (i)\n    File                         service.wasm\n    Size                         8 bytes (8 bytes)\n    File fingerprint (SHA-256)   93a4 4bbb 96c7 5121 8e4c 00d4 79e4 c143 5812 2a38 9acc a162 05b1 e4d0 dc5f 9476\n"),
+        opened.contains("  ▾ Details (i)\n    File                                     service.wasm\n    Size                                     8 bytes (8 bytes)\n    Code hash (SHA-256 of the stored code)   93a4 4bbb 96c7 5121 8e4c 00d4 79e4 c143 5812 2a38 9acc a162 05b1 e4d0 dc5f 9476\n"),
         "{opened}"
     );
 
@@ -492,8 +522,8 @@ fn what_the_network_says_of_a_file_it_does_not_take_is_a_plain_sentence_with_its
         let opened = open.press("i").text();
         assert!(
             opened.contains(&format!(
-                "  ▾ Details (i)\n    File                         service.wasm\n"
-            )) && opened.contains(&format!("\n    What the network said        {said}")),
+                "  ▾ Details (i)\n    File                                     service.wasm\n"
+            )) && opened.contains(&format!("\n    What the network said                    {said}")),
             "{opened}"
         );
         assert!(opened.contains(words), "{opened}");
@@ -539,12 +569,13 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
         "{text}"
     );
     assert!(open.press("i").text().contains("2.0 KB (2048 bytes)"));
-    // Which hash a request shows: the chain's, of the code as it is stored; no file's. Every value
+    // Which hash a request shows: the chain's, of the code as it is stored; no file's. The size is what the
+    // app STATED for the code, and is named so: nothing here says the code is a program. Every value
     // starts in one column, and nothing follows the hash.
     let opened = open.text();
     assert!(
         opened.ends_with(&format!(
-            "  ▾ Details (i)\n    Asked                                    {}\n    Size of the new program                  2.0 KB (2048 bytes)\n    Code hash (SHA-256 of the stored code)   abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab",
+            "  ▾ Details (i)\n    Asked                                    {}\n    Size stated for the code                 2.0 KB (2048 bytes)\n    Code hash (SHA-256 of the stored code)   abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab abab",
             when(1_780_000_000)
         )),
         "{opened}"
