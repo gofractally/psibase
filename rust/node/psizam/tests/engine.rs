@@ -1362,7 +1362,7 @@ fn measure_what_a_counted_unit_buys() {
     /// One row: a module, what is written into its memory before it runs,
     /// and how many rounds one call of its `run` makes.
     struct Row {
-        name: &'static str,
+        name: String,
         module: String,
         prepare: fn(&mut [u8]),
         rounds: u64,
@@ -1388,13 +1388,27 @@ fn measure_what_a_counted_unit_buys() {
     fn nothing(_: &mut [u8]) {}
     // A walk that visits every one of `count` places `stride` bytes apart
     // before it comes back to the first, in an order with no fixed step:
-    // each place holds the address of the next. (`count` is a power of
-    // two; a multiplier that is 1 more than a multiple of 4 and an odd
-    // increment visit every place.)
+    // each place holds the address of the next. (Where `count` is a power
+    // of two, a multiplier that is 1 more than a multiple of 4 and an odd
+    // increment visit every place; any other count is put in an order
+    // that is drawn, and that is one round through all of them.)
     fn walk(memory: &mut [u8], count: usize, stride: usize) {
-        assert!(count.is_power_of_two() && count * stride <= memory.len());
-        for place in 0..count {
-            let next = (place * 0x4_e6d5 + 0x3_39b1) & (count - 1);
+        assert!(count * stride <= memory.len());
+        let mut next: Vec<usize> = (0..count).collect();
+        if count.is_power_of_two() {
+            for (place, next) in next.iter_mut().enumerate() {
+                *next = (place * 0x4_e6d5 + 0x3_39b1) & (count - 1);
+            }
+        } else {
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            for place in (1..count).rev() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                next.swap(place, (state >> 16) as usize % place);
+            }
+        }
+        for (place, next) in next.into_iter().enumerate() {
             let at = place * stride;
             memory[at..at + 4].copy_from_slice(&((next * stride) as u32).to_le_bytes());
         }
@@ -1419,7 +1433,7 @@ fn measure_what_a_counted_unit_buys() {
         memory.fill(1);
     }
 
-    let loads = |rounds: u64| {
+    let loads = |pages: usize, rounds: u64| {
         format!(
             r#"(module (memory (export "memory") {pages})
                  (global $out (mut i32) (i32.const 0))
@@ -1628,6 +1642,187 @@ fn measure_what_a_counted_unit_buys() {
         )
     };
 
+    // One operator of two operands 64 times over, each waiting for the
+    // last: what an operator that waits takes, and nothing else. (The
+    // other operand comes from a global that can be set.)
+    let waiting = |operator: &str, rounds: u64| {
+        format!(
+            r#"(module
+                 (global $other (mut i64) (i64.const 0x9e3779b97f4a7c15))
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64) (local $other i64)",
+                "(local.set $other (global.get $other))",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 64, &|inner| format!(
+                        "({operator} {inner} (local.get $other))"
+                    ))
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // An operator of one operand 64 times over: a unit an operator, with
+    // no operator between that fetches an operand.
+    let waiting_alone = |operator: &str, rounds: u64| {
+        format!(
+            r#"(module
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64)",
+                "(local.set $v (i64.const 0x9e3779b97f4a7c15))",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 64, &|inner| format!(
+                        "({operator} {inner})"
+                    ))
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // A function with `locals` locals of 16 bytes that it does not use,
+    // called 16 times a round: what its frame costs a call. (Parameters
+    // and locals together are held to `max_function_locals`.)
+    let framed = |locals: usize, rounds: u64| {
+        format!(
+            r#"(module
+                 (func $framed (param i64) (result i64) {}
+                   (i64.add (local.get 0) (i64.const 1)))
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            if locals == 0 {
+                String::new()
+            } else {
+                format!("(local {})", "v128 ".repeat(locals))
+            },
+            run(
+                "(local $v i64)",
+                "",
+                &"(local.set $v (call $framed (local.get $v)))".repeat(16),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // A function that gives each of its `locals` locals of 16 bytes a
+    // value of its own and reads every one of them after a call: every
+    // one has to be kept in the frame over the call. A local costs the
+    // 5 operators that set it and the 3 that read it.
+    let kept = |locals: usize, rounds: u64| {
+        format!(
+            r#"(module
+                 (func $leaf (param i64) (result i64)
+                   (i64.add (local.get 0) (i64.const 1)))
+                 (func $kept (param i64) (result i64) (local {})
+                   {}
+                   (local.set 0 (call $leaf (local.get 0)))
+                   (local.get 0)
+                   {})
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            "v128 ".repeat(locals),
+            (1..=locals)
+                .map(|i| format!(
+                    "(local.set {i} (i64x2.splat (i64.add (local.get 0) (i64.const {i}))))"
+                ))
+                .collect::<String>(),
+            (1..=locals)
+                .map(|i| format!("(i64.add (i64x2.extract_lane 0 (local.get {i})))"))
+                .collect::<String>(),
+            run(
+                "(local $v i64)",
+                "",
+                "(local.set $v (call $kept (local.get $v)))",
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // A function that takes the most values a function may
+    // (`max_function_params`) and gives back the most
+    // (`max_function_results`), called 16 times a round: each call is
+    // handed the results of the one before and as many more values as it
+    // takes.
+    let (most_in, most_out) = (
+        limit.max_function_params as usize,
+        limit.max_function_results as usize,
+    );
+    let carried = |rounds: u64| {
+        let call = |handed: usize| {
+            format!(
+                "{} (call $many)",
+                "(local.get $v) ".repeat(most_in - handed)
+            )
+        };
+        format!(
+            r#"(module
+                 (func $many (param {}) (result {}) {})
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            "i64 ".repeat(most_in),
+            "i64 ".repeat(most_out),
+            (0..most_out)
+                .map(|i| format!("(local.get {i}) "))
+                .collect::<String>(),
+            run(
+                "(local $v i64)",
+                "",
+                &format!(
+                    "{} {} (local.set $v) {}",
+                    call(0),
+                    call(most_out).repeat(15),
+                    "(drop) ".repeat(most_out - 1)
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // 8 bytes are stored and 8 bytes are loaded 4 bytes before them, so
+    // that the load has half of what was just stored and cannot be
+    // handed it; what is loaded is what is stored next.
+    let straddled = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1) {})"#,
+            run(
+                "",
+                "",
+                &"(i64.store (i32.const 64) (i64.load (i32.const 60)))".repeat(16),
+                "",
+                rounds
+            )
+        )
+    };
+    // The same with a value that is another each time (after a few
+    // rounds the bytes above only move a value that no longer changes,
+    // which a processor may foresee): 8 bytes are loaded at `from`,
+    // multiplied, and stored at 64. From 68 the load has the upper half
+    // of what was just stored; from 64 it has all of it.
+    let straddled_product = |from: u32, rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1)
+                 (global $by (mut i64) (i64.const 0x9e3779b97f4a7c15))
+                 {})"#,
+            run(
+                "(local $by i64)",
+                "(local.set $by (global.get $by))",
+                &format!(
+                    "(i64.store (i32.const 64)
+                       (i64.mul (i64.load (i32.const {from})) (local.get $by)))"
+                )
+                .repeat(16),
+                "",
+                rounds
+            )
+        )
+    };
+
     let runtime = Runtime::<()>::with_engine(
         EngineHandle::new(
             EngineOptions::pooled(FloatProfile::Strict, false, 64).metered_every_operator(),
@@ -1675,78 +1870,167 @@ fn measure_what_a_counted_unit_buys() {
 
     let rows = vec![
         Row {
-            name: "i32.load, each of the address the last gave: every 64 bytes of 512 pages",
-            module: loads(20_000),
+            name: "i32.load, each of the address the last gave: every 64 bytes of 512 pages"
+                .to_string(),
+            module: loads(pages, 20_000),
             prepare: every_line,
             rounds: 20_000,
         },
         Row {
-            name: "the same, one place in every 4 KiB of the 512 pages",
-            module: loads(20_000),
+            name: "the same, one place in every 4 KiB of the 512 pages".to_string(),
+            module: loads(pages, 20_000),
             prepare: a_line_a_host_page,
             rounds: 20_000,
         },
         Row {
-            name: "i64.div_u and i64.rem_u in turn, quotients of 58 bits and more",
+            name: "i64.div_u and i64.rem_u in turn, quotients of 58 bits and more".to_string(),
             module: divisions(50_000),
             prepare: nothing,
             rounds: 50_000,
         },
         Row {
-            name: "f64.div and f64.sqrt in turn",
+            name: "f64.div and f64.sqrt in turn".to_string(),
             module: roots(50_000),
             prepare: nothing,
             rounds: 50_000,
         },
         Row {
-            name: "f64.mul to a subnormal number and back",
+            name: "f64.mul to a subnormal number and back".to_string(),
             module: subnormal(20_000),
             prepare: nothing,
             rounds: 20_000,
         },
         Row {
-            name: "call_indirect, 16 a round, which of 64 functions hangs on the last",
+            name: "call_indirect, 16 a round, which of 64 functions hangs on the last".to_string(),
             module: indirect(50_000),
             prepare: targets,
             rounds: 50_000,
         },
         Row {
-            name: "calls and returns: a function that calls itself, a round a descent",
+            name: "calls and returns: a function that calls itself, a round a descent".to_string(),
             module: deep(depth, 200),
             prepare: nothing,
             rounds: 200,
         },
         Row {
-            name: "memory.grow beyond the limits (refused: -1), 8 a round",
+            name: "memory.grow beyond the limits (refused: -1), 8 a round".to_string(),
             module: grow_refused(100_000),
             prepare: nothing,
             rounds: 100_000,
         },
         Row {
-            name: "memory.size added up, 16 a round (a plain unit)",
+            name: "memory.size added up, 16 a round (a plain unit)".to_string(),
             module: size(1_000_000),
             prepare: nothing,
             rounds: 1_000_000,
         },
         Row {
-            name: "memory.fill of 512 pages",
+            name: "memory.fill of 512 pages".to_string(),
             module: fill(4),
             prepare: written,
             rounds: 4,
         },
         Row {
-            name: "memory.copy of 256 pages onto the other 256",
+            name: "memory.copy of 256 pages onto the other 256".to_string(),
             module: copy(4),
             prepare: written,
             rounds: 4,
         },
         Row {
-            name: "i64.atomic.rmw.xchg of one place, each of what the last gave",
+            name: "i64.atomic.rmw.xchg of one place, each of what the last gave".to_string(),
             module: exchanges(50_000),
             prepare: nothing,
             rounds: 50_000,
         },
     ];
+    // The walk of the first row within smaller memories: where the caches
+    // of the processor end.
+    let mut rows = rows;
+    for held in [1usize, 2, 4, 8, 17, 32, 64, 128] {
+        rows.push(Row {
+            name: format!("i32.load as in the first row: every 64 bytes of {held} pages"),
+            module: loads(held, 20_000),
+            prepare: every_line,
+            rounds: 20_000,
+        });
+    }
+    let frame = limit.max_function_locals as usize - 1;
+    rows.extend([
+        Row {
+            name: "i64.add, each waiting for the last, 64 a round".to_string(),
+            module: waiting("i64.add", 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: "i64.mul, each waiting for the last, 64 a round".to_string(),
+            module: waiting("i64.mul", 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: "i64.popcnt, each of what the last gave, 64 a round".to_string(),
+            module: waiting_alone("i64.popcnt", 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: "i64.clz, each of what the last gave, 64 a round".to_string(),
+            module: waiting_alone("i64.clz", 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: "i64.ctz, each of what the last gave, 64 a round".to_string(),
+            module: waiting_alone("i64.ctz", 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: format!("call of a function with {frame} locals of 16 bytes, 16 a round"),
+            module: framed(frame, 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: "the same function with no local".to_string(),
+            module: framed(0, 200_000),
+            prepare: nothing,
+            rounds: 200_000,
+        },
+        Row {
+            name: format!("call of a function that keeps {frame} locals over a call"),
+            module: kept(frame, 5_000),
+            prepare: nothing,
+            rounds: 5_000,
+        },
+        Row {
+            name: format!("call that takes {most_in} values and gives {most_out} back, 16 a round"),
+            module: carried(50_000),
+            prepare: nothing,
+            rounds: 50_000,
+        },
+        Row {
+            name: "i64.store, then i64.load of half of it and 4 bytes before, 16 a round"
+                .to_string(),
+            module: straddled(100_000),
+            prepare: nothing,
+            rounds: 100_000,
+        },
+        Row {
+            name: "i64.store of a product, then i64.load of its upper half and 4 bytes after"
+                .to_string(),
+            module: straddled_product(68, 100_000),
+            prepare: written,
+            rounds: 100_000,
+        },
+        Row {
+            name: "the same, the load of the 8 bytes that were stored".to_string(),
+            module: straddled_product(64, 100_000),
+            prepare: written,
+            rounds: 100_000,
+        },
+    ]);
     println!(
         "the costliest standard checker's unit here ({UNIT}): {checker_unit} ns; \
          a descent is {depth} calls deep"
