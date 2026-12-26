@@ -40,3 +40,13 @@ packages/deprecated/
 #~ tools/check-rustfmt.sh packages/deprecated/
 #~ tools/check-wasm-imports.py packages/deprecated/
 #~ tools/schema-docs/test/test_schema_docs.py packages/deprecated/
+
+## own repository: the relay and bridge apps that deploy as folders
+# Each is a workspace of its own with its own lock file. signing: keys held by named
+# providers and signatures of digests, for the bridges. btc-relay, eth-relay: the other
+# chain's headers on this chain. bitcoin, ethereum: a wallet and a bridge in one app.
+apps/signing/
+apps/btc-relay/
+apps/eth-relay/
+apps/bitcoin/
+apps/ethereum/
