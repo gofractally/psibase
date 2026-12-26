@@ -285,9 +285,10 @@ const balanceOf = async (token) => {
     const frame = await tab("Wallet");
     const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
     await row.waitFor({ timeout: T });
-    // (No line of it: none of the token is the person's own. The list has a line only for what is not zero.)
-    const own = row.locator('[data-testid="token-amount"]');
-    return (await own.count()) ? Number((await own.innerText()).replace(/,/g, "")) : 0;
+    // (The row shows one short number; the person's own amount in full rides on it as `data-yours`, only where it
+    // is not zero.)
+    const own = row.locator('[data-testid="token-total"][data-yours]');
+    return (await own.count()) ? Number((await own.getAttribute("data-yours")).replace(/,/g, "")) : 0;
 };
 /** The rows of Activity's "Waiting for you", each as { token, words, offers, settling }. */
 const waiting = async (frame) =>

@@ -265,6 +265,8 @@ describe("the person's own list of their tokens, of an answer", () => {
             [["held-for-you", "90,000.0000"]],
             [["yours", "1.2500"]],
         ]);
+        // (The one number of each, which is what a row shows: all of it that is the person's, at four digits.)
+        expect(tokensOf(list).map((row) => row.total)).toEqual(["98.00", "90.00K", "1.250"]);
         expect(firstShown(list)?.token.id).toBe(1);
     });
 

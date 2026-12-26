@@ -340,7 +340,9 @@ const walk = async (view) => {
             await page.waitForTimeout(300);
         }
     };
-    const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+    // (The wallet's row shows one short number; the amounts in full ride on it, each only where it is not zero:
+    // `data-yours`, `data-held-for-you`.)
+    const amountOf = async (row) => Number((await row.locator('[data-testid="token-total"][data-yours]').getAttribute("data-yours")).replace(/,/g, ""));
 
     /**
      * FROM WHEREVER `page` STANDS (the sign-in page of a sign-up, or an invitation's own page) TO HOME AS `who`: every

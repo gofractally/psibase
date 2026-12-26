@@ -135,9 +135,10 @@ const walletShows = async (until) => {
     let wallet;
     for (const end = Date.now() + T; Date.now() < end && !(wallet = frameOf(page, "tokens")); ) await page.waitForTimeout(200);
     check(wallet, "the dock made no frame for the wallet");
-    await wallet.locator('[data-testid="token-amount"]').first().waitFor({ timeout: T });
-    const figure = async (id) => Number((await wallet.locator(`[data-testid="${id}"]`).first().innerText().catch(() => "0")).replace(/,/g, "")) || 0;
-    const read = async () => ({ yours: await figure("token-amount"), held: await figure("token-held-for-you") });
+    // (The wallet's row shows one short number; the amounts in full ride on it, each only where it is not zero.)
+    await wallet.locator('[data-testid="token-total"][data-yours]').first().waitFor({ timeout: T });
+    const figure = async (which) => Number(((await wallet.locator(`[data-testid="token-total"][data-${which}]`).first().getAttribute(`data-${which}`, { timeout: 1000 }).catch(() => "0")) ?? "0").replace(/,/g, "")) || 0;
+    const read = async () => ({ yours: await figure("yours"), held: await figure("held-for-you") });
     let shown = await read();
     for (const end = Date.now() + 45000; until && Date.now() < end && !until(shown); ) {
         await page.waitForTimeout(500);

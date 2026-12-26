@@ -154,7 +154,7 @@ named! {
         // (`names`: as in `TokenFigures`.)
         accounts: [],
         inside: [token, figures],
-        text: [token_name, own_name, route, to_claim, status, names],
+        text: [token_name, own_name, route, to_claim, status, names, total],
     }
     Figure {
         accounts: [],

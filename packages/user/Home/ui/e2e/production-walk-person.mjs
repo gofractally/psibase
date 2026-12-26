@@ -133,14 +133,16 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
             await p.page.waitForTimeout(300);
         }
     };
-    const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+    // (The wallet's row shows one short number; the amounts in full ride on it, each only where it is not zero:
+    // `data-yours`, `data-held-for-you`.)
+    const amountOf = async (row) => Number((await row.locator('[data-testid="token-total"][data-yours]').getAttribute("data-yours")).replace(/,/g, ""));
 
     let hadA, hadB;
     await step(a, `${A}'s wallet shows the invite's gift, ${fixed(gift)} of the network's token, and ${B}'s the same`, async () => {
         const rowA = await wallet(a, A);
-        await rowA.locator('[data-testid="token-amount"]').getByText(fixed(gift), { exact: true }).waitFor({ timeout: T });
+        await rowA.locator(`[data-testid="token-total"][data-yours="${fixed(gift)}"]`).waitFor({ timeout: T });
         const rowB = await wallet(b, B);
-        await rowB.locator('[data-testid="token-amount"]').getByText(fixed(gift), { exact: true }).waitFor({ timeout: T });
+        await rowB.locator(`[data-testid="token-total"][data-yours="${fixed(gift)}"]`).waitFor({ timeout: T });
         hadA = await amountOf(rowA);
         hadB = await amountOf(rowB);
         return `${hadA} and ${hadB}`;
@@ -172,7 +174,7 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         for (;;) {
             const text = (await row.innerText().catch(() => "")).replace(/\s+/g, " ");
             if ((await amountOf(row).catch(() => NaN)) === hadB + 1) how = "in the balance";
-            else if ((await row.locator('[data-testid="token-held-for-you"]').innerText().catch(() => "")).replace(/\s+/g, " ").includes("1.0000")) how = "held for them, to be taken";
+            else if (((await row.locator('[data-testid="token-total"]').getAttribute("data-held-for-you").catch(() => "")) ?? "").includes("1.0000")) how = "held for them, to be taken";
             if (how || Date.now() > end) break;
             await b.page.waitForTimeout(400);
         }
@@ -284,8 +286,7 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         await page.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout: T });
         check(a.pushes.length === from + 1 && a.pushes[from].status === 200, `the pushes of this Send: ${JSON.stringify(a.pushes.slice(from).map((x) => x.status))}`);
         const rowB = await wallet(b, B);
-        const held = rowB.locator('[data-testid="token-held-for-you"]');
-        await held.getByText("2.0000", { exact: false }).waitFor({ timeout: T });
+        await rowB.locator('[data-testid="token-total"][data-held-for-you*="2.0000"]').waitFor({ timeout: T });
         await b.wallet.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).click();
         await b.wallet.locator("main").getByText(memo2, { exact: false }).first().waitFor({ timeout: T });
         const left = await amountOf(await wallet(a, A));

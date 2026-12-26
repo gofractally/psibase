@@ -25,6 +25,8 @@ export const zListedToken = z.object({
     to_claim: z.string(),
     status: z.string(),
     names: z.array(z.string()),
+    /** The one number the list shows: all of it that is the person's, cut to a few digits. */
+    total: z.string(),
 });
 export type ListedToken = z.infer<typeof zListedToken>;
 

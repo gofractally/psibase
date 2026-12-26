@@ -330,11 +330,30 @@ const waitingRows = (page) => rows(main(page), "held-for-you", { what: "waiting"
 const sentRows = (page) => rows(main(page), "held-by-you", { what: "waiting" });
 /** What somebody keeps for the user (not fuel, not a payment that waits): rows under HELD FOR YOU. */
 const holdingRows = (page) => rows(main(page), "held-for-you", { what: "holding" });
-/** One of a token's figures on its row of the list: "amount" (yours), "held-for-you", "held-by-you". */
-const rowFigure = (page, id, which) => tokenRow(page, id).locator(`[data-testid="token-${which}"]`);
 /**
- * That figure of a token is NOT on its row, which is there: the list has
- * a line only for what is not zero (gofractally/psibase#2848).
+ * A TOKEN'S ROW OF THE LIST SHOWS ONE SHORT NUMBER (`token-total`). The amounts in full ride on that number, each
+ * only where it is not zero: `data-yours`, `data-held-for-you`, `data-held-by-you`. `which`: "amount" (yours),
+ * "held-for-you", "held-by-you".
+ */
+const figureOf = (which) => `data-${which === "amount" ? "yours" : which}`;
+/** The row's number, where that amount of the token is not zero. */
+const rowFigure = (page, id, which) => tokenRow(page, id).locator(`[data-testid="token-total"][${figureOf(which)}]`);
+/** That amount of the token, in full, is `text`. */
+const listFigureIs = (page, id, which, text, timeout = T) => tokenRow(page, id).locator(`[data-testid="token-total"][${figureOf(which)}="${text}"]`).waitFor({ timeout });
+/** The ONE NUMBER the row of a token draws is `text`. */
+const listNumberIs = async (page, id, text, timeout = T) => {
+    const number = tokenRow(page, id).locator('[data-testid="token-total"]');
+    await number.waitFor({ timeout });
+    for (const end = Date.now() + timeout; ; ) {
+        const said = (await number.textContent().catch(() => null))?.trim();
+        if (said === text) return;
+        if (Date.now() > end) throw new Error(`the row's number reads "${said}", not "${text}"`);
+        await page.waitForTimeout(150);
+    }
+};
+/**
+ * That amount of a token is NOT on its row, which is there: the row
+ * carries an amount only where it is not zero (gofractally/psibase#2848).
  */
 const noFigure = async (page, id, which, timeout = T) => {
     await tokenRow(page, id).waitFor({ timeout });
@@ -572,14 +591,14 @@ if (PSI) {
         await row.locator('[data-testid="token-name"]').waitFor({ timeout: 60000 });
         const psiLabel = (await row.locator('[data-testid="token-name"]').innerText()).trim();
         if (!psiLabel || /^Token #/.test(psiLabel)) throw new Error(`the network's token is listed as "${psiLabel}"`);
-        await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+        await listFigureIs(page, PSI, "amount", "100.0000");
         if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`the row says something waits: "${(await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim()}"`);
-        // The row's figures: yours 100.0000; held by you, nothing, so no line of it; and held for you whatever of
+        // The row's amounts: yours 100.0000; held by you, nothing, so none of it; and held for you whatever of
         // the fuel the billing service keeps in escrow (the invite's fuel is a credit with it, which the row does not
         // count: nothing was seen, and then the row has no line of that either).
-        const held = row.locator('[data-testid="token-held-for-you"]');
-        const heldForYou = (await held.count()) ? units4((await held.innerText()).trim()) : 0;
-        if ((await held.count()) && heldForYou === 0) throw new Error("the row has a line for nothing held for the account");
+        const held = rowFigure(page, PSI, "held-for-you");
+        const heldForYou = (await held.count()) ? units4(await held.getAttribute("data-held-for-you")) : 0;
+        if ((await held.count()) && heldForYou === 0) throw new Error("the row carries an amount for nothing held for the account");
         await noFigure(page, PSI, "held-by-you");
         if (await banner(page).count()) throw new Error(`something waits for a decision: "${(await banner(page).first().innerText()).replace(/\s+/g, " ").slice(0, 120)}"`);
         return `held for it (fuel in escrow) at sign-up: ${amount4(heldForYou)} ${psiLabel}; ${await snap(b, "new-account")}`;
@@ -588,7 +607,7 @@ if (PSI) {
         const out = [];
         for (const p of [a, b]) {
             const row = tokenRow(p.page, PSI);
-            await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+            await listFigureIs(p.page, PSI, "amount", "100.0000");
             if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`${p.label}'s row says something waits`);
             if (await banner(p.page).count()) throw new Error(`something waits for ${p.label}`);
             out.push(`${p.label}: 100.0000`);
@@ -728,7 +747,7 @@ await step("3a.1", "A creates a token with 4 decimal places and is its issuer at
     return `${tn(token)}, issued by ${A}; ${await snap(a, "issue-owned")}`;
 });
 
-await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.0000, without a reload", a, async (page) => {
+await step("3a.3", "A mints 1000 and the home screen lists the token with its one number, 1,000 (in full: 1,000.0000), without a reload", a, async (page) => {
     await main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`).getByRole("button", { name: "Mint" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.locator("#amount-dialog-amount").fill("1000");
@@ -736,7 +755,8 @@ await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.
     await dialog.getByRole("button", { name: "Mint", exact: true }).click();
     await toast(page, "Minted into your balance");
     await nav(page, "Wallet");
-    await tokenRow(page, token).getByText("1,000.0000", { exact: true }).waitFor({ timeout: T });
+    await listFigureIs(page, token, "amount", "1,000.0000");
+    await listNumberIs(page, token, "1,000");
     await listsTokens(page, 1);
     await see(page, "Nothing is waiting for you");
     if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
@@ -875,6 +895,13 @@ const amount = (units) => {
     const text = String(units).padStart(5, "0");
     return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
 };
+/** The list's ONE NUMBER of that amount: four digits, cut down. Written here only for amounts from 1 to 9,999.9999. */
+const shortOf = (units) => {
+    const [whole, places] = amount(units).replace(/,/g, "").split(".");
+    if (whole === "0" || whole.length > 4) throw new Error(`shortOf is not written for ${amount(units)}`);
+    const kept = places.slice(0, 4 - whole.length);
+    return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${kept ? `.${kept}` : ""}`;
+};
 
 await step("3b.0", 'Send\'s "To" is nobody\'s sign-in to a browser (no name, an example as its placeholder, what is said above it), and leaving Send leaves the field: nothing is focused and the field is out of the page', a, async (page) => {
     await nav(page, "Send");
@@ -944,13 +971,16 @@ await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, wher
 // (`noFigure`: the list has a line only for what is not zero, gofractally/psibase#2848), and a check that a line is
 // absent passes just as well when the line's test id is renamed. This step fails then. ("Held for you" is read on a
 // row by 3b.2 and five steps after it; "Yours" by every balance on the list.)
-await step("3b.1a", "A's home screen: the token's row has a line \"Held by you\" of 25.5000, what A sent and B has not accepted, beside A's own balance, and no line of what is nothing", a, async (page) => {
+await step("3b.1a", "A's home screen: the token's one number is A's own balance alone; the 25.5000 A sent and B has not accepted is held by A for B, told with the number (\"Held by you 25.5000\") and not counted in it; nothing is told of what is nothing", a, async (page) => {
     await nav(page, "Wallet");
-    await rowFigure(page, token, "held-by-you").getByText("25.5000", { exact: true }).waitFor({ timeout: T });
-    await rowFigure(page, token, "amount").getByText(amount(bal.a), { exact: true }).waitFor({ timeout: T });
-    // Under its label, in the row's own words.
-    const said = (await tokenRow(page, token).innerText()).replace(/\s+/g, " ").trim();
-    if (!said.includes("Held by you 25.5000")) throw new Error(`the row says "${said}"`);
+    await listFigureIs(page, token, "held-by-you", "25.5000");
+    await listFigureIs(page, token, "amount", amount(bal.a));
+    // The one number: A's own, cut to four digits (974.5000 reads 974.5). What is told with it, in the plugin's words.
+    await listNumberIs(page, token, shortOf(bal.a));
+    const said = (await tokenRow(page, token).locator('[data-testid="token-total"]').getAttribute("title")) ?? "";
+    if (said !== `Yours ${amount(bal.a)} · Held by you 25.5000`) throw new Error(`the number is told with "${said}"`);
+    const drawn = (await tokenRow(page, token).innerText()).replace(/\s+/g, " ").trim();
+    if (/Held by you|Yours|25\.5000/.test(drawn)) throw new Error(`the row draws "${drawn}"`);
     await noFigure(page, token, "held-for-you");
     // (Back on the token's screen, where 3b.4 watches the payment leave.)
     await openToken(page, token);
@@ -963,7 +993,7 @@ await liveStep("3b.2", "B, with the wallet open and no reload, is told on the ho
     await banner(page).getByText("lunch on friday").waitFor({ timeout: T });
     await banner(page).getByText("Tap to accept or decline").waitFor({ timeout: T });
     // B holds none of it yet: the token is on the list all the same.
-    await rowFigure(page, token, "held-for-you").getByText("25.5000", { exact: true }).waitFor({ timeout: T });
+    await listFigureIs(page, token, "held-for-you", "25.5000");
     await tokenRow(page, token).locator('[data-testid="token-waiting"]').getByText(`25.5000 waiting from @${A}: accept ${tn(token)}'s terms to claim it`).waitFor({ timeout: T });
     await see(page, "1 transfer waiting for you");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1103,7 +1133,7 @@ await step("3c.2a", "A sends 10 again", a, async (page) => {
 });
 await liveStep("3c.2", "it lands directly in B's balance, live, on the home screen; nothing waits and nothing asks", b, async (page, { reloaded } = {}) => {
     if (!reloaded) bal.b += 100000;
-    await tokenRow(page, token).getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+    await listFigureIs(page, token, "amount", amount(bal.b));
     if (await banner(page).count()) throw new Error("it waited instead of arriving");
     if (await card(a.page, "Awaiting acceptance").count()) throw new Error("A shows it as waiting");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1200,7 +1230,7 @@ await step("3c.4a", "A sends 1 and asks B to accept it first", a, async (page) =
 await nav(b.page, "Wallet");
 await liveStep("3c.4", "it waits for B though B accepts this token automatically; accepting it is not agreeing again; B accepts", b, async (page, { reloaded } = {}) => {
     await banner(page).getByText(`${A} sent you 1.0000 ${tn(token)}`).waitFor({ timeout: T });
-    await rowFigure(page, token, "held-for-you").getByText("1.0000", { exact: true }).waitFor({ timeout: T });
+    await listFigureIs(page, token, "held-for-you", "1.0000");
     // (Accepted: no line says its terms are still to be accepted.)
     if (await tokenRow(page, token).locator('[data-testid="token-waiting"]').count()) throw new Error("the row says B has still to accept the token's terms");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1245,9 +1275,9 @@ await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a,
 });
 await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B has not accepted that token, so B has no setting for it yet; B accepts the token by itself (no payment), then refuses it, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
     const row = tokenRow(page, other);
-    await rowFigure(page, other, "held-for-you").getByText("3", { exact: true }).waitFor({ timeout: T });
-    // (None of it is B's own yet: the row has no line for B's balance.)
-    if (await row.locator('[data-testid="token-amount"]').count()) throw new Error(`the other token went straight into B's balance: ${(await row.locator('[data-testid="token-amount"]').innerText()).trim()}`);
+    await listFigureIs(page, other, "held-for-you", "3");
+    // (None of it is B's own yet: the row carries no amount of B's own.)
+    if (await rowFigure(page, other, "amount").count()) throw new Error(`the other token went straight into B's balance: ${await rowFigure(page, other, "amount").getAttribute("data-yours")}`);
     await listsTokens(page, 2);
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     const file = await snap(b, "other-token-waits");
@@ -1340,7 +1370,7 @@ await step("3e.2", "A opens the link, the Send form is filled in, and A sends it
 await nav(b.page, "Wallet");
 await liveStep("3e.3", "what A paid from the link arrives in B's balance, live", b, async (page, { reloaded } = {}) => {
     if (!reloaded) bal.b += 32500;
-    await tokenRow(page, token).getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+    await listFigureIs(page, token, "amount", amount(bal.b));
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
 });
 
@@ -1408,11 +1438,11 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         // Its "Change" opens where that is changed.
         await figures.getByRole("button", { name: "Change" }).click();
         await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
-        // The list beside it shows the token's figures: B's own balance, and
-        // no line for what is nothing (nothing is held for B or by B: 3h).
-        await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-amount"]`).waitFor({ timeout: T });
+        // The list beside it carries the token's amounts: B's own balance, and
+        // none for what is nothing (nothing is held for B or by B: 3h).
+        await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-total"][data-yours]`).waitFor({ timeout: T });
         for (const which of ["held-for-you", "held-by-you"])
-            if (await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-${which}"]`).count()) throw new Error(`wide: the list has a line of zeros (${which})`);
+            if (await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-total"][data-${which}]`).count()) throw new Error(`wide: the list carries an amount of zero (${which})`);
         // Under the list, the way to the tokens the account issues.
         await beside.locator('[data-testid="issued-tokens"]').getByRole("link", { name: "Create a token" }).waitFor({ timeout: T });
     };
@@ -1489,8 +1519,8 @@ const cliAccount = (name) => cli.account(name);
         if (!reloaded) move(own(custodian), escrow(custodian, B, SAVINGS), 50000, "savings");
         else await nav(page, "Wallet");
         const row = tokenRow(page, token);
-        await rowFigure(page, token, "held-for-you").getByText("5.0000", { exact: true }).waitFor({ timeout: T });
-        await row.locator('[data-testid="token-amount"]').getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        await listFigureIs(page, token, "held-for-you", "5.0000");
+        await listFigureIs(page, token, "amount", amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "home-held");
         await row.click();
@@ -1606,7 +1636,7 @@ const cliAccount = (name) => cli.account(name);
     await liveStep("3s.2", "what waits for B is named by the token's label, on the banner and on the list; B accepts and it is listed by that label", b, async (page, { reloaded } = {}) => {
         await banner(page).getByText(`${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
         const row = tokenRow(page, sym);
-        await rowFigure(page, sym, "held-for-you").getByText("4.00", { exact: true }).waitFor({ timeout: T });
+        await listFigureIs(page, sym, "held-for-you", "4.00");
         if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its label on the list");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "label-waits");
@@ -2080,7 +2110,7 @@ const acceptance = async (id, label, p, fn) => {
             asKeeper("transfer", { token_id: token, from: own(keeper), to: escrow(keeper, B, LOCKED), amount: { value: 20000 }, memo: "kept", data: "", flags: 0, terms: 0 });
             try {
                 await nav(page, "Wallet");
-                await rowFigure(page, token, "held-for-you").getByText("2.0000", { exact: true }).waitFor({ timeout: T });
+                await listFigureIs(page, token, "held-for-you", "2.0000");
                 await tokenRow(page, token).click();
                 const shown = (await main(page).innerText()).replace(/\s+/g, " ");
                 if (shown.includes(numberText(keeper))) throw new Error(`the token's screen names the keeper by its number, ${numberText(keeper)}: "${shown.slice(shown.indexOf("HELD FOR YOU"), shown.indexOf("HELD FOR YOU") + 220)}"`);
@@ -2132,7 +2162,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
 });
 
 // What the wallet draws only for somebody who is signed in: a token's row, an amount, a token's groups.
-const WALLET_OF_SOMEBODY = '[data-testid="token-row"], [data-testid="token-amount"], [data-testid="token-balance"], [data-testid="balance-groups"], [data-testid="your-tokens"]';
+const WALLET_OF_SOMEBODY = '[data-testid="token-row"], [data-testid="token-total"], [data-testid="token-balance"], [data-testid="balance-groups"], [data-testid="your-tokens"]';
 /**
  * What `page` shows of `who`, as a person reads it: "" when it shows nobody signed in and nothing of theirs. Nobody
  * signed in is one of two pages: the wallet with "Log in" on it, or the supervisor's sign-in page (where a chain sends
@@ -2178,9 +2208,10 @@ const showsSignedOut = async (page, who, secrets, wait = T) => {
  */
 const logOut = async (p, who) => {
     const page = p.page;
-    // What is theirs on the page now, which must be gone: the figures as they are drawn.
-    await main(page).locator('[data-testid="token-amount"]').first().waitFor({ timeout: T });
-    const figures = [...new Set((await page.locator('[data-testid="token-amount"]').allInnerTexts()).map((x) => x.trim()).filter((x) => /[1-9]/.test(x)))];
+    // What is theirs on the page now, which must be gone: each token's number as it is drawn, and the amounts in full.
+    await main(page).locator('[data-testid="token-total"]').first().waitFor({ timeout: T });
+    const drawn = await page.locator('[data-testid="token-total"]').evaluateAll((all) => all.flatMap((el) => [el.textContent, el.getAttribute("data-yours"), el.getAttribute("data-held-for-you")]));
+    const figures = [...new Set(drawn.map((x) => (x ?? "").trim()).filter((x) => /[1-9]/.test(x)))];
     if (!figures.length) throw new Error(`before logging out the wallet shows no amount of ${who}'s`);
     const secrets = [...figures, "lunch on friday", "after sign-out"];
     const mine = `{ mine(user: "${who}") { edges { node { tokenId amount } } } }`;

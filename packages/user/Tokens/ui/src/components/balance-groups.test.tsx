@@ -337,19 +337,27 @@ describe("the person's list of tokens, as the plugin answers it", () => {
             </MemoryRouter>,
         );
 
-    // FAULT: a line of zeros under a token ("Held by you 0.0000"), or a
-    // figure the page works out or leaves out by a rule of its own.
-    it.each(LISTED.map((c) => [c.name, c] as const))("shows a figure only for what is not zero: %s", (_, c) => {
+    // FAULT: more than one number under a token (a line for each amount,
+    // "Held by you 0.0000" among them), or a number the page works out
+    // or cuts by a rule of its own.
+    it.each(LISTED.map((c) => [c.name, c] as const))("shows one number of a token, the plugin's: %s", (_, c) => {
         const list = zTokenList.parse(c.list);
         const row = tokensOf(list)[0];
         for (const markup of [drawnList(list), drawnList(list, true)]) {
             const text = words(markup);
             for (const said of c.says) expect(text).toContain(words(said));
             for (const label of c.says_not) expect(text).not.toContain(label);
-            // The plugin's figures, under its labels, in its order: no other.
-            expect([...markup.matchAll(/data-figure="([^"]*)"/g)].map((m) => m[1])).toEqual(
-                row.figures.map((figure) => figure.id),
-            );
+            // One number a row, as the plugin wrote it.
+            const numbers = [...markup.matchAll(/<div[^>]*data-testid="token-total"[^>]*>([^<]*)<\/div>/g)];
+            expect(numbers.map((m) => m[1])).toEqual([row.total]);
+            // With it, for whoever asks (a pointer held over it, a walk):
+            // the plugin's amounts in full, those that are not zero, no other.
+            const [tag] = numbers[0];
+            for (const id of ["yours", "held-for-you", "held-by-you"]) {
+                const full = row.figures.find((figure) => figure.id === id)?.figure;
+                if (full === undefined) expect(tag).not.toContain(`data-${id}=`);
+                else expect(tag).toContain(`data-${id}="${full}"`);
+            }
             expect(row.figures.every((figure) => !figure.zero)).toBe(true);
             expect(markup).toContain(`href="/token/${row.token.id}"`);
         }

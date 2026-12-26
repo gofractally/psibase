@@ -273,9 +273,20 @@ pub fn issuer_not_read(token: u32, issuer: &str) -> String {
 }
 
 /// A token as the list shows it: the wallet's row of it, under the
-/// person's own name, with a line only for what is not zero.
+/// person's own name, with a line only for what is not zero, and the one
+/// number of it ([`api::ListedToken::total`]): what is the person's of
+/// it, which is every figure but what they hold for others.
 fn listed(row: api::TokenFigures, own: &OwnList) -> api::ListedToken {
+    // (A figure is the plugin's own writing of an amount, which
+    // `to_units` reads back exactly.)
+    let theirs = row
+        .figures
+        .iter()
+        .filter(|figure| figure.id != api::group::HELD_BY_YOU)
+        .filter_map(|figure| crate::show::to_units(&figure.figure, row.token.precision))
+        .fold(0u64, u64::saturating_add);
     api::ListedToken {
+        total: crate::show::short_figure(theirs, row.token.precision, TOTAL_DIGITS),
         own_name: own.name_of(row.token.id),
         token: row.token,
         token_name: row.token_name,

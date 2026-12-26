@@ -198,6 +198,51 @@ pub fn from_units(units: u64, precision: u8) -> String {
     )
 }
 
+/// A count of smallest units as ONE SHORT NUMBER of `digits` digits (at
+/// least 3), for a place that shows one figure of a token: CUT DOWN,
+/// never rounded up, so that it never says more than there is. Under
+/// ten to the `digits`, the amount itself with as many decimal places as
+/// the digits leave ("98.00", "0.01500", "1,234"; never more places than
+/// the token has); from there on in thousands, millions and so on
+/// ("90.00K", "1.234M", then B, T, Qa, Qi). Nothing: "0".
+pub fn short_figure(units: u64, precision: u8, digits: usize) -> String {
+    if units == 0 {
+        return "0".to_string();
+    }
+    let digits = digits.max(3);
+    let amount = from_units(units, precision);
+    let (whole, places) = match amount.split_once('.') {
+        Some((whole, places)) => (whole, places),
+        None => (amount.as_str(), ""),
+    };
+    let cut = |places: &str, most: usize| -> String {
+        let kept = &places[..most.min(places.len())];
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!(".{kept}")
+        }
+    };
+    if whole == "0" {
+        // (Under one: the digits are counted from the first that is not 0.)
+        let zeros = places.bytes().take_while(|b| *b == b'0').count();
+        return format!("0{}", cut(places, zeros + digits));
+    }
+    if whole.len() <= digits {
+        return format!("{}{}", grouped(whole), cut(places, digits - whole.len()));
+    }
+    const SCALES: [&str; 6] = ["K", "M", "B", "T", "Qa", "Qi"];
+    let scale = (whole.len() - 1) / 3;
+    let lead = whole.len() - 3 * scale;
+    let rest = format!("{}{places}", &whole[lead..]);
+    format!(
+        "{}{}{}",
+        &whole[..lead],
+        cut(&rest, digits - lead),
+        SCALES[scale - 1]
+    )
+}
+
 /// What was typed without the commas that group the whole part in threes
 /// ("1,000.5" is 1000.5); `None` if a comma stands anywhere else. A comma
 /// is never taken out blindly and never read as a decimal point: "1,5",
