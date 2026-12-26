@@ -2103,6 +2103,52 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     assert_eq!(applied, Ok([5, 1, 0]));
 }
 
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND NO DELTA BRINGS A ROW
+/// OF ONE (gofractally/psibase#3374). The primary of a number is the
+/// number with its lowest 8 bits made zero: these are the numbers 0 to
+/// 255. A code row of 0, of 1 or of 255 in a delta a joiner applies is
+/// refused as a put of it in a block is, in the same words; the same row
+/// for 256, the first number that is an account, is taken. No block could
+/// have left such a row.
+#[test]
+fn a_code_row_of_no_account_in_a_delta_is_refused() {
+    let mut node = Node::new("no-account-code-row");
+    node.produce(Vec::new());
+    let put = |account: u64| -> Result<[u64; 3], String> {
+        let row = psibase::CodeRow {
+            codeNum: AccountNumber::new(account),
+            flags: 0,
+            codeHash: [0x11; 32],
+            vmType: 0,
+            vmVersion: 1,
+        };
+        let mut delta = state_delta::Writer::new(3, 3);
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&psibase::code_key(row.codeNum)),
+            &psio::to_pssz(&row),
+        );
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    for number in [0, 1, 255] {
+        assert_eq!(
+            put(number).err().as_deref(),
+            Some(
+                "state delta: native table 2: \
+                 CodeRow is of no account: the primary of its account is 0"
+            ),
+            "number {number}"
+        );
+    }
+    assert_eq!(put(256), Ok([1, 0, 0]));
+}
+
 /// The claim gas record (native table 32, doc/consensus/claims-build.md,
 /// 4.2) in a delta a joiner applies: its row is held to its form and its
 /// key, by the cases of the vector file (`table.rows` of `claim-gas.json`,
@@ -2190,23 +2236,55 @@ fn a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key() {
 /// An account's row of code entries (native table 34,
 /// gofractally/psibase#3374) in a delta a joiner applies is held to the
 /// canonical form a put in a block is held to, by the same one check: no
-/// block could have left another row. A removal is taken: an account
-/// whose last entry was removed has no row.
+/// block could have left another row. That is so of a put record and of
+/// what a part record makes of the row that is there. A removal is taken:
+/// an account whose last entry was removed has no row.
+///
+/// The deltas are applied in ONE session, each on what the one before
+/// left, and the row is read back after each: a put that is there, a
+/// change of it, the refusals over it, its removal, the refusals where
+/// there is none. Then the vector file's rows, each as a put record.
 #[test]
 fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
+    const PREFIX: &str = "state delta: native table 34: ";
+    const FORMAT: &str = "CodeEntriesRow has invalid format";
+    const KEY: &str = "CodeEntriesRow has incorrect key";
+    const NO_ACCOUNT: &str =
+        "CodeEntriesRow is of an account whose primary is 0, which is no account";
+    const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
+    const KIND_ZERO: &str =
+        "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
+    const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
+    const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-entries.json"
+    ))
+    .unwrap();
+    assert_eq!(file["put"]["deltaPrefix"].as_str(), Some(PREFIX));
+    let unhex = |text: &str| psio::hex::from_hex(text).unwrap();
+
     let mut node = Node::new("code-entries-rows");
     node.produce(Vec::new());
+    let writer = node.shared.create_writer();
+    let database = Database::new(node.shared.clone(), node.shared.get_head());
+    let _session = database.start_write(writer.clone()).unwrap();
     let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
         let mut delta = state_delta::Writer::new(3, 3);
         records(&mut delta);
-        let bytes = delta.finish();
-        let writer = node.shared.create_writer();
-        let database = Database::new(node.shared.clone(), node.shared.get_head());
-        let _session = database.start_write(writer.clone()).unwrap();
-        state_deltas::apply(&database, &bytes)
+        state_deltas::apply(&database, &delta.finish())
             .map(|applied| applied.records)
             .map_err(|e| e.to_string())
     };
+    let stored = |key: &[u8]| database.kv_get_raw(psibase::DbId::Native, key).unwrap();
+    let put = |key: &[u8], value: &[u8]| apply(&|delta| delta.put(state_delta::NATIVE, key, value));
+    // The part record that makes `after` of `before`: their exclusive-or.
+    let part = |key: &[u8], before: &[u8], after: &[u8]| {
+        assert_eq!(before.len(), after.len());
+        let xor: Vec<u8> = before.iter().zip(after).map(|(a, b)| a ^ b).collect();
+        apply(&|delta| delta.part(state_delta::NATIVE, key, &xor))
+    };
+    let refused = |why: &str| Some(format!("{PREFIX}{why}"));
+
     let alice: AccountNumber = "alice".parse().unwrap();
     let key = psio::to_key(&psibase::code_entries_key(alice));
     let row = |entries: &[(u8, u8)]| {
@@ -2221,61 +2299,166 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
                 .collect(),
         })
     };
-    let put = |key: &[u8], value: Vec<u8>| {
-        let key = key.to_vec();
-        apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value))
-    };
-    assert_eq!(put(&key, row(&[(1, 0xab), (7, 0xcd)])), Ok([1, 0, 0]));
     let mut other_key = key.clone();
     other_key[10] ^= 1;
-    for (name, at, value, why) in [
+    // The rows with a member this node does not know, of the vector file:
+    // a reader that skips such members reads a row from each.
+    let wider: Vec<(String, Vec<u8>)> = file["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case.get("skipping").is_some())
+        .map(|case| {
+            let value = unhex(case["value"].as_str().unwrap());
+            assert!(psio::from_pssz::<psibase::CodeEntriesRow>(&value).is_ok());
+            (case["name"].as_str().unwrap().to_string(), value)
+        })
+        .collect();
+    assert!(wider.len() >= 4);
+    let mut bad: Vec<(String, Vec<u8>, Vec<u8>, &str)> = vec![
+        ("other bytes".into(), key.clone(), b"junk".to_vec(), FORMAT),
         (
-            "other bytes",
-            &key,
-            b"junk".to_vec(),
-            "CodeEntriesRow has invalid format",
-        ),
-        (
-            "another account's key",
-            &other_key,
+            "another account's key".into(),
+            other_key.clone(),
             row(&[(1, 0xab)]),
-            "CodeEntriesRow has incorrect key",
+            KEY,
+        ),
+        // (an account whose primary is 0 is no account: the row of
+        // account 0 and of the number 255, each under its own key)
+        (
+            "account 0".into(),
+            psio::to_key(&psibase::code_entries_key(AccountNumber::new(0))),
+            psio::to_pssz(&psibase::CodeEntriesRow {
+                account: AccountNumber::new(0),
+                entries: vec![psibase::CodeEntry {
+                    kind: 1,
+                    hash: [0xab; 32],
+                }],
+            }),
+            NO_ACCOUNT,
         ),
         (
-            "no entry",
-            &key,
-            row(&[]),
-            "CodeEntriesRow has no entry: an account with no entry has no row",
+            "the account numbered 255".into(),
+            psio::to_key(&psibase::code_entries_key(AccountNumber::new(255))),
+            psio::to_pssz(&psibase::CodeEntriesRow {
+                account: AccountNumber::new(255),
+                entries: vec![psibase::CodeEntry {
+                    kind: 1,
+                    hash: [0xab; 32],
+                }],
+            }),
+            NO_ACCOUNT,
         ),
+        ("no entry".into(), key.clone(), row(&[]), NO_ENTRY),
+        ("kind 0".into(), key.clone(), row(&[(0, 0xab)]), KIND_ZERO),
         (
-            "kind 0",
-            &key,
-            row(&[(0, 0xab)]),
-            "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
-        ),
-        (
-            "a hash of zeros",
-            &key,
+            "a hash of zeros".into(),
+            key.clone(),
             row(&[(1, 0)]),
-            "CodeEntriesRow has an entry whose hash is all zeros",
+            ZERO_HASH,
         ),
         (
-            "a kind twice",
-            &key,
+            "a kind twice".into(),
+            key.clone(),
             row(&[(1, 0xab), (1, 0xab)]),
-            "CodeEntriesRow's kinds do not strictly rise",
+            NOT_RISING,
         ),
-    ] {
-        assert_eq!(
-            put(at, value).err(),
-            Some(format!("state delta: native table 34: {why}")),
-            "{name}"
-        );
+    ];
+    for (name, value) in &wider {
+        bad.push((name.clone(), key.clone(), value.clone(), FORMAT));
     }
+
+    // A PUT RECORD: the row is there after it.
+    assert_eq!(stored(&key), None);
+    let first = row(&[(1, 0xab), (7, 0xcd)]);
+    assert_eq!(put(&key, &first), Ok([1, 0, 0]));
+    assert_eq!(stored(&key), Some(first.clone()));
+
+    // A PART RECORD changes the row that is there: another hash under a
+    // kind, and another kind (still rising).
+    let second = row(&[(1, 0xab), (7, 0xef)]);
+    assert_eq!(part(&key, &first, &second), Ok([0, 0, 1]));
+    assert_eq!(stored(&key), Some(second.clone()));
+    let third = row(&[(1, 0xab), (9, 0xef)]);
+    assert_eq!(part(&key, &second, &third), Ok([0, 0, 1]));
+    assert_eq!(stored(&key), Some(third.clone()));
+    // What a part record would make of it is held to the same form: one
+    // that leaves a row no block could have left is refused in the rule's
+    // words, and the row stays as it was.
+    for (name, after, why) in [
+        ("kind 0", row(&[(0, 0xab), (9, 0xef)]), KIND_ZERO),
+        ("a hash of zeros", row(&[(1, 0xab), (9, 0)]), ZERO_HASH),
+        ("a kind twice", row(&[(1, 0xab), (1, 0xef)]), NOT_RISING),
+        ("kinds falling", row(&[(9, 0xab), (1, 0xef)]), NOT_RISING),
+    ] {
+        assert_eq!(part(&key, &third, &after).err(), refused(why), "{name}");
+        assert_eq!(stored(&key), Some(third.clone()), "{name}");
+    }
+    // (the account's bytes changed: the row is another account's, under
+    // this key; the size of an entry's fixed part changed: no row at all)
+    let mut others = third.clone();
+    others[4] ^= 1;
+    assert_eq!(part(&key, &third, &others).err(), refused(KEY));
+    let mut wrong_size = third.clone();
+    wrong_size[24] ^= 1;
+    assert_eq!(part(&key, &third, &wrong_size).err(), refused(FORMAT));
+    assert_eq!(stored(&key), Some(third.clone()));
+
+    // A PUT RECORD OVER THE ROW that breaks a rule is refused, and the row
+    // stays as it was.
+    for (name, at, value, why) in &bad {
+        assert_eq!(put(at, value).err(), refused(why), "{name}, over a row");
+        assert_eq!(stored(&key), Some(third.clone()), "{name}");
+        assert_eq!(stored(&other_key), None, "{name}");
+    }
+
+    // THE REMOVAL OF THE ROW THAT IS THERE: it is gone.
     assert_eq!(
         apply(&|delta| delta.remove(state_delta::NATIVE, &key)),
         Ok([0, 1, 0])
     );
+    assert_eq!(stored(&key), None);
+    // Where the account has no row: the same refusals, and still none.
+    for (name, at, value, why) in &bad {
+        assert_eq!(put(at, value).err(), refused(why), "{name}, no row");
+        assert_eq!(stored(at), None, "{name}");
+    }
+
+    // THE VECTOR FILE, row by row, each as a put record where its key has
+    // no row. The table is the key's first two bytes: every key of table
+    // 34 is held to this check, whatever follows them. (A key that is not
+    // of table 34 is another table's row, or none: not this check's.)
+    let (mut taken, mut not_taken) = (0, 0);
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let at = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        if !at.starts_with(&[0, 34]) {
+            continue;
+        }
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(put(&at, &value), Ok([1, 0, 0]), "{name}");
+                assert_eq!(stored(&at), Some(value), "{name}");
+                assert_eq!(
+                    apply(&|delta| delta.remove(state_delta::NATIVE, &at)),
+                    Ok([0, 1, 0])
+                );
+                taken += 1;
+            }
+            "refused" => {
+                let why = case["why"].as_str().unwrap();
+                assert_eq!(put(&at, &value).err(), refused(why), "{name}");
+                texts.insert(why.to_string());
+                not_taken += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        assert_eq!(stored(&at), None, "{name}");
+    }
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && not_taken >= 43, "{taken}, {not_taken}");
 }
 
 /// A database that holds a join by deltas that did not finish is opened

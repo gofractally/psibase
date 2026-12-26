@@ -17,9 +17,14 @@
 //! transaction's size, and 8 MiB a call for the values beside.
 
 use anyhow::{anyhow, Result};
-use psio::pssz::schema_ir::{AnyType, AnyValue, Func, Schema};
-use psio::pssz::Pssz;
-use psio::pssz_dynamic::json::{json_to_pssz, json_to_value, pssz_to_json, value_to_json};
+use psio::pssz::schema_ir::{
+    AnyType, AnyValue, Array, BoundedList, Func, List, Member, Object, Schema, Struct,
+};
+use psio::pssz::{Pssz, PsszError};
+use psio::pssz_dynamic::json::{
+    json_to_pssz, json_to_value, json_to_value_beside, pssz_to_json, value_to_json,
+    value_to_json_beside,
+};
 use psio::pssz_dynamic::{decode_compatible, encode, Value};
 use psio::IJson as Json;
 
@@ -36,6 +41,19 @@ use psio::IJson as Json;
 // and only a byte value is replaced. A marker anywhere else is refused in
 // words, and so is a value sent beside that no marker names, or one named
 // twice. Bytes written as hex text in the JSON are read as before.
+//
+// A MARKER STANDS AT A BYTES PLACE WHATEVER THAT PLACE TAKES. A marker is
+// 20 bytes; the place may take exactly 4, exactly 36, or at most 8. So the
+// TEXT of such a call, and of such a result, is read and written by a form
+// of the schema in which every bytes place takes any count (`any_count`),
+// and that form is for the text alone. It is a copy of the whole schema, so
+// it is made ONCE FOR AN INTERFACE, when the interface is read (`Reflect`
+// keeps it), and never for a call. What is packed is packed by the
+// schema as it is, and what was packed is read by it: THE PLACE'S OWN RULE
+// IS JUDGED ON THE BYTES THAT CAME, and never on a marker. A value its
+// place does not take is refused in words that say the place, its rule and
+// the count that came (`misfit`); bytes written as hex text in the JSON of
+// such a call are judged the same way.
 
 /// The most the byte values of one call, or of one result, may be together.
 pub const MAX_BESIDE_BYTES: usize = 8 * 1024 * 1024;
@@ -103,6 +121,204 @@ fn each_leaf(value: &mut Value, visit: &mut impl FnMut(&mut Value) -> Result<()>
         Value::Optional(Some(inner)) => each_leaf(inner, visit),
         Value::Variant { value, .. } => each_leaf(value, visit),
         leaf => visit(leaf),
+    }
+}
+
+/// Whether `ty` is a bytes place (psio's `hex`: a list, a bounded list or a
+/// fixed count of bytes), alone or inside optionals.
+fn holds_bytes(schema: &Schema, ty: &AnyType) -> bool {
+    match schema.resolve(ty).map(|ty| &ty.value) {
+        Ok(AnyValue::Custom(custom)) => custom.id == "hex",
+        Ok(AnyValue::Option(inner)) => holds_bytes(schema, &inner.r#type),
+        _ => false,
+    }
+}
+
+/// `ty` (a type of a copy of `schema`) with every bytes place in it taking
+/// any count: a fixed count and a bounded list of bytes become a list, and
+/// a member that is bytes loses the rule of its own (`lengthBound`).
+fn loosen(schema: &Schema, ty: &mut AnyType) {
+    match &mut ty.value {
+        AnyValue::Custom(custom) if custom.id == "hex" => {
+            let item = match schema.resolve(&custom.r#type).map(|inner| &inner.value) {
+                Ok(AnyValue::Array(array)) => Some(array.r#type.clone()),
+                Ok(AnyValue::BoundedList(list)) => Some(list.r#type.clone()),
+                _ => None,
+            };
+            if let Some(item) = item {
+                custom.r#type = Box::new(AnyType::new(AnyValue::List(List { r#type: item })));
+            }
+        }
+        AnyValue::Custom(custom) => loosen(schema, &mut custom.r#type),
+        AnyValue::Struct(Struct { members, .. }) | AnyValue::Object(Object { members, .. }) => {
+            for member in members {
+                if holds_bytes(schema, &member.r#type) {
+                    member.attributes.retain(|a| a.name != "lengthBound");
+                }
+                loosen(schema, &mut member.r#type);
+            }
+        }
+        AnyValue::Variant(variant) => variant
+            .members
+            .iter_mut()
+            .for_each(|member| loosen(schema, &mut member.r#type)),
+        AnyValue::Tuple(tuple) => tuple
+            .members
+            .iter_mut()
+            .for_each(|member| loosen(schema, member)),
+        AnyValue::Array(Array { r#type, .. })
+        | AnyValue::List(List { r#type })
+        | AnyValue::BoundedList(BoundedList { r#type, .. }) => loosen(schema, r#type),
+        AnyValue::Option(inner) => loosen(schema, &mut inner.r#type),
+        AnyValue::Nested(inner) => loosen(schema, &mut inner.r#type),
+        _ => (),
+    }
+}
+
+/// THE FORM OF `schema` IN WHICH EVERY BYTES PLACE TAKES ANY COUNT: for the
+/// text of a call or of a result whose byte values are beside it, where a
+/// marker stands at the place. Nothing is packed or unpacked by it. (A copy
+/// of the whole schema: `Reflect` makes it once and keeps it.)
+fn any_count(schema: &Schema) -> Schema {
+    let mut loose = schema.clone();
+    for named in &mut loose.types {
+        loosen(schema, &mut named.r#type);
+    }
+    loose
+}
+
+/// What a bytes place takes, by its own rule.
+#[derive(Clone, Copy)]
+enum Takes {
+    Exactly(u64),
+    AtMost(u64),
+    AtLeast(u64),
+}
+
+fn n_bytes(count: u64) -> String {
+    match count {
+        1 => "1 byte".to_string(),
+        count => format!("{count} bytes"),
+    }
+}
+
+/// That `place` does not take `came` bytes, by the first of `rules` that
+/// says so; none, where it takes them.
+fn not_taken(place: &str, rules: &[Takes], came: usize) -> Option<String> {
+    let came = came as u64;
+    rules.iter().find_map(|rule| {
+        let (broken, takes, count) = match *rule {
+            Takes::Exactly(count) => (came != count, "exactly", count),
+            Takes::AtMost(count) => (came > count, "at most", count),
+            Takes::AtLeast(count) => (came < count, "at least", count),
+        };
+        broken.then(|| {
+            format!(
+                "`{place}` takes {takes} {}, and {} came",
+                n_bytes(count),
+                n_bytes(came)
+            )
+        })
+    })
+}
+
+/// A member's own rule for its count (`lengthBound`: `max=N`, `exact=N`,
+/// `min=N`, separated by commas).
+fn member_rules(member: &Member) -> Vec<Takes> {
+    member
+        .attributes
+        .iter()
+        .filter(|a| a.name == "lengthBound")
+        .filter_map(|a| a.value.as_deref())
+        .flat_map(|rules| rules.split(','))
+        .filter_map(|rule| {
+            let (name, count) = rule.split_once('=')?;
+            let count = count.trim().parse().ok()?;
+            match name.trim() {
+                "exact" => Some(Takes::Exactly(count)),
+                "max" => Some(Takes::AtMost(count)),
+                "min" => Some(Takes::AtLeast(count)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// THE FIRST BYTE VALUE IN `value` THAT ITS PLACE DOES NOT TAKE, in words
+/// that say the place (`place`, and on from there by member, alternative
+/// and element), its rule and the count that came. For the words alone:
+/// whether a value is packed is psio's to judge, by the schema, and this is
+/// asked only of a value psio has refused.
+fn misfit(
+    schema: &Schema,
+    ty: &AnyType,
+    value: &Value,
+    place: &str,
+    depth: usize,
+) -> Option<String> {
+    if depth > 64 {
+        return None;
+    }
+    let inside =
+        |ty: &AnyType, value: &Value, place: &str| misfit(schema, ty, value, place, depth + 1);
+    match (&schema.resolve(ty).ok()?.value, value) {
+        (AnyValue::Custom(custom), Value::Bytes(bytes)) if custom.id == "hex" => {
+            let rule = match &schema.resolve(&custom.r#type).ok()?.value {
+                AnyValue::Array(array) => Takes::Exactly(array.len),
+                AnyValue::BoundedList(list) => Takes::AtMost(list.maxCount),
+                _ => return None,
+            };
+            not_taken(place, &[rule], bytes.len())
+        }
+        // (Whatever else is around a place: a box, say.)
+        (AnyValue::Custom(custom), value) => inside(&custom.r#type, value, place),
+        (AnyValue::Option(inner), Value::Optional(Some(value))) => {
+            inside(&inner.r#type, value, place)
+        }
+        (AnyValue::Nested(inner), value) => inside(&inner.r#type, value, place),
+        (
+            AnyValue::Struct(Struct { members, .. }) | AnyValue::Object(Object { members, .. }),
+            Value::Record(fields),
+        ) => fields.iter().find_map(|(name, value)| {
+            let member = members.iter().find(|member| &member.name == name)?;
+            let place = match place {
+                "" => name.clone(),
+                place => format!("{place}.{name}"),
+            };
+            // (The member's own rule, where it has one: of the bytes, also
+            // inside an optional.)
+            let mut bytes = value;
+            while let Value::Optional(Some(inner)) = bytes {
+                bytes = inner;
+            }
+            let own = match bytes {
+                Value::Bytes(bytes) if holds_bytes(schema, &member.r#type) => {
+                    not_taken(&place, &member_rules(member), bytes.len())
+                }
+                _ => None,
+            };
+            own.or_else(|| inside(&member.r#type, value, &place))
+        }),
+        (AnyValue::Variant(variant), Value::Variant { selector, value }) => {
+            let member = variant.members.get(*selector)?;
+            inside(&member.r#type, value, &format!("{place}.{}", member.name))
+        }
+        (AnyValue::Tuple(tuple), Value::Sequence(items)) => tuple
+            .members
+            .iter()
+            .zip(items)
+            .enumerate()
+            .find_map(|(n, (ty, value))| inside(ty, value, &format!("{place}[{n}]"))),
+        (
+            AnyValue::Array(Array { r#type, .. })
+            | AnyValue::List(List { r#type })
+            | AnyValue::BoundedList(BoundedList { r#type, .. }),
+            Value::Sequence(items),
+        ) => items
+            .iter()
+            .enumerate()
+            .find_map(|(n, value)| inside(r#type, value, &format!("{place}[{n}]"))),
+        _ => None,
     }
 }
 
@@ -243,7 +459,11 @@ fn marker_bytes(n: u32) -> [u8; 16] {
 /// A module's interface, by its schema.
 pub struct Reflect {
     pub service: String,
+    /// The schema as the module gave it. It is read, and never changed
+    /// after `of`: `any_count` is its form as it was then.
     pub schema: Schema,
+    /// `schema` with every bytes place taking any count (see `any_count`).
+    any_count: Schema,
 }
 
 impl Reflect {
@@ -260,8 +480,19 @@ impl Reflect {
             .map_err(|e| anyhow!("{service}: its schema: {e}"))?;
         Ok(Reflect {
             service: service.to_string(),
+            any_count: any_count(&schema),
             schema,
         })
+    }
+
+    /// For the text of a call or of a result whose byte values are beside
+    /// it: the kept form of the schema, and the form of `ty` (one method's
+    /// arguments or its result), in which every bytes place takes any
+    /// count. Only `ty` is copied here.
+    fn any_count(&self, ty: &AnyType) -> (&Schema, AnyType) {
+        let mut root = ty.clone();
+        loosen(&self.schema, &mut root);
+        (&self.any_count, root)
     }
 
     /// The method or event `name`, and the interface it is of.
@@ -304,6 +535,8 @@ impl Reflect {
     /// A method's arguments, JSON to packed, with the byte values that came
     /// BESIDE the JSON (see BYTE VALUES BESIDE THE JSON): each takes the
     /// place of its marker, which must stand where the method takes bytes.
+    /// What the place takes (any count, a fixed count, at most so many) is
+    /// judged on the value that came, when it is packed.
     pub fn request_body_beside(
         &self,
         method: &str,
@@ -318,7 +551,10 @@ impl Reflect {
         within(&bytes).map_err(of)?;
         let json = if json.trim().is_empty() { "{}" } else { json };
         let ty = self.arguments(interface, method)?;
-        let mut value = json_to_value::<Json>(&self.schema, ty, json.as_bytes())
+        // (The text is read with every bytes place taking any count: a
+        // marker is 20 bytes, whatever its place takes.)
+        let (loose, read_as) = self.any_count(ty);
+        let mut value = json_to_value::<Json>(loose, &read_as, json.as_bytes())
             .map_err(|e| of(anyhow!("{e}")))?;
         let mut beside: Vec<Option<Vec<u8>>> = bytes.into_iter().map(Some).collect();
         each_leaf(&mut value, &mut |leaf| {
@@ -346,7 +582,14 @@ impl Reflect {
                 "the byte value {n} was sent where the method takes no bytes"
             )));
         }
-        encode::<Pssz>(&self.schema, ty, &value).map_err(|e| of(anyhow!("{e}")))
+        // (Packed by the schema as it is: each place's own rule, on the
+        // bytes that came.)
+        encode::<Pssz>(&self.schema, ty, &value).map_err(|e| {
+            of(match misfit(&self.schema, ty, &value, "", 0) {
+                Some(said) => anyhow!(said),
+                None => anyhow!("{e}"),
+            })
+        })
     }
 
     /// A method's result, packed to JSON with its byte values BESIDE it
@@ -383,18 +626,36 @@ impl Reflect {
                 !texts.iter().any(|t| t.contains(&digits))
             })
             .ok_or_else(|| of(anyhow!("its byte values could not be marked")))?;
+        // WHICH VALUES ARE BYTE VALUES IS THE SCHEMA'S TO SAY, through psio's
+        // own writer: it hands over the bytes of each bytes place, in the
+        // order of the text, and leaves the place empty in the text. (A
+        // number of 256 bits is 32 bytes too, and is no byte value.)
         let mut bytes: Vec<Vec<u8>> = Vec::new();
-        each_leaf(&mut value, &mut |leaf| {
-            if let Value::Bytes(found) = leaf {
-                let mut mark = chosen.to_vec();
-                mark.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-                bytes.push(std::mem::replace(found, mark));
-            }
-            Ok(())
-        })?;
+        let text = value_to_json_beside::<Json>(&self.schema, result, &value, None, &mut bytes)
+            .map_err(|e| of(anyhow!("{e}")))?;
         within(&bytes).map_err(of)?;
+        if bytes.is_empty() {
+            return Ok(Beside {
+                json: text,
+                marker: upper_hex(&chosen),
+                bytes,
+            });
+        }
+        // Each of those places then holds its marker: the text is read with
+        // the markers for the bytes, and written with them as the text they
+        // are; both by the form in which a bytes place takes any count (a
+        // marker is 20 bytes, whatever its place takes).
+        let (loose, write_as) = self.any_count(result);
+        let mut marker_of = |n: usize| -> std::result::Result<Vec<u8>, PsszError> {
+            let mut mark = chosen.to_vec();
+            mark.extend_from_slice(&(n as u32).to_be_bytes());
+            Ok(mark)
+        };
+        let (marked, _) =
+            json_to_value_beside::<Json>(loose, &write_as, text.as_bytes(), None, &mut marker_of)
+                .map_err(|e| of(anyhow!("{e}")))?;
         let json =
-            value_to_json::<Json>(&self.schema, result, &value).map_err(|e| of(anyhow!("{e}")))?;
+            value_to_json::<Json>(loose, &write_as, &marked).map_err(|e| of(anyhow!("{e}")))?;
         Ok(Beside {
             json,
             marker: upper_hex(&chosen),

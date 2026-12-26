@@ -860,7 +860,7 @@ export const partOne = async (options = {}) => {
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
     // WALK_BROWSER=webkit: the same walk in WebKit, with a software passkey in place of a virtual device (which
-    // WebKit has none of: packages/user/Vault/e2e/soft-passkey.mjs, imported from where it is). WebKit cannot be told
+    // WebKit has none of: packages/user/Vault/e2e/soft-passkey.mjs, where every walk takes it from). WebKit cannot be told
     // one CA's key: there the node's certificate is not checked by the browser (the walk's own requests still are).
     if (process.env.WALK_BROWSER === "webkit") {
         const { webkit } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");

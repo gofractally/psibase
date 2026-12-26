@@ -377,6 +377,7 @@ fn an_apps_grant_reaches_no_site_its_own_users_or_another_accounts(
     let files: Vec<(&str, &[u8])> = vec![("index.html", b"<p>alice's page</p>")];
     a.setPath("/site".into(), put_tree(&chain, alice, &files).to_string())
         .get()?;
+    publish_site(&chain, alice);
     chain.finish_block();
     let site = entry_at(&chain, alice, "/site").unwrap().cid;
     let evil = store(&chain, alice, b"<script>evil()</script>");
@@ -430,6 +431,11 @@ fn an_apps_grant_reaches_no_site_its_own_users_or_another_accounts(
         entry_at(&chain, alice, "/site").unwrap().cid,
         site,
         "alice's site is as she left it"
+    );
+    assert_eq!(
+        (site_entry(&chain, alice), published(&chain, alice)),
+        (Some(site), Some(site)),
+        "and so is what she published"
     );
     // And what her site serves is her page.
     let reply = chain

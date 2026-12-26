@@ -33,6 +33,11 @@ export const compare = (a: Ratio, b: Ratio): number => {
     return l < r ? -1 : l > r ? 1 : 0;
 };
 export const samePrice = (a: Price | null, b: Price | null): boolean => !!a && !!b && a.m === b.m && a.x === b.x;
+/** A limit IS the grid price `at`: an order with it rests at the very price it names, whichever side it is of. */
+export const onGrid = (limit: Ratio, at: Price): boolean => compare(limit, gridRatio(at)) === 0;
+/** The grid's two ends: the lowest and the highest price an order can rest at. */
+export const GRID_LOWEST: Price = { m: M_MIN, x: X_MIN };
+export const GRID_HIGHEST: Price = { m: M_MAX, x: X_MAX };
 /** The order of grid prices. */
 export const rank = (p: Price): number => (p.x - X_MIN) * 1024 + p.m;
 /** `d` grid positions up (or down). */
@@ -77,6 +82,20 @@ export function parsePrice(text: string, basePrecision: number, quotePrecision: 
     const digits = BigInt((whole || "0") + part);
     if (digits === 0n) return null;
     return fit({ quote: digits * pow10(quotePrecision), base: pow10(part.length) * pow10(basePrecision) }, side);
+}
+
+/**
+ * A TYPED FIGURE THAT IS OUTSIDE THE GRID: "below" its lowest price, "above" its highest. Null: it is inside the grid,
+ * or it is no figure at all (nothing typed, nought). EXACT: the figure as typed, every digit of it, held against the
+ * grid's two ends as whole numbers. It is NOT first made to fit two u64 (`fit`, which brings a long figure back
+ * toward its side): what is asked here is where the figure the person typed stands, not what an order could carry.
+ */
+export function outsideGrid(text: string, basePrecision: number, quotePrecision: number): "below" | "above" | null {
+    const [whole, part = ""] = clean(text, 40).split(".");
+    const digits = BigInt((whole || "0") + part);
+    if (digits === 0n) return null;
+    const typed: Ratio = { quote: digits * pow10(quotePrecision), base: pow10(part.length) * pow10(basePrecision) };
+    return compare(typed, gridRatio(GRID_LOWEST)) < 0 ? "below" : compare(typed, gridRatio(GRID_HIGHEST)) > 0 ? "above" : null;
 }
 
 /**

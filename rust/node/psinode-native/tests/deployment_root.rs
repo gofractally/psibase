@@ -3,8 +3,8 @@
 //! fork databases: what the node makes of the code row and the row of
 //! code entries of each account a block wrote, what it does when a row of
 //! its own tree is damaged, what the end of a block looks at and costs, the
-//! order it takes the accounts in, and that a block whose header has no
-//! root is not taken.
+//! order it takes the accounts in, that the numbers whose primary is 0 are
+//! no account, and that a block whose header has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -29,19 +29,22 @@
 
 mod common;
 use common::Scratch;
+use psibase::deployments::{Deployment, Proof};
 use psibase::{
-    sha256, AccountNumber, Action, BlockTime, Checksum256, CodeEntriesRow, CodeEntry, CodeRow,
-    DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
+    sha256, AccountNumber, Action, BlockTime, Checksum256, Claim, CodeEntriesRow, CodeEntry,
+    CodeRow, DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction,
+    StateChecksum, StateSignature, StatusRow, Tapos, Transaction,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
-use psinode_native::deployments::{work, Work};
+use psinode_native::deployments::{work, Proved, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::state_delta::{self, Record};
 use psinode_native::state_deltas::StateDeltas;
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Error;
+use psinode_storage::layout::{self, BlockPart};
 use psinode_storage::{DatabaseConfig, OpenMode};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -69,13 +72,24 @@ struct Rows {
 
 /// An account's leaf, as (what is hashed, the leaf's row); `None` for an
 /// account that has no leaf: one with no code hash and no row of entries.
+/// And `None` for a number whose primary is 0, whatever rows it is given:
+/// the numbers 0 to 255 are no account ([`leaf_of_any_number`] is the leaf
+/// without that rule).
+fn leaf(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
+    if account >> 8 == 0 {
+        return None;
+    }
+    leaf_of_any_number(account, rows)
+}
+
+/// What [`leaf`] is for an account, asked of any number.
 ///
 /// The row: the hash of the entry of kind 1 (32 zero bytes where there is
 /// none), the code hash, the vm type, the vm version (the three zero where
 /// the code hash is), then each entry of another kind as its kind and its
 /// hash, in rising order. What is hashed: `40`, the account number least
 /// significant byte first, the row.
-fn leaf(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
+fn leaf_of_any_number(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
     let code = rows.code.filter(|(hash, _, _)| *hash != [0; 32]);
     if code.is_none() && rows.entries.is_empty() {
         return None;
@@ -245,9 +259,17 @@ fn named(account: &str) -> u64 {
     AccountNumber::from_exact(account).unwrap().value
 }
 
-/// Every form of code row and of row of code entries the write checks
-/// admit, each on an account of its own; and five accounts by number,
-/// which part at the lowest bit, at the highest, and in between.
+/// The cases of the vectors, eighteen: ten forms of code row and of row
+/// of code entries that the write checks admit, each on an account of
+/// its own (not every row they admit: none here has more than three
+/// entries); five accounts by number, which part at the lowest bit, at
+/// the highest, and in between (256 is the first number that is an
+/// account, 257 and 511 its sub-numbers 1 and 255); and the numbers 0, 1
+/// and 255, whose primary is 0: no account. Each of those three is given
+/// a code row here and has no leaf. (No block and no state delta leaves
+/// such a row: the write checks refuse it,
+/// `a_code_row_of_no_account_is_refused_at_the_write`. A snapshot's rows
+/// are held only by the signed hash of the whole state.)
 fn forms() -> Vec<Form> {
     let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
     let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
@@ -297,9 +319,12 @@ fn forms() -> Vec<Form> {
         ),
         form("no row", "ivan", None, &[]),
         form("code row with no hash", "judy", Some(([0; 32], 0, 1)), &[]),
+        numbered("account 0", 0, 0x0a),
         numbered("account 1", 1, 0x01),
-        numbered("account 2", 2, 0x02),
-        numbered("account 3", 3, 0x03),
+        numbered("account 255", 255, 0x0f),
+        numbered("account 256", 0x100, 0x10),
+        numbered("account 257", 0x101, 0x11),
+        numbered("account 511", 0x1ff, 0x1f),
         numbered("account with the highest bit alone", 1 << 63, 0x80),
         numbered("account of all ones", u64::MAX, 0xff),
     ]
@@ -314,21 +339,21 @@ fn trees() -> Vec<(&'static str, Vec<&'static str>)> {
         .collect();
     vec![
         ("no leaf", vec![]),
-        ("one leaf", vec!["account 1"]),
+        ("one leaf", vec!["account 256"]),
         (
             "two that part at the lowest bit",
-            vec!["account 2", "account 3"],
+            vec!["account 256", "account 257"],
         ),
         (
             "two that part at the highest bit",
-            vec!["account 1", "account with the highest bit alone"],
+            vec!["account 256", "account with the highest bit alone"],
         ),
         (
             "the five by number",
             vec![
-                "account 1",
-                "account 2",
-                "account 3",
+                "account 256",
+                "account 257",
+                "account 511",
                 "account with the highest bit alone",
                 "account of all ones",
             ],
@@ -400,6 +425,11 @@ fn made() -> Value {
             "leaf, and hashed, hash, key and row are null. Otherwise row is the leaf's row of native",
             "table 33 under key, hashed is 40, the account number least significant byte first, and",
             "the row, and hash is the SHA-256 of hashed.",
+            "An account whose primary is 0 is no account: the numbers 0 to 255 (the primary is the",
+            "number with its lowest 8 bits made zero). The cases account 0, account 1 and account",
+            "255 are given a code row and have no leaf. No block and no state delta leaves such a",
+            "row: a node refuses it where either writes it. A snapshot's rows are held only by the",
+            "signed hash of the whole state.",
             "trees: the tree of the leaves of the cases named: the root a block header carries and",
             "every row of native table 33, in key order.",
         ],
@@ -449,6 +479,7 @@ fn the_vectors_are_what_the_rule_gives() {
     let text = |case: &Value, name: &str| case[name].as_str().map(unhex);
     let mut with_leaf = 0;
     let mut further = 0;
+    let mut no_account = Vec::new();
     for case in file["leaves"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let account: u64 = case["account"].as_str().unwrap().parse().unwrap();
@@ -457,8 +488,14 @@ fn the_vectors_are_what_the_rule_gives() {
         }
         let entries = case["entries"].as_array().unwrap();
         let hash_of_code = case["codeRow"]["codeHash"].as_str().map(unhex);
-        let has_leaf = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
+        let has_rows = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
+        // (the primary: the number with its lowest 8 bits made zero)
+        let has_leaf = account >> 8 != 0 && has_rows;
         assert_eq!(case["hasLeaf"].as_bool().unwrap(), has_leaf, "{name}");
+        if account >> 8 == 0 {
+            assert!(has_rows, "{name}: it is the number that leaves it no leaf");
+            no_account.push(account);
+        }
         if !has_leaf {
             for part in ["hashed", "hash", "key", "row"] {
                 assert!(case[part].is_null(), "{name}: {part}");
@@ -486,6 +523,7 @@ fn the_vectors_are_what_the_rule_gives() {
         (13, 4),
         "cases with a leaf, and with an entry of a kind above 1"
     );
+    assert_eq!(no_account, [0, 1, 255], "the numbers that are no account");
     let leaves = file_leaves(&file);
     for case in file["trees"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -526,14 +564,17 @@ fn the_vectors_are_what_the_rule_gives() {
 
 /// A `transact` that runs the script a transaction carries after the
 /// marker `DPL!`, on the `native` database: `01 klen key vlen(2) value`
-/// puts a row, `02 klen key` removes one, `03` fails, `00` ends. A
-/// transaction without the marker (the first block's, `startBlock`) does
-/// nothing.
+/// puts a row, `02 klen key` removes one, `03` fails, `04 llen lower ulen
+/// upper` removes the rows from `lower` up to `upper` (`kvRemoveRange`, at
+/// most 1024 of them), `00` ends. A transaction without the marker (the
+/// first block's, `startBlock`) does nothing.
 const TRANSACT: &str = r#"
 (module
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
   (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (import "env" "kvRemoveRange"
+    (func $kvRemoveRange (param i32 i32 i32 i32 i32 i32 i32) (result i64)))
   (memory (export "memory") 2)
   ;; (the transaction is placed at 1024 for processTransaction)
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
@@ -569,6 +610,13 @@ const TRANSACT: &str = r#"
           (drop (call $kvPut (local.get $h) (local.get $p) (local.get $klen)
             (i32.add (local.get $v) (i32.const 2)) (local.get $vlen) (i32.const 0)))
           (local.set $p (i32.add (i32.add (local.get $v) (i32.const 2)) (local.get $vlen)))))
+      (if (i32.eq (local.get $op) (i32.const 4))
+        (then
+          (local.set $vlen (i32.load8_u (local.get $v)))
+          (drop (call $kvRemoveRange (local.get $h) (local.get $p) (local.get $klen)
+            (i32.add (local.get $v) (i32.const 1)) (local.get $vlen)
+            (i32.const 0) (i32.const 1024)))
+          (local.set $p (i32.add (i32.add (local.get $v) (i32.const 1)) (local.get $vlen)))))
       (br $ops))))
 "#;
 
@@ -577,6 +625,8 @@ const TRANSACT: &str = r#"
 enum Op {
     Put(Vec<u8>, Vec<u8>),
     Remove(Vec<u8>),
+    /// Every row from the first key up to the second, in one call.
+    RemoveRange(Vec<u8>, Vec<u8>),
     /// The transaction fails here: what it wrote is undone and it is not
     /// in the block.
     Fail,
@@ -591,15 +641,31 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 }
 
 fn genesis() -> SignedTransaction {
+    genesis_with(&[])
+}
+
+/// The first block's transaction: `transact`, and the same module as the
+/// service of each of these numbers.
+fn genesis_with(more: &[u64]) -> SignedTransaction {
+    let module = wat::parse_str(TRANSACT).unwrap();
+    let mut services = vec![GenesisService::of_module(
+        psibase::TRANSACTION_SERVICE,
+        CodeRow::IS_PRIVILEGED,
+        1,
+        &module,
+    )];
+    for account in more {
+        services.push(GenesisService::of_module(
+            AccountNumber::new(*account),
+            0,
+            1,
+            &module,
+        ));
+    }
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService::of_module(
-            psibase::TRANSACTION_SERVICE,
-            CodeRow::IS_PRIVILEGED,
-            1,
-            &wat::parse_str(TRANSACT).unwrap(),
-        )],
+        services,
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -625,6 +691,12 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
             Op::Remove(key) => {
                 data.extend_from_slice(&[2, key.len() as u8]);
                 data.extend_from_slice(key);
+            }
+            Op::RemoveRange(lower, upper) => {
+                data.extend_from_slice(&[4, lower.len() as u8]);
+                data.extend_from_slice(lower);
+                data.push(upper.len() as u8);
+                data.extend_from_slice(upper);
             }
             Op::Fail => data.push(3),
         }
@@ -706,26 +778,81 @@ struct Node {
     scratch: Scratch,
 }
 
-fn open(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>, ForkDb) {
-    let shared = SharedDatabase::open(
+fn store(scratch: &Scratch, mode: OpenMode) -> SharedDatabase {
+    SharedDatabase::open(
         &scratch.join("node"),
         &DatabaseConfig::with_sizes(1 << 27),
         mode,
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// Opens the store and starts a fork database on it. `Err`: why the node
+/// does not start; the store is closed again.
+fn open(
+    scratch: &Scratch,
+    mode: OpenMode,
+) -> Result<(SharedDatabase, Rc<SystemContext>, ForkDb), Error> {
+    let shared = store(scratch, mode);
     let system_context = Rc::new(SystemContext::new(
         shared.clone(),
         WasmCache::new(16, None).unwrap(),
     ));
-    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    let mut db = ForkDb::new(system_context.clone())?;
     db.set_term(1);
-    (shared, system_context, db)
+    Ok((shared, system_context, db))
+}
+
+/// A node that is down: its store, closed, and the head it had.
+struct Down {
+    head: Checksum256,
+    scratch: Scratch,
+}
+
+impl Down {
+    /// Writes the state of the head again with this row of the `native`
+    /// database put (or removed): damage done to a node's own state while
+    /// it is down, or its mending.
+    fn with_row(self, key: &[u8], value: Option<&[u8]>) -> Down {
+        let shared = store(&self.scratch, OpenMode::Resize);
+        {
+            let writer = shared.create_writer();
+            let database = Database::new(shared.clone(), shared.get_head());
+            let writing = database.start_write(writer.clone()).unwrap();
+            match value {
+                Some(value) => database.kv_put_raw(DbId::Native, key, value).unwrap(),
+                None => database.kv_remove_raw(DbId::Native, key).unwrap(),
+            }
+            let revision = writing.write_revision(&self.head).unwrap();
+            shared.set_head(&writer, revision).unwrap();
+        }
+        drop(shared);
+        self
+    }
+
+    /// Starts the node. `Err`: why it does not start, and the node, still
+    /// down.
+    fn start(self) -> Result<Node, (Error, Down)> {
+        match open(&self.scratch, OpenMode::Resize) {
+            Ok((shared, system_context, db)) => {
+                let node = Node {
+                    shared,
+                    system_context,
+                    db,
+                    scratch: self.scratch,
+                };
+                assert_eq!(node.head(), self.head, "the node starts at the head it had");
+                Ok(node)
+            }
+            Err(error) => Err((error, self)),
+        }
+    }
 }
 
 impl Node {
     fn new(name: &str) -> Node {
         let scratch = Scratch::new(name);
-        let (shared, system_context, db) = open(&scratch, OpenMode::CreateNew);
+        let (shared, system_context, db) = open(&scratch, OpenMode::CreateNew).unwrap();
         Node {
             shared,
             system_context,
@@ -782,6 +909,21 @@ impl Node {
         block.expect("a block")
     }
 
+    /// Produces the next block, offered this one transaction, and what
+    /// the transaction failed with: `None` where it is in the block.
+    fn produce_one(&mut self, transaction: SignedTransaction) -> (SignedBlock, Option<String>) {
+        self.start();
+        let bc = self.db.get_block_context().unwrap().clone();
+        let (_trace, result) = bc.push_transaction(transaction, true, true);
+        let state = self.db.finish_block().expect("a block");
+        assert_eq!(self.db.store_failed(), None);
+        let stored = self.db.get(state.block_id()).unwrap().expect("the block");
+        let block = (*stored.block).clone();
+        let failed = result.err().map(|e| e.to_string());
+        assert_eq!(scripts(&block), usize::from(failed.is_none()));
+        (block, failed)
+    }
+
     /// Takes a block from another node. What the fork database made of
     /// it: the id of the new head, if the head moved.
     fn receive(&mut self, block: &SignedBlock) -> Result<Option<Checksum256>, ForkError> {
@@ -805,10 +947,25 @@ impl Node {
         (key, row)
     }
 
-    /// Stops the node, writes the state of its head again with this row
-    /// of the `native` database put (or removed), and starts it again:
-    /// a node whose own state was damaged while it was down, or mended.
-    fn with_row(self, key: &[u8], value: Option<&[u8]>) -> Node {
+    /// The fork under the top fork on the way to `account`: its key and
+    /// its row. A change of that account's leaf reads it after the top
+    /// fork.
+    fn fork_under_top(&self, account: u64) -> (Vec<u8>, Vec<u8>) {
+        let native = self.native();
+        let (_, top) = self.top_fork();
+        let (prefix, len) = [&top[..41], &top[41..]]
+            .into_iter()
+            .map(|link| (u64::from_be_bytes(link[..8].try_into().unwrap()), link[8]))
+            .find(|(prefix, len)| *len == 0 || (account ^ prefix) >> (64 - u32::from(*len)) == 0)
+            .expect("a child of the top fork on the way to the account");
+        assert!((1..64).contains(&len), "a fork under the top fork");
+        let key = node_key(len, prefix);
+        let row = native[&key].clone();
+        (key, row)
+    }
+
+    /// Stops the node.
+    fn stop(self) -> Down {
         let head = self.head();
         let Node {
             shared,
@@ -818,27 +975,18 @@ impl Node {
         } = self;
         drop(db);
         drop(system_context);
-        {
-            let writer = shared.create_writer();
-            let database = Database::new(shared.clone(), shared.get_head());
-            let writing = database.start_write(writer.clone()).unwrap();
-            match value {
-                Some(value) => database.kv_put_raw(DbId::Native, key, value).unwrap(),
-                None => database.kv_remove_raw(DbId::Native, key).unwrap(),
-            }
-            let revision = writing.write_revision(&head).unwrap();
-            shared.set_head(&writer, revision).unwrap();
-        }
         drop(shared);
-        let (shared, system_context, db) = open(&scratch, OpenMode::Resize);
-        let node = Node {
-            shared,
-            system_context,
-            db,
-            scratch,
-        };
-        assert_eq!(node.head(), head, "the node starts at the head it had");
-        node
+        Down { head, scratch }
+    }
+
+    /// Stops the node, writes the state of its head again with this row
+    /// of the `native` database put (or removed), and starts it again:
+    /// a node whose own state was damaged while it was down, or mended.
+    fn with_row(self, key: &[u8], value: Option<&[u8]>) -> Node {
+        match self.stop().with_row(key, value).start() {
+            Ok(node) => node,
+            Err((error, _)) => panic!("the node does not start: {error}"),
+        }
     }
 }
 
@@ -923,9 +1071,12 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
 
 /// The writes that give each case of the vectors its rows: the put of its
 /// code row and the put of its row of code entries.
+///
+/// The cases of the numbers that are no account are not written: the write
+/// checks refuse their rows, and one refused write undoes its transaction.
 fn written(forms: &[Form]) -> Vec<Op> {
     let mut ops = Vec::new();
-    for form in forms {
+    for form in forms.iter().filter(|form| form.account >> 8 != 0) {
         if let Some((hash, vm_type, vm_version)) = form.rows.code {
             ops.push(put_code(form.account, hash, vm_type, vm_version));
         }
@@ -936,8 +1087,13 @@ fn written(forms: &[Form]) -> Vec<Op> {
     ops
 }
 
-/// EVERY FORM THE WRITE CHECKS ADMIT ENDS ITS BLOCK, AND THE ROOT IS THE
-/// VECTORS'. Block 3 gives each case of the vectors its rows: no row of
+/// EACH CASE OF THE VECTORS ENDS ITS BLOCK, AND THE ROOT IS THE VECTORS'.
+/// The cases are eighteen (`forms`): ten forms of the two rows, and eight
+/// accounts by number. They are not every row the write checks admit: no
+/// case has more than three entries, and the longest row of code entries
+/// there is, one entry of each of the 255 kinds, is held to its form by
+/// the library's tests (rust/psibase/src/native_tables.rs) and is in no
+/// block here. Block 3 gives each case of the vectors its rows: no row of
 /// entries; kind 1 alone; kinds 1, 2 and 7; kind 7 alone and with a code
 /// row; kinds 2 and 255; a code row with no hash. Block 4 removes a code
 /// row, a row of entries, and both, and changes which kinds a row has.
@@ -948,17 +1104,36 @@ fn written(forms: &[Form]) -> Vec<Op> {
 /// other. Every row goes through the node's write checks in a transaction
 /// of its block; block 7 shows the check of the rows of code entries is in
 /// that way, with a row it does not admit.
+///
+/// A NODE THAT FOLLOWS ENDS EACH OF THOSE BLOCKS WITH THE SAME TREE. A
+/// second node is sent every block as it is made. It takes each one, its
+/// own rows give the root of the block's header, and its table 33 is the
+/// producer's row for row: after the puts, after the removals of code
+/// rows and of rows of code entries, and when every row is gone.
 #[test]
 fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_vectors() {
     let file = vectors();
     let forms = forms();
     let account = |name: &str| forms.iter().find(|form| form.name == name).unwrap().account;
     let mut node = Node::new("forms");
+    let mut follower = Node::new("forms-follower");
+    let mut follow = |node: &Node, block: &SignedBlock, what: &str| {
+        let what = format!("the node that follows, {what}");
+        assert_eq!(
+            follower.receive(block),
+            Ok(Some(id_of(block))),
+            "{what}: rejected: {:?}",
+            follower.db.last_rejected
+        );
+        check(&follower, block, &what);
+        assert_eq!(table(&follower.native()), table(&node.native()), "{what}");
+    };
 
     // The first block's root is of the tree after the first block's
     // writes: the leaf of `transact`.
     let first = node.produce(Vec::new());
     let alone = check(&node, &first, "the first block");
+    follow(&node, &first, "the first block");
     let first_table = table(&node.native());
     let own = leaves(&node.native());
     assert_eq!(own.len(), 1, "the first block's one service");
@@ -968,6 +1143,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     let third = node.produce(vec![script(1, &ops)]);
     assert_eq!(scripts(&third), 1, "the puts were taken");
     let all = check(&node, &third, "every form");
+    follow(&node, &third, "every form");
     let all_table = table(&node.native());
     // Each leaf's row is the file's, and an account the file gives no
     // leaf has none.
@@ -1011,6 +1187,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     )]);
     assert_eq!(scripts(&fourth), 1, "the removals were taken");
     check(&node, &fourth, "rows removed");
+    follow(&node, &fourth, "rows removed");
     let native = node.native();
     let leaf_row = |name: &str| native.get(&node_key(64, account(name))).map(Vec::len);
     assert_eq!(leaf_row("code row and kind 1"), Some(66));
@@ -1030,6 +1207,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
         "the same rows have the same root"
     );
     assert_eq!(table(&node.native()), all_table);
+    follow(&node, &fifth, "every form again");
 
     // Block 6: every row removed. The tree of the first block.
     let mut removals: Vec<Op> = Vec::new();
@@ -1045,6 +1223,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     assert_eq!(scripts(&sixth), 1, "the removals were taken");
     assert_eq!(hex(&check(&node, &sixth, "every row removed")), hex(&alone));
     assert_eq!(table(&node.native()), first_table);
+    follow(&node, &sixth, "every row removed");
 
     // Block 7. The rows of code entries above went through the node's
     // write check: a row it does not admit (its kinds do not rise) fails
@@ -1066,101 +1245,699 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     let seventh = node.produce(vec![script(5, &[refused])]);
     assert_eq!(scripts(&seventh), 0, "the write check refused the row");
     assert_eq!(hex(&check(&node, &seventh, "a row refused")), hex(&alone));
+    follow(&node, &seventh, "a row refused");
 }
 
-/// A DAMAGED ROW OF THE TREE IS THE NODE'S OWN FAILURE, AND NO BLOCK IS
-/// JUDGED BY IT. The fork the root row names is changed, cut short or
-/// removed in the state of a node's head while the node is down. A node
-/// that is then sent the next block, which changes a leaf, does not take
-/// it and does not mark it: the call ends with the store's error, the fork
-/// database names the block as what the store failed under (what a node
-/// stops on), nothing is rejected and the block is not invalid. A node
-/// that produces the next block produces none and stops the same way.
-/// With the row mended each node goes on: it was the damage, not the
-/// block.
+/// A DAMAGED ROW IS THE NODE'S OWN FAILURE, AND NO BLOCK IS JUDGED BY IT.
+/// In the state of a node's head, while the node is down, one row that the
+/// end of the next block reads is damaged, each alone and in each of its
+/// forms:
+///
+/// - the fork the root row names, and the fork under it on the way to the
+///   leaf the block changes: changed, cut short, removed;
+/// - the code row of an account whose row of code entries the block puts:
+///   cut short, and no bytes at all;
+/// - the row of code entries of an account whose code row the block puts:
+///   cut short, and a row that is not of the table's form.
+///
+/// A node that is then sent the next block does not take it and does not
+/// mark it: the call ends with the store's error, the fork database names
+/// the block as what the store failed under (what a node stops on),
+/// nothing is rejected and the block is not invalid. A node that produces
+/// the next block produces none and stops the same way. With the row
+/// mended each node goes on: it was the damage, not the block.
+///
+/// WHAT A NODE DOES NOT TELL FROM ANOTHER'S FAULT TODAY, here or anywhere
+/// (each is read in the code; no test holds one):
+///
+/// - Damage that does not show. A code row with another hash that still
+///   decodes gives its account another leaf. A status row whose members
+///   still decode is believed: with its producers changed, a peer's
+///   signature of the state is refused as "not a producer" and laid to
+///   the peer.
+/// - A stored head with no status row, or with a status row that has no
+///   head, met at START: the store is taken for one with no chain
+///   (`ForkDb::new`), though it holds every other row of the chain it
+///   had, and nothing then says that the store is damaged. (Under a
+///   running node the same damage is the store's failure:
+///   `a_damaged_stored_state_met_while_running_is_the_stores_failure`.)
+///   The first two of these were each run once by hand, on a store whose
+///   head lost its status row while the node was down, and no test holds
+///   them; the third is read:
+///   - Sent blocks, the node drops each as one whose parent is missing
+///     until it is sent the chain's first block. It runs that block over
+///     the rows it has; the accounts of the block's services are there,
+///     and the block is rejected ("account already created") and marked
+///     invalid, and after it every block that builds on it. The node
+///     holds its own chain to be invalid. (The end of the first block,
+///     which stops a node on a root row that is not the empty tree's, is
+///     not reached. That stop is of a store that holds a root row and
+///     not the accounts of the first block's services:
+///     `a_store_with_no_chain_that_holds_a_root_row_stops_the_node_at_its_first_block`.)
+///   - Given state deltas again from the chain's first block
+///     (`state_deltas::apply_block_delta`), each is put on top of the
+///     rows that are there and the store's head moves to the delta's
+///     block: whether a store has a state is read from the status row
+///     alone, and the head and the root row that are checked came with
+///     the delta. Each call then ends with a plain error, "Status row
+///     missing in fork", where the fork database is pruned and the
+///     entry of the damaged state is met. The state the store is left
+///     at holds rows of later blocks and is the state of no block; a
+///     node started on it starts, and took the next block it was sent.
+///     (A delta set asks whether the store has a state in the same way,
+///     `apply_set`: read, not run.)
+///   - Brought up by a snapshot, the snapshot's rows are put on top of
+///     the rows the store has. The status row and the root row come
+///     with the snapshot, so the check of the head passes. The hash of
+///     the whole state is the signed one only if every row the store
+///     still has is a row of the snapshot's state; otherwise the
+///     snapshot is refused in plain words ("State checksum does not
+///     match") and laid to the peer.
+/// - The root row damaged in the state that a node which follows by state
+///   deltas is at, under a delta whose block changes no leaf: the delta
+///   brings no root row, the state it makes fails the check of its root
+///   in plain words (`state_deltas.rs`), and that delta and every later
+///   one is refused as the peer's.
+/// - A stored state older than the irreversible block is not asked at
+///   start. A node with damage in one stops when a peer sends a signature
+///   of that state, and again each time it is started. No peer can cause
+///   the damage.
+/// - Where the node answers a peer it does not tell the class of the
+///   error (psinode `Node::recv` and `take_held`): what follows from that
+///   is said at `fork_db::check_own_deployment_head`.
 #[test]
 fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     let mut a = Node::new("damage-producer");
     let mut b = Node::new("damage-follower");
     let first = a.produce(Vec::new());
-    let rows: Vec<Op> = [(1u64, 0x11), (2, 0x12), (3, 0x13), (1 << 63, 0x18)]
+    let [one, two, three, high] = [0x100_u64, 0x200, 0x300, 1 << 63];
+    let mut rows: Vec<Op> = [(one, 0x11), (two, 0x12), (three, 0x13), (high, 0x18)]
         .iter()
         .map(|(account, fill)| put_code(*account, [*fill; 32], 0, 1))
         .collect();
+    rows.push(put_entries(three, &[(1, [0x31; 32])]));
     let third = a.produce(vec![script(1, &rows)]);
-    let fourth = a.produce(vec![script(2, &[put_code(1, [0x77; 32], 0, 1)])]);
+    // The block that meets the damage: it changes the leaf of `one` (the
+    // forks on the way to it are read), puts the row of code entries of
+    // `two` (its code row is read) and the code row of `three` (its row
+    // of code entries is read).
+    let meets = |n: u32, fill: u8| {
+        vec![script(
+            n,
+            &[
+                put_code(one, [fill; 32], 0, 1),
+                put_entries(two, &[(1, [fill; 32])]),
+                put_code(three, [fill; 32], 0, 1),
+            ],
+        )]
+    };
+    let fourth = a.produce(meets(2, 0x77));
+    assert_eq!(scripts(&fourth), 1);
     for block in [&first, &third] {
         assert_eq!(b.receive(block), Ok(Some(id_of(block))));
         check(&b, block, "a block the follower took");
     }
-    check(&a, &fourth, "a leaf changed");
+    check(&a, &fourth, "three accounts written");
 
-    let damaged = |row: &[u8]| -> Vec<(&'static str, Option<Vec<u8>>)> {
-        let mut changed = row.to_vec();
-        changed[81] ^= 1;
+    /// One row to damage: what it is, its key, the row as it is, its
+    /// damaged forms, and what the store's text says of it.
+    struct Damage {
+        what: &'static str,
+        key: Vec<u8>,
+        row: Vec<u8>,
+        forms: Vec<(&'static str, Option<Vec<u8>>)>,
+        says: &'static str,
+    }
+    let damages = |node: &Node| -> Vec<Damage> {
+        let fork = |what, (key, row): (Vec<u8>, Vec<u8>)| {
+            let mut changed = row.clone();
+            changed[81] ^= 1;
+            Damage {
+                what,
+                key,
+                forms: vec![
+                    ("changed", Some(changed)),
+                    ("cut short", Some(row[..81].to_vec())),
+                    ("removed", None),
+                ],
+                row,
+                says: "deployment tree: ",
+            }
+        };
+        let native = node.native();
+        let code = native[&code_key(two)].clone();
+        let entries = native[&entries_key(three)].clone();
+        let not_of_its_form = psio::to_pssz(&CodeEntriesRow {
+            account: AccountNumber::new(three),
+            entries: vec![CodeEntry {
+                kind: 0,
+                hash: [0x31; 32],
+            }],
+        });
         vec![
-            ("changed", Some(changed)),
-            ("cut short", Some(row[..81].to_vec())),
-            ("removed", None),
+            fork("the top fork", node.top_fork()),
+            fork("the fork under the top fork", node.fork_under_top(one)),
+            Damage {
+                what: "a code row",
+                key: code_key(two),
+                forms: vec![
+                    ("cut short", Some(code[..code.len() - 1].to_vec())),
+                    ("no bytes", Some(Vec::new())),
+                ],
+                row: code,
+                says: "deployment tree: the code row of account ",
+            },
+            Damage {
+                what: "a row of code entries",
+                key: entries_key(three),
+                forms: vec![
+                    ("cut short", Some(entries[..entries.len() - 1].to_vec())),
+                    ("not of its form", Some(not_of_its_form)),
+                ],
+                row: entries,
+                says: "deployment tree: the row of code entries of account ",
+            },
         ]
     };
 
     // The follower.
-    let (key, row) = b.top_fork();
-    for (how, value) in damaged(&row) {
-        b = b.with_row(&key, value.as_deref());
-        let result = b.receive(&fourth);
-        let Err(ForkError::Other(error)) = &result else {
-            panic!(
-                "{how}: the block was judged or taken: {result:?}; rejected: {:?}",
-                b.db.last_rejected
+    let cases = damages(&b);
+    assert_ne!(cases[0].key, cases[1].key, "two forks");
+    for damage in &cases {
+        for (how, value) in &damage.forms {
+            let how = format!("{}, {how}", damage.what);
+            b = b.with_row(&damage.key, value.as_deref());
+            let result = b.receive(&fourth);
+            let Err(ForkError::Other(error)) = &result else {
+                panic!(
+                    "{how}: the block was judged or taken: {result:?}; rejected: {:?}",
+                    b.db.last_rejected
+                );
+            };
+            assert!(matches!(error, Error::Storage(_)), "{how}: {error:?}");
+            assert!(
+                error
+                    .to_string()
+                    .contains(": not executed, the store failed: deployment tree: "),
+                "{how}: {error}"
             );
+            let (what, why) =
+                b.db.store_failed()
+                    .cloned()
+                    .expect("what the store failed under");
+            assert!(
+                what.starts_with("block 4 ") && what.ends_with(": not executed"),
+                "{how}: {what}"
+            );
+            assert!(why.starts_with(damage.says), "{how}: {why}");
+            assert!(b.db.last_rejected.is_none(), "{how}: nothing is rejected");
+            let state = b.db.get_state(&id_of(&fourth)).expect("the block is held");
+            assert!(!state.invalid && state.revision.is_none(), "{how}");
+            assert_eq!(b.head(), id_of(&third), "{how}");
+        }
+        b = b.with_row(&damage.key, Some(&damage.row));
+    }
+    assert_eq!(b.receive(&fourth), Ok(Some(id_of(&fourth))));
+    check(&b, &fourth, "the block, with every row mended");
+
+    // The producer.
+    for damage in &damages(&a) {
+        for (how, value) in &damage.forms {
+            let how = format!("{}, {how}", damage.what);
+            a = a.with_row(&damage.key, value.as_deref());
+            assert!(a.try_produce(meets(3, 0x78)).is_none(), "{how}");
+            let (what, why) =
+                a.db.store_failed()
+                    .cloned()
+                    .expect("what the store failed under");
+            assert_eq!(what, "block 5: not produced", "{how}");
+            assert!(why.starts_with(damage.says), "{how}: {why}");
+            assert_eq!(a.head(), id_of(&fourth), "{how}");
+        }
+        a = a.with_row(&damage.key, Some(&damage.row));
+    }
+    let fifth = a.produce(meets(3, 0x78));
+    assert_eq!(scripts(&fifth), 1);
+    check(&a, &fifth, "the producer's block, with every row mended");
+    assert_eq!(b.receive(&fifth), Ok(Some(id_of(&fifth))));
+    check(&b, &fifth, "the follower, at the producer's head");
+}
+
+/// The key of the root row of the tree.
+fn root_row() -> Vec<u8> {
+    vec![TREE[0], TREE[1], 0]
+}
+
+/// A STORED HEAD WHOSE TREE IS NOT THE ONE ITS HEADER NAMES IS THE NODE'S
+/// OWN DAMAGE, AND THE NODE DOES NOT START. The root row is changed, cut
+/// short or removed in the state of a node's head while the node is down.
+/// The node then does not start, and what stops it is its store's failure,
+/// as any damage to its own state is: nobody's block and nobody's state
+/// is refused by it. With the row mended it starts at the head it had and
+/// goes on.
+#[test]
+fn a_damaged_root_row_keeps_the_node_from_starting_as_its_own_damage() {
+    let mut node = Node::new("root-row");
+    node.produce(Vec::new());
+    let alice = named("alice");
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    check(&node, &third, "two leaves");
+    let key = root_row();
+    let row = node.native()[&key].clone();
+    assert_eq!(row.len(), 41, "the root row is a link");
+    let mut changed = row.clone();
+    changed[40] ^= 1;
+
+    let mut down = node.stop();
+    for (how, value) in [
+        ("changed", Some(changed)),
+        ("cut short", Some(row[..40].to_vec())),
+        ("removed", None),
+    ] {
+        let (error, still) = match down.with_row(&key, value.as_deref()).start() {
+            Ok(_) => panic!("{how}: the node started"),
+            Err(stopped) => stopped,
         };
         assert!(matches!(error, Error::Storage(_)), "{how}: {error:?}");
         assert!(
-            error
-                .to_string()
-                .contains(": not executed, the store failed: deployment tree: "),
+            error.to_string().starts_with("deployment tree: "),
             "{how}: {error}"
         );
-        let (what, why) =
-            b.db.store_failed()
-                .cloned()
-                .expect("what the store failed under");
-        assert!(
-            what.starts_with("block 4 ") && what.ends_with(": not executed"),
-            "{how}: {what}"
-        );
-        assert!(why.starts_with("deployment tree: "), "{how}: {why}");
-        assert!(b.db.last_rejected.is_none(), "{how}: nothing is rejected");
-        let state = b.db.get_state(&id_of(&fourth)).expect("the block is held");
-        assert!(!state.invalid && state.revision.is_none(), "{how}");
-        assert_eq!(b.head(), id_of(&third), "{how}");
+        down = still;
     }
-    b = b.with_row(&key, Some(&row));
-    assert_eq!(b.receive(&fourth), Ok(Some(id_of(&fourth))));
-    check(&b, &fourth, "the block, with the row mended");
+    let mut node = match down.with_row(&key, Some(&row)).start() {
+        Ok(node) => node,
+        Err((error, _)) => panic!("with the row mended: {error}"),
+    };
+    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32], 0, 1)])]);
+    assert_eq!(scripts(&fourth), 1);
+    check(&node, &fourth, "the node goes on, with the row mended");
+}
 
-    // The producer.
-    let (key, row) = a.top_fork();
-    let change = || vec![script(3, &[put_code(2, [0x78; 32], 0, 1)])];
-    for (how, value) in damaged(&row) {
-        a = a.with_row(&key, value.as_deref());
-        assert!(a.try_produce(change()).is_none(), "{how}");
-        let (what, why) =
-            a.db.store_failed()
-                .cloned()
-                .expect("what the store failed under");
-        assert_eq!(what, "block 5: not produced", "{how}");
-        assert!(why.starts_with("deployment tree: "), "{how}: {why}");
-        assert_eq!(a.head(), id_of(&fourth), "{how}");
+/// A STORED HEAD WHOSE HEADER HAS NO ROOT IS NO STATE THIS NODE MADE, AND
+/// THE NODE DOES NOT START. The status row of a node's head is written
+/// again, while the node is down, with the root taken out of the head's
+/// header. The node does not start, it says the header has no root, and
+/// it is its store's failure.
+///
+/// (A store that is opened is asked this twice, where the head is read
+/// and where its state is taken: `ForkDb::new` and
+/// `check_deployment_head` of `fork_db.rs`. Either alone refuses in these
+/// words, so the words can fail this test only with both gone; the node
+/// still does not start then, because the id of such a head is not its
+/// header's. The class is the first place's: with its `.map_err(own)`
+/// alone gone the refusal is a plain one, and this test fails for that.)
+#[test]
+fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
+    let mut node = Node::new("stored-head");
+    node.produce(Vec::new());
+    let alice = named("alice");
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    check(&node, &third, "two leaves");
+    let key = psio::to_key(&psibase::status_key());
+    let row = node.native()[&key].clone();
+    let mut status: StatusRow = psio::from_pssz(&row).unwrap();
+    let head = status.head.as_mut().expect("the head");
+    assert_eq!(head.blockId, id_of(&third));
+    assert!(head.header.deploymentRoot.is_some());
+    head.header.deploymentRoot = None;
+
+    let down = node.stop().with_row(&key, Some(&psio::to_pssz(&status)));
+    let (error, down) = match down.start() {
+        Ok(_) => panic!("the node started"),
+        Err(stopped) => stopped,
+    };
+    assert!(error.to_string().contains(NO_ROOT), "{error}");
+    assert!(matches!(error, Error::Storage(_)), "{error:?}");
+    let mut node = match down.with_row(&key, Some(&row)).start() {
+        Ok(node) => node,
+        Err((error, _)) => panic!("with the row mended: {error}"),
+    };
+    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32], 0, 1)])]);
+    check(&node, &fourth, "the node goes on, with the row mended");
+}
+
+/// A STORE WITH NO CHAIN IS NOT ASKED FOR ITS TREE WHERE IT IS OPENED, AND
+/// ONE THAT HOLDS A ROOT ROW STOPS THE NODE AT ITS FIRST BLOCK. A store
+/// with no head has no header to hold its state to, so `ForkDb::new` does
+/// not look at the rows of the tree. No road of this node leaves a row of
+/// the tree in such a store: a row of the tree is written by the end of a
+/// block, or comes with a state delta or with a snapshot, and each of the
+/// three leaves a state with a head. So a store with no head that has one
+/// is damaged, and the first block finds it where it reaches its end, as
+/// it does on the store of this test, which holds the root row and
+/// nothing else. The tree a chain's first block starts from is the one
+/// with no leaf, the root row names another, and the block's end stops
+/// with the store's failure. The node that is sent the first block does
+/// not take it and does not mark it; the node that produces the first
+/// block produces none. With the row removed each goes on.
+///
+/// (NOT held here: a store whose head lost its status row. It is taken
+/// for one with no chain too, and it holds the rest of its chain, the
+/// accounts of the first block's services among it. The chain's first
+/// block does not reach its end on it: it is rejected in plain words
+/// before, and nothing says the store is damaged. The list above.)
+///
+/// The root row put here is a link to a leaf that is not there. Were the
+/// root row not compared, the block's end would put its own leaves beside
+/// that link and end with a root no other node has: a block of the
+/// producer's that nobody takes, and a node that lays its own damage to
+/// the block it was sent.
+///
+/// (What is not found, with a head or without one: a row of the tree that
+/// the root row does not lead to. The root row is all that is compared,
+/// and a block's end reads only the forks on the way to the leaves it
+/// changes.)
+#[test]
+fn a_store_with_no_chain_that_holds_a_root_row_stops_the_node_at_its_first_block() {
+    const WHY: &str = "deployment tree: the root row is not the root of the header before";
+    let mut source = Node::new("no-chain-source");
+    let first = source.produce(Vec::new());
+    let key = root_row();
+    let row = link(named("alice"), 64, &[0x5a; 32]);
+
+    // The node that is sent the first block.
+    let b = Node::new("no-chain-follower");
+    let none = b.head();
+    assert!(b.native().is_empty(), "a store with no chain has no row");
+    let mut b = b.with_row(&key, Some(&row));
+    assert_eq!(b.head(), none, "the store is taken for one with no chain");
+    assert_eq!(b.native().len(), 1, "and holds the one row");
+    let result = b.receive(&first);
+    let Err(ForkError::Other(error)) = &result else {
+        panic!(
+            "the block was judged or taken: {result:?}; rejected: {:?}",
+            b.db.last_rejected
+        );
+    };
+    assert!(matches!(error, Error::Storage(_)), "{error:?}");
+    let (what, why) =
+        b.db.store_failed()
+            .cloned()
+            .expect("what the store failed under");
+    assert!(
+        what.starts_with("block 2 ") && what.ends_with(": not executed"),
+        "{what}"
+    );
+    assert_eq!(why, WHY);
+    assert!(b.db.last_rejected.is_none(), "nothing is rejected");
+    let state = b.db.get_state(&id_of(&first)).expect("the block is held");
+    assert!(!state.invalid && state.revision.is_none());
+    assert_eq!(b.head(), none);
+    let mut b = b.with_row(&key, None);
+    assert_eq!(b.receive(&first), Ok(Some(id_of(&first))));
+    check(&b, &first, "the first block, with the row removed");
+
+    // The node that produces the first block.
+    let mut a = Node::new("no-chain-producer").with_row(&key, Some(&row));
+    assert!(
+        a.try_produce(Vec::new()).is_none(),
+        "a first block was produced"
+    );
+    let (what, why) =
+        a.db.store_failed()
+            .cloned()
+            .expect("what the store failed under");
+    assert_eq!(what, "block 2: not produced");
+    assert_eq!(why, WHY);
+    assert_eq!(a.head(), none);
+    let mut a = a.with_row(&key, None);
+    let made = a.produce(Vec::new());
+    check(
+        &a,
+        &made,
+        "the producer's first block, with the row removed",
+    );
+}
+
+/// One way the stored state of a block is damaged: the row of the `native`
+/// database, what is put for it (`None`: the row is removed), and how the
+/// store's failure begins.
+struct Damaged {
+    how: &'static str,
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,
+    why: &'static str,
+}
+
+/// The damage that shows where a node reads the status of a state it
+/// holds: to the root row of the tree, and to the status row.
+fn damaged(node: &Node) -> Vec<Damaged> {
+    let native = node.native();
+    let root = native[&root_row()].clone();
+    assert_eq!(root.len(), 41, "the root row is a link");
+    let mut changed = root.clone();
+    changed[40] ^= 1;
+    let status_key = psio::to_key(&psibase::status_key());
+    let status = native[&status_key].clone();
+    let mut no_head: StatusRow = psio::from_pssz(&status).unwrap();
+    assert!(no_head.head.is_some());
+    no_head.head = None;
+    let cut = status[..3].to_vec();
+    assert!(psio::from_pssz::<StatusRow>(&cut).is_err());
+    let tree = "deployment tree: ";
+    let state = "stored state: ";
+    fn case(how: &'static str, key: &[u8], value: Option<Vec<u8>>, why: &'static str) -> Damaged {
+        Damaged {
+            how,
+            key: key.to_vec(),
+            value,
+            why,
+        }
     }
-    a = a.with_row(&key, Some(&row));
-    let fifth = a.produce(change());
-    assert_eq!(scripts(&fifth), 1);
-    check(&a, &fifth, "the producer's block, with the row mended");
-    assert_eq!(b.receive(&fifth), Ok(Some(id_of(&fifth))));
-    check(&b, &fifth, "the follower, at the producer's head");
+    vec![
+        case("the root row, changed", &root_row(), Some(changed), tree),
+        case(
+            "the root row, cut short",
+            &root_row(),
+            Some(root[..40].to_vec()),
+            tree,
+        ),
+        case("the root row, removed", &root_row(), None, tree),
+        case("the status row, removed", &status_key, None, state),
+        case(
+            "the status row, with no head",
+            &status_key,
+            Some(psio::to_pssz(&no_head)),
+            state,
+        ),
+        case("the status row, cut short", &status_key, Some(cut), state),
+    ]
+}
+
+impl Node {
+    /// Puts (or removes) this row of the `native` database in the stored
+    /// state of the head, under the node while it runs and through the
+    /// storage interface alone, in the head's entry of the fork database:
+    /// damage done to the store of a running node. (The node's own
+    /// interface does not store a state whose status row it cannot read:
+    /// it reads the row when the state becomes a revision.) What the node
+    /// holds in memory of its head is as it was.
+    fn damage_stored_head(&self, damage: &Damaged) {
+        let writer = self.db.writer().clone();
+        let entry = layout::block_part_key(&self.head(), BlockPart::Objective);
+        let mut row = vec![DbId::Native as u32 as u8];
+        row.extend_from_slice(&damage.key);
+        writer
+            .edit_top_root(false, |top| {
+                let mut objective = writer.get_tree(top, &entry)?.expect("the head's state");
+                match &damage.value {
+                    Some(value) => writer.upsert(&mut objective, &row, value)?,
+                    None => writer.remove(&mut objective, &row)?,
+                }
+                writer.upsert_tree(top, &entry, &objective)?;
+                Ok::<_, psinode_storage::Error>(())
+            })
+            .unwrap();
+    }
+}
+
+/// A node at its third block, which has two leaves.
+fn at_third_block(name: &str) -> Node {
+    let mut node = Node::new(name);
+    node.produce(Vec::new());
+    let third = node.produce(vec![script(
+        1,
+        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+    )]);
+    assert_eq!(node.head(), id_of(&third));
+    node
+}
+
+fn a_state_signature() -> StateSignature {
+    StateSignature {
+        account: "prod".parse().unwrap(),
+        claim: Claim::default(),
+        rawData: Vec::new(),
+    }
+}
+
+fn a_state_checksum() -> StateChecksum {
+    StateChecksum {
+        serviceRoot: [0x51; 32],
+        nativeRoot: [0x52; 32],
+        eventsRoots: None,
+        headDelta: None,
+    }
+}
+
+/// A STORED STATE THAT IS THERE AND IS DAMAGED, MET UNDER A RUNNING NODE,
+/// IS THE STORE'S FAILURE. The stored state of a block is damaged under a
+/// node that runs, in each way that shows where the node reads the state's
+/// status: the root row of its tree changed, cut short or removed (the
+/// state is not the state of its head), and its status row removed, left
+/// with no head, or cut short so that it does not decode. A peer's
+/// signature of that block's state, and the checksum of it that a commit
+/// has the node sign, each end with the store's error and are named as
+/// what the store failed under, which is what a node stops on (the stop
+/// itself: psinode `tests/store_failure_stop.rs`). The fork database
+/// rejects nothing for it.
+///
+/// What the node above the fork database does with the sender is not
+/// held here. Today it disconnects the peer that sent the signature and
+/// counts the error as that peer's, in the turn in which it then stops
+/// (psinode `Node::recv`).
+#[test]
+fn a_damaged_stored_state_met_while_running_is_the_stores_failure() {
+    let cases = damaged(&at_third_block("running")).len();
+    assert_eq!(cases, 6);
+    // Every case that is not as it should be, so that one run names them
+    // all.
+    let mut wrong = Vec::new();
+    for (case, by_signature) in (0..cases).flat_map(|case| [(case, true), (case, false)]) {
+        let mut node = at_third_block(&format!("running-{case}-{by_signature}"));
+        let head = node.head();
+        let damage = damaged(&node).swap_remove(case);
+        node.damage_stored_head(&damage);
+        assert_eq!(node.db.store_failed(), None);
+        let (error, said) = if by_signature {
+            let result =
+                node.db
+                    .on_state_signature(&head, &a_state_checksum(), &a_state_signature());
+            let Err(ForkError::Other(error)) = result else {
+                panic!("{}, a signature: {result:?}", damage.how);
+            };
+            (error, ": the signature of its state was not checked")
+        } else {
+            let result = node.db.on_state_checksum(&head, &a_state_checksum());
+            let Err(ForkError::Other(error)) = result else {
+                panic!("{}, a checksum: {result:?}", damage.how);
+            };
+            (error, ": its state was not signed")
+        };
+        let recorded = node.db.store_failed().cloned();
+        let right = matches!(error, Error::Storage(_))
+            && error.to_string().starts_with(damage.why)
+            && recorded.as_ref().is_some_and(|(what, why)| {
+                what.starts_with("block 3 ") && what.ends_with(said) && *why == error.to_string()
+            })
+            && node.db.last_rejected.is_none();
+        if !right {
+            wrong.push(format!(
+                "{}{said}: {error:?}, named as what the store failed under: {recorded:?}",
+                damage.how
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// WHAT READS A STORED STATE FOR A PEER GIVES THE STORE'S ERROR ON A
+/// DAMAGED ONE. A peer that asks to be brought up by a snapshot is
+/// answered from two readers of a stored state's status: the newest state
+/// whose checksum this node has (`get_last_snapshot_id`) and the next
+/// header a light validator needs (`get_next_light_header_num`). On each
+/// kind of damage both end with the store's error, in the same words as
+/// where a signature or a commit meets it. They hold the fork database to
+/// read only, so nothing is named as what the store failed under: today
+/// the node disconnects the peer that asked, counts the error as that
+/// peer's, and runs on (`fork_db::check_own_deployment_head`).
+///
+/// The third reader of the same function, `delta_attest_changes_at_head`,
+/// reads the state of the head that the node holds in memory. Damage done
+/// to the store under a running node does not reach that state, so it
+/// answers as it did before the damage. Nothing of the node calls it: its
+/// callers are tests of the consensus simulator.
+#[test]
+fn what_reads_a_damaged_stored_state_for_a_peer_gives_the_stores_error() {
+    let cases = damaged(&at_third_block("readers")).len();
+    assert_eq!(cases, 6);
+    // Every case that is not as it should be, so that one run names them
+    // all.
+    let mut wrong = Vec::new();
+    for case in 0..cases {
+        let mut node = at_third_block(&format!("readers-{case}"));
+        let head = node.head();
+        // The node has the checksum of the state of its head: a state it
+        // looks at when it is asked for a snapshot.
+        node.db
+            .on_state_checksum(&head, &a_state_checksum())
+            .unwrap();
+        node.db.get_last_snapshot_id().unwrap();
+        node.db.get_next_light_header_num(3, &head).unwrap();
+        let at_head = node.db.delta_attest_changes_at_head().unwrap();
+
+        let damage = damaged(&node).swap_remove(case);
+        node.damage_stored_head(&damage);
+        let readers = [
+            (
+                "the last snapshot",
+                node.db.get_last_snapshot_id().map(|_| ()),
+            ),
+            (
+                "the next header",
+                node.db.get_next_light_header_num(3, &head).map(|_| ()),
+            ),
+        ];
+        for (reader, result) in readers {
+            let right = matches!(&result, Err(error @ Error::Storage(_))
+                if error.to_string().starts_with(damage.why));
+            if !right {
+                wrong.push(format!("{}, {reader}: {result:?}", damage.how));
+            }
+        }
+        assert_eq!(
+            node.db.delta_attest_changes_at_head(),
+            Ok(at_head),
+            "{}: the head in memory",
+            damage.how
+        );
+        assert_eq!(node.db.store_failed(), None, "{}", damage.how);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A STATE THE STORE DOES NOT HOLD IS NOT THE STORE'S FAILURE. A peer's
+/// signature of the state of a block this node never had, and a checksum
+/// for such a block, are refused in plain words: no state of this node's
+/// is damaged, nothing is named as what the store failed under, and the
+/// node does not stop for it.
+#[test]
+fn a_state_the_store_does_not_hold_is_refused_and_is_not_the_stores_failure() {
+    let mut node = at_third_block("no-state");
+    let mut never_held = node.head();
+    never_held[..4].copy_from_slice(&9u32.to_be_bytes());
+    let results = [
+        node.db
+            .on_state_signature(&never_held, &a_state_checksum(), &a_state_signature())
+            .map(|_| ()),
+        node.db
+            .on_state_checksum(&never_held, &a_state_checksum())
+            .map(|_| ()),
+    ];
+    for (result, how) in results.into_iter().zip(["a signature", "a checksum"]) {
+        let Err(ForkError::Other(error)) = result else {
+            panic!("{how}: {result:?}");
+        };
+        assert!(matches!(error, Error::Other(_)), "{how}: {error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Missing revision for state signature",
+            "{how}"
+        );
+    }
+    assert_eq!(node.db.store_failed(), None);
+    assert!(node.db.last_rejected.is_none());
 }
 
 // ── What the end of a block looks at, and what it costs ─────────────────────
@@ -1393,6 +2170,145 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
     check(&node, &eighth, "five accounts in one block");
 }
 
+/// A ROW PUT AND REMOVED IN ONE BLOCK LEAVES THE TREE AS IT WAS. An account
+/// that has no leaf is given a code row, and a row of code entries, and
+/// loses them again before the block ends: in one transaction, and in two
+/// transactions of the block. Its rows were written, so the end of the
+/// block looks at it (one account, its two rows read), finds it has none,
+/// and puts no row of the tree: the root is the root of the block before
+/// and table 33 is as it was. The node that follows takes each block.
+#[test]
+fn a_row_put_and_removed_in_one_block_leaves_the_tree_as_it_was() {
+    let mut node = Node::new("put-removed");
+    let mut follower = Node::new("put-removed-follower");
+    let first = node.produce(Vec::new());
+    assert_eq!(follower.receive(&first), Ok(Some(id_of(&first))));
+    let [alice, bob, carol] = ["alice", "bob", "carol"].map(named);
+    // Two accounts with a leaf, so that the tree has a fork to read.
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_code(alice, [0xa1; 32], 0, 1),
+            put_code(bob, [0xb1; 32], 0, 1),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "two accounts with a leaf");
+    assert_eq!(follower.receive(&third), Ok(Some(id_of(&third))));
+    let rows = table(&node.native());
+
+    let put = [
+        put_code(carol, [0xc1; 32], 0, 1),
+        put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
+    ];
+    let removed = [remove_code(carol), put_entries(carol, &[])];
+    let both: Vec<Op> = put.iter().chain(&removed).cloned().collect();
+    for (what, transactions) in [
+        ("in one transaction", vec![script(2, &both)]),
+        (
+            "in two transactions",
+            vec![script(3, &put), script(4, &removed)],
+        ),
+    ] {
+        let kept = transactions.len();
+        let before = work();
+        let block = node.produce(transactions);
+        let did = since(before);
+        assert_eq!(scripts(&block), kept, "{what}: the transactions were taken");
+        assert_eq!(
+            (did.candidates, did.row_reads, did.tree_writes),
+            (1, 2, 0),
+            "{what}: one account looked at, no row of the tree put: {did:?}"
+        );
+        assert_eq!(hex(&check(&node, &block, what)), hex(&root), "{what}");
+        assert_eq!(table(&node.native()), rows, "{what}");
+        assert!(
+            !node.native().contains_key(&code_key(carol))
+                && !node.native().contains_key(&entries_key(carol)),
+            "{what}: the account has neither row"
+        );
+        assert_eq!(
+            follower.receive(&block),
+            Ok(Some(id_of(&block))),
+            "{what}: the node that follows"
+        );
+        check(&follower, &block, what);
+    }
+}
+
+/// A RANGE REMOVAL OVER THE ROWS OF CODE ENTRIES TAKES EACH ACCOUNT'S LEAF
+/// WITH ITS ROW. Three accounts have a row of code entries, one of them a
+/// code row as well, and a fourth has a code row alone. One call of
+/// `kvRemoveRange` over the whole of native table 34 removes the three
+/// rows. The end of the block looks at those three accounts and no other:
+/// the two that had the row alone have no leaf, the one with a code row
+/// has the leaf of its code row (66 bytes), and the fourth is as it was.
+/// The root in the header is the root of the tree of what is left, and
+/// the node that follows takes the block and has the same table 33.
+#[test]
+fn a_range_removal_over_rows_of_code_entries_changes_each_accounts_leaf() {
+    let mut node = Node::new("range");
+    let mut follower = Node::new("range-follower");
+    let first = node.produce(Vec::new());
+    assert_eq!(follower.receive(&first), Ok(Some(id_of(&first))));
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_entries(alice, &[(1, [0xa2; 32])]),
+            put_entries(bob, &[(2, [0xb3; 32]), (255, [0xbf; 32])]),
+            put_code(carol, [0xc1; 32], 0, 1),
+            put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
+            put_code(dave, [0xd1; 32], 0, 1),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "four accounts with a leaf");
+    assert_eq!(follower.receive(&third), Ok(Some(id_of(&third))));
+    let native = node.native();
+    let leaf_row = |native: &Table, account: u64| native.get(&node_key(64, account)).map(Vec::len);
+    assert_eq!(leaf_row(&native, carol), Some(66 + 33));
+    let dave_leaf = native[&node_key(64, dave)].clone();
+
+    // Every key of native table 34: from the table's prefix up to the
+    // next prefix.
+    let lower = entries_key(0)[..3].to_vec();
+    let mut upper = lower.clone();
+    upper[2] += 1;
+    for account in [alice, bob, carol] {
+        let key = entries_key(account);
+        assert!(lower <= key && key < upper, "the range holds the row");
+    }
+    assert!(!(lower <= code_key(carol) && code_key(carol) < upper));
+
+    let before = work();
+    let fourth = node.produce(vec![script(2, &[Op::RemoveRange(lower, upper)])]);
+    let did = since(before);
+    assert_eq!(scripts(&fourth), 1, "the range removal was taken");
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (3, 6),
+        "the three accounts whose row went, and no other: {did:?}"
+    );
+    check(&node, &fourth, "the rows of code entries removed");
+    let native = node.native();
+    for account in [alice, bob, carol] {
+        assert!(!native.contains_key(&entries_key(account)));
+    }
+    assert_eq!(leaf_row(&native, alice), None);
+    assert_eq!(leaf_row(&native, bob), None);
+    assert_eq!(leaf_row(&native, carol), Some(66));
+    assert_eq!(native[&node_key(64, dave)], dave_leaf);
+    assert_eq!(
+        follower.receive(&fourth),
+        Ok(Some(id_of(&fourth))),
+        "the node that follows: rejected: {:?}",
+        follower.db.last_rejected
+    );
+    check(&follower, &fourth, "the node that follows");
+    assert_eq!(table(&follower.native()), table(&native));
+}
+
 // ── The order the accounts of a block are taken in ──────────────────────────
 
 /// The records a block's state delta has of the rows of table 33, by key:
@@ -1518,6 +2434,236 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
     }
 }
 
+// ── The numbers that are no account ─────────────────────────────────────────
+
+/// What a node says of a code row whose account has primary 0.
+const CODE_ROW_OF_NO_ACCOUNT: &str = "CodeRow is of no account: the primary of its account is 0";
+
+/// What the library's check says of a row of code entries of one.
+const CODE_ENTRIES_OF_NO_ACCOUNT: &str =
+    "CodeEntriesRow is of an account whose primary is 0, which is no account";
+
+/// What a node says of a first block with a service of such a number.
+const NO_ACCOUNT: &str = "an account whose primary is 0 is no account";
+
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND A CODE ROW OF ONE IS
+/// REFUSED WHERE IT IS WRITTEN. The primary of a number is the number with
+/// its lowest 8 bits made zero, so these are the numbers 0 to 255: no
+/// name's spelling is one of them (1 to 255 have a text all the same, the
+/// sub-numbers of the null primary: `#aaaaaaaaaaaaa+1` to
+/// `#aaaaaaaaaaaaa+255`). A transaction that puts a code row of 0, of 1 or
+/// of 255 fails with the node's word for it and is not in its block; the
+/// block has the root of the block before and no row is left. The same
+/// row for 256, the first number that is an account, is taken and has its
+/// leaf.
+#[test]
+fn a_code_row_of_no_account_is_refused_at_the_write() {
+    let mut node = Node::new("no-account-code");
+    let first = node.produce(Vec::new());
+    let root = check(&node, &first, "the first block");
+    for (n, account) in [0_u64, 1, 255].into_iter().enumerate() {
+        let put = script(n as u32 + 1, &[put_code(account, [0x11; 32], 0, 1)]);
+        let (block, failed) = node.produce_one(put);
+        let failed = failed.unwrap_or_else(|| panic!("number {account}: the row was taken"));
+        assert!(
+            failed.contains(CODE_ROW_OF_NO_ACCOUNT),
+            "number {account}: {failed}"
+        );
+        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert!(!node.native().contains_key(&code_key(account)));
+    }
+    let (block, failed) = node.produce_one(script(9, &[put_code(256, [0x11; 32], 0, 1)]));
+    assert_eq!(failed, None, "256 is an account");
+    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert!(node.native().contains_key(&node_key(64, 256)));
+}
+
+/// AND A ROW OF CODE ENTRIES OF ONE IS REFUSED WHERE IT IS WRITTEN. A
+/// transaction that puts a row of code entries (native table 34) of 0, of
+/// 1 or of 255, in every other way a row the check admits, fails with the
+/// check's word for it and is not in its block; the same row for 256 is
+/// taken and has its leaf. (The check and its words are the library's,
+/// `CodeEntriesRow::canonical`: the one check the service that writes the
+/// rows makes too.)
+#[test]
+fn a_row_of_code_entries_of_no_account_is_refused_at_the_write() {
+    let mut node = Node::new("no-account-entries");
+    let first = node.produce(Vec::new());
+    let root = check(&node, &first, "the first block");
+    let put = |n: u32, account: u64| {
+        let row = CodeEntriesRow {
+            account: AccountNumber::new(account),
+            entries: vec![CodeEntry {
+                kind: 1,
+                hash: [0x12; 32],
+            }],
+        };
+        script(n, &[Op::Put(entries_key(account), psio::to_pssz(&row))])
+    };
+    for (n, account) in [0_u64, 1, 255].into_iter().enumerate() {
+        let (block, failed) = node.produce_one(put(n as u32 + 1, account));
+        let failed = failed.unwrap_or_else(|| panic!("number {account}: the row was taken"));
+        assert!(
+            failed.contains(CODE_ENTRIES_OF_NO_ACCOUNT),
+            "number {account}: {failed}"
+        );
+        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert!(!node.native().contains_key(&entries_key(account)));
+    }
+    let (block, failed) = node.produce_one(put(9, 256));
+    assert_eq!(failed, None, "256 is an account");
+    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert!(node.native().contains_key(&node_key(64, 256)));
+}
+
+/// THE FIRST BLOCK HAS NO SERVICE OF SUCH A NUMBER. A first block whose
+/// transaction names a service of 0, of 1 or of 255 beside `transact`
+/// fails with the node's word for it; one that names a service of 256 is
+/// a chain's first block, and 256 has its leaf.
+#[test]
+fn the_first_block_refuses_a_service_of_no_account() {
+    let first_block_with = |account: u64| -> (Node, Result<(), String>) {
+        let mut node = Node::new(&format!("no-account-first-{account}"));
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let head = node.db.get_head_state().block_num();
+        node.db.start_block(time(head), producer, 1, 0).unwrap();
+        let bc = node.db.get_block_context().unwrap().clone();
+        let (_trace, result) = bc.push_transaction(genesis_with(&[account]), true, true);
+        (node, result.map_err(|e| e.to_string()))
+    };
+    for account in [0, 1, 255] {
+        let (_node, result) = first_block_with(account);
+        let failed = result.expect_err("the first block was made");
+        assert!(failed.contains(NO_ACCOUNT), "number {account}: {failed}");
+    }
+    let (mut node, result) = first_block_with(256);
+    assert_eq!(result, Ok(()), "256 is an account");
+    let state = node.db.finish_block().expect("the first block");
+    let stored = node.db.get(state.block_id()).unwrap().expect("the block");
+    check(&node, &stored.block, "a first block with a service of 256");
+    assert!(node.native().contains_key(&node_key(64, 256)));
+    assert_eq!(leaves(&node.native()).len(), 2);
+}
+
+/// The proof of `account` in the tree these rows of table 33 are: the
+/// mask of the bits at which a fork is on the way to its leaf, and the
+/// hash of the other child of each, from the leaf upward.
+fn proof_path(rows: &Table, account: u64) -> (u64, Vec<Hash>) {
+    let root = &rows[&[TREE[0], TREE[1], 0][..]];
+    let (mut prefix, mut len) = (u64::from_be_bytes(root[..8].try_into().unwrap()), root[8]);
+    let (mut mask, mut siblings) = (0_u64, Vec::new());
+    while len < 64 {
+        let fork = &rows[&node_key(len, prefix)];
+        let bit = 63 - len;
+        let (taken, other) = if (account >> bit) & 1 == 0 {
+            (&fork[..41], &fork[41..])
+        } else {
+            (&fork[41..], &fork[..41])
+        };
+        mask |= 1 << bit;
+        siblings.push(other[9..].try_into().unwrap());
+        (prefix, len) = (u64::from_be_bytes(taken[..8].try_into().unwrap()), taken[8]);
+    }
+    assert_eq!(prefix, account, "the tree has the account's leaf");
+    siblings.reverse();
+    (mask, siblings)
+}
+
+/// IT IS THE TREE'S RULE THAT KEEPS THE NUMBERS 1 TO 255 OUT, NOT THE
+/// FORM OF A PROOF. The form of a proof has a floor of its own, the
+/// number 0; it has a place for any other number. So that no proof of a
+/// number that is no account checks against the root of a chain is held
+/// by the tree: the end of a block gives such a number no leaf, whatever
+/// rows the state holds for it.
+///
+/// A node's state is given, while the node is down, a code row for 0, for
+/// 1 and for 255: rows no write lets in. A block then has the end of the
+/// block meet each (it removes the row of code entries none of them has)
+/// and changes one account's code row. The end of the block looks at that
+/// one account and at no other; the tree is the tree of the accounts, and
+/// the node proves 1 and 255 absent. A proof of each made by hand, of the
+/// tree the same rows would give if the number were an account, is a
+/// right proof of that tree, and does not check against the root the
+/// block's header carries.
+#[test]
+fn a_number_that_is_no_account_has_no_leaf_whatever_rows_it_has() {
+    let mut node = Node::new("no-account-tree");
+    node.produce(Vec::new());
+    let alice = named("alice");
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    check(&node, &third, "two leaves");
+    let numbers = [0_u64, 1, 255];
+    let code = Rows {
+        code: Some(([0x55; 32], 0, 1)),
+        entries: Vec::new(),
+    };
+    for number in numbers {
+        let row = CodeRow {
+            codeNum: AccountNumber::new(number),
+            flags: 0,
+            codeHash: [0x55; 32],
+            vmType: 0,
+            vmVersion: 1,
+        };
+        node = node.with_row(&code_key(number), Some(&psio::to_pssz(&row)));
+    }
+
+    let mut ops: Vec<Op> = numbers
+        .iter()
+        .map(|number| Op::Remove(entries_key(*number)))
+        .collect();
+    ops.push(put_code(alice, [0x12; 32], 0, 1));
+    let before = work();
+    let fourth = node.produce(vec![script(2, &ops)]);
+    assert_eq!(scripts(&fourth), 1);
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (1, 2),
+        "the one account and no other: {did:?}"
+    );
+    let root = check(&node, &fourth, "rows of numbers that are no account");
+    let native = node.native();
+    assert_eq!(leaves(&native).len(), 2, "transact and alice");
+
+    for number in [1_u64, 255] {
+        assert!(native.contains_key(&code_key(number)), "the row is there");
+        assert!(!native.contains_key(&node_key(64, number)));
+        {
+            let database = Database::new(node.shared.clone(), node.db.get_head_revision());
+            let _reading = database.start_read().unwrap();
+            let proved =
+                psinode_native::deployments::proof(&database, AccountNumber::new(number)).unwrap();
+            assert_eq!(proved, Proved::Absent, "number {number}");
+        }
+        // By hand: the tree the same rows give if the number is an account.
+        let (hashed, row) = leaf_of_any_number(number, &code).unwrap();
+        let mut with = leaves(&native);
+        with.insert(number, (sha256(&hashed), row));
+        let would = tree(&with);
+        let (mask, siblings) = proof_path(&would.rows, number);
+        let proof = Proof {
+            deployment: Deployment {
+                account: number,
+                site: [0; 32],
+                code: [0x55; 32],
+                vm: [0, 1],
+            },
+            mask,
+            siblings,
+        };
+        assert_eq!(hex(&proof.deployment.leaf()), hex(&sha256(&hashed)));
+        assert!(
+            proof.verify(number, &would.root),
+            "number {number}: the form of a proof has a place for it"
+        );
+        assert!(
+            !proof.verify(number, &root),
+            "number {number}: the tree of the chain has no leaf for it"
+        );
+    }
+}
+
 // ── Every header has the root ───────────────────────────────────────────────
 
 /// What a node says of a header without the member.
@@ -1527,10 +2673,12 @@ const NO_ROOT: &str = "the header has no deploymentRoot";
 /// HAS NO ROOT IS NOT TAKEN. Nothing is set for the node that makes the
 /// chain here: its first block has the root of the tree that block's own
 /// writes leave. A node that is sent a block with the member taken out of
-/// its header refuses it where the header is read, before the block is
-/// held: the first block of a chain and a later one alike. And the code
-/// that executes a block refuses such a block itself, whoever hands it
-/// one, before it applies anything of it.
+/// its header refuses it where the header is read: the first block of a
+/// chain and a later one alike. Such a block gets no state and is never
+/// executed. (The fork database knows the block itself by then, as it
+/// knows any block whose header it refuses; sent again it is skipped and
+/// has no state still.) And the code that executes a block refuses such a
+/// block itself, whoever hands it one, before it applies anything of it.
 #[test]
 fn a_block_whose_header_has_no_root_is_not_taken() {
     let mut a = Node::new("rule-producer");
@@ -1544,7 +2692,10 @@ fn a_block_whose_header_has_no_root_is_not_taken() {
         "the first block has the root of the tree its writes leave"
     );
     assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
-    let third = a.produce(vec![script(1, &[put_code(1, [0x11; 32], 0, 1)])]);
+    let third = a.produce(vec![script(
+        1,
+        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+    )]);
     check(&a, &third, "a leaf more");
 
     let without = |block: &SignedBlock| {
@@ -1559,11 +2710,20 @@ fn a_block_whose_header_has_no_root_is_not_taken() {
             panic!("{what}: the block was taken: {result:?}");
         };
         assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
-        assert_eq!(node.head(), head, "{what}");
-        assert!(
-            node.db.get_state(&id_of(block)).is_none(),
-            "{what}: the block is not held"
-        );
+        for sent_again in [false, true] {
+            if sent_again {
+                assert_eq!(node.receive(block), Ok(None), "{what}, sent again");
+            }
+            assert_eq!(node.head(), head, "{what}");
+            assert!(
+                node.db.get(&id_of(block)).unwrap().is_some(),
+                "{what}: the block is known"
+            );
+            assert!(
+                node.db.get_state(&id_of(block)).is_none(),
+                "{what}: the block has no state"
+            );
+        }
     };
     // Where a block is executed: a block context given such a block.
     let executes = |node: &Node, block: &SignedBlock, what: &str| {
