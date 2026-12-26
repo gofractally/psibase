@@ -173,7 +173,9 @@ made under a key that is then REPLACED is still answered as the account. Not run
 browser on this set: WebKit, the steps that need outside hosts, and the runs of key
 management. The node programs of the runs were built on macOS at `6651ee0133`, an earlier
 commit of this line: the node's sources differ between it and this tip only in the tester
-and in tests. No chain has run on the node program written in C++ since a claim names code.
+and in tests. The terminal client's walk was run on a chain started from the set of
+`78c6020377` with 34 faults planted one after another: every one was red at its own line. No
+chain has run on the node program written in C++ since a claim names code.
 
 Red on this tip, and known:
 
