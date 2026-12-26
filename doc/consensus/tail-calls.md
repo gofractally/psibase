@@ -204,9 +204,11 @@ compiled. A node's own shortcut for a claim it ran before (its token, `claims-bu
 stands for a run that was taken and for no other, so a claim that was refused is checked
 again wherever it is checked. A RULE FOR WHOEVER CHANGES ADMISSION: neither the key of a
 module kept on disk nor a token names the rules of admission (a module found on disk is
-loaded without being judged again, and a token stands for a run that is not made again), so
-a change of what version 0 admits must raise `ARTIFACT_REVISION` (`config.rs`, part of the
-build's identity) and must see that no token made before the change is taken.
+loaded without being judged again, and it holds the costs admission measured for it when it
+was compiled; a token stands for a run that is not made again), so a change of what any
+version admits or measures must raise `ARTIFACT_REVISION` (`config.rs`, part of the build's
+identity), and where it is of version 0, by whose rules a claim's code is run, it must see
+too that no token made before the change is taken.
 
 - Held by the node's tests `verify_mode_makes_no_tail_call_by_account_or_by_id` and
   `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled`
@@ -226,12 +228,14 @@ build's identity) and must see that no token made before the change is taken.
     of what the node compiled: a service of version 2 first and then a claim, and a claim
     first and then the service.
 - NOT SHOWN by a test: two processes; a module kept on disk, which the nodes of the tests do
-  not have (that its key carries the version is read from the code); a thread that does not
-  load modules (a thread of the node's HTTP server, `rust/node/psinode-http/src/threads.rs`),
-  which by the code never answers for code the process does not hold compiled and hands the
-  run to a thread that loads; and what is said of the token, which is read from the code too
-  (`run_action` of `run_queue.rs` makes it, `verify_proof_of` of `block_context.rs` takes
-  it).
+  not have (that its key carries the version is read from the code); what is said of the
+  token, which is read from the code too (`run_action` of `run_queue.rs` makes it,
+  `verify_proof_of` of `block_context.rs` takes it); and a thread that does not load modules
+  (a thread of the node's HTTP server, `rust/node/psinode-http/src/threads.rs`). By the code,
+  such a thread hands a run that meets code the process does not hold compiled to a thread
+  that loads, but only until the run's first step that leaves the thread; from that step on
+  it loads the module itself, by the same path and under the same key. So the answer is the
+  same wherever the module is loaded.
 
 ## 2. Admission
 
