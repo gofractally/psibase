@@ -20,7 +20,7 @@
 // PLANTED FAULTS (each a one-line change of the page, made by the runner before the page is put on the chain; the
 // step that must fail is named). The walk passes only with none planted:
 //   PLANT=partner-lies     security-data.js reports no recovery partner       -> "the page of A is the chain's record of A"
-//   PLANT=details-leak     main.js prints the verifier outside Details        -> "the plumbing's words are behind Details"
+//   PLANT=details-leak     main.js prints what checks the key outside Details -> "the plumbing's words are behind Details"
 //   PLANT=confirm-nothing  security-data.js confirmFor sends nothing          -> "A presses Confirm"
 //   PLANT=no-reread        main.js never reads again by itself                 -> "A's page shows it under "People you can help" without a reload"
 //   PLANT=sample-as-live   main.js marks every tab "Live data"                -> "People is sample data and says so"
@@ -56,10 +56,14 @@ const A = named("a");
 const B = named("b");
 
 const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
-/** The chain's own record of an account, asked by a signed-in page through its own host. */
+/**
+ * The chain's own record of an account, asked by a signed-in page through its own host. (Of a key only its number
+ * is asked here. A KEY'S CHECKER is the id of its code, 8 bytes, and never a name: holding what Details says of it
+ * against the record's id and the node's list of checkers comes with the record's new form.)
+ */
 const record = async (p, name) => {
     const said = await p.page.evaluate(async (name) => {
-        const reply = await fetch("/proxy/auth-sig/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${name}") { state stateUntil partner pauseSeconds freezeSeconds owner { seq verifier } active { seq verifier } pending { kind partner } } }`, cache: "no-store" });
+        const reply = await fetch("/proxy/auth-sig/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${name}") { state stateUntil partner pauseSeconds freezeSeconds owner { seq } active { seq } pending { kind partner } } }`, cache: "no-store" });
         return reply.text();
     }, name);
     return JSON.parse(said).data.account;
@@ -194,13 +198,13 @@ await step(a, `the page of ${A}, opened at Home's address for the account servic
     return `status ${r.state}, sign-in key ${r.active.seq}, owner key ${r.owner.seq}, partner @${r.partner}, waits ${hoursOf(r.pauseSeconds)} / ${daysOf(r.freezeSeconds)}; can help: ${await none.getAttribute("data-accounts")}`;
 });
 
-await step(a, "the plumbing's words are behind Details: none on the tab until a card's Details is opened, and then the chain's own verifier and key number", async () => {
+await step(a, "the plumbing's words are behind Details: none on the tab until a card's Details is opened, and then what checks the key and the chain's own key number", async () => {
     const r = await record(a, A);
     const closed = await textOf(fa.locator("#tab"));
-    for (const word of ["Verifier", "Sequence", r.active.verifier, "auth-sig", "claim", "threshold"]) check(!closed.includes(word), `"${word}" is on the tab with every Details closed`);
+    for (const word of ["Checked by", "Sequence", "auth-sig", "claim", "threshold"]) check(!closed.includes(word), `"${word}" is on the tab with every Details closed`);
     await card(fa, "sign-in-key").locator(".disc button.sum").click();
     const opened = await textOf(card(fa, "sign-in-key").locator(".disc .inner"));
-    check(opened.includes(`Verifier ${r.active.verifier}`) && opened.includes(`Sequence ${r.active.seq}`), `the Details of the sign-in key: "${opened}"`);
+    check(opened.includes("Checked by ") && opened.includes(`Sequence ${r.active.seq}`), `the Details of the sign-in key: "${opened}"`);
     await shot(a, "security-details");
     await card(fa, "sign-in-key").locator(".disc button.sum").click();
     return `Details: "${opened}"`;

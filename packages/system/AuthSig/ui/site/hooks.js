@@ -23,7 +23,8 @@
 /**
  * @typedef {object} MemberView  A key (it cannot browse: always "approve") or an account.
  * @property {Account} [account]
- * @property {Account} [keyService]  The service that verifies the key's signatures.
+ * @property {Uint8Array} [checker]  A key's checker: the id of the code that checks the key's signatures, 8 bytes,
+ *                                   as the record holds it. Bytes, never an account's name.
  * @property {Uint8Array} [key]      Packed, as the chain keeps it.
  * @property {Level} level
  * @property {string} label          Public.
@@ -98,8 +99,9 @@
  * @property {{ service: Account, method: string }[]} methods
  */
 /**
- * @typedef {object} NewRecord  The arguments of the action `setRecord` after the account.
- * @property {{ account?: Account, key?: { service: Account, rawData: Uint8Array }, level: Level, label: string }[]} members
+ * @typedef {object} NewRecord  The arguments of the action `setRecord` after the account. A key that stays goes back
+ *   with the 8 bytes of `checker` it was read with (`MemberView`).
+ * @property {{ account?: Account, key?: { checker: Uint8Array, rawData: Uint8Array }, level: Level, label: string }[]} members
  * @property {number} needed
  * @property {number} control
  * @property {boolean} public
