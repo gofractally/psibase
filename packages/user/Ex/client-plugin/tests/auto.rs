@@ -1133,7 +1133,7 @@ fn a_stop_cancelled_on_this_device_is_done_with_no_answer_read() {
 // collection only: `cover-collect-for-payment` (dave's sale of 10,000) and `collect-for-a-cancel` (cyd's
 // cancel of his ask).
 
-const SENT_STOPS: &str = "{ stops { id state tx refused collected unread } }";
+const SENT_STOPS: &str = "{ stops { id state tx refused collected unread unknown } }";
 
 fn a_collection_only(step: &Value) -> bool {
     step["expect"]["result"]["collected"].is_number()
@@ -1472,6 +1472,260 @@ fn a_pressed_stop_the_chain_refuses_still_asks_and_the_person_has_the_refusal() 
             shown["refused"].clone()
         ),
         (state::REFUSED, true, json!("ASK"), Value::Null)
+    );
+}
+
+// ------------------------------------------------ a sent stop whose result is not known
+//
+// ONE RULE: A SENT STOP WHOSE TAKE IS NOT OUT NOW IS ONE WHOSE RESULT IS NOT KNOWN (`Stop.unknown`): its take
+// is in a block and no answer said what it did; or no reply came to it (a press, or what the plugin sent by
+// itself); or the app closed while it was out. Nothing sends it again, no press and no timer. THE PERSON
+// PUTS IT AWAY (`dismiss_stop`): it ends as what it is, DISMISSED (sent, result not known), never DONE and
+// never CANCELLED, and its record leaves the device thirty days after, as every ended stop's does.
+
+fn dismiss(host: &mut Host, id: &str) -> api::Receipt {
+    host.intent("dismiss_stop", psio::to_pssz(&(id.to_string(),)))
+}
+
+#[test]
+fn a_press_no_reply_came_to_leaves_the_stop_sent_with_its_result_not_known_and_no_press_sends_it_again(
+) {
+    let mut host = Host::with_market();
+    let id = a_stop_that_asks(&mut host);
+    // The take left, the chain took it, AND NO REPLY CAME (the host's unknown-outcome kind).
+    host.no_reply = Some(true);
+    let first = press(&mut host, &id);
+    host.no_reply = None;
+    let shown = shown_stop(&mut host);
+    // The person has the host's words as the receipt. The stop is NOT put back to asking: a second press
+    // is refused, and ONE take is on the chain.
+    let second = press(&mut host, &id);
+    assert_eq!(
+        (
+            first.state.as_str(),
+            shown["state"].clone(),
+            shown["tx"].clone(),
+            shown["unknown"].clone(),
+            stop_on_device(&host).state,
+            second.refused.as_deref(),
+            takes(&host).len()
+        ),
+        (
+            state::REFUSED,
+            json!("SENT"),
+            Value::Null,
+            json!(true),
+            stop::SENT.to_string(),
+            Some("no stop"),
+            1
+        )
+    );
+}
+
+#[test]
+fn a_take_the_plugin_sent_by_itself_that_no_reply_came_to_is_not_failed_it_is_sent_with_its_result_not_known(
+) {
+    let mut host = Host::with_market();
+    host.intent("place_stop", stop_input(true));
+    // The pool reaches it, the ONE take leaves under the permission, the chain takes it, AND NO REPLY COMES.
+    host.no_reply = Some(true);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["tx"].clone(),
+            shown["refused"].clone(),
+            shown["unknown"].clone(),
+            stop_on_device(&host).state
+        ),
+        (
+            json!("SENT"),
+            Value::Null,
+            Value::Null,
+            json!(true),
+            stop::SENT.to_string()
+        ),
+        "it may have been sold: never said as failed"
+    );
+}
+
+#[test]
+fn a_take_the_plugin_sent_by_itself_that_no_reply_came_to_is_never_sent_again() {
+    let mut host = Host::with_market();
+    host.intent("place_stop", stop_input(true));
+    host.no_reply = Some(true);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // Whatever the pool does after, and when the app opens again: ONE take left this device.
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.sign_in("alice");
+    host.now(SENT_STOPS);
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(
+        (
+            host.under.len(),
+            takes(&host).len(),
+            stop_on_device(&host).sends
+        ),
+        (1, 1, Some(1))
+    );
+}
+
+#[test]
+fn a_sent_stop_whose_result_is_not_known_is_put_away_by_the_person_and_ends_as_neither_done_nor_cancelled(
+) {
+    let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // In a block, and no answer said what its take did: the view is told the result is not known.
+    let shown = shown_stop(&mut host);
+    let (id, tx) = (
+        shown["id"].as_str().unwrap().to_string(),
+        shown["tx"].clone(),
+    );
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            tx.is_string(),
+            shown["unknown"].clone()
+        ),
+        (json!("SENT"), true, json!(true))
+    );
+    // PUT AWAY: no transaction; the record ends as what it is, and keeps its transaction.
+    let before = host.applied.len();
+    let receipt = dismiss(&mut host, &id);
+    let kept = stop_on_device(&host);
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.outcome.as_deref(),
+            kept.state.as_str(),
+            json!(kept.tx),
+            host.applied.len() - before
+        ),
+        (
+            state::APPLIED,
+            Some(api::outcome::DONE),
+            stop::DISMISSED,
+            tx,
+            0
+        )
+    );
+    // It is put away once.
+    assert_eq!(dismiss(&mut host, &id).refused.as_deref(), Some("no stop"));
+    // THIRTY DAYS AFTER, its record leaves the device as every ended stop's does (where a stop is next
+    // placed).
+    host.block_after(auto::STOP_KEPT_S + 1);
+    host.intent("place_stop", stop_input(false));
+    let left: Vec<String> = host.store.tables["StopRec"]
+        .values()
+        .map(|row| psio::from_pssz::<StopRec>(row).unwrap().state)
+        .collect();
+    assert_eq!(
+        left,
+        vec![stop::ASK.to_string()],
+        "the stop that was put away is gone; the new one is there"
+    );
+}
+
+#[test]
+fn a_stop_whose_take_is_out_now_is_not_yet_one_whose_result_is_not_known_and_is_not_put_away() {
+    let mut host = Host::with_market();
+    let id = host.intent("place_stop", stop_input(true)).id.unwrap();
+    host.hold_submit = true;
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // The ONE take is out: its answer is still to come. (A press on it meanwhile is refused, and takes
+    // nothing of that.)
+    let pressed = press(&mut host, &id);
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            host.held_submitted().len(),
+            pressed.refused.as_deref(),
+            shown["state"].clone(),
+            shown["unknown"].clone()
+        ),
+        (1, Some("no stop"), json!("SENT"), json!(false))
+    );
+    // Nothing puts it away meanwhile: the answer comes, and the stop is what it says.
+    let refused = dismiss(&mut host, &id);
+    host.release();
+    assert_eq!(
+        (
+            refused.refused.as_deref(),
+            shown_stop(&mut host)["state"].clone(),
+            takes(&host)
+        ),
+        (Some("no stop"), json!("DONE"), vec![recorded()])
+    );
+}
+
+#[test]
+fn a_stop_whose_take_was_out_when_the_app_closed_is_one_whose_result_is_not_known_and_is_put_away()
+{
+    let mut host = Host::with_market();
+    host.intent("place_stop", stop_input(true));
+    host.hold_submit = true;
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // The app closes with the take out, and opens again: no answer of it will ever come here.
+    host.sign_in("alice");
+    let shown = shown_stop(&mut host);
+    let id = shown["id"].as_str().unwrap().to_string();
+    let receipt = dismiss(&mut host, &id);
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["tx"].clone(),
+            shown["unknown"].clone(),
+            receipt.outcome.as_deref(),
+            stop_on_device(&host).state
+        ),
+        (
+            json!("SENT"),
+            Value::Null,
+            json!(true),
+            Some(api::outcome::DONE),
+            stop::DISMISSED.to_string()
+        )
+    );
+}
+
+#[test]
+fn only_a_sent_stop_is_put_away() {
+    let mut host = Host::with_market();
+    // One that waits with the permission; the same one, done; one that asks.
+    let armed = host.intent("place_stop", stop_input(true)).id.unwrap();
+    let waiting = dismiss(&mut host, &armed).refused;
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    let done = dismiss(&mut host, &armed).refused;
+    let asks = host.intent("place_stop", stop_input(false)).id.unwrap();
+    let asking = dismiss(&mut host, &asks).refused;
+    let mut states: Vec<String> = host.now(SENT_STOPS)["stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["state"].as_str().unwrap().to_string())
+        .collect();
+    states.sort();
+    let no = Some("no stop".to_string());
+    assert_eq!(
+        (waiting, done, asking, states),
+        (
+            no.clone(),
+            no.clone(),
+            no,
+            vec!["ASK".to_string(), "DONE".to_string()]
+        )
     );
 }
 

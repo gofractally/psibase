@@ -149,6 +149,8 @@ thread_local! {
     static READING: RefCell<BTreeSet<Want>> = const { RefCell::new(BTreeSet::new()) };
     /// The orders whose one permitted cancel is out now: sent to the host, not answered yet.
     static SENDING: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
+    /// The stops whose take is out now: this module sent it, or is about to, and has no answer yet.
+    static TAKING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     /// The device's records were read into the world (for this person).
     static RESTORED: Cell<Restore> = const { Cell::new(Restore::No) };
     /// The readings of the device's records begun so far (each one's number).
@@ -168,7 +170,6 @@ thread_local! {
 fn world() -> Rc<RefCell<World>> {
     WORLD.with(Rc::clone)
 }
-
 /// The module as it is when it starts: nothing held. For this crate's
 /// tests, which start it again over the same device (a real module starts
 /// with new memory).
@@ -180,6 +181,7 @@ pub fn start_again_for_tests() {
     HISTORY_VIEWS.with(|h| h.set(0));
     READING.with(|r| r.borrow_mut().clear());
     SENDING.with(|s| s.borrow_mut().clear());
+    TAKING.with(|t| t.borrow_mut().clear());
     RESTORED.with(|r| r.set(Restore::No));
     WAKE.with(|w| w.set((0, 0)));
     WATCH.with(|w| w.borrow_mut().clear());
@@ -713,10 +715,14 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // A stop that fired: the take the person permitted when they placed it.
-            let fired = std::mem::take(&mut w.borrow_mut().fired);
-            for id in fired {
-                send_fired(id).await?;
+            // A stop that fired: the take the person permitted when they placed it. (Each is out from here
+            // on, the ones that wait their turn too.)
+            let fired: Vec<Taking> = std::mem::take(&mut w.borrow_mut().fired)
+                .iter()
+                .map(|id| Taking::of(id))
+                .collect();
+            for out in fired {
+                send_fired(out).await?;
             }
         }
         Part::Mine(user) => {
@@ -2241,6 +2247,34 @@ impl Drop for Sending {
     }
 }
 
+/// A stop's take is out, for as long as this lives (however the sending
+/// ends): from the moment the stop is SENT in memory until what became of
+/// its take is on its record. ONE at a time for a stop: nothing sends a
+/// stop that is SENT.
+struct Taking(String);
+
+impl Taking {
+    fn of(stop: &str) -> Taking {
+        TAKING.with(|t| t.borrow_mut().insert(stop.to_string()));
+        Taking(stop.to_string())
+    }
+}
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        let _ = TAKING.try_with(|t| t.borrow_mut().remove(&self.0));
+        let _ = CHANGED.try_with(Signal::notify_all);
+    }
+}
+
+/// The stop's take is out now ([`Taking`]), or the stop fired and its
+/// sending has not begun: an answer of it is still to come to this module.
+/// A SENT stop of which this is not true is one whose result is not known
+/// ([`auto::unknown`]).
+pub(crate) fn take_out(w: &World, stop: &str) -> bool {
+    w.fired.iter().any(|id| id == stop) || TAKING.with(|t| t.borrow().contains(stop))
+}
+
 // ------------------------------------------------------ expirations, stops
 
 /// Looks at what is due (the wake-up, the app's opening, a change of the
@@ -2408,7 +2442,10 @@ fn stop_take(stop: &StopRec) -> Act {
 /// service accepted AS A COLLECTION ONLY did nothing of what the person
 /// permitted: the same take is sent again here, at once and with no timer,
 /// [`auto::AUTO_SENDS_MOST`] sends in all at the most; then the stop asks.
-async fn send_fired(id: String) -> Result<()> {
+/// `out`: the stop's take is out until this ends (its record says by then
+/// what became of it).
+async fn send_fired(out: Taking) -> Result<()> {
+    let id = out.0.clone();
     let w = world();
     loop {
         let stop = {
@@ -2454,9 +2491,12 @@ type Act = (&'static str, Vec<u8>);
 enum Permitted {
     /// In a block: its transaction, with what the host hands of it.
     Applied(host::Applied),
-    /// It left this device: the chain refused it, or what became of it is
-    /// not known. The permission is used.
+    /// It left this device and the chain refused it. The permission is
+    /// used.
     Refused(String),
+    /// It left this device and NO REPLY CAME (the host's unknown-outcome
+    /// kind): it may be in a block all the same. The permission is used.
+    NoReply,
     /// The person was asked after all, and said no.
     Declined(#[allow(dead_code)] String),
     /// The host did not send it (nobody's call to send it in, a locked key,
@@ -2485,9 +2525,10 @@ async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -
             Permitted::Applied(done)
         }
         Err(error) => match error.kind() {
-            kind::CHAIN | kind::OUT_OF_FUEL | kind::UNKNOWN_OUTCOME | kind::KEY_REPLACED => {
+            kind::CHAIN | kind::OUT_OF_FUEL | kind::KEY_REPLACED => {
                 Permitted::Refused(error.text().to_string())
             }
+            kind::UNKNOWN_OUTCOME => Permitted::NoReply,
             kind::DECLINED => Permitted::Declined(error.text().to_string()),
             _ => Permitted::NotSent(error.text().to_string()),
         },
@@ -2506,6 +2547,7 @@ fn heard<T: wire::Packed>(result: Permitted) -> auto::Heard {
             auto::Heard::of(&wire::receipt(receipt, handed::<T>(&done, 0)))
         }
         Permitted::Refused(text) => auto::Heard::Refused(text),
+        Permitted::NoReply => auto::Heard::NoReply,
         Permitted::Declined(_) => auto::Heard::Declined,
         Permitted::NotSent(_) => auto::Heard::NotSent,
     }
@@ -2631,12 +2673,10 @@ fn handed<T: wire::Packed>(done: &host::Applied, k: usize) -> Result<Option<wire
 
 /// One transaction of the plugin's own actions, in `market` (where they
 /// have one), sent: its receipt as applied with what the host said of it,
-/// or its refusal. Nothing in the picture changes here: the service's
-/// events do that.
-async fn sent(
-    actions: Vec<Act>,
-    market: Option<u32>,
-) -> std::result::Result<(Receipt, host::Applied), Receipt> {
+/// or the host's failure as it came (the person's receipt of that:
+/// [`refusal`]; its kind says whether the transaction left this device).
+/// Nothing in the picture changes here: the service's events do that.
+async fn sent(actions: Vec<Act>, market: Option<u32>) -> Result<(Receipt, host::Applied)> {
     let w = world();
     w.borrow_mut().pending += 1;
     announce();
@@ -2647,20 +2687,16 @@ async fn sent(
     let result = transaction.submit().await;
     w.borrow_mut().pending -= 1;
     announce();
-    match result {
-        Ok(done) => {
-            // (The block as the host said it, or none: what `applied` reckons where the host named none is
-            // not said to the view.)
-            let block = done.block.as_ref().map(|b| b.number);
-            applied(block, market).await;
-            let receipt = Receipt {
-                block,
-                ..Receipt::applied(done.id.clone())
-            };
-            Ok((receipt, done))
-        }
-        Err(error) => Err(refusal(&error)),
-    }
+    let done = result?;
+    // (The block as the host said it, or none: what `applied` reckons where the host named none is not said
+    // to the view.)
+    let block = done.block.as_ref().map(|b| b.number);
+    applied(block, market).await;
+    let receipt = Receipt {
+        block,
+        ..Receipt::applied(done.id.clone())
+    };
+    Ok((receipt, done))
 }
 
 /// One transaction whose FIRST action is one the rule of the most an
@@ -2672,7 +2708,7 @@ async fn sent(
 async fn submit<T: wire::Packed>(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     match sent(actions, market).await {
         Ok((receipt, done)) => wire::receipt(receipt, handed::<T>(&done, 0)),
-        Err(refused) => refused,
+        Err(error) => refusal(&error),
     }
 }
 
@@ -2684,7 +2720,7 @@ async fn submit<T: wire::Packed>(actions: Vec<Act>, market: Option<u32>) -> Rece
 async fn submit_plain(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     match sent(actions, market).await {
         Ok((receipt, _)) => receipt.done(),
-        Err(refused) => refused,
+        Err(error) => refusal(&error),
     }
 }
 
@@ -3155,7 +3191,7 @@ impl ApiHandler for Ex {
         let cancelling = vec![("cancelAll", psio::to_pssz(&(market,)))];
         let (receipt, done) = match sent(cancelling, Some(market)).await {
             Ok(applied) => applied,
-            Err(refused) => return Ok(refused),
+            Err(error) => return Ok(refusal(&error)),
         };
         let answer = handed::<wire::CancelledAll>(&done, 0);
         // WHETHER ORDERS ARE LEFT OPEN IS THE ACTION'S OWN WORD wherever its answer was handed.
@@ -3330,21 +3366,64 @@ impl ApiHandler for Ex {
             }
             stop.clone()
         };
+        // (Its take is out from here until its record says what became of it. Marked only now that the
+        // press is taken: a press that is refused takes nothing of another sending's mark.)
+        let _out = Taking::of(&id);
         Table::<StopRec>::new().put(&stop).await?;
         announce();
-        let receipt = submit::<wire::Taken>(vec![stop_take(&stop)], Some(stop.market)).await;
+        let (receipt, said) = match sent(vec![stop_take(&stop)], Some(stop.market)).await {
+            Ok((receipt, done)) => {
+                let receipt = wire::receipt(receipt, handed::<wire::Taken>(&done, 0));
+                let said = auto::Heard::of(&receipt);
+                (receipt, said)
+            }
+            // NO REPLY CAME: the take left and may be in a block all the same. The person has the host's
+            // words as the receipt, and the stop is NOT put back to asking.
+            Err(error) if error.kind() == kind::UNKNOWN_OUTCOME => {
+                (refusal(&error), auto::Heard::NoReply)
+            }
+            Err(error) => {
+                let receipt = refusal(&error);
+                let said = auto::Heard::of(&receipt);
+                (receipt, said)
+            }
+        };
         let record = {
             let mut w = w.borrow_mut();
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(receipt);
             };
-            auto::heard(stop, auto::Heard::of(&receipt), true, now_s());
+            auto::heard(stop, said, true, now_s());
             stop.clone()
         };
         Table::<StopRec>::new().put(&record).await?;
         keep_watch();
         announce();
         Ok(receipt)
+    }
+
+    async fn dismiss_stop(&self, id: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        restore().await?;
+        let w = world();
+        // THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN: no transaction. Only a SENT stop whose
+        // take is not out now; it ends as what it is (`auto::dismiss`).
+        let record = {
+            let mut w = w.borrow_mut();
+            let out = take_out(&w, &id);
+            let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
+                return Ok(Receipt::refused("no stop"));
+            };
+            if !auto::dismiss(stop, out, now_s()) {
+                return Ok(Receipt::refused("no stop"));
+            }
+            stop.clone()
+        };
+        Table::<StopRec>::new().put(&record).await?;
+        keep_watch();
+        announce();
+        Ok(Receipt::applied(id).done())
     }
 
     async fn tick(&self) -> Result<bool> {

@@ -360,6 +360,8 @@ export const NOT_THROUGH = "Your request did not go through";
 export const collectedOnly = (count: number, notDone: string = NOT_THROUGH): string => `Collected from ${count} covered ${count === 1 ? "borrower" : "borrowers"}. ${notDone}: send it again.`;
 /** A receipt that is in a block whose action's own answer could not be read (`Receipt.outcome` UNREAD): what became of it is not said, either way. */
 export const RESULT_UNREAD = "Sent. The result could not be read: check your orders and balances.";
+/** A stop's order was sent and NO ANSWER CAME (no reply to it; or the app closed while it was out): it may have gone through, or not. */
+export const RESULT_NOT_KNOWN = "Sent. No answer came: check your orders and balances.";
 /**
  * WHAT THE PAGE SAYS OF A RECEIPT THAT IS IN A BLOCK AND NOT KNOWN TO BE DONE; null: nothing stands against saying
  * the caller's word for it (it is applied, and its action's answer says done or was not handed).
@@ -392,6 +394,8 @@ export const SUBMITTED: Record<Asked, string> = {
  *   said only while that button shows (`reached`: the price is at the stop's).
  * - It is SENT with a transaction: in a block, and no more is known of it: submitted; or the result could not be read.
  *   Never a word of a thing sold or bought.
+ * - It is SENT with no transaction and its result is not known (`unknown`: no answer came to it, or the app closed
+ *   while it was out): it may have gone through, and the row says so. Nothing while its order is still out.
  */
-export const stopSentWords = (s: Pick<Stop, "state" | "tx" | "collected" | "unread">, reached: boolean): string | null =>
-    s.state === "ASK" && s.collected !== null && reached ? collectedOnly(s.collected, NOT_PLACED) : s.state === "SENT" && s.tx !== null ? (s.unread ? RESULT_UNREAD : SUBMITTED.ORDER) : null;
+export const stopSentWords = (s: Pick<Stop, "state" | "tx" | "collected" | "unread" | "unknown">, reached: boolean): string | null =>
+    s.state === "ASK" && s.collected !== null && reached ? collectedOnly(s.collected, NOT_PLACED) : s.state !== "SENT" ? null : s.tx !== null ? (s.unread ? RESULT_UNREAD : SUBMITTED.ORDER) : s.unknown ? RESULT_NOT_KNOWN : null;

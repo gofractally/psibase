@@ -115,7 +115,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
     // that market: the market, and the newest order they had there at the press. The note stands while one of those is open.
     const [more, setMore] = useState<{ market: number; upTo: OrderId } | null>(null);
     const M = (id: number) => page.markets.find((m) => m.id === id);
-    const stops = features.stage2 ? props.stops.filter((s) => s.state !== "CANCELLED") : [];
+    // (a stop the person cancelled, and one they put away, are not listed)
+    const stops = features.stage2 ? props.stops.filter((s) => s.state !== "CANCELLED" && s.state !== "DISMISSED") : [];
     const mine = props.orders.filter((o) => o.market === props.market.id), here = mine.length; // prettier-ignore
     const again = more !== null && more.market === props.market.id && mine.some((o) => o.id <= more.upTo);
     if (!props.orders.length && !stops.length && !props.pending.length) return <Empty icon={<BoxIcon />}>No open orders</Empty>;
@@ -197,6 +198,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                 <td className="act">
                                     {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>Stop reached: {sell ? "sell" : "buy"}?</button>}
                                     {waits && <button className="mini" data-cstop={s.id} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
+                                    {/* SENT, and what became of its order is not known (the plugin says so, and never while the order is out): nothing sends it again, and the person puts the row away. */}
+                                    {s.unknown && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore

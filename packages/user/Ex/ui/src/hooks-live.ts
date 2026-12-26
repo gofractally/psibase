@@ -222,6 +222,7 @@ export const hooks: H.ExHooks = {
         intent("place_stop", { stop: { market: stop.market, side: stop.side, trigger: ratio(stop.trigger), amount: u64(stop.amount), worst_price: ratio(stop.worst_price), at_least: u64(stop.at_least), auto: stop.auto } }),
     cancel_stop: (id) => intent("cancel_stop", { id }),
     send_stop: (id) => intent("send_stop", { id }),
+    dismiss_stop: (id) => intent("dismiss_stop", { id }),
     tick: () => flag("tick"),
     enter_pool: (market, base, quote, at_least) => intent("enter_pool", { market, base: u64(base), quote: u64(quote), at_least: u64(at_least) }),
     exit_pool: (market, shares, at_least_base, at_least_quote) => intent("exit_pool", { market, shares: u64(shares), at_least_base: u64(at_least_base), at_least_quote: u64(at_least_quote) }),

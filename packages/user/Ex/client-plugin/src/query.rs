@@ -1055,6 +1055,7 @@ impl Root {
                 // (Said of a stop that asks, and of no other: while its take is out again nothing is asked.)
                 collected: s.collected.filter(|_| s.state == auto::stop::ASK),
                 unread: s.state == auto::stop::SENT && s.unread == Some(true),
+                unknown: auto::unknown(s, crate::take_out(&w, &s.id)),
             })
             .collect())
     }

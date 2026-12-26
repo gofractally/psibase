@@ -571,6 +571,10 @@ pub struct Host {
     /// the bytes that action answered, as the service packs them ([`packed_answer`]). Never an entry for an
     /// action the wallet's plugin added.
     pub hands: Hands,
+    /// NO REPLY COMES TO A TRANSACTION (the host's `unknown-outcome` kind: a timeout, a connection lost while
+    /// it was on its way). `Some(true)`: the chain applied it all the same; `Some(false)`: it never reached
+    /// the chain. None: every transaction is answered.
+    pub no_reply: Option<bool>,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -918,6 +922,7 @@ impl Host {
             fail_writes: false,
             names_no_block: false,
             hands: Hands::Answers,
+            no_reply: None,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -1182,6 +1187,16 @@ impl Host {
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
+        // (`no_reply`: the transaction left this device, and the host's word of it is that no reply came,
+        // whatever the chain did with it.)
+        if let Some(reached) = self.no_reply {
+            if reached && self.run(&steps).is_ok() {
+                self.applied.push(steps);
+            }
+            let lost = failure("unknown-outcome", "the connection ended");
+            broker::reply(plugin, id, ERROR, lost);
+            return;
+        }
         let (method, body) = match self.run(&steps) {
             Ok(answers) => {
                 self.applied.push(steps);

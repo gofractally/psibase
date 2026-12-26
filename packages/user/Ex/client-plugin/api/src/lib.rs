@@ -279,8 +279,18 @@ interface! {
         /// many, and the same press sends it again. Applied with no word of
         /// done (`outcome` none or UNREAD): the stop is SENT with this
         /// transaction, never shown as done and not sent again. REFUSED:
-        /// the stop still asks.
+        /// the stop still asks; BUT WHERE NO REPLY CAME (the host's
+        /// unknown-outcome kind: the take left this device and may be in
+        /// a block all the same) the stop is SENT, its result not known
+        /// (`Stop.unknown`), and no press sends it again.
         fn send_stop(id: String) -> Receipt;
+        /// THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN
+        /// (`Stop.unknown`; any other is REFUSED `no stop`). No
+        /// transaction. The stop ends as what it is, state DISMISSED:
+        /// sent, result not known; never DONE, and never CANCELLED, which
+        /// is of a stop that was not sent. Its record leaves the device
+        /// as every ended stop's does.
+        fn dismiss_stop(id: String) -> Receipt;
         /// The one wake-up: does what is due. Reads nothing from the node.
         fn tick() -> bool;
         fn enter_pool(market: u32, base: u64, quote: u64, at_least: u64) -> Receipt;

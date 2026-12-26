@@ -40,6 +40,7 @@ export type Methods = {
     place_stop: { args: { stop: StopArg }; result: Receipt };
     cancel_stop: { args: { id: string }; result: Receipt };
     send_stop: { args: { id: string }; result: Receipt };
+    dismiss_stop: { args: { id: string }; result: Receipt };
     tick: { args: Record<string, never>; result: boolean };
     enter_pool: { args: { market: number; base: U64; quote: U64; at_least: U64 }; result: Receipt };
     exit_pool: { args: { market: number; shares: U64; at_least_base: U64; at_least_quote: U64 }; result: Receipt };

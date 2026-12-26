@@ -2556,20 +2556,49 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect([foot(doc), ...stopRow(doc, id).slice(1)]).toEqual([said, said, true, true]);
     });
 
-    it("a reached stop whose order is in a block with nothing said of what it did is Sent: its row says the order was submitted and never Done, and nothing of it is cancelled", async () => {
+    /** The row has the button that puts the stop away. */
+    const dismissable = (doc: Document, id: string) => !!doc.querySelector(`#acct [data-dstop="${id}"]`);
+
+    it("a reached stop whose order is in a block with nothing said of what it did is Sent: its row says the order was submitted and never Done, nothing of it is cancelled, and the row can be put away", async () => {
         const doc = await page("stage2=on"), mock = mockOf(), cancelled = vi.spyOn(mock, "cancel_stop"); // prettier-ignore
         const id = await reachedStop(doc, mock);
         mock.unanswered(1);
         await press(doc, `#acct [data-fire="${id}"]`);
         await until(() => !!doc.querySelector("#toast") && !doc.querySelector(`#acct [data-fire="${id}"]`));
-        expect([foot(doc), cancelled.mock.calls.length, ...stopRow(doc, id)]).toEqual(["Order submitted", 0, "Sent", "Order submitted", false, false]);
+        expect([foot(doc), cancelled.mock.calls.length, ...stopRow(doc, id), dismissable(doc, id)]).toEqual(["Order submitted", 0, "Sent", "Order submitted", false, false, true]);
     });
 
-    it("a stop's row says of an order sent for it only what is known: submitted, or that the result could not be read; a collection only where it asks and its button shows; nothing where nothing was sent or its state says all", () => {
-        const sent = { state: "SENT", tx: "tx1", collected: null, unread: false } as const, asks = { ...sent, state: "ASK", tx: null, collected: 1 } as const;
-        expect([stopSentWords(sent, false), stopSentWords({ ...sent, unread: true }, false), stopSentWords({ ...sent, tx: null }, true), stopSentWords(asks, true), stopSentWords(asks, false), stopSentWords({ ...sent, state: "DONE" }, true)]).toEqual([
+    // A SENT STOP WHOSE RESULT IS NOT KNOWN (`Stop.unknown`: the plugin says it of a sent stop whose order is not out
+    // now): the row says what is known, and the person puts it away. A press no answer came to is such a stop: it is NOT
+    // put back to asking, and the row offers no second press.
+    it("a reached stop whose press got no answer is Sent with the result not known: its row says so and offers no second press, and Dismiss puts it away", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(), dismissed = vi.spyOn(mock, "dismiss_stop"), sent = vi.spyOn(mock, "send_stop"); // prettier-ignore
+        const id = await reachedStop(doc, mock);
+        mock.fail("timed out");
+        await press(doc, `#acct [data-fire="${id}"]`);
+        await until(() => !!doc.querySelector("#toast") && dismissable(doc, id));
+        expect([foot(doc), ...stopRow(doc, id), dismissable(doc, id)]).toEqual(["No answer came. Check before trying again", "Sent", "Sent. No answer came: check your orders and balances.", false, false, true]);
+        await press(doc, `#acct [data-dstop="${id}"]`);
+        await until(() => !doc.querySelector(`#acct [data-stop="${id}"]`));
+        expect([dismissed.mock.calls, sent.mock.calls.length, foot(doc), !!doc.querySelector(`#acct [data-stop="${id}"]`)]).toEqual([[[id]], 1, "Dismissed", false]);
+    });
+
+    it("while a reached stop's order is out its row is Sent and has no button: nothing is offered before an answer came", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(); // prettier-ignore
+        const id = await reachedStop(doc, mock);
+        await press(doc, `#acct [data-fire="${id}"]`);
+        // (the order is out: the played press is answered a quarter of a second later)
+        const out = [!!doc.querySelector("#toast"), ...stopRow(doc, id), dismissable(doc, id)];
+        await until(() => !!doc.querySelector("#toast"));
+        expect([out, stopRow(doc, id)[0], dismissable(doc, id)]).toEqual([[false, "Sent", "—", false, false, false], "Done", false]);
+    });
+
+    it("a stop's row says of an order sent for it only what is known: submitted, or that the result could not be read, or that no answer came; a collection only where it asks and its button shows; nothing while the order is out, where nothing was sent or where its state says all", () => {
+        const sent = { state: "SENT", tx: "tx1", collected: null, unread: false, unknown: true } as const, asks = { ...sent, state: "ASK", tx: null, collected: 1, unknown: false } as const;
+        expect([stopSentWords(sent, false), stopSentWords({ ...sent, unread: true }, false), stopSentWords({ ...sent, tx: null }, true), stopSentWords({ ...sent, tx: null, unknown: false }, true), stopSentWords(asks, true), stopSentWords(asks, false), stopSentWords({ ...sent, state: "DONE", unknown: false }, true)]).toEqual([
             "Order submitted",
             "Sent. The result could not be read: check your orders and balances.",
+            "Sent. No answer came: check your orders and balances.",
             null,
             "Collected from 1 covered borrower. Your order was not placed: send it again.",
             null,

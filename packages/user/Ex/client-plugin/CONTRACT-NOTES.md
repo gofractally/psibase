@@ -282,6 +282,71 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   bookkeeping is out of the page, and the played hooks have the intent.
   The terminal view has no list of stops and so no key for it (24, WHAT
   IS NOT BUILT).
+- A SENT STOP WHOSE RESULT IS NOT KNOWN, AND HOW IT LEAVES (2026-12-26).
+  Before, such a stop stayed `SENT` for ever: nothing cancelled it, no
+  row had a button for it, and the thirty-day clean-up goes by `ended`.
+  ONE RULE (`auto::unknown`): a stop that is `SENT` and whose take is NOT
+  OUT NOW is one whose result is not known, and of which nothing more
+  will be heard by itself. "Out now" is in memory only
+  (`lib.rs::take_out`: from the moment the stop is `SENT` in memory until
+  its record says what became of the take). Three ways lead there:
+  - its take is in a block and no answer said what it did (above:
+    `Stop.tx`, `unread`);
+  - NO REPLY CAME to its take (the host's `unknown-outcome` kind: it left
+    this device and may be in a block all the same), whether the person
+    pressed or the plugin sent it by itself: `Heard::NoReply`. The stop
+    stays `SENT`, with no transaction. BEFORE: a press that got no reply
+    left the stop asking, and the next press sent the take a second
+    time; a take of the plugin's own ended the stop `FAILED`, which is
+    not true of an order that may have gone through. A refusal BY THE
+    CHAIN, out of fuel and a replaced key are still refusals (nothing was
+    applied): the plugin's own send ends `FAILED`, a press leaves the
+    stop asking;
+  - the app closed while the take was out: the record says `SENT`, as it
+    was written before the take left, and no answer comes to the module
+    that opens next.
+  The view is told `Stop.unknown` (false while the take is out, and of
+  every stop that is not `SENT`). NOTHING SENDS SUCH A STOP AGAIN: no
+  press (`send_stop` takes only a stop that asks), no timer, no wake-up.
+  THE PERSON PUTS IT AWAY: the intent `dismiss_stop(id) -> Receipt`, no
+  transaction; any other stop, and one whose take is out now, is refused
+  `no stop`. It ends as what it is, state `DISMISSED`: sent, result not
+  known; never `DONE`, and never `CANCELLED`, which is of a stop that was
+  not sent. Its transaction, where it has one, stays on the record, and
+  the record leaves the device thirty days after, as every ended stop's
+  does (`auto::past`, where a stop is next placed). The page says of such
+  a row what is known ("Order submitted"; "Sent. The result could not be
+  read: ..."; with no transaction, "Sent. No answer came: check your
+  orders and balances."), shows ONE button on it, "Dismiss", and lists no
+  dismissed stop, as it lists no cancelled one. An order's timed cancel
+  that got no reply is as before: its permission is used and its row is
+  due while the order is there (a cancel is harmless twice). The
+  terminal view has no list of stops and so no key for this either.
+  TESTS (`tests/auto.rs`):
+  `a_press_no_reply_came_to_leaves_the_stop_sent_with_its_result_not_known_and_no_press_sends_it_again`,
+  `a_take_the_plugin_sent_by_itself_that_no_reply_came_to_is_not_failed_it_is_sent_with_its_result_not_known`,
+  `a_take_the_plugin_sent_by_itself_that_no_reply_came_to_is_never_sent_again`,
+  `a_sent_stop_whose_result_is_not_known_is_put_away_by_the_person_and_ends_as_neither_done_nor_cancelled`,
+  `a_stop_whose_take_is_out_now_is_not_yet_one_whose_result_is_not_known_and_is_not_put_away`,
+  `a_stop_whose_take_was_out_when_the_app_closed_is_one_whose_result_is_not_known_and_is_put_away`,
+  `only_a_sent_stop_is_put_away`. The played host gives no reply to a
+  transaction on `Host::no_reply` (applied by the chain all the same, or
+  never arrived). The page (`ui/src/app.test.tsx`): "a reached stop whose
+  press got no answer ...", "while a reached stop's order is out ...",
+  and the two tests of a row's words above, which now hold the button
+  and the third sentence; the played hooks keep a pressed stop as the
+  plugin does (`SENT` before its order leaves).
+  PLANTED, each run and put back, each red at an assertion of its own.
+  In the plugin: no reply to a press read as a refusal (the stop asks
+  again); no reply to the plugin's own take ending the stop `FAILED`
+  again; no reply sent again by itself; a stop put away as `CANCELLED`;
+  one put away with no end time (its record stays); a stop of any state
+  put away; a stop with a transaction not told as unknown; "out now" not
+  looked at by the view; nor by the intent; a refused press taking the
+  mark of the take that is out; a stop with no transaction not told as
+  unknown. On the page: the third sentence not said; said while the
+  order is out; "Dismiss" on every sent row; only where there is no
+  transaction; calling `cancel_stop`; a dismissed row still listed.
 - RECORDS OF BEFORE STILL READ: `sends`, `collected` and `unread` are
   trailing optionals of `StopRec`, `sends` of `Expiry`.
 - TESTS of the three bullets above (`tests/auto.rs`): a stop sent by the

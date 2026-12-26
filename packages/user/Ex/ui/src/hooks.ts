@@ -68,7 +68,8 @@ export type MovedTo = "MARGIN" | "SPOT";
 export type ReceiptState = "APPLIED" | "REFUSED" | "COLLECTED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
-export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
+/** DISMISSED: it was sent, its result was never known, and the person put it away. */
+export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED" | "DISMISSED";
 /**
  * STOP: a SELL is sent at or under its trigger, a BUY at or over it (a loss is stopped). TAKE_PROFIT: the other way
  * about (a SELL at or over, a BUY at or under). Absent: STOP.
@@ -216,6 +217,12 @@ export type Stop = {
      */
     collected: number | null;
     unread: boolean;
+    /**
+     * SENT, its order is not on its way now, and WHAT BECAME OF IT IS NOT KNOWN: it is in a block and nothing said what
+     * it did (`tx`), or no answer came to it, or the app closed while it was out. Nothing sends it again; the person
+     * may put it away (`dismiss_stop`). False while its order is out, and of every stop that is not SENT.
+     */
+    unknown: boolean;
     /** The account it trades on (absent: SPOT) and which way its trigger is read (absent: STOP). */
     mode?: Mode;
     kind?: StopKind;
@@ -499,9 +506,15 @@ export interface PluginIntents {
     /**
      * THE PRESS ON A STOP THAT ASKS: one transaction of exactly the order the stop holds, and its receipt. The plugin
      * keeps the stop by what the exchange answered (done: DONE; a collection only: it still asks, with `collected`;
-     * nothing known: SENT; refused: it still asks). The page keeps no book of it and cancels nothing itself.
+     * nothing known, or no answer came: SENT, `unknown`; refused: it still asks). The page keeps no book of it and
+     * cancels nothing itself.
      */
     send_stop(id: string): Promise<Receipt>;
+    /**
+     * THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN (`Stop.unknown`; any other is refused). No transaction. It
+     * ends DISMISSED: sent, result not known; never done, and never cancelled (which is of a stop that was not sent).
+     */
+    dismiss_stop(id: string): Promise<Receipt>;
     /** Called by the page at its ONE wake-up (the earliest `expires`). Does what is due; reads nothing from the node. */
     tick(): Promise<boolean>;
     enter_pool(market: MarketId, base: Quantity, quote: Quantity, at_least: Quantity): Promise<Receipt>;

@@ -1197,6 +1197,7 @@ fn the_interface_has_no_method_that_reads() {
         "place_stop",
         "cancel_stop",
         "send_stop",
+        "dismiss_stop",
         "tick",
         "enter_pool",
         "exit_pool",

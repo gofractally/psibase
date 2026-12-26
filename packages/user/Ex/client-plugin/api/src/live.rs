@@ -226,9 +226,11 @@ shape! {
 
 shape! {
     /// A stop kept on this device. Nothing of it is on the chain until it
-    /// fires. `state`: ARMED, ASK, SENT, DONE, FAILED or CANCELLED.
-    /// `here`: this device armed it and alone may fire it. `watching`: this
-    /// device has a live picture of the market and would act on it.
+    /// fires. `state`: ARMED, ASK, SENT, DONE, FAILED, CANCELLED or
+    /// DISMISSED (sent, its result never known, and put away by the
+    /// person). `here`: this device armed it and alone may fire it.
+    /// `watching`: this device has a live picture of the market and would
+    /// act on it.
     ///
     /// DONE is said only where the take's own answer said done. `tx`: of
     /// a DONE stop, the transaction that did it; of a SENT stop, a
@@ -239,6 +241,13 @@ shape! {
     /// exchange accepted it AS A COLLECTION ONLY, for this many covered
     /// borrowers: nothing was sold or bought, and the person's press
     /// ([`crate::Api`]'s `send_stop`) sends it again; null otherwise.
+    ///
+    /// `unknown`: the stop is SENT, its take is not on its way now, and
+    /// WHAT BECAME OF IT IS NOT KNOWN: it is in a block and no answer said
+    /// what it did (`tx`), or no reply came to it, or the app closed while
+    /// it was out. Nothing more will be heard of it and nothing sends it
+    /// again: the person may put it away (`dismiss_stop`). False of a SENT
+    /// stop while its take is out, and of every other stop.
     pub struct Stop {
         pub id: String,
         pub market: u32,
@@ -256,6 +265,7 @@ shape! {
         pub refused: Option<String>,
         pub collected: Option<u32>,
         pub unread: bool,
+        pub unknown: bool,
     }
 }
 

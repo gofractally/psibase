@@ -50,8 +50,10 @@ pub enum Heard {
     /// In a block (its transaction), and what its action did is NOT KNOWN:
     /// no answer was handed (`unread` false), or one that cannot be read.
     Unknown { tx: String, unread: bool },
-    /// It left this device and the chain refused it, or what became of it
-    /// is not known at all: the text.
+    /// It left this device and NO REPLY CAME (the host's unknown-outcome
+    /// kind): it may be in a block all the same.
+    NoReply,
+    /// It left this device and the chain refused it: the text.
     Refused(String),
     /// The person was asked after all, and said no: nothing left this
     /// device.
@@ -78,7 +80,7 @@ impl Heard {
     }
 }
 
-/// DONE, FAILED and CANCELLED stops are kept this long.
+/// DONE, FAILED, CANCELLED and DISMISSED stops are kept this long.
 pub const STOP_KEPT_S: u32 = 30 * 86_400;
 
 pub mod auto {
@@ -95,6 +97,10 @@ pub mod stop {
     pub const DONE: &str = "DONE";
     pub const FAILED: &str = "FAILED";
     pub const CANCELLED: &str = "CANCELLED";
+    /// SENT, and what became of its take was never known: the person put
+    /// it away ([`super::dismiss`]). Never DONE, and never CANCELLED, which
+    /// is of a stop that was not sent.
+    pub const DISMISSED: &str = "DISMISSED";
 }
 
 /// The expiration of one resting order: (order id, market, expires).
@@ -163,8 +169,10 @@ pub fn cancel_heard(sending: &Expiry, said: &Heard) -> CancelNext {
     };
     match said {
         // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.
-        // Not known: nothing is said of done, and nothing is sent again by itself.)
-        Heard::Done(_) | Heard::Unknown { .. } | Heard::Refused(_) => CancelNext::Rest,
+        // Not known, or no reply: nothing is said of done, and nothing is sent again by itself.)
+        Heard::Done(_) | Heard::Unknown { .. } | Heard::NoReply | Heard::Refused(_) => {
+            CancelNext::Rest
+        }
         Heard::Collected(_) if sending.sends.unwrap_or(0) < AUTO_SENDS_MOST => CancelNext::Again,
         // The last one, and still a collection only: the order stays open and the row asks.
         Heard::Collected(_) => CancelNext::Rest,
@@ -215,7 +223,7 @@ pub struct StopRec {
     /// that it is in a block.
     pub tx: Option<String>,
     pub refused: Option<String>,
-    /// When it became DONE, FAILED or CANCELLED (0: it has not).
+    /// When it became DONE, FAILED, CANCELLED or DISMISSED (0: it has not).
     pub ended: u32,
     /// HOW MANY TIMES THIS DEVICE SENT ITS TAKE BY ITSELF, counted here
     /// BEFORE each leaves (none: not once, or a record of before the count
@@ -350,6 +358,10 @@ pub fn sending(stop: &mut StopRec) {
 /// - NOT KNOWN (no answer handed, or one that cannot be read): nothing is
 ///   said of done. The stop stays SENT with its transaction and is not
 ///   sent again by itself.
+/// - NO REPLY CAME (to a press, or to what the plugin sent by itself): the
+///   take may be in a block all the same. The stop stays SENT, with no
+///   transaction: it is not FAILED, it is not put back to asking, and
+///   nothing sends it again ([`unknown`]).
 /// - REFUSED: what the plugin sent by itself FAILED with the text. A press
 ///   the chain refuses leaves the stop asking: the person has the refusal
 ///   as their receipt.
@@ -377,6 +389,7 @@ pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
             stop.unread = unread.then_some(true);
             stop.collected = None;
         }
+        Heard::NoReply => stop.collected = None,
         Heard::Refused(_) if press => stop.state = stop::ASK.into(),
         Heard::Refused(text) => {
             stop.state = stop::FAILED.into();
@@ -398,6 +411,30 @@ pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
 /// and the picture of its market is live.
 pub fn watching(stop: &StopRec, device: &str, live: bool) -> bool {
     stop.device == device && live && (stop.state == stop::ARMED || stop.state == stop::ASK)
+}
+
+/// WHAT BECAME OF A SENT STOP'S TAKE IS NOT KNOWN, and nothing more will be
+/// heard of it by itself: the stop is SENT and its take is not out now
+/// (`out`: this module sent it and has no answer yet). Its take is in a
+/// block and no answer said what it did; or no reply came to the person's
+/// press; or the app closed while the take was out. Nothing sends such a
+/// stop again.
+pub fn unknown(stop: &StopRec, out: bool) -> bool {
+    stop.state == stop::SENT && !out
+}
+
+/// THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN ([`unknown`]):
+/// true, and it ends as what it is, DISMISSED: sent, result not known. Its
+/// transaction, where it has one, stays on the record, and the record
+/// leaves the device as every ended stop's does ([`past`]). No other stop
+/// is put away.
+pub fn dismiss(stop: &mut StopRec, out: bool, now: u32) -> bool {
+    if !unknown(stop, out) {
+        return false;
+    }
+    stop.state = stop::DISMISSED.into();
+    stop.ended = now;
+    true
 }
 
 /// A stop that ended longer ago than it is kept.
