@@ -315,7 +315,8 @@ fn the_time_billed_in_a_block_never_wraps(mut chain: Chain) -> Result<(), psibas
 // FAULT THIS CATCHES: a setter that takes 0, or fails for it in other
 // words than the refusal's; one of the two setters left without the
 // refusal; a refusal that also refuses a unit that is not 0; a setter
-// anybody may send.
+// anybody may send. (A unit of CPU over a block's CPU capacity is
+// refused too, in words of its own: `network_settings.rs`.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn a_billable_unit_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
     initial_setup(&chain)?;
@@ -339,7 +340,8 @@ fn a_billable_unit_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
     assert_eq!(unit(&chain, ResourceType::Cpu), cpu);
     assert_eq!(unit(&chain, ResourceType::Net), net);
 
-    // Any other unit is the service's to set, and nobody else's.
+    // A unit that is not 0 is the service's to set, and nobody else's.
+    // (For CPU up to a block's CPU capacity, which this one is far under.)
     own().cpu_min_unit(cpu + 1).get()?;
     own().net_min_unit(net + 1).get()?;
     assert_eq!(unit(&chain, ResourceType::Cpu), cpu + 1);

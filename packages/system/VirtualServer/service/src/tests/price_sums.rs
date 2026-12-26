@@ -15,14 +15,21 @@
 //!
 //! NOT HERE, AND WHY: the sum of a payer's disk charges over the root
 //! actions of a transaction (`billing::settle_storage`) fails in the same
-//! words as a price does (`billed cost overflow`), and it is never the
-//! first to fail but on a knife's edge. Each charge is the curve's price
-//! and the fees of a root action, and the fees are added to `add_fee`'s
-//! sum BEFORE the charge joins its own. The curve's prices of one
-//! transaction cannot pass 64 bits together (each is held to the room
-//! under the budget, itself a 64-bit amount). So the charges pass 64 bits
-//! with the fees, or where the fees end within the curve's prices of
-//! 2^64: no amounts a test could name land there.
+//! words as a price does (`billed cost overflow`), and no test reaches
+//! it. THAT SUM IS OF THE BYTES A TRANSACTION'S ROOT ACTIONS STORED, NOT
+//! OF ITS RESERVATIONS: a reservation is charged where it is made
+//! (`disk::buy`). Each charge in the sum is the curve's price and the
+//! fees of a root action, and the fees are added to `add_fee`'s sum
+//! BEFORE the charge joins its own; the curve's prices of one transaction
+//! cannot pass 64 bits together (each is held to the room under the
+//! budget, itself a 64-bit amount). So the sum of charges is the first to
+//! fail only where the fees fit 64 bits and the fees with the curve's
+//! prices do not. That is no knife's edge, the window is wide; but to
+//! be in it a transaction's actions would have to STORE bytes priced
+//! near 2^64, which on the second test's chain is of the order of 170
+//! GB (that test prints its own figure, for two reservations). No test
+//! stores that. And no payer can pay such a charge: the check decides
+//! the words of a refusal, not who is refused.
 //!
 //! Every expectation is worked out with the service's own arithmetic
 //! (`Curve`, `network_surge`, `account_surge`) from the rows as they are
@@ -133,8 +140,10 @@ fn a_disk_price_that_passes_64_bits_is_refused_not_told_as_the_largest_number(
 // reservation's fee, before anything is charged; the pricing row and
 // Alice's row are what they were.
 // FAULT THIS CATCHES: the sum held at the largest number, or wrapped: the
-// transaction would then fail later and in other words (what Alice is
-// charged passes 64 bits too, `billed cost overflow`), or not at all.
+// transaction would then fail a few lines later and in other words, at
+// the payer's own tally of the surge fees it paid in the transaction,
+// which passes 64 bits too (`disk accounting overflow`, in
+// `Disk::reserve`). The test is red either way: by the words.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept(
     chain: Chain,
