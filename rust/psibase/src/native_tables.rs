@@ -1917,6 +1917,28 @@ impl WasmConfigRow {
     /// The most handles a transaction context holds at once. A member of the
     /// C++ struct that is not reflected, so it is not in the row.
     pub const MAX_HANDLES: u32 = 64;
+
+    /// The pages of memory the limits for proofs allow where a chain has
+    /// written none (doc/consensus/claims-build.md, 4.1, "Memory"): 512
+    /// KiB for the instance of a claim's code.
+    pub const DEFAULT_PROOF_PAGES: u32 = 8;
+
+    /// THE LIMITS OF `table` WHERE A CHAIN HOLDS NO ROW OF IT: what the
+    /// node runs code under then, and what `Transact` writes where a
+    /// chain's boot ends. For the limits for transactions the defaults of
+    /// the type ([`Default`]); for the limits for proofs the same but for
+    /// the pages of memory ([`DEFAULT_PROOF_PAGES`](Self::DEFAULT_PROOF_PAGES)).
+    ///
+    /// The default is of the TABLE and outside the type: the type is one
+    /// for both tables and for what a block's header says of the limits,
+    /// and its packed form holds every member whatever its value.
+    pub fn default_for(table: NativeTable) -> WasmConfigRow {
+        let mut row = WasmConfigRow::default();
+        if table == PROOF_WASM_CONFIG_TABLE {
+            row.vmOptions.max_pages = Self::DEFAULT_PROOF_PAGES;
+        }
+        row
+    }
 }
 
 /// What a chain sets for its index threads

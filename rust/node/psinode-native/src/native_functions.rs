@@ -667,7 +667,81 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
     result
 }
 
-fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
+/// THE MOST PAGES OF MEMORY A CHAIN'S LIMITS FOR PROOFS MAY ALLOW
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): 32 MiB for the
+/// instance of a claim's code. Limits for proofs with more are refused
+/// wherever a node takes limits from ([`check_limits`]). The limits for
+/// transactions keep the ceiling of the engine, 65,536.
+pub const PROOF_PAGES_CEILING: u32 = 512;
+
+/// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
+/// holds none `WasmConfigRow::default_for(table)`. The one reader of a
+/// missing row: what code is admitted and run under, and what a block's
+/// header says of the limits for proofs.
+pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfigRow> {
+    Ok(db
+        .kv_get::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?
+        .unwrap_or_else(|| WasmConfigRow::default_for(table)))
+}
+
+/// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
+/// (doc/consensus/claims-build.md, 4.3): at least one execution memory
+/// and no more than every node has room for, no member above its
+/// ceiling, for proofs no more pages than their own ceiling, the stack
+/// that an entry of a run under the table costs at the least, and no
+/// more than the engine's own types hold.
+///
+/// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
+/// service's write of a row ([`verify_wasm_config_row`]); a header that
+/// changes the limits for proofs, when the node makes the state of that
+/// header (`header_validation::check_announced_limits`); and the two rows
+/// of a state that a snapshot file gives (the loader of the file, which
+/// asks [`verify_wasm_config_row`] of each). The answer is the words of
+/// the first rule that fails, in the order below, the same in the three
+/// places; each place gives them the kind of its own failure.
+pub fn check_limits(
+    table: nt::NativeTable,
+    row: &WasmConfigRow,
+) -> std::result::Result<(), String> {
+    // How many services an execution other than a transaction may call,
+    // and calls in another run mode inside a transaction: at least one,
+    // and no more than every node can give memory to, whoever writes the
+    // row.
+    if let Some(error) = row.execution_memories_error() {
+        return Err(error.to_string());
+    }
+    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
+    vm_options(&row.vmOptions)
+        .check_ceilings()
+        .map_err(|e| e.to_string())?;
+    // The limits for proofs have a ceiling of their own for the pages,
+    // asked after the ceilings every table has.
+    if table == nt::PROOF_WASM_CONFIG_TABLE && row.vmOptions.max_pages > PROOF_PAGES_CEILING {
+        return Err(format!(
+            "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
+            row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
+    // The floor of the stack: what an entry of a run under this table
+    // costs at the least. Under limits with less no such run is entered,
+    // whatever the code is: no claim is accepted under such limits for
+    // proofs, and under such limits for services no transaction runs,
+    // not the one that would mend them
+    // (doc/consensus/claims-build.md, 4.3, B2d).
+    crate::transaction_context::check_stack_floor(table, &row.vmOptions)
+        .map_err(|e| e.to_string())?;
+    if row.vmOptions.max_pages > 65536 {
+        return Err("native WASM policy exceeds memory32 page limit".to_string());
+    }
+    if row.vmOptions.max_stack_bytes > i32::MAX as u32 {
+        return Err("native WASM stack policy exceeds signed code-offset limit".to_string());
+    }
+    Ok(())
+}
+
+/// A row of limits as bytes, where a service writes it and where a
+/// snapshot file gives it: its form, its key, then [`check_limits`].
+pub fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<WasmConfigRow>(value),
         Cause::Argument,
@@ -679,35 +753,7 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
         Cause::Argument,
         "WasmConfigRow has incorrect key",
     )?;
-    // How many services an execution other than a transaction may call,
-    // and calls in another run mode inside a transaction: at least one,
-    // and no more than every node can give memory to, whoever writes the
-    // row.
-    if let Some(error) = row.execution_memories_error() {
-        return Err(Error::caused(Cause::Argument, error));
-    }
-    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
-    vm_options(&row.vmOptions)
-        .check_ceilings()
-        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-    // The floor of the stack: what an entry of a run under this table
-    // costs at the least. Under limits with less no such run is entered,
-    // whatever the code is: no claim is accepted under such limits for
-    // proofs, and under such limits for services no transaction runs,
-    // not the one that would mend them
-    // (doc/consensus/claims-build.md, 4.3, B2d).
-    crate::transaction_context::check_stack_floor(table, &row.vmOptions)
-        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-    check_as(
-        row.vmOptions.max_pages <= 65536,
-        Cause::Argument,
-        "native WASM policy exceeds memory32 page limit",
-    )?;
-    check_as(
-        row.vmOptions.max_stack_bytes <= i32::MAX as u32,
-        Cause::Argument,
-        "native WASM stack policy exceeds signed code-offset limit",
-    )
+    check_limits(table, &row).map_err(|words| Error::caused(Cause::Argument, words))
 }
 
 fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {

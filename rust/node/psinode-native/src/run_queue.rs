@@ -808,14 +808,15 @@ pub fn exec_async_action(bc: &Rc<BlockContext>, action: Action) -> (TransactionT
     (finish_trace(&tc, &result), result)
 }
 
-/// C++ `BlockContext::execAsyncExport`: an export other than the entry
-/// points, in `rpc` mode (`x-http::close`).
+/// C++ `BlockContext::execAsyncExport`: a socket's message or its end, in
+/// `rpc` mode (`x-http::recv`, `x-http::close`). The entry is an entry
+/// point of the engine (`TransactionContext::exec_export`), not a name.
 pub fn exec_async_export(
     bc: &Rc<BlockContext>,
-    name: &str,
+    entry: psizam::engine::EntryPoint,
     action: Action,
 ) -> (TransactionTrace, Result<()>) {
     let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
-    let result = tc.exec_export(name, action);
+    let result = tc.exec_export(entry, action);
     (finish_trace(&tc, &result), result)
 }

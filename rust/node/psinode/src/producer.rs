@@ -1256,7 +1256,11 @@ impl Node {
                 true,
             )?;
             *bc.usage.borrow_mut() = usage.clone();
-            let (made, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
+            let (made, result) = psinode_native::run_queue::exec_async_export(
+                &bc,
+                psizam::engine::EntryPoint::Recv,
+                action,
+            );
             trace = Some(made);
             result
         })();

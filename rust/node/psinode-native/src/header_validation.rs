@@ -247,30 +247,98 @@ pub fn update_code_by_hash(
     Ok(())
 }
 
-pub fn write_wasm_config(dest: &Database, wasm_config: &BlockHeaderWasmConfig) -> Result<()> {
-    let row = WasmConfigRow {
+/// The limits for proofs of a consensus, as the row that verify code
+/// runs under.
+fn limits_row(wasm_config: &BlockHeaderWasmConfig) -> WasmConfigRow {
+    WasmConfigRow {
         numExecutionMemories: wasm_config.numExecutionMemories,
         vmOptions: wasm_config.vmOptions.clone(),
-    };
+    }
+}
+
+/// What a node fails with whose own state holds limits for proofs that no
+/// block could have written ([`copy_services`]); the words of the check
+/// follow.
+pub const STATE_LIMITS_NO_BLOCK_WROTE: &str =
+    "the state holds limits for proofs that no block could have written: ";
+
+/// LIMITS FOR PROOFS THAT A CONSENSUS ANNOUNCES ARE HELD TO WHAT A BLOCK
+/// COULD HAVE WRITTEN, WHERE THEY CHANGE (doc/consensus/claims-build.md,
+/// 4.3). The rule, which is the same for every node:
+///
+/// - limits other than those in force (`held`) must pass the check of a
+///   service's write of the row of limits for proofs
+///   (`native_functions::check_limits`), and are refused in its words;
+/// - limits equal to those in force are not checked again;
+/// - a chain starts with a consensus that announces none (every member
+///   zero), under which no code runs: the first call of a run is over
+///   their count of services. A consensus that still has those has
+///   changed nothing; one that goes back to them is a change, and
+///   refused.
+///
+/// The answer is the words; each of the two writers below asks this
+/// first and gives them the kind of its own failure. The write itself
+/// ([`write_wasm_config`]) is private to them.
+pub fn check_announced_limits(
+    held: &BlockHeaderWasmConfig,
+    announced: &BlockHeaderWasmConfig,
+) -> std::result::Result<(), String> {
+    if held == announced {
+        return Ok(());
+    }
+    crate::native_functions::check_limits(nt::PROOF_WASM_CONFIG_TABLE, &limits_row(announced))
+}
+
+fn write_wasm_config(dest: &Database, wasm_config: &BlockHeaderWasmConfig) -> Result<()> {
     dest.kv_put(
         WasmConfigRow::DB,
         &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-        &row,
+        &limits_row(wasm_config),
     )?;
     Ok(())
 }
 
+/// Makes the database that block signatures are checked with from a
+/// state: the verify services and the limits for proofs of the state's
+/// consensus.
+///
+/// WHAT THIS COPIES IS THIS NODE'S OWN. Every caller gives it the
+/// consensus of a status row of this node's database: a state the node is
+/// loading (`BlockAuthState::read`); a state the node is making final
+/// (the database, which writes these rows as it finishes a revision);
+/// and, in the loader of a snapshot file, the database being loaded
+/// into, before it is cleared (not the file's). The limits are held all
+/// the same ([`check_announced_limits`], as a change from the consensus
+/// a chain starts with), which covers the node reading its own state.
+///
+/// The rows of a state that blocks made were each held where a service
+/// put them, so what this guards is a state with rows that came in by a
+/// put of the node's own hand: a snapshot's, a test's. Such a state
+/// gives no such database, and the failure is THE NODE'S OWN
+/// ([`Error::Storage`], with [`STATE_LIMITS_NO_BLOCK_WROTE`] and the
+/// words of the check): it says nothing of any block, and where a block
+/// was being executed the block is not called invalid for it.
 pub fn copy_services(
     dest: &Database,
     src: &Database,
     services: &[BlockHeaderAuthAccount],
     wasm_config: &BlockHeaderWasmConfig,
 ) -> Result<()> {
+    check_announced_limits(&BlockHeaderWasmConfig::default(), wasm_config)
+        .map_err(|words| Error::Storage(format!("{STATE_LIMITS_NO_BLOCK_WROTE}{words}")))?;
     copy_code_by_hash(dest, src, services)?;
     write_code(dest, services)?;
     write_wasm_config(dest, wasm_config)
 }
 
+/// Advances that database by a header's change of the verify services
+/// side: the code the header carries, and the limits it announces.
+///
+/// The limits are asked first ([`check_announced_limits`]), before any
+/// code of the header is read: of a header with limits no block could
+/// have written nothing is written, and where a header fails on both, the
+/// words are those of its limits. The failure is the header's own (a
+/// block with such a header is refused as it arrives).
 pub fn update_services(
     db: &Database,
     old_services: &[BlockHeaderAuthAccount],
@@ -279,6 +347,7 @@ pub fn update_services(
     new_wasm_config: &BlockHeaderWasmConfig,
     auth_code: &[BlockHeaderCode],
 ) -> Result<()> {
+    check_announced_limits(old_wasm_config, new_wasm_config).map_err(Error::msg)?;
     update_code_by_hash(db, old_services, new_services, auth_code)?;
     update_code(db, old_services, new_services)?;
     if old_wasm_config != new_wasm_config {
@@ -300,6 +369,63 @@ mod tests {
         assert!(includes::<u8>(&[1], &[]));
         assert!(!includes(&[1, 3], &[2]));
         assert!(!includes(&[1], &[1, 2]));
+    }
+
+    /// THE DEFAULT PASSES ITS OWN CHECK. A table with no row of limits
+    /// has the default of that table (`WasmConfigRow::default_for`), and
+    /// a chain whose state has no row for proofs announces the proofs'
+    /// default in its headers. So what no row means must itself be limits
+    /// a block could have written, in both tables: else a chain that
+    /// never wrote limits would be one whose headers no node takes. This
+    /// holds a later change of a default, of a ceiling or of a floor to
+    /// each other.
+    #[test]
+    fn the_default_limits_pass_their_own_check() {
+        for table in [
+            nt::TRANSACTION_WASM_CONFIG_TABLE,
+            nt::PROOF_WASM_CONFIG_TABLE,
+        ] {
+            let default = WasmConfigRow::default_for(table);
+            assert_eq!(
+                crate::native_functions::check_limits(table, &default),
+                Ok(()),
+                "table {table}"
+            );
+            // (and as the bytes of a row, where a service writes it and
+            // where a snapshot file gives it)
+            let key = psio::to_key(&WasmConfigRow::key(table));
+            let written = crate::native_functions::verify_wasm_config_row(
+                table,
+                &key,
+                &psio::to_pssz(&default),
+            );
+            assert_eq!(written.err().map(|e| e.to_string()), None, "table {table}");
+        }
+        // As a header announces it, a change from the consensus a chain
+        // starts with (which is not the default: every member is zero).
+        let default = WasmConfigRow::default_for(nt::PROOF_WASM_CONFIG_TABLE);
+        let announced = BlockHeaderWasmConfig {
+            numExecutionMemories: default.numExecutionMemories,
+            vmOptions: default.vmOptions.clone(),
+        };
+        assert_ne!(announced, BlockHeaderWasmConfig::default());
+        assert_eq!(
+            check_announced_limits(&BlockHeaderWasmConfig::default(), &announced),
+            Ok(())
+        );
+        // (the rule's other two sentences: the limits in force are not
+        // asked again, whatever they are; and no chain goes back to none)
+        assert_eq!(
+            check_announced_limits(
+                &BlockHeaderWasmConfig::default(),
+                &BlockHeaderWasmConfig::default()
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_announced_limits(&announced, &BlockHeaderWasmConfig::default()),
+            Err("numExecutionMemories too small for a service to run".to_string())
+        );
     }
 }
 

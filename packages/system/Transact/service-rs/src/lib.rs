@@ -236,17 +236,15 @@ pub mod service {
 
         let native = native(KvMode::Write);
         kv_put(&native, &config_key(), &ConfigRow::default());
-        let wasm_config = WasmConfigRow::default();
-        kv_put(
-            &native,
-            &wasm_config_key(TRANSACTION_WASM_CONFIG_TABLE),
-            &wasm_config,
-        );
-        kv_put(
-            &native,
-            &wasm_config_key(PROOF_WASM_CONFIG_TABLE),
-            &wasm_config,
-        );
+        // Each table's own default: the limits for proofs allow fewer
+        // pages of memory than the limits for transactions.
+        for table in [TRANSACTION_WASM_CONFIG_TABLE, PROOF_WASM_CONFIG_TABLE] {
+            kv_put(
+                &native,
+                &wasm_config_key(table),
+                &WasmConfigRow::default_for(table),
+            );
+        }
     }
 
     // CAUTION: startBlock() is critical to chain operations. If it fails,

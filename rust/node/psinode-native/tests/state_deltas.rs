@@ -2010,6 +2010,24 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "table {table}: the least its entry costs"
         );
     }
+    // The limits for proofs are held to 512 pages (claims-build.md, 4.1,
+    // "Memory"); the limits for transactions with as many are taken.
+    let mut wasm = nt::WasmConfigRow::default();
+    let proofs_key = psio::to_key(&nt::WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE));
+    assert!(
+        put(proofs_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "512 pages for proofs"
+    );
+    wasm.vmOptions.max_pages = 513;
+    assert_eq!(
+        refused(proofs_key, psio::to_pssz(&wasm)),
+        "state delta: native table 6: wasm configuration for proofs: max_pages is 513, \
+         above its ceiling of 512"
+    );
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "513 pages for transactions"
+    );
     // A status row whose head's header has three more places, each
     // holding nothing: a reader that skips reads it as a status row whose
     // head has the id of its header packed again. The strict reader of

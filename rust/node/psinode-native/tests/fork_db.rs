@@ -425,8 +425,13 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
 /// section, which every other node refuses; and it loads and runs no code
 /// of a claim. What reads only the transaction and the chain's rows is
 /// asked by both kinds (doc/consensus/claims-build.md, 4.3): here, on a
-/// state that holds no block, that a transaction with a claim names a
-/// block the chain holds, and that it has as many proofs as claims.
+/// state that holds no block, that a transaction with a claim or a proof
+/// names a block the chain holds. That is asked BEFORE its proofs are
+/// counted against its claims (B0 before B0a), and the door of a block
+/// asks nothing of a transaction before the check: so on this state a
+/// transaction whose proofs are not as many as its claims is refused
+/// for the block it names. (The count itself is held on chains with
+/// blocks, in the first of the two tests named below.)
 ///
 /// On this state no claim is come to: every transaction with a claim is
 /// refused for the block it names. What is asked of the claims themselves
@@ -485,26 +490,24 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
     let validate =
         |block: &Block| validate_transaction_signatures(&system_context, &bc, block, &revision);
 
-    let refuses_a_missing_proof = || {
-        let error = validate(&block_of(signed(1, 0))).err().expect("refused");
-        assert!(
-            error
-                .to_string()
-                .contains("proofs and claims must have same size"),
-            "{error}"
-        );
-    };
     let names_no_block = |block: &Block| {
         assert_eq!(
             validate(block).unwrap_err().to_string(),
             "the transaction names a block this chain does not hold"
         );
     };
+    // (a claim with no proof, a proof with no claim, two claims and one
+    // proof: the block is asked before the count)
+    let names_no_block_whatever_its_proofs = || {
+        names_no_block(&block_of(signed(1, 0)));
+        names_no_block(&block_of(signed(0, 1)));
+        names_no_block(&block_of(signed(2, 1)));
+    };
     // A node that checks: a transaction with a claim names a block this
-    // state does not hold, and a claim has its proof.
+    // state does not hold, with a proof for its claim and without.
     assert!(system_context.verifies_transaction_proofs());
     names_no_block(&block_of(signed(1, 1)));
-    refuses_a_missing_proof();
+    names_no_block_whatever_its_proofs();
     // A block without its proofs section: a node that verifies proofs
     // refuses it, whatever its transactions claim.
     let without = |trx: SignedTransaction| block_of(trx).without_proofs();
@@ -520,8 +523,9 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
     assert!(!system_context.verifies_transaction_proofs());
     names_no_block(&block_of(signed(1, 1)));
     names_no_block(&without(signed(1, 1)));
-    // Still, where the section is there: a proof for every claim.
-    refuses_a_missing_proof();
+    // The same where the section is there and the proofs are not as
+    // many as the claims.
+    names_no_block_whatever_its_proofs();
     // And a block whose transaction has no claim is taken, with the
     // section and without.
     assert_eq!(validate(&block_of(signed(0, 0))).unwrap().len(), 0);
