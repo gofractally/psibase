@@ -35,7 +35,10 @@ makes two accounts whose keys are in a scratch vault, and shows six things:
      read from the node just before each signing by a prepared question
      (rust/clpsi/src/checker.rs); the auth service counts no other claim. A
      client that names the default checker of the key's type for every key
-     is refused by the node at this step, at the sign-in;
+     is refused by the node at this step, at the sign-in. The node's whole
+     list of checkers is shown first, as `clpsi checkers` prints it: which
+     checkers a chain has, and the code each holds, is the chain's to say,
+     so none of it is held;
   6. clpsi's own log says of every claim made in steps 1 to 5 where its
      checker was taken from: the place of the account's record the key
      stands at, or that no record holds the key (step 1's key, which is no
@@ -54,11 +57,14 @@ Usage:
   CLPSI_NODE=<build folder> python3 new_form_walk.py
 
 Environment:
-  CLPSI_NODE      a build folder: rust/rust-node-target/release/psinode-rs,
-                  rust/release/psibase, rust/release/clpsi with vault.wasm
-                  beside it, share/psibase/packages     [none: must be given]
-  CLPSI_WALK_LOG  a file that does not exist yet: every line printed is
-                  written there too                               [no file]
+  CLPSI_NODE        a build folder: rust/rust-node-target/release/psinode-rs,
+                    rust/release/psibase, share/psibase/packages. Nothing is
+                    written there                       [none: must be given]
+  CLPSI_WALK_CLPSI  the clpsi to walk with, the vault's module beside it as
+                    vault.wasm: for a build folder that has no clpsi of its
+                    own     [the build folder's rust/release/clpsi]
+  CLPSI_WALK_LOG    a file that does not exist yet: every line printed is
+                    written there too                             [no file]
 
 What it leaves: nothing. The run folder (mkdtemp under /tmp) holds the chain,
 the vault's home and the HOME every child is given; the node is ended by the
@@ -84,7 +90,7 @@ if not BUILD:
     sys.exit('CLPSI_NODE is not set: a build folder (see the head of rust/clpsi/tests/new_form_walk.py)')
 NODE = BUILD + '/rust/rust-node-target/release/psinode-rs'
 PSIBASE = BUILD + '/rust/release/psibase'
-CLPSI = BUILD + '/rust/release/clpsi'
+CLPSI = os.environ.get('CLPSI_WALK_CLPSI') or BUILD + '/rust/release/clpsi'
 PACKAGES = BUILD + '/share/psibase/packages'
 # A host name of the walk's own: nothing a browser or another chain on this machine uses.
 HOST = 'clpsi-new-form.localhost'
@@ -397,6 +403,14 @@ class Walk:
 
         say()
         say('5. AN ACCOUNT WHOSE KEY IS STORED WITH ANOTHER CHECKER THAN ITS TYPE\'S DEFAULT: clpsi login bob, then one transaction')
+        # The node's whole list, as it answers it now: shown, and nothing of it is held (which checkers a chain has, and
+        # the code each holds, is the chain's to say). The two this step tells apart are then asked for by name.
+        listed = self.clpsi('checkers')
+        if listed.returncode != 0:
+            raise Failed('clpsi checkers: exit %d: %s' % (listed.returncode, (listed.stderr or listed.stdout).strip()[-400:]))
+        say('   the node\'s list of checkers (GET /common/checkers), each entry as `clpsi checkers` prints it:')
+        for line in listed.stdout.splitlines():
+            say('      ' + line)
         ids = dict((name, self.checker(name)) for name in ('verify-r1', 'verify-br1'))
         for name in ('verify-r1', 'verify-br1'):
             say('   the node lists for %s, as `clpsi checkers` reads it, the code %s' % (name, ids[name]))
@@ -486,9 +500,13 @@ class Walk:
 
 
 def main():
-    for needed in (NODE, PSIBASE, CLPSI, CLPSI[:-len('clpsi')] + 'vault.wasm', PACKAGES):
+    for needed in (NODE, PSIBASE, PACKAGES):
         if not os.path.exists(needed):
             sys.exit('CLPSI_NODE has no ' + needed[len(BUILD) + 1:])
+    # (clpsi's vault process finds its module beside the program it was started from.)
+    for needed in (CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm')):
+        if not os.path.exists(needed):
+            sys.exit('there is no ' + needed + ': the clpsi to walk with, and vault.wasm beside it (CLPSI_WALK_CLPSI)')
     if LOG:
         try:
             open(LOG, 'x').close()
