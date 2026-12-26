@@ -1822,6 +1822,28 @@ fn measure_what_a_counted_unit_buys() {
             )
         )
     };
+    // An operator that has a size or that the compiled code may ask the
+    // engine for, at the least it can be asked: 8 times a round. What is
+    // counted by its size counts nothing or one here. (`$one` is 1 and
+    // no constant to the compiler.)
+    let asked_of_the_engine = |once: &str, rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1)
+                 (table $t 1 funcref)
+                 (func $f)
+                 (elem $e func $f)
+                 (data $d "d")
+                 (global $one (mut i32) (i32.const 1))
+                 {})"#,
+            run(
+                "(local $one i32)",
+                "(local.set $one (global.get $one))",
+                &once.repeat(8),
+                "",
+                rounds
+            )
+        )
+    };
 
     let runtime = Runtime::<()>::with_engine(
         EngineHandle::new(
@@ -2031,6 +2053,52 @@ fn measure_what_a_counted_unit_buys() {
             rounds: 100_000,
         },
     ]);
+    rows.extend(
+        [
+            (
+                "memory.fill of nothing",
+                "(memory.fill (i32.const 64) (i32.const 1) (i32.const 0))",
+            ),
+            (
+                "memory.fill of one byte",
+                "(memory.fill (i32.const 64) (i32.const 1) (i32.const 1))",
+            ),
+            (
+                "memory.copy of one byte",
+                "(memory.copy (i32.const 64) (i32.const 128) (i32.const 1))",
+            ),
+            (
+                "memory.copy of one byte, its length no constant",
+                "(memory.copy (i32.const 64) (i32.const 128) (local.get $one))",
+            ),
+            (
+                "memory.init of nothing",
+                "(memory.init $d (i32.const 64) (i32.const 0) (i32.const 0))",
+            ),
+            ("data.drop", "(data.drop $d)"),
+            ("elem.drop", "(elem.drop $e)"),
+            ("ref.func", "(drop (ref.func $f))"),
+            ("table.get", "(drop (table.get $t (i32.const 0)))"),
+            (
+                "table.init of nothing",
+                "(table.init $t $e (i32.const 0) (i32.const 0) (i32.const 0))",
+            ),
+            (
+                "table.fill of nothing",
+                "(table.fill $t (i32.const 0) (ref.null func) (i32.const 0))",
+            ),
+            (
+                "table.grow beyond the limits (refused: -1)",
+                "(drop (table.grow $t (ref.null func) (i32.const 8193)))",
+            ),
+        ]
+        .map(|(name, once)| Row {
+            name: format!("{name}, 8 a round"),
+            module: asked_of_the_engine(once, 100_000),
+            prepare: nothing,
+            rounds: 100_000,
+        }),
+    );
     println!(
         "the costliest standard checker's unit here ({UNIT}): {checker_unit} ns; \
          a descent is {depth} calls deep"
