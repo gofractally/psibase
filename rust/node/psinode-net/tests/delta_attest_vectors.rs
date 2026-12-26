@@ -72,6 +72,7 @@ fn header(delta: bool, set: bool) -> BlockHeader {
             through: 255,
             id: set_id(),
         }),
+        deploymentRoot: None,
     }
 }
 

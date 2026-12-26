@@ -1,14 +1,24 @@
 //! Snapshots (plan T26), offline.
 //!
-//! * a snapshot file made by the C++ `psibase create-snapshot`, loaded by
-//!   `psinode::load_snapshot` (the port of `psibase load-snapshot`);
-//! * corrupted files, refused with the C++ program's reason, the database
-//!   left as it was;
-//! * the snapshot transfer recorded between two C++ nodes
+//! * a snapshot file of a capture, loaded by `psinode::load_snapshot` (the
+//!   port of `psibase load-snapshot`);
+//! * corrupted files, refused with the reason the program written in C++
+//!   gives, the database left as it was;
+//! * the snapshot transfer recorded between two nodes of a capture
 //!   (`cluster/relay-g-e.p2pcap`: `e`, loaded from a snapshot file, serves
 //!   the new node `g`), replayed into the Rust node as the receiver, and
 //!   compared frame by frame with the Rust node as the sender;
 //! * the same transfer with a part, a header or the signatures changed.
+//!
+//! WHOSE CAPTURE. `capture_chain.py` of `../psinode-difftest` makes it from
+//! running nodes. The build's own test entries make it from the Rust node
+//! of the same build (`rust-node-capture-corpus` in `rust/CMakeLists.txt`,
+//! with `--psinode-rs`): its files, and both ends of its transfer, are
+//! then a Rust node's, and every header in them has a `deploymentRoot`.
+//! A capture of a node that makes no root has headers no node takes
+//! (gofractally/psibase#3374): these tests cannot load it. That is every
+//! capture older than the rule, and any made by the node program written
+//! in C++ until it has the rule.
 //!
 //! Most tests need a full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
 //! `../psinode-difftest/NOTES.md`); without it they print SKIPPED (with
@@ -1043,8 +1053,8 @@ fn new_node(dir: &Path) -> (Harness, SharedDatabase) {
     (Harness::new(ForkDb::new(system_context).unwrap()), shared)
 }
 
-/// The Rust node in the place of C++ node `g`: it gets what `e` sent,
-/// loads the snapshot, and ends with `g`'s state.
+/// The Rust node in the place of the capture's node `g`: it gets what `e`
+/// sent, loads the snapshot, and ends with `g`'s state.
 #[test]
 fn the_recorded_transfer_replays_into_the_receiver() {
     let Some(corpus) = corpus() else { return };
@@ -1481,10 +1491,10 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
     assert_eq!(harness.node.receive_idle_deadline(), None);
 }
 
-/// The Rust node in the place of C++ node `e`: loaded from the snapshot
-/// file `e` was loaded from, it gets what `g` sent, and what it sends is
-/// what `e` sent: every header, every part and the verify message, byte
-/// for byte.
+/// The Rust node in the place of the capture's node `e`: loaded from the
+/// snapshot file `e` was loaded from, it gets what `g` sent, and what it
+/// sends is what `e` sent: every header, every part and the verify
+/// message, byte for byte.
 #[test]
 fn the_sender_sends_the_frames_the_cpp_sender_sent() {
     let Some(corpus) = corpus() else { return };
@@ -2112,6 +2122,8 @@ fn a_fast_forward_header_dated_ahead_is_refused() {
         header.blockNum += 1000;
         header.previous = [7; 32];
         header.consensusState = validator.state_hash;
+        // (a header a node takes has a root; which one is not asked here)
+        header.deploymentRoot = Some(psibase::deployments::empty());
         header.time = psibase::BlockTime::from_ticks(NOW as u32 + ahead);
         harness.recv(0, header_message(header, None).0).unwrap();
         let error = harness.node.stats.last_peer_error.clone();

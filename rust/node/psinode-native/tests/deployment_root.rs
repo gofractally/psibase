@@ -1,0 +1,1593 @@
+//! The deployment root at the end of a block (gofractally/psibase#3374,
+//! doc/consensus/deployment-directory.md), on real block contexts and real
+//! fork databases: what the node makes of the code row and the row of
+//! code entries of each account a block wrote, what it does when a row of
+//! its own tree is damaged, what the end of a block looks at and costs, the
+//! order it takes the accounts in, and that a block whose header has no
+//! root is not taken.
+//!
+//! The chain: a first block whose one service is a `transact` with the
+//! privilege that puts and removes the rows of the `native` database a
+//! transaction names. Every write of a code row and of a row of code
+//! entries goes through the node's write checks, as `setcode`'s do on a
+//! chain, and is in a transaction of the block, so a second node that is
+//! sent the block makes the same writes.
+//!
+//! What a node must make of a state is said twice here, by code that
+//! shares nothing with the node's tree or the library's: `leaf` and `tree`
+//! build it from the rows upward, and `walk` reads a tree's rows from the
+//! root row down. The file `doc/consensus/vectors/deployment-tree.json` is
+//! made from the first, from fixed values:
+//!
+//! ```sh
+//! PSIBASE_WRITE_DEPLOYMENT_TREE_VECTORS=1 cargo test --offline --locked -p psinode-native --test deployment_root the_vectors
+//! ```
+//!
+//! Without the variable the test reads the file, requires it to be what
+//! the fixed values give, and holds every case to the rule from the file's
+//! bytes alone.
+
+mod common;
+use common::Scratch;
+use psibase::{
+    sha256, AccountNumber, Action, BlockTime, Checksum256, CodeEntriesRow, CodeEntry, CodeRow,
+    DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
+};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{Database, SharedDatabase};
+use psinode_native::deployments::{work, Work};
+use psinode_native::fork_db::{ForkDb, ForkError};
+use psinode_native::state_delta::{self, Record};
+use psinode_native::state_deltas::StateDeltas;
+use psinode_native::system_context::SystemContext;
+use psinode_native::vm_engine::WasmCache;
+use psinode_native::Error;
+use psinode_storage::{DatabaseConfig, OpenMode};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+type Hash = Checksum256;
+type Table = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// The code table (2), the tree's table (33) and the table of code entries
+/// (34), as the first two bytes of a key of the `native` database.
+const CODE: [u8; 2] = [0, 2];
+const TREE: [u8; 2] = [0, 33];
+const ENTRIES: [u8; 2] = [0, 34];
+
+// ── The rule, from the rows upward ──────────────────────────────────────────
+
+/// What a state holds for one account: the hash, vm type and vm version of
+/// its code row, and the entries of its row of code entries in rising
+/// order of kind.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Rows {
+    code: Option<(Hash, u8, u8)>,
+    entries: Vec<(u8, Hash)>,
+}
+
+/// An account's leaf, as (what is hashed, the leaf's row); `None` for an
+/// account that has no leaf: one with no code hash and no row of entries.
+///
+/// The row: the hash of the entry of kind 1 (32 zero bytes where there is
+/// none), the code hash, the vm type, the vm version (the three zero where
+/// the code hash is), then each entry of another kind as its kind and its
+/// hash, in rising order. What is hashed: `40`, the account number least
+/// significant byte first, the row.
+fn leaf(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
+    let code = rows.code.filter(|(hash, _, _)| *hash != [0; 32]);
+    if code.is_none() && rows.entries.is_empty() {
+        return None;
+    }
+    let site = rows
+        .entries
+        .iter()
+        .find(|(kind, _)| *kind == 1)
+        .map_or([0; 32], |(_, hash)| *hash);
+    let (hash, vm_type, vm_version) = code.unwrap_or(([0; 32], 0, 0));
+    let mut row = Vec::new();
+    row.extend_from_slice(&site);
+    row.extend_from_slice(&hash);
+    row.extend_from_slice(&[vm_type, vm_version]);
+    for (kind, hash) in rows.entries.iter().filter(|(kind, _)| *kind != 1) {
+        row.push(*kind);
+        row.extend_from_slice(hash);
+    }
+    let mut hashed = vec![0x40];
+    hashed.extend_from_slice(&account.to_le_bytes());
+    hashed.extend_from_slice(&row);
+    Some((hashed, row))
+}
+
+/// The key of a node of the tree: `0021` `01`, the number of bits of the
+/// prefix, the prefix most significant byte first (a leaf: 64 bits, the
+/// account number).
+fn node_key(len: u8, prefix: u64) -> Vec<u8> {
+    let mut key = vec![TREE[0], TREE[1], 1, len];
+    key.extend_from_slice(&prefix.to_be_bytes());
+    key
+}
+
+/// What names a node where its parent, or the root row, holds it: the
+/// prefix, its length in bits, the node's hash. 41 bytes.
+fn link(prefix: u64, len: u8, hash: &Hash) -> Vec<u8> {
+    let mut link = prefix.to_be_bytes().to_vec();
+    link.push(len);
+    link.extend_from_slice(hash);
+    link
+}
+
+struct Tree {
+    root: Hash,
+    rows: Table,
+}
+
+/// The tree of these leaves (by account: the leaf's hash and its row): its
+/// root and every row of table 33. No leaf: the root is the hash of `42`
+/// and there is no row. One leaf: the root is its hash. Otherwise the
+/// leaves part at the highest bit in which two of their accounts differ:
+/// those with the bit clear to the left, and the node's hash is of `41`,
+/// the bit (0 the least significant), the left hash, the right hash.
+fn tree(leaves: &BTreeMap<u64, (Hash, Vec<u8>)>) -> Tree {
+    fn node(leaves: &[(u64, Hash)], rows: &mut Table) -> (u64, u8, Hash) {
+        let (first, last) = (leaves[0].0, leaves[leaves.len() - 1].0);
+        if leaves.len() == 1 {
+            return (first, 64, leaves[0].1);
+        }
+        let len = (first ^ last).leading_zeros() as u8;
+        let bit = 63 - len;
+        let right = leaves.partition_point(|(account, _)| (account >> bit) & 1 == 0);
+        let (l, r) = (node(&leaves[..right], rows), node(&leaves[right..], rows));
+        let mut hashed = vec![0x41, bit];
+        hashed.extend_from_slice(&l.2);
+        hashed.extend_from_slice(&r.2);
+        let hash = sha256(&hashed);
+        let prefix = if len == 0 {
+            0
+        } else {
+            first >> (64 - len) << (64 - len)
+        };
+        let mut row = link(l.0, l.1, &l.2);
+        row.extend_from_slice(&link(r.0, r.1, &r.2));
+        rows.insert(node_key(len, prefix), row);
+        (prefix, len, hash)
+    }
+    let mut rows = Table::new();
+    if leaves.is_empty() {
+        return Tree {
+            root: sha256(&[0x42]),
+            rows,
+        };
+    }
+    for (account, (_, row)) in leaves {
+        rows.insert(node_key(64, *account), row.clone());
+    }
+    let hashes: Vec<(u64, Hash)> = leaves.iter().map(|(a, (hash, _))| (*a, *hash)).collect();
+    let (prefix, len, root) = node(&hashes, &mut rows);
+    rows.insert(vec![TREE[0], TREE[1], 0], link(prefix, len, &root));
+    Tree { root, rows }
+}
+
+// ── The rule, from the root row down ────────────────────────────────────────
+
+/// The root of the tree these rows of table 33 are, read from the root row
+/// down. It fails on a row that is not there, on one that does not hash to
+/// what names it, and on one that nothing names.
+fn walk(rows: &Table) -> Hash {
+    fn visit(rows: &Table, link: &[u8], seen: &mut usize) -> Hash {
+        assert_eq!(link.len(), 41, "a link is 41 bytes");
+        let prefix = u64::from_be_bytes(link[..8].try_into().unwrap());
+        let len = link[8];
+        let named: Hash = link[9..].try_into().unwrap();
+        let row = rows
+            .get(&node_key(len, prefix))
+            .unwrap_or_else(|| panic!("no row for the node {len} {prefix:016x}"));
+        *seen += 1;
+        let hashed = if len == 64 {
+            let mut hashed = vec![0x40];
+            hashed.extend_from_slice(&prefix.to_le_bytes());
+            hashed.extend_from_slice(row);
+            hashed
+        } else {
+            assert_eq!(row.len(), 82, "a fork's row is two links");
+            let mut hashed = vec![0x41, 63 - len];
+            hashed.extend_from_slice(&visit(rows, &row[..41], seen));
+            hashed.extend_from_slice(&visit(rows, &row[41..], seen));
+            hashed
+        };
+        assert_eq!(
+            hex(&sha256(&hashed)),
+            hex(&named),
+            "the node {len} {prefix:016x} is not what names it"
+        );
+        named
+    }
+    let Some(root) = rows.get(&[TREE[0], TREE[1], 0][..]) else {
+        assert!(rows.is_empty(), "rows without a root row");
+        return sha256(&[0x42]);
+    };
+    let mut seen = 1;
+    let hash = visit(rows, root, &mut seen);
+    assert_eq!(seen, rows.len(), "a row that nothing names");
+    hash
+}
+
+// ── The vectors ─────────────────────────────────────────────────────────────
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "odd hex length");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/deployment-tree.json")
+}
+
+/// One account and its rows: a case of the vectors.
+struct Form {
+    name: &'static str,
+    /// The account's name, where the case names it by one.
+    account_name: Option<&'static str>,
+    account: u64,
+    rows: Rows,
+}
+
+fn named(account: &str) -> u64 {
+    AccountNumber::from_exact(account).unwrap().value
+}
+
+/// Every form of code row and of row of code entries the write checks
+/// admit, each on an account of its own; and five accounts by number,
+/// which part at the lowest bit, at the highest, and in between.
+fn forms() -> Vec<Form> {
+    let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
+    let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
+        name,
+        account_name: Some(account),
+        account: named(account),
+        rows: Rows {
+            code,
+            entries: entries
+                .iter()
+                .map(|(kind, fill)| (*kind, [*fill; 32]))
+                .collect(),
+        },
+    };
+    let numbered = |name, account: u64, fill: u8| Form {
+        name,
+        account_name: None,
+        account,
+        rows: Rows {
+            code: code(fill, 0, 1),
+            entries: Vec::new(),
+        },
+    };
+    vec![
+        form("code row alone", "alice", code(0xa1, 0, 1), &[]),
+        form("code row and kind 1", "bob", code(0xb1, 0, 1), &[(1, 0xb2)]),
+        form("kind 1 alone", "carol", None, &[(1, 0xc2)]),
+        form(
+            "code row and kinds 1, 2 and 7",
+            "dave",
+            code(0xd1, 0, 2),
+            &[(1, 0xd2), (2, 0xd3), (7, 0xd4)],
+        ),
+        form("kind 7 alone", "erin", None, &[(7, 0xe4)]),
+        form(
+            "code row and kind 7",
+            "frank",
+            code(0xf1, 7, 9),
+            &[(7, 0xf4)],
+        ),
+        form("kinds 2 and 255", "grace", None, &[(2, 0x23), (255, 0x2f)]),
+        form(
+            "code row with no hash, and kind 1",
+            "heidi",
+            Some(([0; 32], 0, 1)),
+            &[(1, 0x52)],
+        ),
+        form("no row", "ivan", None, &[]),
+        form("code row with no hash", "judy", Some(([0; 32], 0, 1)), &[]),
+        numbered("account 1", 1, 0x01),
+        numbered("account 2", 2, 0x02),
+        numbered("account 3", 3, 0x03),
+        numbered("account with the highest bit alone", 1 << 63, 0x80),
+        numbered("account of all ones", u64::MAX, 0xff),
+    ]
+}
+
+/// The trees of the vectors: the cases whose leaves each is of.
+fn trees() -> Vec<(&'static str, Vec<&'static str>)> {
+    let present: Vec<&'static str> = forms()
+        .iter()
+        .filter(|form| leaf(form.account, &form.rows).is_some())
+        .map(|form| form.name)
+        .collect();
+    vec![
+        ("no leaf", vec![]),
+        ("one leaf", vec!["account 1"]),
+        (
+            "two that part at the lowest bit",
+            vec!["account 2", "account 3"],
+        ),
+        (
+            "two that part at the highest bit",
+            vec!["account 1", "account with the highest bit alone"],
+        ),
+        (
+            "the five by number",
+            vec![
+                "account 1",
+                "account 2",
+                "account 3",
+                "account with the highest bit alone",
+                "account of all ones",
+            ],
+        ),
+        ("every case that has a leaf", present),
+    ]
+}
+
+fn made() -> Value {
+    let forms = forms();
+    let leaves: Vec<Value> = forms
+        .iter()
+        .map(|form| {
+            let made = leaf(form.account, &form.rows);
+            let part = |part: fn(&(Vec<u8>, Vec<u8>)) -> Vec<u8>| {
+                made.as_ref().map(|leaf| hex(&part(leaf)))
+            };
+            json!({
+                "name": form.name,
+                "account": form.account.to_string(),
+                "accountName": form.account_name,
+                "codeRow": form.rows.code.map(|(hash, vm_type, vm_version)| json!({
+                    "codeHash": hex(&hash),
+                    "vmType": vm_type,
+                    "vmVersion": vm_version,
+                })),
+                "entries": form.rows.entries.iter().map(|(kind, hash)| json!({
+                    "kind": kind,
+                    "hash": hex(hash),
+                })).collect::<Vec<_>>(),
+                "hasLeaf": made.is_some(),
+                "hashed": part(|leaf| leaf.0.clone()),
+                "hash": part(|leaf| sha256(&leaf.0).to_vec()),
+                "key": made.as_ref().map(|_| hex(&node_key(64, form.account))),
+                "row": part(|leaf| leaf.1.clone()),
+            })
+        })
+        .collect();
+    let trees: Vec<Value> = trees()
+        .into_iter()
+        .map(|(name, of)| {
+            let chosen: BTreeMap<u64, (Hash, Vec<u8>)> = of
+                .iter()
+                .map(|name| {
+                    let form = forms.iter().find(|form| form.name == *name).unwrap();
+                    let (hashed, row) = leaf(form.account, &form.rows).unwrap();
+                    (form.account, (sha256(&hashed), row))
+                })
+                .collect();
+            let tree = tree(&chosen);
+            json!({
+                "name": name,
+                "leaves": of,
+                "root": hex(&tree.root),
+                "rows": tree.rows.iter().map(|(key, value)| json!({
+                    "key": hex(key),
+                    "value": hex(value),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "comment": [
+            "The deployment tree (gofractally/psibase#3374, doc/consensus/deployment-directory.md).",
+            "Made by rust/node/psinode-native/tests/deployment_root.rs from fixed values; that file",
+            "says how. Every string of bytes is hex. An account is its number in decimal.",
+            "leaves: an account's code row (codeHash, vmType, vmVersion; null: no row) and the",
+            "entries of its row of native table 34 (none: no row). hasLeaf false: the account has no",
+            "leaf, and hashed, hash, key and row are null. Otherwise row is the leaf's row of native",
+            "table 33 under key, hashed is 40, the account number least significant byte first, and",
+            "the row, and hash is the SHA-256 of hashed.",
+            "trees: the tree of the leaves of the cases named: the root a block header carries and",
+            "every row of native table 33, in key order.",
+        ],
+        "empty": hex(&sha256(&[0x42])),
+        "leaves": leaves,
+        "trees": trees,
+    })
+}
+
+fn vectors() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap()
+}
+
+/// The leaves of the file: by account, the leaf's hash and its row, or
+/// `None` for an account that has no leaf.
+fn file_leaves(file: &Value) -> BTreeMap<u64, Option<(Hash, Vec<u8>)>> {
+    file["leaves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| {
+            let account: u64 = case["account"].as_str().unwrap().parse().unwrap();
+            let leaf = case["hasLeaf"].as_bool().unwrap().then(|| {
+                let hash: Hash = unhex(case["hash"].as_str().unwrap()).try_into().unwrap();
+                (hash, unhex(case["row"].as_str().unwrap()))
+            });
+            (account, leaf)
+        })
+        .collect()
+}
+
+#[test]
+fn the_vectors_are_what_the_rule_gives() {
+    if std::env::var_os("PSIBASE_WRITE_DEPLOYMENT_TREE_VECTORS").is_some() {
+        let mut text = serde_json::to_string_pretty(&made()).unwrap();
+        text.push('\n');
+        std::fs::write(path(), text).unwrap();
+    }
+    let file = vectors();
+    assert_eq!(
+        file,
+        made(),
+        "run with PSIBASE_WRITE_DEPLOYMENT_TREE_VECTORS=1"
+    );
+
+    // From the file's bytes alone.
+    let text = |case: &Value, name: &str| case[name].as_str().map(unhex);
+    let mut with_leaf = 0;
+    let mut further = 0;
+    for case in file["leaves"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let account: u64 = case["account"].as_str().unwrap().parse().unwrap();
+        if let Some(account_name) = case["accountName"].as_str() {
+            assert_eq!(named(account_name), account, "{name}");
+        }
+        let entries = case["entries"].as_array().unwrap();
+        let hash_of_code = case["codeRow"]["codeHash"].as_str().map(unhex);
+        let has_leaf = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
+        assert_eq!(case["hasLeaf"].as_bool().unwrap(), has_leaf, "{name}");
+        if !has_leaf {
+            for part in ["hashed", "hash", "key", "row"] {
+                assert!(case[part].is_null(), "{name}: {part}");
+            }
+            continue;
+        }
+        with_leaf += 1;
+        let (hashed, row) = (text(case, "hashed").unwrap(), text(case, "row").unwrap());
+        assert_eq!(text(case, "hash").unwrap(), sha256(&hashed), "{name}");
+        let mut expected = vec![0x40];
+        expected.extend_from_slice(&account.to_le_bytes());
+        expected.extend_from_slice(&row);
+        assert_eq!(hashed, expected, "{name}");
+        assert_eq!(text(case, "key").unwrap(), node_key(64, account), "{name}");
+        // The row: 66 bytes and 33 more for each entry of a kind above 1.
+        let others = entries
+            .iter()
+            .filter(|entry| entry["kind"].as_u64().unwrap() != 1)
+            .count();
+        assert_eq!(row.len(), 66 + 33 * others, "{name}");
+        further += usize::from(others != 0);
+    }
+    assert_eq!(
+        (with_leaf, further),
+        (13, 4),
+        "cases with a leaf, and with an entry of a kind above 1"
+    );
+    let leaves = file_leaves(&file);
+    for case in file["trees"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let rows: Table = case["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (text(row, "key").unwrap(), text(row, "value").unwrap()))
+            .collect();
+        assert_eq!(hex(&walk(&rows)), case["root"].as_str().unwrap(), "{name}");
+        // Its leaves are the leaves of the cases named, and no other.
+        let of = case["leaves"].as_array().unwrap();
+        let mut leaf_rows = 0;
+        for leaf_name in of {
+            let form = file["leaves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|form| form["name"] == *leaf_name)
+                .unwrap();
+            let account: u64 = form["account"].as_str().unwrap().parse().unwrap();
+            let (_, row) = leaves[&account].clone().expect("a case with a leaf");
+            assert_eq!(rows.get(&node_key(64, account)), Some(&row), "{name}");
+            leaf_rows += 1;
+        }
+        assert_eq!(
+            rows.keys().filter(|key| key.get(3) == Some(&64)).count(),
+            leaf_rows,
+            "{name}"
+        );
+        if of.is_empty() {
+            assert_eq!(case["root"], file["empty"], "{name}");
+        }
+    }
+}
+
+// ── The chain ───────────────────────────────────────────────────────────────
+
+/// A `transact` that runs the script a transaction carries after the
+/// marker `DPL!`, on the `native` database: `01 klen key vlen(2) value`
+/// puts a row, `02 klen key` removes one, `03` fails, `00` ends. A
+/// transaction without the marker (the first block's, `startBlock`) does
+/// nothing.
+const TRANSACT: &str = r#"
+(module
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (memory (export "memory") 2)
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32) (local $h i32) (local $op i32)
+    (local $klen i32) (local $vlen i32) (local $v i32)
+    (local.set $end (i32.add (i32.const 1024) (local.get $size)))
+    (local.set $p (i32.const 1024))
+    (block $found
+      (loop $scan
+        (if (i32.ge_u (i32.add (local.get $p) (i32.const 4)) (local.get $end)) (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214c5044)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (local.set $p (i32.add (local.get $p) (i32.const 4)))
+    ;; (the native database, no prefix, to read and to write)
+    (local.set $h (call $kvOpen (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 3)))
+    (loop $ops
+      (local.set $op (i32.load8_u (local.get $p)))
+      (if (i32.eqz (local.get $op)) (then (return)))
+      (if (i32.eq (local.get $op) (i32.const 3)) (then (unreachable)))
+      (local.set $klen (i32.load8_u (i32.add (local.get $p) (i32.const 1))))
+      (local.set $p (i32.add (local.get $p) (i32.const 2)))
+      (local.set $v (i32.add (local.get $p) (local.get $klen)))
+      (if (i32.eq (local.get $op) (i32.const 2))
+        (then
+          (call $kvRemove (local.get $h) (local.get $p) (local.get $klen))
+          (local.set $p (local.get $v))))
+      (if (i32.eq (local.get $op) (i32.const 1))
+        (then
+          (local.set $vlen (i32.load16_u align=1 (local.get $v)))
+          (drop (call $kvPut (local.get $h) (local.get $p) (local.get $klen)
+            (i32.add (local.get $v) (i32.const 2)) (local.get $vlen) (i32.const 0)))
+          (local.set $p (i32.add (i32.add (local.get $v) (i32.const 2)) (local.get $vlen)))))
+      (br $ops))))
+"#;
+
+/// One step of a transaction's script.
+#[derive(Clone)]
+enum Op {
+    Put(Vec<u8>, Vec<u8>),
+    Remove(Vec<u8>),
+    /// The transaction fails here: what it wrote is undone and it is not
+    /// in the block.
+    Fail,
+}
+
+fn signed(transaction: Transaction) -> SignedTransaction {
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    }
+}
+
+fn genesis() -> SignedTransaction {
+    let data = GenesisActionData {
+        debug: None,
+        memo: String::new(),
+        services: vec![GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &wat::parse_str(TRANSACT).unwrap(),
+        )],
+    };
+    signed(Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            rawData: psio::to_pssz(&data),
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    })
+}
+
+/// A transaction that carries a script; `n` makes it another one.
+fn script(n: u32, ops: &[Op]) -> SignedTransaction {
+    let mut data = b"DPL!".to_vec();
+    for op in ops {
+        match op {
+            Op::Put(key, value) => {
+                data.extend_from_slice(&[1, key.len() as u8]);
+                data.extend_from_slice(key);
+                data.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                data.extend_from_slice(value);
+            }
+            Op::Remove(key) => {
+                data.extend_from_slice(&[2, key.len() as u8]);
+                data.extend_from_slice(key);
+            }
+            Op::Fail => data.push(3),
+        }
+    }
+    data.push(0);
+    signed(Transaction {
+        tapos: Tapos {
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
+            ..Default::default()
+        },
+        actions: vec![Action {
+            rawData: data,
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    })
+}
+
+fn time(n: u32) -> BlockTime {
+    BlockTime::from_ticks(1_800_000_000 + n)
+}
+
+fn code_key(account: u64) -> Vec<u8> {
+    psio::to_key(&psibase::code_key(AccountNumber::new(account)))
+}
+
+fn entries_key(account: u64) -> Vec<u8> {
+    psio::to_key(&psibase::code_entries_key(AccountNumber::new(account)))
+}
+
+/// The put of an account's code row.
+fn put_code(account: u64, hash: Hash, vm_type: u8, vm_version: u8) -> Op {
+    let row = CodeRow {
+        codeNum: AccountNumber::new(account),
+        flags: 0,
+        codeHash: hash,
+        vmType: vm_type,
+        vmVersion: vm_version,
+    };
+    Op::Put(psio::to_key(&row.key()), psio::to_pssz(&row))
+}
+
+/// The removal of an account's code row.
+fn remove_code(account: u64) -> Op {
+    Op::Remove(code_key(account))
+}
+
+/// The write of an account's row of code entries (native table 34): the
+/// put of the row with these entries, or its removal where there are none.
+/// The row is one the node's write check admits
+/// (`CodeEntriesRow::canonical`).
+fn put_entries(account: u64, entries: &[(u8, Hash)]) -> Op {
+    let key = entries_key(account);
+    if entries.is_empty() {
+        return Op::Remove(key);
+    }
+    let row = CodeEntriesRow {
+        account: AccountNumber::new(account),
+        entries: entries
+            .iter()
+            .map(|(kind, hash)| CodeEntry {
+                kind: *kind,
+                hash: *hash,
+            })
+            .collect(),
+    };
+    let value = psio::to_pssz(&row);
+    assert_eq!(CodeEntriesRow::canonical(&key, &value), Ok(row));
+    Op::Put(key, value)
+}
+
+/// A node: a store and a fork database.
+struct Node {
+    shared: SharedDatabase,
+    system_context: Rc<SystemContext>,
+    db: ForkDb,
+    /// The last field: the folder is removed when the database in it has
+    /// been closed.
+    scratch: Scratch,
+}
+
+fn open(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>, ForkDb) {
+    let shared = SharedDatabase::open(
+        &scratch.join("node"),
+        &DatabaseConfig::with_sizes(1 << 27),
+        mode,
+    )
+    .unwrap();
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    (shared, system_context, db)
+}
+
+impl Node {
+    fn new(name: &str) -> Node {
+        let scratch = Scratch::new(name);
+        let (shared, system_context, db) = open(&scratch, OpenMode::CreateNew);
+        Node {
+            shared,
+            system_context,
+            db,
+            scratch,
+        }
+    }
+
+    fn head(&self) -> Checksum256 {
+        *self.db.get_head_state().block_id()
+    }
+
+    /// Every row of the `native` database in the state of the head.
+    fn native(&self) -> Table {
+        let database = Database::new(self.shared.clone(), self.db.get_head_revision());
+        let _reading = database.start_read().unwrap();
+        common::scan(&database, DbId::Native).into_iter().collect()
+    }
+
+    /// Starts the next block (the first one with its transaction).
+    fn start(&mut self) {
+        let head = self.db.get_head_state().block_num();
+        let producer: AccountNumber = "prod".parse().unwrap();
+        self.db
+            .start_block(time(head), producer, 1, if head < 2 { 0 } else { head })
+            .unwrap();
+        if head < 2 {
+            let bc = self.db.get_block_context().unwrap().clone();
+            let (trace, result) = bc.push_transaction(genesis(), true, true);
+            result.unwrap_or_else(|e| panic!("the first block: {e}\n{trace}"));
+        }
+    }
+
+    /// Produces the next block with these transactions, or produces none.
+    /// A transaction whose script fails, or makes a write the node's
+    /// write checks refuse, is not in the block.
+    fn try_produce(&mut self, transactions: Vec<SignedTransaction>) -> Option<SignedBlock> {
+        self.start();
+        for transaction in transactions {
+            let _ = self.db.push_transaction(transaction);
+        }
+        let state = self.db.finish_block()?;
+        let stored = self.db.get(state.block_id()).unwrap().expect("the block");
+        Some((*stored.block).clone())
+    }
+
+    fn produce(&mut self, transactions: Vec<SignedTransaction>) -> SignedBlock {
+        let block = self.try_produce(transactions);
+        assert_eq!(
+            self.db.store_failed(),
+            None,
+            "the end of a block does not fail"
+        );
+        block.expect("a block")
+    }
+
+    /// Takes a block from another node. What the fork database made of
+    /// it: the id of the new head, if the head moved.
+    fn receive(&mut self, block: &SignedBlock) -> Result<Option<Checksum256>, ForkError> {
+        self.db
+            .insert_block(block.clone())
+            .map_err(ForkError::Other)?;
+        self.db
+            .async_switch_fork(&mut |_, _| Ok(()))
+            .map(|head| head.map(|info| info.blockId))
+    }
+
+    /// The fork the root row names, in the state of the head: its key and
+    /// its row. Every change of a leaf reads it.
+    fn top_fork(&self) -> (Vec<u8>, Vec<u8>) {
+        let native = self.native();
+        let root = &native[&[TREE[0], TREE[1], 0][..]];
+        let prefix = u64::from_be_bytes(root[..8].try_into().unwrap());
+        assert!(root[8] < 64, "the tree has a fork");
+        let key = node_key(root[8], prefix);
+        let row = native[&key].clone();
+        (key, row)
+    }
+
+    /// Stops the node, writes the state of its head again with this row
+    /// of the `native` database put (or removed), and starts it again:
+    /// a node whose own state was damaged while it was down, or mended.
+    fn with_row(self, key: &[u8], value: Option<&[u8]>) -> Node {
+        let head = self.head();
+        let Node {
+            shared,
+            system_context,
+            db,
+            scratch,
+        } = self;
+        drop(db);
+        drop(system_context);
+        {
+            let writer = shared.create_writer();
+            let database = Database::new(shared.clone(), shared.get_head());
+            let writing = database.start_write(writer.clone()).unwrap();
+            match value {
+                Some(value) => database.kv_put_raw(DbId::Native, key, value).unwrap(),
+                None => database.kv_remove_raw(DbId::Native, key).unwrap(),
+            }
+            let revision = writing.write_revision(&head).unwrap();
+            shared.set_head(&writer, revision).unwrap();
+        }
+        drop(shared);
+        let (shared, system_context, db) = open(&scratch, OpenMode::Resize);
+        let node = Node {
+            shared,
+            system_context,
+            db,
+            scratch,
+        };
+        assert_eq!(node.head(), head, "the node starts at the head it had");
+        node
+    }
+}
+
+fn id_of(block: &SignedBlock) -> Checksum256 {
+    psibase::block_id(&block.block.header)
+}
+
+/// How many transactions that carry a script a block after the first
+/// holds: all but the node's own `startBlock`, which each begins with.
+fn scripts(block: &SignedBlock) -> usize {
+    block.block.transactions.len() - 1
+}
+
+/// What the rows of a state say of each account that has a code row or a
+/// row of code entries.
+fn accounts(native: &Table) -> BTreeMap<u64, Rows> {
+    let mut accounts: BTreeMap<u64, Rows> = BTreeMap::new();
+    for (key, value) in native {
+        if key.len() != 11 || key[2] != 0 {
+            continue;
+        }
+        let account = u64::from_be_bytes(key[3..].try_into().unwrap());
+        if key[..2] == CODE {
+            let row: CodeRow = psio::from_pssz(value).unwrap();
+            assert_eq!(row.codeNum.value, account);
+            accounts.entry(account).or_default().code =
+                Some((row.codeHash, row.vmType, row.vmVersion));
+        } else if key[..2] == ENTRIES {
+            let row = CodeEntriesRow::canonical(key, value).unwrap();
+            accounts.entry(account).or_default().entries = row
+                .entries
+                .iter()
+                .map(|entry| (entry.kind, entry.hash))
+                .collect();
+        }
+    }
+    accounts
+}
+
+/// The leaves of a state: by account, the leaf's hash and its row.
+fn leaves(native: &Table) -> BTreeMap<u64, (Hash, Vec<u8>)> {
+    accounts(native)
+        .iter()
+        .filter_map(|(account, rows)| {
+            let (hashed, row) = leaf(*account, rows)?;
+            Some((*account, (sha256(&hashed), row)))
+        })
+        .collect()
+}
+
+/// The rows of table 33 in a state.
+fn table(native: &Table) -> BTreeMap<String, String> {
+    native
+        .iter()
+        .filter(|(key, _)| key.len() >= 2 && key[..2] == TREE)
+        .map(|(key, value)| (hex(key), hex(value)))
+        .collect()
+}
+
+/// The block a node just made or took, and the state it left, against the
+/// rule: the header's root is the root of the tree of the state's code
+/// rows and rows of code entries, and table 33 holds that tree's rows and
+/// no other. The root.
+fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
+    assert_eq!(node.head(), id_of(block), "{what}: the block is the head");
+    let native = node.native();
+    let expected = tree(&leaves(&native));
+    assert_eq!(
+        block.block.header.deploymentRoot.map(|root| hex(&root)),
+        Some(hex(&expected.root)),
+        "{what}: the root in the header"
+    );
+    let rows: BTreeMap<String, String> = expected
+        .rows
+        .iter()
+        .map(|(key, value)| (hex(key), hex(value)))
+        .collect();
+    assert_eq!(table(&native), rows, "{what}: the rows of table 33");
+    assert_eq!(hex(&walk(&expected.rows)), hex(&expected.root), "{what}");
+    expected.root
+}
+
+/// The writes that give each case of the vectors its rows: the put of its
+/// code row and the put of its row of code entries.
+fn written(forms: &[Form]) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for form in forms {
+        if let Some((hash, vm_type, vm_version)) = form.rows.code {
+            ops.push(put_code(form.account, hash, vm_type, vm_version));
+        }
+        if !form.rows.entries.is_empty() {
+            ops.push(put_entries(form.account, &form.rows.entries));
+        }
+    }
+    ops
+}
+
+/// EVERY FORM THE WRITE CHECKS ADMIT ENDS ITS BLOCK, AND THE ROOT IS THE
+/// VECTORS'. Block 3 gives each case of the vectors its rows: no row of
+/// entries; kind 1 alone; kinds 1, 2 and 7; kind 7 alone and with a code
+/// row; kinds 2 and 255; a code row with no hash. Block 4 removes a code
+/// row, a row of entries, and both, and changes which kinds a row has.
+/// Block 5 puts every row back and block 6 removes every one. No block
+/// fails to end; each leaf's row is the file's, byte for byte; the root in
+/// each header is the root of the tree of the file's leaves and the one
+/// leaf the first block left; and table 33 holds that tree's rows and no
+/// other. Every row goes through the node's write checks in a transaction
+/// of its block; block 7 shows the check of the rows of code entries is in
+/// that way, with a row it does not admit.
+#[test]
+fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_vectors() {
+    let file = vectors();
+    let forms = forms();
+    let account = |name: &str| forms.iter().find(|form| form.name == name).unwrap().account;
+    let mut node = Node::new("forms");
+
+    // The first block's root is of the tree after the first block's
+    // writes: the leaf of `transact`.
+    let first = node.produce(Vec::new());
+    let alone = check(&node, &first, "the first block");
+    let first_table = table(&node.native());
+    let own = leaves(&node.native());
+    assert_eq!(own.len(), 1, "the first block's one service");
+    assert_eq!(hex(&alone), hex(&own.values().next().unwrap().0));
+
+    let ops = written(&forms);
+    let third = node.produce(vec![script(1, &ops)]);
+    assert_eq!(scripts(&third), 1, "the puts were taken");
+    let all = check(&node, &third, "every form");
+    let all_table = table(&node.native());
+    // Each leaf's row is the file's, and an account the file gives no
+    // leaf has none.
+    let native = node.native();
+    let of_file = file_leaves(&file);
+    assert_eq!(of_file.len(), forms.len());
+    for (account, leaf) in &of_file {
+        assert_eq!(
+            native.get(&node_key(64, *account)).map(|row| hex(row)),
+            leaf.as_ref().map(|(_, row)| hex(row)),
+            "the leaf row of account {account}"
+        );
+    }
+    // The root is the root of the file's leaves and the first block's.
+    let mut with_file: BTreeMap<u64, (Hash, Vec<u8>)> = of_file
+        .iter()
+        .filter_map(|(account, leaf)| Some((*account, leaf.clone()?)))
+        .collect();
+    with_file.extend(own.clone());
+    assert_eq!(hex(&all), hex(&tree(&with_file).root));
+
+    // Block 4. A code row removed where there is a row of entries (the
+    // leaf stays, without code); where there is none (the leaf goes); a
+    // row of entries removed where there is a code row (the leaf is the
+    // first form's: 66 bytes) and where there is none (the leaf goes);
+    // both removed; a row of entries that gains a kind above 1, and one
+    // that is left with kind 1 alone.
+    let fourth = node.produce(vec![script(
+        2,
+        &[
+            remove_code(account("code row and kind 1")),
+            remove_code(account("code row alone")),
+            remove_code(account("code row and kind 7")),
+            remove_code(account("code row with no hash")),
+            put_entries(account("code row and kinds 1, 2 and 7"), &[]),
+            put_entries(account("kind 7 alone"), &[]),
+            put_entries(account("code row and kind 7"), &[]),
+            put_entries(account("kind 1 alone"), &[(1, [0xc2; 32]), (2, [0xc3; 32])]),
+            put_entries(account("kinds 2 and 255"), &[(1, [0x21; 32])]),
+        ],
+    )]);
+    assert_eq!(scripts(&fourth), 1, "the removals were taken");
+    check(&node, &fourth, "rows removed");
+    let native = node.native();
+    let leaf_row = |name: &str| native.get(&node_key(64, account(name))).map(Vec::len);
+    assert_eq!(leaf_row("code row and kind 1"), Some(66));
+    assert_eq!(leaf_row("code row alone"), None);
+    assert_eq!(leaf_row("code row and kinds 1, 2 and 7"), Some(66));
+    assert_eq!(leaf_row("kind 7 alone"), None);
+    assert_eq!(leaf_row("code row and kind 7"), None);
+    assert_eq!(leaf_row("kind 1 alone"), Some(99));
+    assert_eq!(leaf_row("kinds 2 and 255"), Some(66));
+    assert_eq!(leaf_row("code row with no hash"), None);
+
+    // Block 5: every row as block 3 left it. The same tree.
+    let fifth = node.produce(vec![script(3, &ops)]);
+    assert_eq!(
+        hex(&check(&node, &fifth, "every form again")),
+        hex(&all),
+        "the same rows have the same root"
+    );
+    assert_eq!(table(&node.native()), all_table);
+
+    // Block 6: every row removed. The tree of the first block.
+    let mut removals: Vec<Op> = Vec::new();
+    for form in &forms {
+        if form.rows.code.is_some() {
+            removals.push(remove_code(form.account));
+        }
+        if !form.rows.entries.is_empty() {
+            removals.push(put_entries(form.account, &[]));
+        }
+    }
+    let sixth = node.produce(vec![script(4, &removals)]);
+    assert_eq!(scripts(&sixth), 1, "the removals were taken");
+    assert_eq!(hex(&check(&node, &sixth, "every row removed")), hex(&alone));
+    assert_eq!(table(&node.native()), first_table);
+
+    // Block 7. The rows of code entries above went through the node's
+    // write check: a row it does not admit (its kinds do not rise) fails
+    // the transaction that puts it, and the block has the root it had.
+    let falling = CodeEntriesRow {
+        account: AccountNumber::new(account("kind 1 alone")),
+        entries: vec![
+            CodeEntry {
+                kind: 2,
+                hash: [0xc3; 32],
+            },
+            CodeEntry {
+                kind: 1,
+                hash: [0xc2; 32],
+            },
+        ],
+    };
+    let refused = Op::Put(entries_key(falling.account.value), psio::to_pssz(&falling));
+    let seventh = node.produce(vec![script(5, &[refused])]);
+    assert_eq!(scripts(&seventh), 0, "the write check refused the row");
+    assert_eq!(hex(&check(&node, &seventh, "a row refused")), hex(&alone));
+}
+
+/// A DAMAGED ROW OF THE TREE IS THE NODE'S OWN FAILURE, AND NO BLOCK IS
+/// JUDGED BY IT. The fork the root row names is changed, cut short or
+/// removed in the state of a node's head while the node is down. A node
+/// that is then sent the next block, which changes a leaf, does not take
+/// it and does not mark it: the call ends with the store's error, the fork
+/// database names the block as what the store failed under (what a node
+/// stops on), nothing is rejected and the block is not invalid. A node
+/// that produces the next block produces none and stops the same way.
+/// With the row mended each node goes on: it was the damage, not the
+/// block.
+#[test]
+fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
+    let mut a = Node::new("damage-producer");
+    let mut b = Node::new("damage-follower");
+    let first = a.produce(Vec::new());
+    let rows: Vec<Op> = [(1u64, 0x11), (2, 0x12), (3, 0x13), (1 << 63, 0x18)]
+        .iter()
+        .map(|(account, fill)| put_code(*account, [*fill; 32], 0, 1))
+        .collect();
+    let third = a.produce(vec![script(1, &rows)]);
+    let fourth = a.produce(vec![script(2, &[put_code(1, [0x77; 32], 0, 1)])]);
+    for block in [&first, &third] {
+        assert_eq!(b.receive(block), Ok(Some(id_of(block))));
+        check(&b, block, "a block the follower took");
+    }
+    check(&a, &fourth, "a leaf changed");
+
+    let damaged = |row: &[u8]| -> Vec<(&'static str, Option<Vec<u8>>)> {
+        let mut changed = row.to_vec();
+        changed[81] ^= 1;
+        vec![
+            ("changed", Some(changed)),
+            ("cut short", Some(row[..81].to_vec())),
+            ("removed", None),
+        ]
+    };
+
+    // The follower.
+    let (key, row) = b.top_fork();
+    for (how, value) in damaged(&row) {
+        b = b.with_row(&key, value.as_deref());
+        let result = b.receive(&fourth);
+        let Err(ForkError::Other(error)) = &result else {
+            panic!(
+                "{how}: the block was judged or taken: {result:?}; rejected: {:?}",
+                b.db.last_rejected
+            );
+        };
+        assert!(matches!(error, Error::Storage(_)), "{how}: {error:?}");
+        assert!(
+            error
+                .to_string()
+                .contains(": not executed, the store failed: deployment tree: "),
+            "{how}: {error}"
+        );
+        let (what, why) =
+            b.db.store_failed()
+                .cloned()
+                .expect("what the store failed under");
+        assert!(
+            what.starts_with("block 4 ") && what.ends_with(": not executed"),
+            "{how}: {what}"
+        );
+        assert!(why.starts_with("deployment tree: "), "{how}: {why}");
+        assert!(b.db.last_rejected.is_none(), "{how}: nothing is rejected");
+        let state = b.db.get_state(&id_of(&fourth)).expect("the block is held");
+        assert!(!state.invalid && state.revision.is_none(), "{how}");
+        assert_eq!(b.head(), id_of(&third), "{how}");
+    }
+    b = b.with_row(&key, Some(&row));
+    assert_eq!(b.receive(&fourth), Ok(Some(id_of(&fourth))));
+    check(&b, &fourth, "the block, with the row mended");
+
+    // The producer.
+    let (key, row) = a.top_fork();
+    let change = || vec![script(3, &[put_code(2, [0x78; 32], 0, 1)])];
+    for (how, value) in damaged(&row) {
+        a = a.with_row(&key, value.as_deref());
+        assert!(a.try_produce(change()).is_none(), "{how}");
+        let (what, why) =
+            a.db.store_failed()
+                .cloned()
+                .expect("what the store failed under");
+        assert_eq!(what, "block 5: not produced", "{how}");
+        assert!(why.starts_with("deployment tree: "), "{how}: {why}");
+        assert_eq!(a.head(), id_of(&fourth), "{how}");
+    }
+    a = a.with_row(&key, Some(&row));
+    let fifth = a.produce(change());
+    assert_eq!(scripts(&fifth), 1);
+    check(&a, &fifth, "the producer's block, with the row mended");
+    assert_eq!(b.receive(&fifth), Ok(Some(id_of(&fifth))));
+    check(&b, &fifth, "the follower, at the producer's head");
+}
+
+// ── What the end of a block looks at, and what it costs ─────────────────────
+
+/// What the ends of blocks did on this thread since `before`.
+fn since(before: Work) -> Work {
+    let now = work();
+    Work {
+        candidates: now.candidates - before.candidates,
+        row_reads: now.row_reads - before.row_reads,
+        tree_reads: now.tree_reads - before.tree_reads,
+        tree_writes: now.tree_writes - before.tree_writes,
+    }
+}
+
+/// WHAT AN UNDONE TRANSACTION WROTE IS NOT LOOKED AT. A transaction that
+/// puts a code row and a row of code entries, removes another account's
+/// two rows and then fails is not in the block, and the end of the block
+/// does nothing for it: no account's rows are read and no row of the tree.
+/// Between two such transactions, one that is kept: its account is looked
+/// at and no other.
+#[test]
+fn an_undone_transaction_leaves_no_account_to_look_at() {
+    let mut node = Node::new("undone");
+    node.produce(Vec::new());
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_code(alice, [0x11; 32], 0, 1),
+            put_entries(alice, &[(1, [0x12; 32])]),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "one account");
+    let rows = table(&node.native());
+
+    let undone = |n: u32| {
+        script(
+            n,
+            &[
+                put_code(bob, [0x21; 32], 0, 1),
+                put_entries(carol, &[(1, [0x31; 32]), (7, [0x37; 32])]),
+                remove_code(alice),
+                put_entries(alice, &[]),
+                Op::Fail,
+            ],
+        )
+    };
+    let before = work();
+    let fourth = node.produce(vec![undone(2)]);
+    assert_eq!(scripts(&fourth), 0, "a transaction that fails is not kept");
+    assert_eq!(
+        since(before),
+        Work::default(),
+        "the end of the block looked at nothing"
+    );
+    assert_eq!(hex(&check(&node, &fourth, "one undone")), hex(&root));
+    assert_eq!(table(&node.native()), rows);
+
+    let before = work();
+    let fifth = node.produce(vec![
+        undone(3),
+        script(4, &[put_code(dave, [0x41; 32], 0, 1)]),
+        undone(5),
+    ]);
+    assert_eq!(scripts(&fifth), 1, "the one between is kept");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (1, 2),
+        "the kept transaction's account and no other: {did:?}"
+    );
+    check(&node, &fifth, "one kept between two undone");
+    let native = node.native();
+    let has_leaf = |account: u64| native.contains_key(&node_key(64, account));
+    assert_eq!(
+        [alice, bob, carol, dave].map(has_leaf),
+        [true, false, false, true]
+    );
+}
+
+/// A ROW THAT IS AS IT WAS WRITES NOTHING. A block that puts again, byte
+/// for byte, the code rows and the rows of code entries it finds, and a
+/// block that removes rows in one transaction and puts them back in the
+/// next, look at those accounts (two reads each) and put or remove no row
+/// of the tree: not the root row, not a fork, not a leaf. The header has
+/// the root of the block before.
+#[test]
+fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
+    let mut node = Node::new("as-it-was");
+    node.produce(Vec::new());
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let rows = [
+        put_code(alice, [0x11; 32], 0, 1),
+        put_entries(alice, &[(1, [0x12; 32]), (2, [0x13; 32])]),
+        put_code(bob, [0x21; 32], 0, 1),
+        put_code(carol, [0x31; 32], 0, 1),
+        put_entries(dave, &[(7, [0x47; 32])]),
+    ];
+    let third = node.produce(vec![script(1, &rows)]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "four accounts");
+    let tree_rows = table(&node.native());
+    assert_eq!(
+        tree_rows.len(),
+        1 + 5 + 4,
+        "five leaves with the first block's"
+    );
+
+    let before = work();
+    let fourth = node.produce(vec![script(2, &rows)]);
+    assert_eq!(scripts(&fourth), 1, "the same rows were put again");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads, did.tree_writes),
+        (4, 8, 0),
+        "{did:?}"
+    );
+    assert_eq!(
+        fourth.block.header.deploymentRoot,
+        third.block.header.deploymentRoot
+    );
+    assert_eq!(hex(&check(&node, &fourth, "put again")), hex(&root));
+    assert_eq!(table(&node.native()), tree_rows);
+
+    let before = work();
+    let fifth = node.produce(vec![
+        script(
+            3,
+            &[
+                remove_code(bob),
+                put_entries(dave, &[]),
+                put_entries(alice, &[(1, [0x12; 32])]),
+            ],
+        ),
+        script(4, &[rows[2].clone(), rows[4].clone(), rows[1].clone()]),
+    ]);
+    assert_eq!(scripts(&fifth), 2, "removed, and put back");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads, did.tree_writes),
+        (3, 6, 0),
+        "{did:?}"
+    );
+    assert_eq!(hex(&check(&node, &fifth, "put back")), hex(&root));
+    assert_eq!(table(&node.native()), tree_rows);
+}
+
+/// THE END OF A BLOCK IS BOUNDED BY THE ACCOUNTS ITS KEPT TRANSACTIONS
+/// WROTE. For the block: one read of the root row and at most one write
+/// of it. For each account whose code row or row of code entries a kept
+/// transaction wrote: two row reads, at most 64 reads of forks, one write
+/// of the leaf's row and at most 64 of forks. A block that wrote no such
+/// row does nothing at all. The deepest tree there can be shows the bound
+/// is met and is not passed: the account of all ones beside the 64
+/// accounts that part from it at one bit each, a fork at every bit.
+#[test]
+fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
+    let mut node = Node::new("bound");
+    node.produce(Vec::new());
+    let deep = u64::MAX;
+    let beside: Vec<u64> = (0..64).map(|bit| deep ^ (1 << bit)).collect();
+    let mut rows = vec![put_code(deep, [0xee; 32], 0, 1)];
+    rows.extend(
+        beside
+            .iter()
+            .map(|account| put_code(*account, [0xe0; 32], 0, 1)),
+    );
+    let third = node.produce(vec![script(1, &rows)]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "the deepest tree");
+
+    // A block that writes none of the rows.
+    let before = work();
+    let fourth = node.produce(Vec::new());
+    assert_eq!(since(before), Work::default());
+    assert_eq!(
+        fourth.block.header.deploymentRoot,
+        third.block.header.deploymentRoot
+    );
+
+    // One account, under 64 forks, changed: the root row and the 64 forks
+    // read; the leaf, the 64 forks and the root row put.
+    let full = Work {
+        candidates: 1,
+        row_reads: 2,
+        tree_reads: 1 + 64,
+        tree_writes: 1 + 64 + 1,
+    };
+    let before = work();
+    let fifth = node.produce(vec![script(2, &[put_code(deep, [0xef; 32], 0, 1)])]);
+    assert_eq!(scripts(&fifth), 1);
+    assert_eq!(since(before), full, "a leaf under 64 forks changed");
+    check(&node, &fifth, "a leaf under 64 forks changed");
+
+    // The same account written by three kept transactions is one account.
+    let before = work();
+    let sixth = node.produce(vec![
+        script(3, &[put_code(deep, [0xe1; 32], 0, 1)]),
+        script(4, &[put_code(deep, [0xe2; 32], 0, 1)]),
+        script(5, &[put_code(deep, [0xe3; 32], 0, 1)]),
+    ]);
+    assert_eq!(scripts(&sixth), 3);
+    assert_eq!(since(before), full, "one account, written three times");
+    check(&node, &sixth, "one account, written three times");
+
+    // Its removal: the leaf's row and the fork above it removed, the 63
+    // forks above that and the root row put.
+    let before = work();
+    let seventh = node.produce(vec![script(6, &[remove_code(deep)])]);
+    assert_eq!(scripts(&seventh), 1);
+    assert_eq!(since(before), full, "a leaf under 64 forks removed");
+    check(&node, &seventh, "a leaf under 64 forks removed");
+
+    // Five accounts in one block: within five times the bound for one.
+    let before = work();
+    let five: Vec<Op> = [deep, beside[0], beside[21], beside[42], beside[63]]
+        .iter()
+        .map(|account| put_code(*account, [0xf5; 32], 0, 1))
+        .collect();
+    let eighth = node.produce(vec![script(7, &five)]);
+    assert_eq!(scripts(&eighth), 1);
+    let did = since(before);
+    assert_eq!((did.candidates, did.row_reads), (5, 10), "{did:?}");
+    assert!(
+        did.tree_reads <= 1 + 5 * 64 && did.tree_writes <= 1 + 5 * 65,
+        "{did:?}"
+    );
+    check(&node, &eighth, "five accounts in one block");
+}
+
+// ── The order the accounts of a block are taken in ──────────────────────────
+
+/// The records a block's state delta has of the rows of table 33, by key:
+/// `put`, `remove` or `part`.
+fn tree_records(deltas: &StateDeltas, block: &SignedBlock) -> BTreeMap<String, &'static str> {
+    let bytes = deltas
+        .bytes(&id_of(block))
+        .unwrap()
+        .expect("the block's delta");
+    let mut reader = state_delta::Reader::new(&bytes).unwrap();
+    let mut records = BTreeMap::new();
+    while let Some(record) = reader.next().unwrap() {
+        let (database, key, kind) = match record {
+            Record::Put { database, key, .. } => (database, key, "put"),
+            Record::Remove { database, key } => (database, key, "remove"),
+            Record::Part { database, key, .. } => (database, key, "part"),
+        };
+        if database == state_delta::NATIVE && key.len() >= 2 && key[..2] == TREE {
+            records.insert(hex(key), kind);
+        }
+    }
+    records
+}
+
+/// THE ACCOUNTS A BLOCK WROTE ARE TAKEN IN RISING ORDER OF THEIR NUMBERS,
+/// WHATEVER ORDER THE BLOCK WROTE THEM IN. The tree a block leaves is the
+/// same in any order. The rows written on the way are not: a fork made for
+/// one account and removed for the next is a row the block wrote, so the
+/// block's state delta has a record of it (the removal of a row that was
+/// not there), and the header of the next block names that delta. Two
+/// nodes that took the accounts in different orders would make different
+/// headers.
+///
+/// Two accounts that part at the lowest bit, `low` and `low + 1`, beside
+/// the first block's one service, which is far from both. The fork of the
+/// two is the node `(63, low)`.
+///
+/// A block that puts the higher one's code row and then removes the lower
+/// one's. In rising order the lower leaf goes first, and the fork above
+/// it with it; the higher leaf then takes the place it had. The fork of
+/// the two is never made, and four rows of the tree are written. Falling
+/// order, the order of the writes and "puts first" would each make that
+/// fork and remove it again.
+///
+/// Then a block that removes the higher one's row and puts the lower
+/// one's back. In rising order the lower leaf is put while the higher one
+/// is there, so the fork of the two is made, and the removal of the higher
+/// leaf takes it away: five rows, that fork among them as a removal.
+/// Falling order, the order of the writes and "removals first" would none
+/// of them write it.
+#[test]
+fn the_accounts_of_a_block_are_taken_in_rising_order() {
+    let mut node = Node::new("order");
+    let deltas = Rc::new(StateDeltas::new(node.shared.share(), None).unwrap());
+    *node.system_context.state_deltas.borrow_mut() = Some(deltas.clone());
+    node.produce(Vec::new());
+
+    let service = psibase::TRANSACTION_SERVICE.value;
+    let (low, high) = (0x1000_u64, 0x1001_u64);
+    let len = (service ^ low).leading_zeros() as u8;
+    assert!(
+        (1..63).contains(&len) && (service ^ high).leading_zeros() as u8 == len,
+        "the service parts from both accounts at one bit, above their last"
+    );
+    // The fork that parts the service from the two accounts, the fork of
+    // the two, and the root row.
+    let above = node_key(len, service >> (64 - len) << (64 - len));
+    let both = node_key(63, low);
+    let root_row = vec![TREE[0], TREE[1], 0];
+    let records = |rows: &[(&[u8], &'static str)]| -> BTreeMap<String, &'static str> {
+        rows.iter().map(|(key, kind)| (hex(key), *kind)).collect()
+    };
+
+    let third = node.produce(vec![script(1, &[put_code(low, [0x11; 32], 0, 1)])]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "the lower account");
+    assert_eq!(hex(&node.top_fork().0), hex(&above));
+
+    let fourth = node.produce(vec![script(
+        2,
+        &[put_code(high, [0x22; 32], 0, 1), remove_code(low)],
+    )]);
+    assert_eq!(scripts(&fourth), 1);
+    check(&node, &fourth, "the higher put, then the lower removed");
+    assert_eq!(
+        tree_records(&deltas, &fourth),
+        records(&[
+            (&node_key(64, low), "remove"),
+            (&above, "part"),
+            (&node_key(64, high), "put"),
+            (&root_row, "part"),
+        ]),
+        "the lower account first: the fork of the two is never made"
+    );
+
+    let fifth = node.produce(vec![script(
+        3,
+        &[remove_code(high), put_code(low, [0x11; 32], 0, 1)],
+    )]);
+    assert_eq!(scripts(&fifth), 1);
+    check(&node, &fifth, "the higher removed, then the lower put");
+    assert_eq!(
+        tree_records(&deltas, &fifth),
+        records(&[
+            (&node_key(64, low), "put"),
+            (&both, "remove"),
+            (&above, "part"),
+            (&node_key(64, high), "remove"),
+            (&root_row, "part"),
+        ]),
+        "the lower account first: the fork of the two is made, and removed"
+    );
+
+    // Each of those deltas is what the header of the next block names.
+    let sixth = node.produce(Vec::new());
+    for (block, next) in [(&fourth, &fifth), (&fifth, &sixth)] {
+        let bytes = deltas.bytes(&id_of(block)).unwrap().expect("the delta");
+        assert_eq!(
+            next.block.header.previousDelta,
+            Some(state_delta::reference(&bytes)),
+            "the next header names the delta"
+        );
+    }
+}
+
+// ── Every header has the root ───────────────────────────────────────────────
+
+/// What a node says of a header without the member.
+const NO_ROOT: &str = "the header has no deploymentRoot";
+
+/// EVERY CHAIN HAS THE RULE FROM ITS FIRST BLOCK, AND A BLOCK WHOSE HEADER
+/// HAS NO ROOT IS NOT TAKEN. Nothing is set for the node that makes the
+/// chain here: its first block has the root of the tree that block's own
+/// writes leave. A node that is sent a block with the member taken out of
+/// its header refuses it where the header is read, before the block is
+/// held: the first block of a chain and a later one alike. And the code
+/// that executes a block refuses such a block itself, whoever hands it
+/// one, before it applies anything of it.
+#[test]
+fn a_block_whose_header_has_no_root_is_not_taken() {
+    let mut a = Node::new("rule-producer");
+    let first = a.produce(Vec::new());
+    let root = check(&a, &first, "the first block");
+    let own = leaves(&a.native());
+    assert_eq!(own.len(), 1, "the first block's one service");
+    assert_eq!(
+        first.block.header.deploymentRoot,
+        Some(own.values().next().unwrap().0),
+        "the first block has the root of the tree its writes leave"
+    );
+    assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
+    let third = a.produce(vec![script(1, &[put_code(1, [0x11; 32], 0, 1)])]);
+    check(&a, &third, "a leaf more");
+
+    let without = |block: &SignedBlock| {
+        let mut block = block.clone();
+        block.block.header.deploymentRoot = None;
+        block
+    };
+    let refused = |node: &mut Node, block: &SignedBlock, what: &str| {
+        let head = node.head();
+        let result = node.receive(block);
+        let Err(ForkError::Other(error)) = &result else {
+            panic!("{what}: the block was taken: {result:?}");
+        };
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+        assert_eq!(node.head(), head, "{what}");
+        assert!(
+            node.db.get_state(&id_of(block)).is_none(),
+            "{what}: the block is not held"
+        );
+    };
+    // Where a block is executed: a block context given such a block.
+    let executes = |node: &Node, block: &SignedBlock, what: &str| {
+        let context = BlockContext::new(
+            &node.system_context,
+            node.db.get_head_revision(),
+            node.db.writer().clone(),
+            false,
+        )
+        .unwrap();
+        let error = context
+            .start_block(block.block.clone())
+            .expect_err("the block was started");
+        assert!(matches!(error, Error::Other(_)), "{what}: {error:?}");
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+    };
+
+    let mut b = Node::new("rule-follower");
+    executes(&b, &without(&first), "the first block, executed");
+    refused(&mut b, &without(&first), "the first block");
+    assert_eq!(b.receive(&first), Ok(Some(id_of(&first))));
+    check(&b, &first, "the first block, as it was made");
+    executes(&b, &without(&third), "a later block, executed");
+    refused(&mut b, &without(&third), "a later block");
+    assert_eq!(b.receive(&third), Ok(Some(id_of(&third))));
+    check(&b, &third, "the later block, as it was made");
+}

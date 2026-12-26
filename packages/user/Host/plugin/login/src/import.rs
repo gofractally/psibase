@@ -2,7 +2,6 @@ use crate::bindings::accounts::query::api as AccountsQuery;
 use crate::bindings::auth_sig::plugin as AuthSig;
 use crate::bindings::exports::host::login::admin::Credential;
 use crate::bindings::host::accounts::admin as HostAccounts;
-use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::types::types::Error;
 use crate::errors::ErrorType::{
     AccountNotFound, AuthorizationFailed, UnknownAccount, UnsupportedAuthService,
@@ -68,28 +67,6 @@ pub fn login_for(app: &str, account: &str) -> Result<(), Error> {
     session::login(account, app)?;
     HostAccounts::add_connected_app(account, app);
     Ok(())
-}
-
-/// Removes an account, and the key stored for it, from this device.
-pub fn forget_account(account: &str) {
-    if !known_accounts().iter().any(|known| known == account) {
-        return;
-    }
-    // Out of every app first: a logout needs nothing that is removed below.
-    for app in HostAccounts::get_connected_apps(account) {
-        session::disconnect(account, &app);
-        HostAccounts::remove_connected_app(account, &app);
-    }
-    session::disconnect(account, HOST_APP);
-
-    // The key that is stored is the one for the account's active key, as the
-    // chain has it now. If that cannot be found out (the account is gone, or
-    // the node cannot be reached), the account is forgotten all the same.
-    if let Ok(Some(public_key)) = AuthSig::queries::get_pubkey(account) {
-        if let Ok(der) = HostCrypto::to_der(&public_key) {
-            let _ = HostCrypto::delete_key(&der);
-        }
-    }
 }
 
 fn import_credential(credential: &Credential) -> Result<(), Error> {

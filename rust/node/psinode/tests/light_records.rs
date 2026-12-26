@@ -237,6 +237,10 @@ impl Script {
                         size: u64::from(self.num),
                     }),
                     deltaSet: next.delta_set,
+                    // Every header has the root of the deployment tree.
+                    // The executor here computes none and the states have
+                    // no tree: the root of the tree with no leaf.
+                    deploymentRoot: Some(psibase::deployments::empty()),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1141,6 +1145,16 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     changed[3].auxConsensusData = None;
     refused("no confirm", changed, "Consensus data missing");
 
+    // A header without the root of the deployment tree is not a header
+    // of any chain, wherever in the run it stands.
+    let mut changed = headers.clone();
+    changed[1].block.header.deploymentRoot = None;
+    refused(
+        "a header without the deployment root",
+        changed,
+        "the header has no deploymentRoot",
+    );
+
     // A header of the change that names another set than the chain's.
     let mut changed = headers.clone();
     changed[1].block.header.newConsensus = Some(consensus(true, &["a", "b", "c", "x"]));
@@ -1161,6 +1175,25 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     let (_dir, chain, result) = join(&source, &[], 10);
     assert!(result.is_err());
     nothing_recorded(&chain);
+}
+
+#[test]
+fn a_snapshot_cannot_invent_a_deployment_root_or_come_without_one() {
+    let mut source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    // The fixture signs the supplied state's checksum and uses its new
+    // header ID. A valid checksum alone cannot establish these invariants:
+    // the head names a root the state's tree does not have, or none.
+    for (root, why) in [
+        (Some([8; 32]), "deployment directory disagrees"),
+        (None, "the header has no deploymentRoot"),
+    ] {
+        source.blocks[10 - 2].block.header.deploymentRoot = root;
+        let (_dir, chain, result) = join(&source, &headers, 10);
+        let error = result.unwrap_err();
+        assert!(error.contains(why), "{error}");
+        nothing_recorded(&chain);
+    }
 }
 
 /// The `finality` part of a producer change record: the first confirm the
@@ -1758,7 +1791,10 @@ fn the_worked_examples_of_the_write_up() {
         )
     );
 
-    // The header of a first block and its record.
+    // The header of a first block and its record. (A first block has no
+    // `previousDelta`; like every block it has the root of the deployment
+    // tree, which is the header's last member, so the fixed part has the
+    // places of all five optional members.)
     let header = BlockHeader {
         previous: Checksum256::default(),
         blockNum: 2,
@@ -1773,31 +1809,38 @@ fn the_worked_examples_of_the_write_up() {
         authCode: None,
         previousDelta: None,
         deltaSet: None,
+        deploymentRoot: Some([0x44; 32]),
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
         hex(&header_bytes),
         format!(
-            "98000000{}020000000100000000000000000000030000000002000000{}{}{}",
+            "ac000000{}020000000100000000000000000000030000000002000000{}{}{}{}{}{}",
             "00".repeat(32),
             "11".repeat(32),
             "22".repeat(32),
-            "33".repeat(32)
+            "33".repeat(32),
+            // the places: newConsensus, authCode, previousDelta, deltaSet,
+            // deploymentRoot
+            "ac000000ac000000ad000000ad000000ad000000",
+            // the one byte of an absent authCode that is not at the end
+            "00",
+            "44".repeat(32)
         )
     );
     assert_eq!(
         hex(&psibase::sha256(&header_bytes)),
-        "d9d03db85005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
+        "d2fd9259951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
     assert_eq!(
         hex(&psibase::block_id(&header)),
-        "000000025005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
+        "00000002951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
-    // A header that announces a consensus has one more place in its fixed
-    // part.
+    // A header that announces a consensus has the same fixed part: the
+    // place of `newConsensus` is there in every header.
     let mut announcing = header.clone();
     announcing.newConsensus = Some(consensus(true, &["a"]));
-    assert_eq!(&light_header_bytes(&announcing)[..4], [0x9c, 0, 0, 0]);
+    assert_eq!(&light_header_bytes(&announcing)[..4], [0xac, 0, 0, 0]);
     let mut with_code = header.clone();
     with_code.authCode = Some(vec![psibase::BlockHeaderCode {
         vmType: 0,
@@ -1806,7 +1849,7 @@ fn the_worked_examples_of_the_write_up() {
     }]);
     assert_eq!(light_header_bytes(&with_code), header_bytes);
     // (the sizes the write-up gives)
-    assert_eq!(header_bytes.len(), 156);
+    assert_eq!(header_bytes.len(), 209);
     assert_eq!(psibase::block_id(&with_code), psibase::block_id(&header));
     let mut id = psibase::sha256(&header_bytes);
     id[..4].copy_from_slice(&2u32.to_be_bytes());
@@ -1829,8 +1872,32 @@ fn the_worked_examples_of_the_write_up() {
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
             .collect()
     };
+    // The cases with the root of the deployment tree are headers a record
+    // can hold. The seven without it are the codec's cases (the bytes
+    // hashed and the id are as the file says) and no record's: a header
+    // without the root is refused where a record's header is read.
     let mut with_delta = 0;
+    let mut without_root = 0;
     for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let header: BlockHeader =
+            psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
+        assert_eq!(header.deploymentRoot, None, "{name}");
+        let held = light_header_bytes(&header);
+        assert_eq!(hex(&held), case["hashed"].as_str().unwrap(), "{name}");
+        let refusal = psinode_native::fork_db::read_light_header(&held)
+            .expect_err("a header without the root was read as a record's");
+        assert!(
+            refusal
+                .to_string()
+                .contains("the header has no deploymentRoot"),
+            "{name}: {refusal}"
+        );
+        without_root += 1;
+    }
+    assert_eq!(without_root, 7);
+    let mut with_root = 0;
+    for case in vectors["deploymentCases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let header: BlockHeader =
             psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
@@ -1839,9 +1906,13 @@ fn the_worked_examples_of_the_write_up() {
         let read = psinode_native::fork_db::read_light_header(&held).unwrap();
         assert_eq!(hex(&read.blockId), case["id"].as_str().unwrap(), "{name}");
         assert_eq!(read.header.previousDelta, header.previousDelta, "{name}");
+        assert_eq!(read.header.deltaSet, header.deltaSet, "{name}");
+        assert_eq!(read.header.deploymentRoot, header.deploymentRoot, "{name}");
+        with_root += usize::from(read.header.deploymentRoot.is_some());
         with_delta += usize::from(read.header.previousDelta.is_some());
     }
-    assert_eq!(with_delta, 4);
+    assert_eq!(with_delta, 2);
+    assert_eq!(with_root, 4);
 
     let record = ProducerChangeRecord {
         start: 5,
@@ -2162,6 +2233,17 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     let mut bad = proof.clone();
     bad.reveal.proofKind = psibase::DeltaRevealRecord::END_SIGNATURE;
     refused(&bad, &genesis, "not of the kind");
+    // A header of the reveal without the root of the deployment tree,
+    // the first across the gap from the last producer change included.
+    for index in 0..proof.reveal.headers.len() {
+        let mut bad = proof.clone();
+        let mut header = read_light_header(&bad.reveal.headers[index])
+            .unwrap()
+            .header;
+        header.deploymentRoot = None;
+        bad.reveal.headers[index] = light_header_bytes(&header);
+        refused(&bad, &genesis, "the header has no deploymentRoot");
+    }
     // Another set than the header names.
     let mut bad = proof.clone();
     bad.reveal.id = psibase::sha256(b"another set");

@@ -1020,9 +1020,12 @@ pub fn retry_after(failures: u32) -> Duration {
 /// long apart: about 10 s in all. Then the answer is given as it is.
 const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
 
-/// A query's answer, of block `at_least` or later where one is asked for
+/// The answer to a query A PLUGIN MADE OF ITS OWN SERVICE (`query`, `read`,
+/// `read_at`), of block `at_least` or later where one is asked for
 /// (`--at-least-block`): an answer the node stamps with an earlier block
-/// is asked for again. An answer with no stamp is taken as it is.
+/// is asked for again. An answer with no stamp is taken as it is. A query
+/// the node did not answer fails as the plugin is to be told it
+/// ([`told_the_plugin`]).
 async fn read_at_least(
     node: &Node,
     service: &str,
@@ -1034,6 +1037,22 @@ async fn read_at_least(
         node.read(service, &request.content_type, request.body.clone())
     })
     .await
+    .map_err(told_the_plugin)
+}
+
+/// Why a plugin's read of its own service came to nothing, AS THE PLUGIN IS
+/// TOLD IT. Where the node answered with a status that is no success
+/// ([`crate::node::QueryRefused`]): a failure with its kind, in the words
+/// the browser's host and a subscription's refusal have
+/// ([`crate::node::QueryRefused::told_plugin`]), and not the node client's
+/// own sentence: that begins with the service's name, which is no kind, so
+/// a plugin would take it for a failure of its own module. Anything else
+/// (the node was not reached) as it is.
+fn told_the_plugin(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<crate::node::QueryRefused>() {
+        Some(refused) => anyhow!("{}", refused.told_plugin()),
+        None => error,
+    }
 }
 
 /// [`read_at_least`], whichever way the node is asked (`read`).
@@ -2928,13 +2947,8 @@ impl Driver {
                     }
                     let text = crate::node::query_refused_words(status, &body);
                     self.sub_failed(&app);
-                    self.broker.host_fail(
-                        call,
-                        &failure(
-                            kind::REFUSED,
-                            format!("the node refused the query ({status}): {text}"),
-                        ),
-                    );
+                    self.broker
+                        .host_fail(call, &crate::node::refused_query(status, &text));
                     return;
                 }
                 // Of too early a block (`--at-least-block`): asked again.
@@ -12367,5 +12381,149 @@ pub(crate) mod tests {
             (nobody, somebody.is_ok(), lines.lock().unwrap().len()),
             (Err("no answer".to_string()), true, 1)
         );
+    }
+
+    // -----------------------------------------------------------------
+    // A query of a plugin's own service that the node did not answer: what
+    // the plugin is told (`query`, `read`, `read_at`; a subscription).
+
+    /// Shop's plugin asks the host `method` with `arguments`, as its
+    /// request `number`, and the driver runs until the plugin is answered.
+    /// What the plugin was told where the answer is a failure: its text,
+    /// whole. Anything else: how it was answered.
+    async fn a_read_fails_as<T: psio::pssz::PsszPack<psio::Pssz>>(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        method: &str,
+        arguments: &T,
+    ) -> String {
+        asks_host(driver, plugin, "shop", None, number, method, arguments);
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(number).is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        match plugin.replies(number).pop() {
+            Some((how, said)) if how == ERROR => psio::from_pssz::<String>(&said)
+                .unwrap_or_else(|_| "a failure that is no text".to_string()),
+            Some((how, _)) => format!("answered `{how}`"),
+            None => "no answer".to_string(),
+        }
+    }
+
+    /// A query in GraphQL text, as a plugin gives the host one.
+    fn a_query() -> host::Query {
+        host::Query {
+            content_type: host::GRAPHQL.to_string(),
+            body: b"{ thread(id: 7) { id } }".to_vec(),
+        }
+    }
+
+    /// A SINGLE QUERY THE NODE REFUSED IS TOLD THE PLUGIN AS A
+    /// SUBSCRIPTION'S REFUSAL IS, and as the browser's host tells both
+    /// (Supervisor, refused-query.ts): a failure of the kind `refused`,
+    /// "the node refused the query (<status>): <the answer's plain words>",
+    /// the status as a number. By each of the three calls a plugin reads
+    /// its own service with, and by a subscription of the same query.
+    /// THE FAULT: the node client's own sentence handed to the plugin
+    /// ("shop: query refused (500 Internal Server Error): ..."). It begins
+    /// with the service's name, which is no kind, so the plugin takes the
+    /// failure for its own module's (`plugin`) and cannot tell it from one.
+    #[tokio::test]
+    async fn a_single_query_the_node_refused_is_told_the_plugin_as_a_subscriptions_refusal_is() {
+        // A service's abort, as a node answers it: status 500, the refusal as JSON ("no such thread: 7").
+        let aborted = crate::refusal::answer(
+            "service",
+            "",
+            "6e6f2073756368207468726561643a2037",
+            "no such thread: 7",
+        );
+        let said = aborted.clone();
+        let (mut driver, plugin, _home, _, _) = a_driver_on("query-refused", move |_, _| {
+            (
+                "500 Internal Server Error",
+                String::new(),
+                said.clone().into_bytes(),
+            )
+        })
+        .await;
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        // The same query subscribed to, and the node's answer to it handed in as the event socket would.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            4,
+            "subscribe",
+            &(a_query(),),
+        );
+        driver.socket_event(events::Event::Answer {
+            sub: driver.next_sub,
+            block: 0,
+            status: 500,
+            body: aborted.into_bytes(),
+        });
+        driver.settle();
+        let by_subscription = plugin
+            .replies(4)
+            .pop()
+            .map(|(_, said)| psio::from_pssz::<String>(&said).unwrap_or_default());
+        // (A plugin reads the kind before the first ": ", `refused`, and the node's words after it.)
+        let refused = "refused: the node refused the query (500): no such thread: 7".to_string();
+        assert_eq!(
+            (by_query, by_read, by_read_at, by_subscription),
+            (
+                refused.clone(),
+                refused.clone(),
+                refused.clone(),
+                Some(refused)
+            )
+        );
+    }
+
+    /// A SINGLE QUERY THE NODE ANSWERS 401 OR 403 is told the plugin as the
+    /// browser's host tells it (Supervisor, deps.ts `send`): `not-signed-in`,
+    /// "the network no longer takes this sign-in", for exactly these two
+    /// statuses. The terminal's kept sign-in is neither dropped nor renewed
+    /// by it: the node client holds the token it held, and the node was
+    /// asked for no sign-in. THE FAULT: the node client's own sentence
+    /// handed to the plugin ("shop: query refused (401 Unauthorized): ..."),
+    /// which a plugin takes for its own module's failure.
+    #[tokio::test]
+    async fn a_single_query_answered_401_or_403_is_told_the_plugin_as_not_signed_in() {
+        for (name, status) in [
+            ("query-401", "401 Unauthorized"),
+            ("query-403", "403 Forbidden"),
+        ] {
+            let (mut driver, plugin, _home, lines, _) = a_driver_on(name, move |_, _| {
+                (status, String::new(), b"sign-in required".to_vec())
+            })
+            .await;
+            let told = [
+                a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await,
+                a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await,
+                a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await,
+            ];
+            let sign_ins = lines
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("/login"))
+                .count();
+            let not_signed_in = "not-signed-in: the network no longer takes this sign-in";
+            assert_eq!(
+                (told, driver.node.token.as_deref(), sign_ins),
+                (
+                    [(); 3].map(|_| not_signed_in.to_string()),
+                    Some("alices-session"),
+                    0
+                ),
+                "{status}"
+            );
+        }
     }
 }

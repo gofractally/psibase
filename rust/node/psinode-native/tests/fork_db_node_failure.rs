@@ -93,6 +93,8 @@ fn blocks(last: u32) -> Vec<SignedBlock> {
             blockNum: num,
             producer: AccountNumber::new(1),
             term: 1,
+            // The states of these tests hold no row of the deployment tree.
+            deploymentRoot: Some(psibase::deployments::empty()),
             ..Default::default()
         };
         previous = psibase::block_id(&header);
@@ -407,6 +409,7 @@ fn a_block_left_untaken_is_not_reported_when_the_head_passed_it_on_another_branc
             blockNum: num,
             producer: AccountNumber::new(1),
             term: 2,
+            deploymentRoot: Some(psibase::deployments::empty()),
             ..Default::default()
         };
         previous = psibase::block_id(&header);
