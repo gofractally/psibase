@@ -5223,15 +5223,29 @@ fn setcode_builds_on_no_row_of_entries_that_is_not_in_canonical_form() {
             .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).unwrap())
             .collect()
     };
+    // The row is written into the state of the chain's head as it stands,
+    // and no block is ended on it: so a snapshot's rows come. (A raw put
+    // inside a block that then ends is another thing. The end of a block
+    // makes the leaf of every account whose rows the block wrote, of the
+    // rows it finds; a row there that is not in the form is the node's
+    // own damaged state, and the block does not end.)
     let native_put = |chain: &mut Chain, key: &[u8], value: Option<&[u8]>| {
-        let bc = chain.block();
-        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let database = psinode_native::db::Database::new(
+            chain.system_context.shared_database.clone(),
+            chain.revision.clone(),
+        );
+        let writing = database.start_write(chain.writer.clone()).unwrap();
+        let head = database
+            .kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .and_then(|status| status.head)
+            .expect("the chain's head")
+            .blockId;
         match value {
-            Some(value) => bc.db.kv_put_raw(DbId::Native, key, value).unwrap(),
-            None => bc.db.kv_remove_raw(DbId::Native, key).unwrap(),
+            Some(value) => database.kv_put_raw(DbId::Native, key, value).unwrap(),
+            None => database.kv_remove_raw(DbId::Native, key).unwrap(),
         }
-        session.commit().unwrap();
-        chain.finish(bc);
+        chain.revision = writing.write_revision(&head).unwrap();
     };
     let stored = |chain: &Chain, key: &[u8]| -> Option<Vec<u8>> {
         let row = chain.block().db.kv_get_raw(DbId::Native, key).unwrap();
