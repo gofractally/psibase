@@ -2557,8 +2557,10 @@ fn an_acceptance_by_a_teams_account_ends_when_a_members_key_is_replaced(
 // FAULT: a shared account that accepted a staged transaction itself (one
 // member's key is enough to accept) hides its members' acceptances: the
 // account is among the authorizers, its own word is not enough for a
-// control action, and the members who accepted are not counted
-// (gofractally/psibase#2666).
+// control action, and the member who accepted is not looked at
+// (gofractally/psibase#2666). (The team here changes control with ONE
+// approval. Accepters are found by a walk, and a walk is one seat and no
+// more: the tests below.)
 #[psibase::test_case(packages(
     "MultiAuth",
     "TestDefiner",
@@ -2571,16 +2573,16 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     use psibase::services::staged_tx;
-    for name in [ALICE, BOB, CAROL, ASKER] {
+    for name in [ALICE, BOB, ASKER] {
         open_account(&chain, name);
     }
-    // Three members that are accounts, and a key that is a fourth: the
-    // key signs for the team itself.
+    // Two members that are accounts, and a key that is a third: the key
+    // signs for the team itself.
     let k = key(81);
     let team = account!("hideteam");
-    let mut members = approvers(&[ALICE, BOB, CAROL]);
+    let mut members = approvers(&[ALICE, BOB]);
     members.push(key_member(&k, "a key"));
-    role_with(&chain, team, members, 1, 3, false);
+    role_with(&chain, team, members, 1, 1, false);
     let auth_of_team = || {
         accounts::Wrapper::push(&chain)
             .getAuthOf(team)
@@ -2600,21 +2602,16 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
         .get()?
         .txid;
     // The team accepts, signed with the key (one approval is enough to
-    // accept), then each member that is an account does.
+    // accept): its own word is not enough for a change of control.
     ok(push(
         &chain,
         vec![staged_tx::Wrapper::pack_from(team).accept(id, txid.clone())],
         &[&k],
     ));
-    for accepter in [ALICE, BOB] {
-        chain.start_block();
-        staged_tx::Wrapper::push_from(&chain, accepter)
-            .accept(id, txid.clone())
-            .get()?;
-        assert_eq!(auth_of_team(), Wrapper::SERVICE);
-    }
+    assert_eq!(auth_of_team(), Wrapper::SERVICE);
+    // One member that is an account accepts: the one approval it needs.
     chain.start_block();
-    staged_tx::Wrapper::push_from(&chain, CAROL)
+    staged_tx::Wrapper::push_from(&chain, ALICE)
         .accept(id, txid)
         .get()?;
     assert_eq!(auth_of_team(), account!("auth-any"));

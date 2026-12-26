@@ -2012,7 +2012,46 @@ pub mod service {
         }
     }
 
-    /// Whether enough Approve members are among `authorizers`.
+    /// Every approving seat of a set: its Approve members that are
+    /// accounts, each once, and its keys (a key is always an approver).
+    /// The seats `validate` counts toward `needed`.
+    fn approving_seats(set: &MemberSet) -> usize {
+        let keys = set
+            .members
+            .iter()
+            .filter(|m| m.account.is_none() && m.key.is_some() && m.level == APPROVE)
+            .count();
+        set.approvers().len() + keys
+    }
+
+    /// Whether the accounts a walk found may act for `sender`:
+    /// `authorizers` are those transact's walk of who stands behind whom
+    /// found behind the requester of a `runAs`, or the staged-transaction
+    /// service's walk behind the accounts that accepted.
+    ///
+    /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
+    /// where
+    /// - the account itself is among them, for what `needed` may do (as it
+    ///   was: gofractally/psibase#2666); or
+    /// - the number asked (`needed`, or `control` for a change of control)
+    ///   is at most 1, and at least one Approve member is among them.
+    ///
+    /// The reason: a walk cannot tell two acts of two people from one act
+    /// of one person behind two members (an account that a member owns).
+    ///
+    /// So an account that needs two or more is acted for only (i) by its
+    /// own transaction with enough keys (`checkAuthSys`: one key, one
+    /// member) or (ii) by its own proposal, which its members approve one
+    /// by one (`propose`, `approve`, `sendPreApproved`).
+    ///
+    /// WHAT THIS TAKES AWAY (gofractally/psibase#3339): through the
+    /// staged-transaction service the acceptances of several members no
+    /// longer add up for an account that needs two or more (its policy,
+    /// `does_auth` and `does_reject`, puts those it found behind whoever
+    /// responded to this service). The account's own proposals are the
+    /// road: it accepts a staged transaction by a proposal of its own, and
+    /// a change of its control, which its own acceptance is not enough
+    /// for, it makes by a proposal of its own and not by a staged one.
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2024,19 +2063,32 @@ pub mod service {
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
             // for nothing else (gofractally/psibase#2666). For anything
-            // else its members are counted as if it had not.
+            // else its members are looked at as if it had not.
             if authorizers.contains(&sender)
                 && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
             {
                 return true;
             }
             let set = read::set_of(&record);
-            set.count_among(&authorizers) >= needed_for_method(&set, &method)
+            needed_for_method(&set, &method) <= 1 && set.count_among(&authorizers) >= 1
         })
     }
 
-    /// Whether so many Approve members are among `rejecters` that the
-    /// approvals needed can no longer be reached.
+    /// Whether the rejecters a walk found close the question for `sender`.
+    /// By the rule of `isAuthSys` A WALK GIVES ONE SEAT, however many
+    /// members it found behind whoever rejected. The answer is yes only
+    /// where
+    /// - an Approve member that is an account is among `rejecters`
+    ///   (nobody rejecting closes nothing); and
+    /// - with that one seat taken away, fewer approving seats are left
+    ///   than the number asked. The seats are EVERY approving seat of the
+    ///   record, its keys included (`approving_seats`): the ones
+    ///   `validate` counts toward `needed`.
+    ///
+    /// (Weighed against the accounts alone, an account of one account and
+    /// one key that needs two "rejected" whatever was staged for it with
+    /// nobody rejecting, and nothing could be staged for it:
+    /// gofractally/psibase#3339.)
     #[action]
     fn isRejectSys(
         sender: AccountNumber,
@@ -2045,7 +2097,8 @@ pub mod service {
     ) -> bool {
         read::record(sender).is_some_and(|record| {
             let set = read::set_of(&record);
-            set.count_among(&rejecters) + needed_for_method(&set, &method) > set.approvers().len()
+            set.count_among(&rejecters) >= 1
+                && 1 + needed_for_method(&set, &method) > approving_seats(&set)
         })
     }
 
