@@ -31,8 +31,10 @@ working tree, but for the folders of OUT below, each with its reason: a new
 folder is looked at unless it is put there. ALLOWED lists the lines that
 keep a name, each with its reason.
 
-Not seen: a name put together by a macro or written with an escape, and a
-closing type kept from dropping on purpose (mem::forget, ManuallyDrop).
+Not seen: a name put together by a macro or written with an escape; a
+closing type kept from dropping on purpose (mem::forget, ManuallyDrop) or
+turned into its number (mem::transmute); and the one service that lives
+under rust/node (rust/node/conformance/sdk, a fixture of the node's tests).
 C++ services are not read by this check: the C++ library's own opens
 (proxyKvOpen and the tables on it) return UniqueKvHandle, which closes.
 
@@ -151,10 +153,13 @@ def hits(path, text):
     for number, line in enumerate(code.split('\n'), 1):
         if FIND.search(line):
             numbers.add(number)
-    # (reported on the line of `link_name`: its string may begin on the next)
+    # (reported on the line of `link_name`: its string may begin on the next,
+    # and a comment may stand before it: in `code` a comment is spaces, and so
+    # is a string, which is why the walk stops where a string begins)
     for found in LINK_NAME.finditer(code):
         begins = found.end()
-        while begins < len(text) and text[begins].isspace():
+        while (begins < len(code) and code[begins].isspace()
+               and begins not in strings):
             begins += 1
         if strings.get(begins) in NAMES:
             numbers.add(code.count('\n', 0, found.start()) + 1)
@@ -186,6 +191,9 @@ def self_test():
         '#[link_name = r#"importHandles"#] fn numbers(dest: *mut u8, size: i32) -> i64;',
         two_lines,
         '#[link_name = "psibase_proxy_kv_open"] fn through_db(db: u32) -> u32;',
+        # a comment between `link_name =` and its string
+        '#[link_name = /* the node */ "kvOpen"] fn open_raw(db: u32) -> u32;',
+        '#[link_name = // the node\n    "kvClose"]\nfn shut(handle: u32);',
         # the library's own ways to a bare handle
         'let bare = unsafe { KvHandle::import_raw(index) };',
         'unsafe { KvHandle::from_raw(KvHandle::import_raw(opened)) }',
