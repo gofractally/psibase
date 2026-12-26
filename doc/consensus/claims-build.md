@@ -1412,14 +1412,17 @@ flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
   that is asked and for a code it calls; the counts; a trap; memory, the stack, the call
   depth, gas or time used up inside the call; a call of the node the code may not make;
   and code that goes on after it was told of an abort (point 13). None of these is given
-  to the caller as an abort, and none could be: time used up, for one, is not a thing two
-  nodes agree on.
+  to the caller as an abort. Two of them could not be: time used up, and a producer's
+  putting a run off (point 14), are not the same on every node. The others are (a trap,
+  the stack, the counts): they end the run because the rule says so, an answer being
+  only what the code itself said, and not because nodes would differ.
   So a service that asks code named by another party trusts that code NOT TO END ITS
-  TRANSACTION, and trusts it for nothing else: the code reads nothing, writes nothing and
-  reaches no one. (What its answer is worth is another matter: "Where the id comes
-  from".) The code can end the run by any of the refusals above whenever it chooses, a
-  trap being the shortest, and by using up the room of the asker's count (the same
-  place).
+  TRANSACTION, and for WHAT THE CALL COSTS (the time is the caller's: the code can use
+  all that the run is allowed and still answer), and trusts it for nothing else: the code
+  reads nothing, writes nothing and reaches no one. (What its answer is worth is another
+  matter: "Where the id comes from".) The code can end the run by any of the refusals
+  above whenever it chooses, a trap being the shortest, and by using up the room of the
+  asker's count (the same place).
   Whether the code aborted, and the bytes it aborted with, are the same on every node:
   they are part of the outcome of a transaction that asked, where an abort was no part of
   any outcome before (`host-api.md`, section 4, which also says how long an abort may
@@ -1510,7 +1513,8 @@ its node-local data, where nothing replaces it when the chain's record changes.
 
 The id decides more than the answer. The asked code decides how many places of the
 asker's group one call takes: each new code it calls stays counted there ("The count"),
-so a call takes from one place up to all the room that is left. After a call that was
+so a call takes from no place (its id was counted already and the code calls nothing
+new) up to all the room that is left. After a call that was
 answered, the asker's next new service or new id can therefore be refused, and its
 transaction fails; the asker cannot see how many places a call took and cannot bound it.
 
@@ -1597,7 +1601,8 @@ and a call of any kind already do.
     an answer, goes on, and an abort later in its run begins there and not at the answer.
     The bytes of an answered abort are the caller's result as the bytes of any call's
     answer are: written to its destination, and its result for `getResult` until its next
-    one. The node keeps them nowhere else: no later abort is named by them.
+    one. Beside those the node has their words in the trace of the call, where it keeps
+    one (point 10), and nowhere else: no later abort is named by them.
 13. **The asked code goes on after it was told of an abort.** That is the node's refusal,
     not an abort of the code's, and it ends the run of the service that asked, as every
     refusal of the node does (the principle at "An abort made by the code is an answer").
@@ -1608,7 +1613,11 @@ and a call of any kind already do.
     which a service that was told may do, it is refused as verify code is refused every
     event, by its mode and with that text (`events can only be emitted by a transaction`,
     3.2's table). The same holds at every depth of the call: for a code under the asked
-    code that goes on after a code it called aborted.
+    code that goes on after a code it called aborted. Where such a code goes on by a call
+    of the node it is stopped at that call. Where it goes on by RETURNING, one check
+    alone stops it, the one made where its caller's `call` returns: the asked code would
+    otherwise be handed a value, could abort for itself, and that abort would be an
+    answer to a service whose run the rule ends.
 14. **A producer that defers.** Where a node that produces has put the run off (its code is
     not ready), no abort is told to any caller, as before: the run is given up and made
     again.
@@ -1616,11 +1625,21 @@ and a call of any kind already do.
     has the rule). Since an abort can be an answer, how long one can be is a number every
     node has to have, and there was none. The node cuts where it takes the bytes from the
     service that aborts, so there is one place and one rule for every abort, an answer or
-    not: what a caller is told and given, what `getResult` holds and what a trace shows
-    are the same at most 4,096 bytes. An abort is not refused for its length. With it,
-    whether a call ended in an abort is carried beside the size of its answer; it was
-    read from the sign of a 32-bit number formed from the size, which took a value of
-    2^31 bytes or more for an abort, for a call of any flag.
+    not: what a caller is told and given and what `getResult` holds are the same at most
+    4,096 bytes, and what a trace shows is their words (a character the cut divides,
+    like any byte that is not UTF-8, is a replacement character there, so the words can
+    be up to three times as long as the bytes). The cut is by bytes, in the middle of a
+    character where one lies across byte 4,096. An abort is not refused for its length.
+    It is refused, as before, where the range the code states is not wholly inside its
+    memory: the node reads the range before it cuts, so such an abort is the node's
+    refusal even where its first 4,096 bytes are inside, and for the value 3 that is the
+    end of the asker's run where a range inside the memory would have been an answer.
+    A packed error longer than 4,096 bytes arrives cut, and what arrives does not
+    unpack: code whose askers read its errors keeps them to 4,096 bytes. With the
+    number, whether a call ended in an abort is carried beside the size of its answer;
+    it was read from the sign of a 32-bit number formed from the size, which took a
+    value of 2^31 bytes or more for an abort, for a call of any flag. (In the alloc form
+    such a value still reads as an abort to its caller: `host-api.md`, section 1.)
 
 **Open: found in the building, not settled by it.**
 
@@ -1876,11 +1895,15 @@ an index thread counts and where the call is refused; a producer that defers (po
 the pool's check of 128 by itself (no run reaches it while the count is in place: the
 table has it with the count taken out); that abort or value is not read off a size
 (point 15: only an answer of 2^31 bytes or more differs, which takes a module of 32,768
-pages and an answer of 2 GiB, and an abort can no longer be that long); a code UNDER the
-asked code that goes on after it was told (point 13, "at every depth": test 8 has the
-asked code itself go on. A code under it is stopped by the checks every service is held
-to, where its caller's `call` returns, at that caller's next call of the node and where
-the asked code returns, so no one fault lets it through and no test of it could fail).
+pages and an answer of 2 GiB, and an abort can no longer be that long).
+
+Not tested yet, and a test of each follows this text: a code UNDER the asked code that
+RETURNS after it was told (point 13: test 8 has the asked code itself go on. One check
+alone stops a code under it, where its caller's `call` returns; with that check gone the
+asked code aborts for itself and the service is answered); that the cut of an abort is
+by bytes (point 15: the bytes of every test are ASCII, so a node that cut at the end of
+a character would pass them all); an abort whose range leaves the code's memory (point
+15); and that the number in the node is the number of the table (`host-api.json`).
 
 Held by no test, because no test could fail without it. That the caller has its figure
 of the stack back after the call: the host function `call` gives it back, as after any

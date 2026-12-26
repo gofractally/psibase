@@ -50,8 +50,8 @@
    "status": "set"
   },
   "MAX_ABORT_BYTES": {
-   "value": null,
-   "status": "proposed"
+   "value": 4096,
+   "status": "set"
   },
   "MAX_ARGS_BYTES": {
    "value": null,
