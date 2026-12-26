@@ -580,8 +580,8 @@ mod service {
     ///   the replay factor (`per_block_sys_cpu_ns leaves the network no
     ///   CPU time`): every block's start divides by that capacity;
     /// * a share, or a replay factor, that leaves a block a CPU capacity
-    ///   under the least, 10 ms (`Block CPU capacity must be at least
-    ///   10000000 ns`): with billing on no transaction's time limit is
+    ///   under the least, 50 ms (`Block CPU capacity must be at least
+    ///   50000000 ns`): with billing on no transaction's time limit is
     ///   more than that capacity, the limit of the one that sets these
     ///   variables among them (`NetworkSpecs::MIN_BLOCK_CPU_NS`);
     /// * an objective and a subjective storage allotment that are

@@ -34,7 +34,7 @@ impl NetworkSpecs {
     /// A second, in nanoseconds: what a block's CPU capacity is taken out of.
     pub(crate) const SECOND_NS: u64 = 1_000_000_000;
 
-    /// THE LEAST CPU CAPACITY A BLOCK MAY HAVE, in nanoseconds: 10 ms.
+    /// THE LEAST CPU CAPACITY A BLOCK MAY HAVE, in nanoseconds: 50 ms.
     ///
     /// With billing on, a transaction's time limit is what its payer's
     /// fuel affords and NEVER MORE THAN THE BLOCK'S CPU CAPACITY
@@ -43,19 +43,34 @@ impl NetworkSpecs {
     /// takes, no billed transaction runs on such a node, the one that
     /// would raise the capacity among them, while blocks go on being
     /// made; and that does not pass, whatever the price of CPU does.
-    /// So the capacity is held to a least, where the variables are set
-    /// (`NetworkVariables::set`) and where it is derived (`derive_cpu`).
+    ///
+    /// WHAT IS HELD TO THE LEAST: every capacity this code stores. The
+    /// one writer of the capacity checks it (`update`, by `derive_cpu`;
+    /// `init`, `set_specs` and `set_network_variables` call it), and so
+    /// does the setter of the variables, before it keeps the share and
+    /// the factor it is handed (`NetworkVariables::set`).
+    /// WHAT IS NOT: a capacity already stored. Where it is read
+    /// (`cpu_limit`, a block's start) it is taken as it is: no chain
+    /// exists whose capacity was stored before the least.
     ///
     /// THE FIGURE is to be many times what the transaction that sets the
-    /// variables takes (one of the service's own account, staged). It
-    /// was not measured where it was written: the service's test that
-    /// runs billed transactions at exactly this capacity
-    /// (`tests/network_settings.rs`) prints the times the service was
-    /// told, to hold it against.
-    pub(crate) const MIN_BLOCK_CPU_NS: u64 = 10_000_000;
+    /// variables takes (one of the service's own account, staged), on a
+    /// slow producer too. The tree's notes record a billed transaction
+    /// stopped by the clock at a limit a few milliseconds over 5 ms, on
+    /// a busy machine (`tests/chain.rs`, at the test of a named
+    /// reserve); 50 ms is some six times that. It refuses nothing set
+    /// today (the default settings derive 196 ms) and leaves the replay
+    /// factor room up to 19 at the default share of the second.
+    /// THAT A TRANSACTION FITS IT ON EVERY PRODUCER IS NOT SHOWN. The
+    /// service's test that runs billed transactions at exactly this
+    /// capacity (`tests/network_settings.rs`) prints the times the
+    /// service was told and asserts no ratio of them; what was printed,
+    /// where, and what it does not cover is in
+    /// `doc/consensus/claims-build.md`, 4.7.
+    pub(crate) const MIN_BLOCK_CPU_NS: u64 = 50_000_000;
 
     /// Fails the transaction, in words, for a CPU capacity under the
-    /// least: `Block CPU capacity must be at least 10000000 ns`.
+    /// least: `Block CPU capacity must be at least 50000000 ns`.
     pub(crate) fn check_cpu_capacity(cpu_ns: u64) {
         if cpu_ns < Self::MIN_BLOCK_CPU_NS {
             abort_message(&format!(
