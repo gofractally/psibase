@@ -41,8 +41,8 @@ namespace TestService
    PSIO_REFLECT_TYPENAME(CallsTable)
 
    // Makes the calls a CallNode describes. The same code is deployed under
-   // many names (calls, callsa .. callsz), so that a tree of calls can name
-   // as many services as a test needs.
+   // many names (calls, callsa .. callsz, then callsaa and on), so that a
+   // tree of calls can name as many services as a test needs.
    struct Calls : psibase::Service
    {
       using Tables = psibase::ServiceTables<CallsTable>;
@@ -58,9 +58,16 @@ namespace TestService
       // message says how many ("writes=N"). A node answers a refusal
       // itself, so this reads its own state.
       void requireWrites(std::uint32_t expected);
+      // The names beside `calls`, by number: callsa .. callsz for 0 .. 25,
+      // then callsaa .. callsaz for 26 .. 51 (the names the package Calls
+      // of the top CMakeLists.txt goes on with after callsz)
       static psibase::AccountNumber peer(std::uint32_t index)
       {
-         return psibase::AccountNumber{std::string("calls") + char('a' + index)};
+         std::string name = "calls";
+         if (index >= 26)
+            name += 'a';
+         name += char('a' + index % 26);
+         return psibase::AccountNumber{name};
       }
    };
    PSIO_REFLECT(Calls, method(run, node, rpc), method(requireWrites, expected))

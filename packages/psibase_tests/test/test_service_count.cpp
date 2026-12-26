@@ -116,8 +116,8 @@ namespace
       return psio::from_ijson<Vectors>(readWholeFile("service-count.json"));
    }
 
-   // The services the vectors name: callsa .. callsz and callsnone. (The
-   // account `calls` is the test's own: see `first` below.)
+   // The services the vectors name: callsa .. callsz, callsaa and
+   // callsnone. (The account `calls` is the test's own: see `first` below.)
    bool isTestService(AccountNumber service)
    {
       return service != Calls::service && service.str().starts_with("calls");
@@ -199,16 +199,23 @@ namespace
          order(child, out);
    }
    // The default test chain with the test's services: calls, callsa ..
-   // callsz (one program) and alice, who sends.
+   // callsz and callsaa (one program) and alice, who sends.
    struct CountChain
    {
+      // How many names the program has beside `calls`. 27: at the default
+      // limit of 32 the chain leaves a transaction's actions 26 names
+      // before those it calls after them (the vectors' `pre` is 6), and the
+      // case of the vectors at that limit needs one name more than fit.
+      // The cases below that say 26 name the first 26 of them.
+      static constexpr std::uint32_t peerCount = 27;
+
       DefaultTestChain t;
       AccountNumber    alice;
       CallNode         first{.service = Calls::service, .write = true};
       CountChain()
       {
          t.addService(Calls::service, "Calls.wasm", Calls::flags);
-         for (std::uint32_t i = 0; i < 26; ++i)
+         for (std::uint32_t i = 0; i < peerCount; ++i)
             t.addService(Calls::peer(i), "Calls.wasm", Calls::flags);
          alice = t.addAccount("alice"_a);
       }
