@@ -10,12 +10,14 @@ fn alice() -> Status {
         state: "normal".into(),
         until: String::new(),
         sign_in: KeyInfo {
-            verifier: "verify-sig".into(),
+            checker: vec![9, 9, 9, 9, 0, 0, 0, 1],
+            checker_account: "verify-r1".into(),
             sequence: 7,
             ending: "7Q4KsIGN".into(),
         },
         owner: KeyInfo {
-            verifier: "verify-k1".into(),
+            checker: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            checker_account: "verify-k1".into(),
             sequence: 3,
             ending: "M2XDOWNR".into(),
         },
@@ -74,7 +76,7 @@ fn an_account_in_use_shows_its_keys_partner_and_waits() {
 fn the_plumbings_words_are_behind_details() {
     let mut m = model(alice());
     let closed = shown(&m);
-    for word in ["verifier", "sequence", "verify-sig", "verify-k1"] {
+    for word in ["verifier", "sequence", "verify-r1", "verify-k1"] {
         assert!(
             !closed.contains(word),
             "{word:?} is shown with Details closed:\n{closed}"
@@ -87,9 +89,34 @@ fn the_plumbings_words_are_behind_details() {
         open.find(needle)
             .unwrap_or_else(|| panic!("{needle:?} is not shown:\n{open}"))
     };
-    assert!(at("Sign-in key") < at("verifier verify-sig   sequence 7"));
-    assert!(at("verifier verify-sig   sequence 7") < at("Owner key"));
+    assert!(at("Sign-in key") < at("verifier verify-r1   sequence 7"));
+    assert!(at("verifier verify-r1   sequence 7") < at("Owner key"));
     assert!(at("Owner key") < at("verifier verify-k1   sequence 3"));
+}
+
+/// THE FAULT THIS CATCHES: a key whose checker's code no checker account holds any more shown with a
+/// blank where the name would be, or with its 8 bytes written out as a name or as hex.
+#[test]
+fn a_key_whose_checkers_code_no_account_holds_says_so() {
+    let mut status = alice();
+    status.sign_in.checker = vec![0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+    status.sign_in.checker_account = String::new();
+    let mut m = model(status);
+    m.details = true;
+    let open = shown(&m);
+    let at = |needle: &str| {
+        open.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is not shown:\n{open}"))
+    };
+    assert!(
+        at("Sign-in key")
+            < at("verifier: code that no checker account holds any more   sequence 7")
+    );
+    // The owner key's line is its own.
+    assert!(at("Owner key") < at("verifier verify-k1   sequence 3"));
+    for digits in ["8f11c0", "8F11C0"] {
+        assert!(!open.contains(digits), "the id is written as hex:\n{open}");
+    }
 }
 
 #[test]

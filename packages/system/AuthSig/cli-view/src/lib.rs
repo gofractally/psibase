@@ -77,6 +77,19 @@ pub fn pending_words(s: &Status) -> Option<String> {
     })
 }
 
+/// What checks a key's signatures, as Details says it: the account that
+/// holds that code now, by the name the plugin gives for showing; where it
+/// gives none, that no checker account holds the code any more. (The
+/// checker itself is 8 bytes, and they are not written here: no id is
+/// shown as hex or as a name.)
+pub fn checker_words(key: &api::KeyInfo) -> String {
+    if key.checker_account.is_empty() {
+        "verifier: code that no checker account holds any more".to_string()
+    } else {
+        format!("verifier {}", key.checker_account)
+    }
+}
+
 /// The account's own record, as lines.
 pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     if !s.found {
@@ -121,8 +134,9 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                verifier {}   sequence {}",
-            s.sign_in.verifier, s.sign_in.sequence
+            "                {}   sequence {}",
+            checker_words(&s.sign_in),
+            s.sign_in.sequence
         ));
     }
     out.push(format!(
@@ -131,8 +145,9 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                verifier {}   sequence {}",
-            s.owner.verifier, s.owner.sequence
+            "                {}   sequence {}",
+            checker_words(&s.owner),
+            s.owner.sequence
         ));
     }
     out.push(String::new());
