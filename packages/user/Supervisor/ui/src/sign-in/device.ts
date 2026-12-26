@@ -8,6 +8,7 @@ import { accountNumberFromString } from "../../../../CommonApi/common/packages/c
 import { takeUpArrivals } from "../arrived-list";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { forgetSignedOut } from "../left-list";
+import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -27,9 +28,12 @@ import {
     type PasskeyNotes,
     accountKeys,
     adoptInVault,
+    chooseOtherWay,
+    leaveWayToVault,
     noteFor,
     notesOnChain,
     openVault,
+    pressedAgainst,
     type Unlocked,
     fromB64Url,
     relabelPasskey,
@@ -60,6 +64,13 @@ export interface DeviceEntry extends ListedAccount {
      * the one to ask for when the account is signed in to or changed here.
      */
     credentialId?: string;
+    /**
+     * THE ID IS NO PASSKEY'S: the account was opened here with its SECRET KEY typed in a passkey's place, and the id
+     * is what the vault has stand in for one. Such an account signs in here with its key, on the vault's page
+     * (`chooseWayFor`), and no device is asked for a passkey of that id (`credentialFor`). Written with the id and
+     * read in one place each: ../opened-by.ts.
+     */
+    byKey?: true;
     /**
      * The account's signing key was sealed for a terminal from this browser
      * (on the vault's page): when (seconds since 1970), and which signing key it
@@ -148,17 +159,23 @@ export const rememberOnDevice = (
     // they say that a terminal was handed the signing key, which stays
     // noted while that key is the account's.
     const before = device.accounts.find((a) => a.name === entry.name);
-    const credentialId = before?.credentialId;
     const terminal = before?.terminal?.activeSeq === entry.activeSeq ? before.terminal : undefined;
     saveDevice({
         ...device,
-        accounts: withAccount(device.accounts, {
-            ...(credentialId ? { credentialId } : {}),
-            ...(terminal ? { terminal } : {}),
-            ...entry,
-            held,
-            ...(source ? { source } : {}),
-        } as DeviceEntry),
+        accounts: withAccount(
+            device.accounts,
+            // (What opened the account here, AND WHICH KIND OF ID THAT IS, go on together as they were noted.)
+            openedBy(
+                {
+                    ...(terminal ? { terminal } : {}),
+                    ...entry,
+                    held,
+                    ...(source ? { source } : {}),
+                } as DeviceEntry,
+                before?.credentialId ?? "",
+                signsInBy(before) === "key",
+            ),
+        ),
         current: makeCurrent ? entry.name : (device.current ?? entry.name),
         // The name chosen with the passkey is spoken for once it is an
         // account, and the passkey made for it is then that account's.
@@ -214,15 +231,63 @@ export const signedOutAccounts = (): string[] =>
         .accounts.filter((a) => a.signedOut === true)
         .map((a) => a.name);
 
-/** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
-export const noteCredential = (name: string, credentialId: string) => {
+/**
+ * Notes which passkey opened `name` here. Nothing if the account is not on this browser.
+ * `byKey`: THE VAULT'S WORD of what was just used (passkey.ts `Unlocked.byKey`): no passkey, but the account's secret
+ * key typed in one's place, whose id only stands in for a passkey's. The kind is noted with the id (../opened-by.ts):
+ * a key marks the account as one that signs in here with its key, and a passkey that opens it later takes the mark
+ * away.
+ */
+export const noteCredential = (name: string, credentialId: string, byKey: boolean) => {
     const device = loadDevice();
     if (!device.accounts.some((a) => a.name === name)) return;
     saveDevice({
         ...device,
-        accounts: device.accounts.map((a) => (a.name === name ? { ...a, credentialId } : a)),
+        accounts: device.accounts.map((a) => (a.name === name ? openedBy(a, credentialId, byKey) : a)),
     });
 };
+
+/**
+ * HOW `name` SIGNS IN ON THIS BROWSER, by its record here: with its secret key (`key`), with a passkey this browser
+ * knows (`passkey`), or neither is known here (`unknown`: not listed, or listed with nothing noted of what opened it).
+ */
+export const signsInHere = (name: string): SignsInBy => signsInBy(loadDevice().accounts.find((a) => a.name === name));
+
+/**
+ * Whether what was just used is what this browser's record says opened `name` here: the same id, of the same kind.
+ * For an account that signs in here with its secret key this is "the same key was typed again": the vault gives one
+ * key one id (Vault passkey/secret-key.ts).
+ */
+export const openedHereBy = (name: string, used: { credentialId: string; byKey: boolean }): boolean => {
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    return !!entry?.credentialId && entry.credentialId === used.credentialId && (signsInBy(entry) === "key") === used.byKey;
+};
+
+/**
+ * THE WAY OF A LOG-IN THAT NAMES NO WAY ITSELF ("Log in" with a name typed; "Continue as <name>" where the vault
+ * holds no key for the account; an owner action): the account's SECRET KEY, asked for on the vault's page in place of
+ * the passkey, where this browser's record says the account signs in here with its key; the passkey for every other
+ * account, as ever. A press that does name its way ("Other options", a row of the chooser) says it itself
+ * (passkey.ts `chooseOtherWay`). Either way the other one stays a press away on the vault's page.
+ *
+ * For every other account NOTHING is said of the way (passkey.ts `leaveWayToVault`): the vault's page asks as its own
+ * record of the account says, a passkey unless the vault itself was last opened with the key.
+ */
+export const chooseWayFor = (name: string): void => (signsInHere(name) === "key" ? chooseOtherWay() : leaveWayToVault());
+
+/**
+ * A ROW'S PRESS FOR A PASSKEY, said to the vault's page only where it goes against this browser's record of `name`:
+ * the row of an account that signs in here with its key, pressed after the chooser's "Use a passkey". The vault's
+ * page then asks for a passkey although its own record says the key (passkey.ts `pressedAgainst`). On the row of any
+ * other account a passkey is what is asked anyway, and nothing is said.
+ */
+export const settleWayFor = (name: string): void => pressedAgainst(signsInHere(name));
+
+/**
+ * The same word for a visit to the vault's page that this page makes by an address of its own (its unlock, `do=vault`):
+ * `params` with `other=1` where `name` signs in here with its secret key, and as they are for every other account.
+ */
+export const withWayFor = (name: string, params: Record<string, string>): Record<string, string> => (signsInHere(name) === "key" ? { ...params, other: "1" } : params);
 
 /**
  * Notes that the signing key of `name` (the one with this sequence value)
@@ -242,9 +307,14 @@ export const noteTerminal = (name: string, activeSeq: string, at: number) => {
     });
 };
 
-/** The passkey that opened `name` on this browser, if it is known. */
+/**
+ * The passkey that opened `name` on this browser, if it is known. NOTHING FOR AN ACCOUNT THAT SIGNS IN HERE WITH ITS
+ * SECRET KEY: the id its record holds stands in for a passkey's, and a device asked for a passkey of that id has
+ * none to offer (gofractally/psibase#3310).
+ */
 export const credentialFor = (name: string): Uint8Array | undefined => {
-    const id = loadDevice().accounts.find((a) => a.name === name)?.credentialId;
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    const id = signsInBy(entry) === "passkey" ? entry?.credentialId : undefined;
     try {
         return id ? fromB64Url(id) : undefined;
     } catch {
@@ -435,12 +505,13 @@ export const claimByName = async (
     const entry = { name, ownerSeq: found.keys.owner.seq, activeSeq: found.keys.active.seq };
     if (found.record.state !== "normal") {
         rememberOnDevice(entry, false, false);
-        noteCredential(name, unlocked.credentialId);
+        noteCredential(name, unlocked.credentialId, unlocked.byKey);
         return "not-usable";
     }
     await adoptFromVault("supervisor", unlocked, name, found.keys);
     rememberOnDevice(entry, false);
-    noteCredential(name, unlocked.credentialId);
+    // (With which kind of id it is, as the vault said of what was used: a passkey's, or a typed secret key's stand-in.)
+    noteCredential(name, unlocked.credentialId, unlocked.byKey);
     // The same use of the passkey opens the account's vault.
     await openVault(unlocked, name);
     return "held";

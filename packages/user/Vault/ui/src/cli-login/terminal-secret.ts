@@ -22,6 +22,8 @@
 //
 // This is the ONE place P is written out. It is P as THIS passkey makes it: the page has just checked that the
 // passkey is the account's (page.ts `adopted`).
+// (The account's secret key typed in a passkey's place, gofractally/psibase#3314, gives the same root and so the
+// same P, after the same check: handed.ts.)
 
 import { bytesToHex } from "@noble/hashes/utils";
 

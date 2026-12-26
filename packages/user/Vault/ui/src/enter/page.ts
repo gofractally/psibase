@@ -93,7 +93,7 @@ import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
-import { toB64Url } from "../passkey/labels";
+import { passkeyVisit } from "./passkey-visit";
 import { whoseIs } from "../passkey/whose";
 import { adopt, sealKeyForSignIn } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
@@ -193,13 +193,14 @@ const toPasskey = async () => {
     here.searchParams.delete("pk");
     here.searchParams.set("tried", "1");
     const record = await store.load(await idOf(account));
-    const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
-    const to = new URLSearchParams({ do: "get", return: here.href });
     // The passkey this vault was made with is asked for by name the first
     // time. If that did not lead anywhere (the account's passkey was
     // replaced since: it was recovered with a new one), any passkey of
     // this site is offered the next time.
-    if (known && query.get("tried") !== "1") to.set("credential", toB64Url(known));
+    // (AND THE ACCOUNT'S SECRET KEY, with no passkey named, where the sign-in page said the account signs in with
+    // that (`other=1` in this page's address) or, where it said nothing, where this vault's own record says the key
+    // opened it last. passkey-visit.ts.)
+    const to = new URLSearchParams(passkeyVisit(here.href, { record, tried: query.get("tried") === "1", other: query.get("other") }));
     // (This page's word that it is sending the visitor, for this very address: the passkey page uses a passkey on
     // no address alone. passkey/intent.ts.)
     await noteIntent(Object.fromEntries(to)).catch((e) => console.warn("The passkey page was not told what is asked:", e));

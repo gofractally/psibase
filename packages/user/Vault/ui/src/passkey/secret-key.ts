@@ -49,6 +49,15 @@ export const WORDS = {
     example: "4be1 09c7 a2d3 …",
 } as const;
 
+/**
+ * THE KEY SCREEN'S TITLE AND ITS WAY BACK TO A PASSKEY, on the vault's passkey page. `askedFirst`: the key is what
+ * this visit asks for first (the sender said so, or the record of the account's vault says the key opens it:
+ * way-asked.ts), so nothing was asked for in its stead and nothing is said to be "instead". Otherwise the person
+ * chose the key from a screen that waited for a passkey, and the words are the ones that screen's link leads to.
+ */
+export const keyScreenWords = (askedFirst: boolean): { title: string; back: string } =>
+    askedFirst ? { title: "Use your secret key", back: "Use a passkey" } : { title: WORDS.title, back: WORDS.back };
+
 /** A secret key is 64 bytes: 128 hex characters. */
 export const SECRET_KEY_BYTES = 64;
 const HEX_LENGTH = 2 * SECRET_KEY_BYTES;
@@ -115,8 +124,12 @@ export type Maker = { createElement(tag: string): HTMLElement };
  *
  * The button is enabled only while the field holds exactly a key. `onKey` is given the 64 bytes, once, and the
  * field is emptied as they are read.
+ *
+ * `backWords`: what the way back says, where it is not the words of a key chosen after a passkey was asked for: the
+ * key asked for first (`keyScreenWords`), or a page that does something else on it than ask for a passkey (the
+ * terminal sign-in page goes back to its first screen: cli-login/page.ts).
  */
-export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
+export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void, backWords: string = WORDS.back): HTMLFormElement | undefined => {
     if (!place.own) return undefined;
     const form = page.createElement("form") as HTMLFormElement;
     form.noValidate = true;
@@ -135,7 +148,7 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
     const back = page.createElement("button") as HTMLButtonElement;
     back.type = "button";
     back.id = "sk-back";
-    back.textContent = WORDS.back;
+    back.textContent = backWords;
     let given = false;
     field.addEventListener("input", () => {
         const typed = asTyped(field.value);

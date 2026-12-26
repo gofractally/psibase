@@ -93,9 +93,12 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     // session that names no account. The network-wide visitor identity is set from IT and never from an account's
     // session (`visitorOnly`: the step every sign-in ends with, made as a request, sets that one cookie and leaves
     // the host's session alone); the supervisor's own requests go under it.
-    const said = arrived as { guest?: GuestProof; credentialId?: unknown };
+    const said = arrived as { guest?: GuestProof; credentialId?: unknown; byKey?: unknown };
     const proof = said.guest && typeof said.guest.key === "string" && typeof said.guest.sig === "string" && typeof said.guest.exp === "number" ? said.guest : undefined;
     const credentialId = typeof said.credentialId === "string" ? said.credentialId : "";
+    // WHICH KIND OF ID THAT IS, as the vault's frame says it with the id (`byKey`: the account was made with its secret
+    // key typed, and the id stands in for a passkey's): it goes into the account's record with the id (opened-by.ts).
+    const byKey = credentialId !== "" && said.byKey === true;
     const guest = proof ? await redeem(siblingUrl(null, "transact", "/guest-login"), proof) : undefined;
     if (guest) {
         await fetch(`${appOrigin}/common/accept-session`, {
@@ -119,7 +122,7 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         // app's partition): for the sign-in pages the guest login goes on UNEXCHANGED in the note (no token is put
         // where it travels), and under the dock's page the account is recorded here too (arrived-list.ts
         // `keepArrival`); this frame keeps the guest's session for its own requests, as a frame of this origin does.
-        keepArrival({ app, account, credentialId, ...(apart && proof ? { proof } : {}) }, apart, app === DOCK_APP, guest);
+        keepArrival({ app, account, credentialId, byKey, ...(apart && proof ? { proof } : {}) }, apart, app === DOCK_APP, guest);
         if (apart && guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
         markSigned(true);
         // (`keyless`.) The page is told `nothing`, and sends the visitor round by the sign-in page with a request of the

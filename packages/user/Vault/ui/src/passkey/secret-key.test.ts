@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, widened } from "./account-keys";
 import { toB64Url } from "./labels";
 import { type PrfResult, type Unlocked, readPasskey, unlockWith } from "./passkey";
-import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
+import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, keyScreenWords, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const HEX = "5a".repeat(64);
@@ -248,6 +248,20 @@ describe("the form the key is typed in", () => {
         expect(form.children).toEqual([made.find((el) => el.tag === "label"), field, go, back]);
         expect(made.filter((el) => el.className === "primary")).toEqual([go]);
         expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", WORDS.go, "button", WORDS.back]);
+    });
+
+    it("says of the way back what the page that draws it says it is, where that is not the way to a passkey", () => {
+        const { made, page } = fakePage();
+        secretKeyForm({ own: true }, page, () => undefined, () => undefined, "Back");
+        expect(made.filter((el) => el.tag === "button")[1].textContent).toBe("Back");
+    });
+
+    it('WHERE THE KEY IS WHAT THE VISIT ASKS FOR FIRST, its screen and its way back say nothing of "instead"', () => {
+        expect(keyScreenWords(true)).toEqual({ title: "Use your secret key", back: "Use a passkey" });
+    });
+
+    it("where the person chose the key from a screen that waited for a passkey, they read as before", () => {
+        expect(keyScreenWords(false)).toEqual({ title: "Use a secret key instead", back: "Use a passkey instead" });
     });
 
     it("has a field a browser and a password manager leave alone: text, no name, an example, nothing completed", () => {

@@ -512,7 +512,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         }
         rememberOnDevice(entry, true);
         // The passkey that made the keys is this account's passkey.
-        noteCredential(name, unlocked.credentialId);
+        noteCredential(name, unlocked.credentialId, unlocked.byKey);
         // And it makes the account's vault.
         await openVault(unlocked, name);
         $("done-detail").textContent = `You're ${name} now`;

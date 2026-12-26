@@ -176,8 +176,8 @@ export const signUpWithSecretKey = async ({ page, context, root, name, secret, t
 /**
  * SIGNING IN TO AN ACCOUNT WITH ITS SECRET KEY. `page` is at the network's sign-in page (or on its way there). Where
  * the page lists accounts of this browser, the person takes "Log in to another account" (a listed account's own
- * row goes straight to its passkey); they type the name, press "Other options" under "Log in", and type the key
- * on the vault's page. Ends in Home as the account. `did`: what was pressed, in order.
+ * row is another road: `logInAsWithSecretKey`); they type the name, press "Other options" under "Log in", and type
+ * the key on the vault's page. Ends in Home as the account. `did`: what was pressed, in order.
  */
 export const signInWithSecretKey = async ({ page, root, name, secret, touch = false, ms = 90000 }) => {
     const did = [];
@@ -226,9 +226,11 @@ export const signInWithSecretKey = async ({ page, root, name, secret, touch = fa
 
 /**
  * LOGGING IN TO AN ACCOUNT THE PAGE LISTS, BY ITS OWN ROW, WITH ITS SECRET KEY. `page` is at the network's sign-in
- * page (or on its way there), which lists `name` as one the person signed out as: "Log in as <name>". They press the
- * small "Other options" under the accounts (no second button), the row then says "Log in as <name> with a secret
- * key" and the link reads the way back; they press the row, NOTHING IS TYPED but the key, on the vault's page. Ends
+ * page (or on its way there), which lists `name` as one the person signed out as. THE BROWSER'S RECORD SAYS THE
+ * ACCOUNT SIGNS IN HERE WITH ITS KEY (it was made, or signed in to, here with the key typed), so its row reads "Log
+ * in as <name> with a secret key" BY ITSELF, with nothing pressed first, and the small link under the accounts (no
+ * second button) reads the way round: "Use a passkey" while every row that logs in asks for the key. They press the
+ * row; NOTHING IS TYPED but the key, on the vault's page, which asks for it at once and for no passkey first. Ends
  * in Home as the account. `did`: what was pressed, in order.
  */
 export const logInAsWithSecretKey = async ({ page, root, name, secret, touch = false, ms = 90000 }) => {
@@ -244,23 +246,21 @@ export const logInAsWithSecretKey = async ({ page, root, name, secret, touch = f
         const rows = page.locator("#acct-list:not([hidden]) button.si-btn");
         const go = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
         if (sup && !pressed && (await rows.first().isVisible().catch(() => false))) {
-            const labels = async () => (await rows.allInnerTexts()).map((t) => t.trim());
-            const before = await labels();
-            if (!before.includes(`Log in as ${name}`)) throw new Error(`the page's accounts are ${JSON.stringify(before)}: no "Log in as ${name}"`);
+            const labels = (await rows.allInnerTexts()).map((t) => t.trim());
+            // (The row says what its press is, as the page first draws it: the link was not pressed.)
+            const label = `Log in as ${name} with a secret key`;
+            if (!labels.includes(label)) throw new Error(`the page's accounts are ${JSON.stringify(labels)}: no "${label}"`);
+            // (The small link is the way round: "Use a passkey" while every row that logs in asks for the key, "Other
+            // options" while any of them asks for a passkey.)
+            const logIns = labels.filter((l) => l.startsWith("Log in as "));
+            const link = logIns.every((l) => l.endsWith(" with a secret key")) ? "Use a passkey" : "Other options";
             const other = page.locator("#acct-other-way");
-            if ((await other.innerText()).trim() !== "Other options") throw new Error(`under the accounts: "${(await other.innerText()).trim()}"`);
+            if ((await other.innerText()).trim() !== link) throw new Error(`under the accounts: "${(await other.innerText()).trim()}", where the rows are ${JSON.stringify(labels)}: not "${link}"`);
             // (Small text, no second button: the page's primary button is still the one row.)
-            if (await other.evaluate((b) => b.classList.contains("si-btn"))) throw new Error('"Other options" under the accounts is drawn as a button');
-            await seen(other, 'the accounts\' "Other options"');
-            const row = page.locator("#acct-list button.si-btn", { hasText: `Log in as ${name} with a secret key` });
-            await row.waitFor({ state: "visible", timeout: T });
-            const after = await labels();
-            if ((await other.innerText()).trim() !== "Use a passkey") throw new Error(`with the other way chosen, the link reads "${(await other.innerText()).trim()}"`);
-            // (Every other row is as it was: only a row that logs in changes.)
-            if (after.length !== before.length || !after.every((label, i) => label === (before[i] === `Log in as ${name}` ? `Log in as ${name} with a secret key` : before[i]))) throw new Error(`the rows went from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
-            await seen(row, `"Log in as ${name} with a secret key"`);
+            if (await other.evaluate((b) => b.classList.contains("si-btn"))) throw new Error(`"${link}" under the accounts is drawn as a button`);
+            await seen(page.locator("#acct-list button.si-btn", { hasText: label }), `"${label}"`);
             pressed = true;
-            did.push(`pressed "Other options" under the accounts, then "Log in as ${name} with a secret key"; nothing typed`);
+            did.push(`pressed "${label}", as the page first drew it; the link under the accounts read "${link}"; nothing typed`);
         } else if (sup && !pressed && (await visible(page, "#view-welcome:not([hidden]) #start-name"))) {
             throw new Error(`the sign-in page asks for a name: it does not list ${name} (did: ${did.join(", ") || "nothing"})`);
         } else if (pressed && !typed && h.startsWith("vault.") && (await visible(page, "#sk-field"))) {
@@ -268,7 +268,7 @@ export const logInAsWithSecretKey = async ({ page, root, name, secret, touch = f
             typed = true;
             did.push(`typed the key at the vault's "${said.title}"`);
         } else if (pressed && !typed && h.startsWith("vault.") && (await visible(page, "#other-way"))) {
-            throw new Error("the vault's page waits for a passkey: the row's press did not carry the other way");
+            throw new Error("the vault's page waits for a passkey: the row's press did not ask for the key");
         } else if (typed && sup && continued < 2 && (await go.isVisible().catch(() => false))) {
             await pressAs(go, touch);
             continued++;
