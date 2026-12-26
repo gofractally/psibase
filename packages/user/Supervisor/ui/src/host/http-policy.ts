@@ -35,6 +35,7 @@ function pathOnly(path: unknown, route = false): string {
     }
     // Encoded separators are valid in branch names. Never match on a
     // decoded prefix, and reject traversal even across such separators.
+    // eslint-disable-next-line no-control-regex -- Reject decoded control bytes in paths.
     if (/[\\?#%;\x00-\x1f\x7f]/.test(decoded) || decoded.includes("//") || decoded.split("/").some((part) => part === "." || part === "..")) return bad();
     return raw;
 }
@@ -45,6 +46,7 @@ export function checkedPolicy(raw: unknown): HttpPolicy {
         typeof raw.label !== "string" ||
         !raw.label.trim() ||
         raw.label.length > 160 ||
+        // eslint-disable-next-line no-control-regex -- Approval labels must not contain control bytes.
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(raw.label) ||
         typeof raw.delegated !== "boolean" ||
         !(raw.auth === "bearer" || raw.auth === "x-api-key" || raw.auth === "none") ||

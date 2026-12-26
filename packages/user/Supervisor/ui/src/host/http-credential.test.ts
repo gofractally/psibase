@@ -200,6 +200,14 @@ describe("HTTP destination and path validation", () => {
             expect(() => checkedPolicy({ ...policy, ...patch })).toThrow();
         }
     });
+    it("rejects ASCII controls in approval labels and decoded paths", () => {
+        for (const code of [...Array(32).keys(), 127]) {
+            const control = String.fromCharCode(code);
+            expect(() => checkedPolicy({ ...policy, label: "a" + control + "b" })).toThrow();
+            const path = "/repos/me/demo/a" + encodeURIComponent(control) + "b";
+            expect(() => checkedInput(policy, { method: "GET", path })).toThrow();
+        }
+    });
     it("matches exact methods and path segments, rejects traversal, and supports GitHub branch names", () => {
         const base = "/repos/me/demo";
         const get = (path: string) => checkedInput(policy, { method: "GET", path });
