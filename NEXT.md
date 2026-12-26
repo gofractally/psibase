@@ -144,30 +144,36 @@ stack for one entry is still 128 MiB where the Rust node program's is 160: the t
 only for a run that meets 128 MiB of native stack before its budget ends, which needs
 frames beyond the margin of #2279. Tracked in #2260.
 
-**Where this tip stands.** The code of this tip (`78c6020377`; the commits after it change
-this page only) was built as a whole on the Linux build machine on 26 December (both node
-programs, every package, warnings denied). The round before it (`06c997bae7`, the same day)
-ran one chain on the Rust node program from its packages, and a sign-up, the admin's sign-in
-and a sign-in by key passed against it. What was red in that round and what became of each
-is in "What was run", last paragraphs. The browser run (Chromium, on macOS) was made on a
-chain started from the packages of `78c6020377`, this line's commit before the key service's
-plugins read a partner's lists. Its last take is green: of 69 steps 68 passed, none failed
-and one was skipped (it needs hosts outside the machine). In it a person made an account
-with a passkey and was signed in to an app by key (the wallet's page live as that person);
-three signed transactions were applied in blocks; the same person entered three more apps by
-key, signed out and in again; a second account was made and entered; the key service's
-record was read through `/pql`; and a claim with evidence was refused with a wrong proof, in
-the checker's own words, and applied with the right one. A SIGN-IN TOKEN GIVEN UP BY LOG-OUT
-IS REFUSED: sent alone to one door, the token was answered before the log-out; after the
-log-out and a new sign-in the same token got 401 "sign-in required", as did no token, and
-the new sign-in's token was answered. (An earlier take's red step had expected the host to
-show the old token; the host renews first and never shows it.) NOT covered by that, and open
-as https://github.com/gofractally/psibase/issues/2817: a token made under a key that is then
-REPLACED is still answered as the account. Not run in the browser: WebKit, and the steps
-that need outside hosts. The node program of the run was built on macOS at `6651ee0133`, an
-earlier commit of this line: the node's sources differ between it and this tip only in the
-tester and in tests. No chain has run on the node program written in C++ since a
-claim names code.
+**Where this tip stands.** The code of this tip is `6006fb2283`'s; the commits after it are
+tests, one file of test cases and this page. It was built as a whole on the Linux build
+machine on 26 December (both node programs, every package, warnings denied) and a package
+set was made of it. Against the set of `78c6020377`, the build before it, nine packages
+differ (AuthSig, Chat, Docs, Forum, Home, MultiAuth, Supervisor, Teams, Vault): the browser
+pages' branch (#3331, #3365, #3372, #3349, #3354, #3321, #3327) and the key service's
+plugins that read a partner's lists. No node source and no service source differs. An
+earlier round (`06c997bae7`, the same day) ran one chain on the Rust node program from its
+packages, and a sign-up, the admin's sign-in and a sign-in by key passed against it. What
+was red in that round and what became of each is in "What was run", last paragraphs.
+
+Two browser runs (Chromium, on macOS) were made on a chain started from the set of
+`6006fb2283`. The sign-in run: of 69 steps 68 passed, none failed and one was skipped (it
+needs hosts outside the machine). In it a person made an account with a passkey and was
+signed in to an app by key (the wallet's page live as that person); three signed
+transactions were applied in blocks; the same person entered three more apps by key, signed
+out and in again; a second account was made and entered; the key service's record was read
+through `/pql`; and a claim with evidence was refused with a wrong proof, in the checker's
+own words, and applied with the right one. The invite run (a person arrives by an invitation
+and makes an account) passed whole, on a wide view and on a phone's view. A SIGN-IN TOKEN
+GIVEN UP BY LOG-OUT IS REFUSED: sent alone to one door, the token was answered before the
+log-out; after the log-out and a new sign-in the same token got 401 "sign-in required", as
+did no token, and the new sign-in's token was answered. (An earlier take's red step had
+expected the host to show the old token; the host renews first and never shows it.) NOT
+covered by that, and open as https://github.com/gofractally/psibase/issues/2817: a token
+made under a key that is then REPLACED is still answered as the account. Not run in the
+browser on this set: WebKit, the steps that need outside hosts, and the runs of key
+management. The node programs of the runs were built on macOS at `6651ee0133`, an earlier
+commit of this line: the node's sources differ between it and this tip only in the tester
+and in tests. No chain has run on the node program written in C++ since a claim names code.
 
 Red on this tip, and known:
 
