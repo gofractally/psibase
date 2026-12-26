@@ -8,10 +8,10 @@ import { createTree, home, readTree } from "./host.mjs";
 import { siteSources } from "./site-sources.mjs";
 import { validateHost } from "./self-host.mjs";
 import { safePath } from "./files.mjs";
-const [app, destination] = process.argv.slice(2);
+const [app, destination, historyFile] = process.argv.slice(2);
 const name = new Map([["git","Git"],["github","Github"],["pside","PsiDE"]]).get(app);
 if (!destination || !name)
-  throw Error("Usage: node self-source.mjs git|github|pside NEW_PROJECT");
+  throw Error("Usage: node self-source.mjs git|github|pside NEW_PROJECT [HISTORY.json]");
 const folder = resolve(home, "../..", name);
 const files = new Map();
 function insert(key, data) {
@@ -36,10 +36,21 @@ await file("README.md");
 for (const path of ["psibase.json", "profile.json", "terms-of-service.md"])
   await file("release/" + path, join(folder,path));
 const origin = execFileSync("git", ["rev-parse","HEAD"], {cwd:folder,encoding:"utf8"}).trim();
+// Keep history usable on networks that restrict access to the events service.
+const releases = [];
+if (historyFile) {
+  const history = JSON.parse(await readFile(historyFile,"utf8"));
+  if (history.account !== app || !Array.isArray(history.releases)) throw Error("Invalid release history");
+  for (const {version,label} of history.releases.slice(0,99)) {
+    if (!/^bafybei[a-z2-7]{51}[aeimquy4]$/.test(version) || typeof label !== "string" ||
+        label.length > 100 || releases.some(r=>r.version===version)) throw Error("Invalid release entry");
+    releases.push({version,label});
+  }
+}
 insert("release/appstore/developer.json", json({
   format:1, documentation:"README.md",
   repository:{url:"https://github.com/gofractally/psibase", commit:origin, path:"packages/user/" + name},
-  releases:[],
+  releases,
 }));
 await tree(join(folder,"client-plugin"), "client-plugin");
 if (app === "pside") {

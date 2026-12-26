@@ -14,7 +14,6 @@ import { createHash } from "node:crypto";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  PsszSchema,
   loadSchema,
   describeSchema,
   parseGraphqlSchema,
@@ -28,7 +27,6 @@ const gitRelease = process.env.PSIDE_GIT_CLIENTS;
 const index = gitRelease ? [] : JSON.parse(read(join(packages, "index.json")));
 const trusted = JSON.parse(read(join(root, "prepare-client-api.lock.json")));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const match = (ok, what) => {
   if (!ok) throw Error(what);
 };
@@ -109,61 +107,8 @@ function installed(account, name) {
   return { version: record.version, wasm };
 }
 
-// Only a digest-pinned, locally reviewed client reaches this function.
-// All imports fail closed except deterministic entropy for Rust's map seed.
-function pluginSchema(bytes) {
-  const mod = new WebAssembly.Module(bytes),
-    imports = Object.create(null);
-  let plugin;
-  for (const { module, name, kind } of WebAssembly.Module.imports(mod)) {
-    match(kind === "function", "Unexpected " + kind + " import");
-    (imports[module] ??= Object.create(null))[name] =
-      module === "wasi_snapshot_preview1" && name === "random_get"
-        ? (p, n) => {
-            new Uint8Array(plugin.memory.buffer, p, n).fill(0);
-            return 0;
-          }
-        : () => {
-            throw Error("Unexpected schema host call " + name);
-          };
-  }
-  plugin = new WebAssembly.Instance(mod, imports).exports;
-  const n = plugin.schema(0);
-  match(n > 0 && n <= 8 << 20, "Invalid client schema size");
-  const ptr = plugin.alloc(n);
-  plugin.schema(ptr);
-  return JSON.parse(
-    PsszSchema.decode(new Uint8Array(plugin.memory.buffer, ptr, n)).toJson(),
-  );
-}
-
-// Rust docs supplement the compiled signatures. They never introduce a
-// method or change its arguments. Unavailable comments are simply omitted.
-function comments(files, wit = false) {
-  const docs = new Map();
-  for (const file of files) {
-    let iface = "",
-      lines = [];
-    for (const line of read(file, "utf8").split(/\r?\n/)) {
-      const scope = wit
-        ? line.match(/^interface ([\w-]+)/)
-        : line.match(/\btrait \w+\s*=\s*"([^"]+)"/);
-      if (scope) iface = scope[1];
-      const comment = line.match(/^\s*\/\/\/ ?(.*)$/);
-      if (comment) {
-        lines.push(comment[1]);
-        continue;
-      }
-      const method = wit
-        ? line.match(/^\s*([\w-]+): func\(/)
-        : line.match(/^\s*fn (\w+)\s*\(/);
-      if (method && iface && lines.length)
-        docs.set(iface + "/" + method[1], lines.join(" ").trim());
-      if (!/^\s*#\[/.test(line)) lines = [];
-    }
-  }
-  return docs;
-}
+import { comments as extractDocs, pssz, pluginSchema, typeEntries } from "./client-schema.mjs";
+const comments = (files, wit) => extractDocs(files.map(file => read(file,"utf8")),wit);
 function sources(name, account) {
   const base = ["user", "system"]
     .map((dir) => join(repo, "packages", dir, name))
@@ -185,69 +130,6 @@ function sources(name, account) {
   if (account === "tickets") files.push(join(base, "shared/tickets_api.rs"));
   if (name === "KeyNotes") files.push(join(base, "plugin-core/src/lib.rs"));
   return { api, docs: comments(files) };
-}
-
-const compact = (name) => name.replace(/\b(?:\w+::)+/g, "");
-function pssz(schema, docs) {
-  const methods = [],
-    combined = new Map(schema.types.map((t) => [t.name, t.type]));
-  const types = new Map();
-  function format(t) {
-    if (!t) return "()";
-    const [[kind, node]] = Object.entries(t.value);
-    const fields = (sep) =>
-      node.members.map((f) => f.name + ": " + format(f.type)).join(sep);
-    switch (kind) {
-      case "Type": {
-        const key = node.type;
-        if (key.startsWith("@")) return format(combined.get(key));
-        const name = compact(key);
-        // Only types reachable through a method are part of the API.
-        if (!types.has(name)) {
-          types.set(name, "");
-          types.set(name, format(combined.get(key)));
-        }
-        return name;
-      }
-      case "Int":
-        return (node.isSigned ? "i" : "u") + node.bits;
-      case "List":
-        return "Vec<" + format(node.type) + ">";
-      case "Option":
-        return "Option<" + format(node.type) + ">";
-      case "Object":
-        return "{ " + fields(", ") + " }";
-      case "Variant":
-        return fields(" | ");
-      case "Tuple":
-        return "(" + node.members.map(format).join(", ") + ")";
-      case "Custom":
-        return (
-          { bool: "bool", utf8: "String", string: "String", hex: "Vec<u8>" }[
-            node.id
-          ] || node.id
-        );
-      default:
-        throw Error("Unknown client schema type " + kind);
-    }
-  }
-  for (const { name: iface, funcs } of schema.interfaces)
-    for (const f of funcs) {
-      if (f.name === "login") continue;
-      methods.push({
-        interface: iface,
-        name: f.name,
-        args: f.params.map((p) => ({ name: p.name, type: format(p.type) })),
-        result: format(f.result),
-        description: docs.get(iface + "/" + f.name) || "",
-      });
-    }
-  return { methods, types: typeEntries(types) };
-}
-function typeEntries(types) {
-  return [...types]
-    .sort(([a], [b]) => compare(a, b))
-    .map(([name, signature]) => ({ name, signature }));
 }
 
 // Transact still exports a WIT component. Decode its exports statically.
@@ -395,7 +277,7 @@ for (const [account, [name, sha256]] of Object.entries(trusted)) {
   const { api, docs } = sources(name, account);
   const kind = account === "transact" ? "wit" : "pssz";
   const exported =
-    kind === "wit" ? wit(wasm, docs) : pssz(pluginSchema(wasm), docs);
+    kind === "wit" ? wit(wasm, docs) : pssz(await pluginSchema(wasm), docs);
   describeInference(account, exported.methods);
   describeGit(account,exported.methods);
   entries[account] = {

@@ -90,6 +90,11 @@ export async function buildHosted(source, manifest, log = () => {}) {
   const artifacts = await buildAppRust(app, source, log, account);
   for (const [name, data] of artifacts) add(name, data);
   if (!out.has("client/client-plugin.wasm")) throw Error("Missing compiled client plugin.");
+  const {pluginSchema, pssz, comments} = await import("./client-schema.mjs");
+  const sources = [...source.keys()].filter(p => /^client-plugin\/(?:api\/)?src\/.+\.rs$/.test(p)).sort();
+  const client = await pluginSchema(out.get("client/client-plugin.wasm"));
+  add("schema/client.json", json(client));
+  add("schema/client-api.json", json(pssz(client, comments(sources.map(read)))));
   if (app === "git") {
     for (const [role, suffix] of [["service",""],["query","+1"]]) {
       const path = "server/" + role;

@@ -45,7 +45,7 @@ export const siteSources = [
   "self-host.mjs",
   "self-preview.mjs",
   "self-assets.mjs",
-  "app-rust.mjs",
+  "app-rust.mjs", "client-schema.mjs",
   "verify.mjs",
   "home-shell.mjs",
   "pass.css",

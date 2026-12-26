@@ -11,7 +11,7 @@ const read = key => readFile(join(home, safePath(key)));
 const put = (key,value) => writeFile(join(home,key),JSON.stringify(value,null,2)+"\n");
 const drivers = new Set([
   "sdk/self-assets.json", "sdk/brotli.wasm", "sdk/brotli.mjs", "sdk/cargo/app-rust.json",
-  "app-rust.mjs", "self-host.mjs", "self-assets.mjs", "provenance.mjs", "release-git.mjs",
+  "app-rust.mjs", "client-schema.mjs", "self-host.mjs", "self-assets.mjs", "provenance.mjs", "release-git.mjs",
   "files.mjs", "git.mjs", "project.mjs", "verify.mjs",
 ]);
 const cargoInputs = JSON.parse(await read("sdk/cargo-inputs.json"));

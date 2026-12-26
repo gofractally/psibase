@@ -1780,15 +1780,15 @@
     },
     "sdk/self-assets.json": {
       "bytes": 78533,
-      "sha256": "1334b8308f4827163ac4a18db80563787a9102e7ae3a94ef8ba4469139d4e813"
+      "sha256": "1746a197cf57b5a261f825608314f67722a2287c7aba5c2a5168a3583fe8ce8d"
     },
     "sdk/self-inputs.json": {
-      "bytes": 2598,
-      "sha256": "a8e57e9c13fb971716607b9ce79b7d47cc68731f07eea89f5e6849b8c4081354"
+      "bytes": 2621,
+      "sha256": "139f4f448f18fe0bea9f6911a20d2806a7d61ffa40f215172c95b38594c1caab"
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "67e24b538eff6b3dd93f9ae2baffb008a97123d498df09c0dc5f444b288a2b3b"
+      "sha256": "404f6fb1fa1ccfbf1626ed3cf426fd8fdbc0585ce188294783f6f0a16ce227e3"
     },
     "sdk/supervisor.wasm": {
       "bytes": 981179,
