@@ -405,6 +405,20 @@ fn lookup_public_key(session: &Session, key: ObjectHandle) -> Result<ObjectHandl
     ])?)?)
 }
 
+/// What a token is handed to sign `data` with the key `pubkey`: the token
+/// signs the digest it is given as it is. For the 256-bit curves that is
+/// the transaction id, SHA-256 of the data. verify-384 holds a proof
+/// against SHA-384 of that id (what `P384PrivateKey` signs), so a P-384 key
+/// is handed that.
+#[cfg(not(target_family = "wasm"))]
+fn token_digest(pubkey: &[u8], data: &[u8]) -> Vec<u8> {
+    let id = Sha256::digest(data);
+    match crate::key_type(pubkey) {
+        Some(crate::KeyType::Secp384r1) => Sha384::digest(id).to_vec(),
+        _ => id.to_vec(),
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS11PrivateKey {
     fn get_claim(&self) -> crate::Claim {
@@ -414,15 +428,7 @@ impl Signer for PKCS11PrivateKey {
         }
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
-        // The token signs the digest it is handed. For the 256-bit curves
-        // that is the transaction id, SHA-256 of the data. verify-384 holds
-        // a proof against SHA-384 of that id (what `P384PrivateKey` signs),
-        // so a P-384 key is handed that.
-        let id = Sha256::digest(data);
-        let digest = match crate::key_type(&self.pubkey) {
-            Some(crate::KeyType::Secp384r1) => Sha384::digest(id).to_vec(),
-            _ => id.to_vec(),
-        };
+        let digest = token_digest(&self.pubkey, data);
         let session = self.session.lock().unwrap();
         // The token returns whichever s it computed.
         let signature = session.sign(&Mechanism::Ecdsa, self.key, &digest).unwrap();
@@ -1570,6 +1576,41 @@ mod tests {
             let key = spki_of(params, &point);
             assert_eq!(crate::key_type(&key), Some(key_type));
             assert_eq!(normalize_signature(vec![0xa5; 96], &key), vec![0xa5; 96]);
+        }
+    }
+
+    /// What a token is handed for a key of each type, with no token: the
+    /// transaction id (SHA-256 of the data) for the two 256-bit curves,
+    /// SHA-384 of that id for P-384. The digests here are of "abc" and were
+    /// made by another program (`openssl dgst`), not by this one's hashes.
+    #[test]
+    fn a_token_is_handed_the_digest_its_key_type_signs() {
+        fn unhex(text: &str) -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        // SHA-256("abc"), and SHA-384 of those 32 bytes
+        let id = unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let id_384 = unhex(concat!(
+            "707c665f3478082cad5b4e4c2e616b4672949438b4811f82",
+            "6031de3a6f5ac1d46b019655abfd5802adafe4b5bc2f61a7"
+        ));
+        for (params, key_type, coordinate, digest) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1, 32, &id),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1, 32, &id),
+            (&P384_PARAMS[..], crate::KeyType::Secp384r1, 48, &id_384),
+        ] {
+            // the key with a compressed point, and with an uncompressed one
+            for point in [
+                [&[0x02][..], &vec![0x11; coordinate]].concat(),
+                [&[0x04][..], &vec![0x11; 2 * coordinate]].concat(),
+            ] {
+                let key = spki_of(params, &point);
+                assert_eq!(crate::key_type(&key), Some(key_type));
+                assert_eq!(&token_digest(&key, b"abc"), digest, "{key_type:?}");
+            }
         }
     }
 
