@@ -455,7 +455,207 @@ namespace
    {
       return std::vector<char>(1, static_cast<char>(answer));
    }
+
+   // The trace of `verifySys` of `service`, wherever it is in the trace
+   const ActionTrace* verifyTraceOf(const ActionTrace& action, AccountNumber service)
+   {
+      if (action.action.service == service && action.action.method == MethodNumber{"verifySys"})
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = verifyTraceOf(*below, service))
+               return found;
+      return nullptr;
+   }
+
+   // A chain with one account that signs in by key, and a service that
+   // says whom a token is for. alice's key is with auth-sig, which stores
+   // it beside the id of the code that the key type's checker account
+   // holds.
+   struct KeySignIn
+   {
+      DefaultTestChain  t;
+      AccountNumber     alice   = t.addAccount("alice"_a);
+      AccountNumber     getUser = t.addService("get-user", "GetUser.wasm");
+      std::vector<char> key{aliceKeys.first.data.begin(), aliceKeys.first.data.end()};
+      AccountNumber     checker = requireVerifierFor(aliceKeys.first.data);
+      // The id of the code the checker's account holds: what `checkerId`
+      // of that account gives a signer
+      CodeId        checkerCode = {};
+      std::uint32_t number      = 0;
+
+      KeySignIn()
+      {
+         t.from(getUser).to<HttpServer>().registerServer(getUser);
+         t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+         checkerCode = idOfCode(t, checker);
+      }
+
+      // A sign-in as alice under the claim every signer of this tree forms
+      // for her key: the id of the checker's code, and the key. Without
+      // its proof. (Another sign-in each time: one is exchanged once.)
+      SignedTransaction signIn()
+      {
+         const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                             std::chrono::system_clock::now()) +
+                                         std::chrono::seconds(10),
+                           .flags = Tapos::do_not_broadcast_flag};
+         transactor<LoginInterface> login{alice, getUser};
+         return signInWith(tapos, login.loginSys("psibase.io", ++number),
+                           {claimBy(checkerCode, key)});
+      }
+      // The signature of alice's key for it
+      std::vector<char> signatureOf(const SignedTransaction& strx)
+      {
+         const auto proof = sign(aliceKeys.second, signedFor(strx));
+         return std::vector<char>(proof.begin(), proof.end());
+      }
+      HttpReply post(const SignedTransaction& strx)
+      {
+         return t.post(Transact::service, "/login",
+                       RawBody{"application/octet-stream", psio::to_pssz(strx)});
+      }
+      // Whom the token of a sign-in that was taken is for
+      std::optional<AccountNumber> signedInAs(const HttpReply& reply)
+      {
+         auto token  = psio::from_json<LoginReply>(replyText(reply)).access_token;
+         auto client = t.http(getUser).auth_bearer(token);
+         return client.get<std::optional<AccountNumber>>("/");
+      }
+   };
 }  // namespace
+
+// THE TWO CASES BELOW ARE THAT A SIGN-IN CANNOT BE HAD WITHOUT THE KEY, and
+// can be had with it. They were written before the door (r-transact,
+// POST /login) asked a claim's code by its id, and committed on that tree:
+// there the door called the ACCOUNT whose number a claim's 8 bytes are,
+// while the account's auth service (auth-sig) took those 8 bytes for the
+// id of code. Each says what it did on that tree.
+//
+// WRITTEN, NOT BUILT OR RUN. With the door asking by id they pass only on
+// the Rust tester (`Invalid call flags: 3` on the other, as the cases
+// further down: gofractally/psibase#3275).
+
+// (a) AN HONEST SIGN-IN BY KEY. alice's key is stored with auth-sig; the
+// sign-in's claim is the id of the checker's code and the key, as every
+// signer forms it; the proof is the key's signature. Signed in, as alice.
+//
+// On the tree whose door called the account of that number: it fails. No
+// account has that number, the node ends the request (`unknown service
+// account`), and the status is 500 where 200 is required: nobody signed in
+// by key through this door.
+TEST_CASE("A sign-in by key: the claim names the checker's code by its id, and the key's "
+          "signature signs in")
+{
+   KeySignIn f;
+   auto      strx = f.signIn();
+   strx.proofs.push_back(f.signatureOf(strx));
+   auto reply = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(f.signedInAs(reply) == std::optional{f.alice});
+}
+
+// (b) NO SIGN-IN WITHOUT THE KEY, ALSO WHERE AN ACCOUNT HAS THE NUMBER
+// THAT THE ID OF THE CHECKER'S CODE IS. A claim's 8 bytes are the id of
+// code. Read as an account's number, they name whatever account has that
+// number. This case makes that state, and holds the door to its rule: a
+// proof is put to the code the id names (the checker's), and to no account.
+//
+// THE TEST PUTS THE STATE THERE. The accounts service is asked for the
+// account first, as it is asked for any; where it refuses the number, the
+// test writes the account's row with the tester's own access to the
+// chain's state. The row of its code is written the same way: the code of
+// the stand-in (CheckerStub), which answers `true` to a proof of the one
+// byte that asks it to. Whether somebody could REGISTER an account of such
+// a number is a question of the coding of names and none of this case's
+// (rust/psibase/tests/id_as_account.rs).
+//
+// Then a sign-in as alice under her own claim (the id and her stored key)
+// with a proof that is no signature. It must be refused; and after it,
+// the key's signature of the same sign-in is taken.
+//
+// On the tree whose door called the account of that number: it fails. The
+// account's code answered `true`, auth-sig found the claim to be alice's,
+// and the request was signed in as alice: the status is 200 and the token
+// is hers. With the door asking by id: refused, 500, in the door's words
+// (the checker's code aborts on a proof that is no signature, and an
+// abort's own words do not come through `checkerAccepts`).
+TEST_CASE("No sign-in without the key: an account whose number is the id of the checker's code "
+          "answers for no claim")
+{
+   KeySignIn f;
+   auto&     t   = f.t;
+   auto      bob = t.addAccount("bob"_a);
+   t.addService(CheckerStub::service, "CheckerStub.wasm");
+   const Claim         claim    = claimBy(f.checkerCode, f.key);
+   const AccountNumber numbered = claim.service;
+   REQUIRE(!t.kvGet<CodeRow>(CodeRow::db, codeKey(numbered)).has_value());
+
+   // THE STATE. The account: asked of the accounts service, by an account
+   // like any other; and written by the test where that service refuses.
+   transactor<Accounts> accounts{bob, Accounts::service};
+   const bool           registered =
+       !t.pushTransaction(t.makeTransaction({accounts.newAccount(
+                              numbered, AuthAny::service, NewAccountMode::requireNew)}))
+            .error;
+   // (the tester writes the chain's state between blocks only)
+   t.finishBlock();
+   if (!registered)
+      Accounts::Tables{Accounts::service, KvMode::readWrite}
+          .open<SystemService::AccountTable>()
+          .put(SystemService::Account{
+              .accountNum = numbered, .authService = AuthAny::service, .authSequence = 0});
+   // Its code: the row of the stand-in's code, under that number
+   {
+      auto code = t.kvGet<CodeRow>(CodeRow::db, codeKey(CheckerStub::service));
+      REQUIRE(code.has_value());
+      code->codeNum = numbered;
+      code->flags   = 0;
+      t.kvPut(CodeRow::db, codeKey(numbered), *code);
+   }
+   tester::raw::commitState(t.nativeHandle());
+
+   // (the state is as said: called by ACCOUNT, the code under that number
+   // answers `true` to a proof that is no signature)
+   const auto noSignature = asking(CheckerStub::answersTrue);
+   {
+      transactor<CheckerStub> there{bob, numbered};
+      auto                    trace = t.pushTransaction(
+          t.makeTransaction({there.verifySys(Checksum256{}, claim, noSignature)}));
+      INFO("the state the case needs is not there: " << trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      const ActionTrace* answered = nullptr;
+      for (const auto& action : trace.actionTraces)
+         if (!answered)
+            answered = verifyTraceOf(action, numbered);
+      REQUIRE(answered != nullptr);
+      REQUIRE(answered->rawRetval == std::vector<char>{1});
+   }
+
+   // THE SIGN-IN: as alice, under her claim, with a proof that is no
+   // signature. Refused.
+   auto strx = f.signIn();
+   REQUIRE(strx.transaction->claims()[0].unpack() == claim);
+   strx.proofs.push_back(noSignature);
+   auto reply = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   if (static_cast<int>(reply.status) == 200)
+   {
+      const auto who = f.signedInAs(reply);
+      FAIL("SIGNED IN WITHOUT THE KEY, as " << (who ? who->str() : std::string{"nobody"}));
+   }
+   CHECK(static_cast<int>(reply.status) == 500);
+   CHECK(replyText(reply).find(notAccepted) != std::string::npos);
+
+   // (the refusal spent nothing, and the account of that number is in
+   // nobody's way: the key's own signature of the same sign-in is taken)
+   strx.proofs[0] = f.signatureOf(strx);
+   reply          = f.post(strx);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << replyText(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(f.signedInAs(reply) == std::optional{f.alice});
+}
 
 // A SIGN-IN'S CLAIMS NAME CODE BY ITS ID (doc/consensus/claims-build.md,
 // 3.5, "Who moves to it"). r-transact asks the account's auth service
