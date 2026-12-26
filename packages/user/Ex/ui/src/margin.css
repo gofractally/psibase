@@ -263,7 +263,8 @@
 .pos .ppl{position:relative;display:flex;flex-direction:column;align-items:flex-end;line-height:1.2;border-radius:6px;cursor:pointer}
 .pos .ppl small{font-size:11px;color:var(--ink3)}
 .pos .ppl b{font-size:15px;font-weight:600;white-space:nowrap}
-.pos .ppl b i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
+/* (the share, and it alone: the figure's token has a coin, drawn as coins are everywhere) */
+.pos .ppl b>i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
 .plevel{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:13px}
 .plevel>span:first-child{color:var(--ink2)}
 .plevel .lvl .lb{width:150px}
