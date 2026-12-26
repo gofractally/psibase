@@ -5,13 +5,11 @@
 //! (`MAX_RUNS`, `MAX_BYTES`), and `remember` for a run with the codes it
 //! called. The tests that need none of them are `nested_check_reuse.rs`.
 //!
-//! THE DOORS ARE THERE AND THE NODE DOES NOT GO THROUGH THEM YET: it
-//! still remembers in `block_context`, runs that called nothing only, and
-//! counts nothing here. So both tests fail today on what the node does,
-//! at their first question of it: no run is counted, and the pre-check of
-//! a calling checker is not remembered. (`forget_claim_runs` is the door
-//! of the node the other file empties the memory by: a node has ONE
-//! memory, and that door empties it.)
+//! Both were written before the node went through those doors, and failed
+//! until it did, at their first question of it: no run was counted there,
+//! and the pre-check of a calling checker was not remembered.
+//! (`forget_claim_runs` is the door of the node the other file empties the
+//! memory by: a node has ONE memory, and that door empties it.)
 
 mod common;
 mod nested_reuse;
@@ -42,9 +40,6 @@ fn since(before: Counts, now: Counts) -> Counts {
 /// taken. Then a checker that calls nothing (taken), and one whose
 /// pre-check did not accept (remembered nowhere: run at the block). And
 /// the same claims checked with no token: a run each.
-///
-/// FAILS TODAY: the node counts nothing here, so the first sum is
-/// nothing where the one run on a worker is asked.
 ///
 /// WOULD FAIL IF a count were kept in one place for all threads and
 /// handed out as this thread's (the pre-checks, made on other threads,
@@ -134,9 +129,6 @@ fn the_three_counts_of_claim_runs_are_each_threads_own_and_summed_for_a_reader()
 /// the bound in count is reached; and the claim whose remembered run was
 /// taken with no run before that is, after it, simply run again, with the
 /// same left as on the node that holds nothing.
-///
-/// FAILS TODAY: the node does not remember the pre-check of a calling
-/// checker here, so nothing is held where its one run is asked.
 ///
 /// WOULD FAIL IF the bytes counted left out the called codes (the count of
 /// runs would be the only bound, and it allows 65,536 runs of 63 codes

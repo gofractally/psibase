@@ -1,20 +1,21 @@
 //! A NODE'S OWN PRE-CHECK OF A CLAIM WHOSE CODE CALLS OTHER CODE, TAKEN IN
-//! PLACE OF A SECOND RUN (gofractally/psibase#3275). The tests, written
-//! before the thing is built.
+//! PLACE OF A SECOND RUN (gofractally/psibase#3275;
+//! doc/consensus/claims-build.md, 3.2 and 4.5).
 //!
-//! TODAY a pre-check that accepted is remembered only where the claim's
-//! code called nothing: the token of a run that made a call stands for
-//! nothing, and the claim is run again where its transaction is checked
-//! for a block. WHAT IS TO BE BUILT: the token of an accepted run that
-//! made calls commits to the codes the run called, each as its id and the
-//! hash it was loaded with, and to the chain's limit of calls open one
-//! inside another; the process remembers the ids beside the run; and the
-//! check for a block looks each id up on the block's own state, makes the
-//! token again from what it finds there, and takes the remembered run only
-//! where that is the token it was handed. Anything else (a called code the
-//! chain no longer holds, other code under the id, another limit, a node
-//! started again, a run the memory dropped) and the claim is RUN. Nothing
-//! is ever accepted or refused from memory against the state.
+//! WHAT THE NODE DOES. A pre-check that accepted is remembered, whether
+//! the claim's code called other code or called nothing. The token of an
+//! accepted run that made a call commits to the codes the run called, each
+//! as its id and the hash it was loaded with, and to the chain's limit of
+//! calls open one inside another, beside the claim's code and the chain's
+//! limits for proofs; the process remembers those codes with the run
+//! (`psinode_native::claim_memory`); and the check for a block looks each
+//! id up on the block's own state, makes the token again from what it
+//! finds there, and takes the remembered run only where that is the token
+//! it was handed. Anything else (a called code the chain no longer holds,
+//! other code under the id, another limit, a node started again, a run the
+//! memory dropped) and the claim is RUN. Nothing is ever accepted or
+//! refused from memory against the state. The token of a run that made no
+//! call is the bytes it always was.
 //!
 //! It is the node's own matter, so the one thing every test here asks is
 //! that TWO NODES ON THE SAME BLOCKS, one that made the pre-check and is
@@ -22,14 +23,15 @@
 //! block in the same words (`nested_reuse::Pair`). Where the remembered
 //! run is to be taken, they are also asked how many runs each made.
 //!
-//! Above each test: whether it passes today, and THE ONE CHANGE TO THE
-//! CODE, ONCE THE THING IS BUILT, THAT WOULD MAKE IT FAIL. The tests that
-//! pass today hold what must not change; those that fail today fail in
-//! their last assertions, on the count of runs, after everything they ask
-//! of the verdict and of what is charged has passed.
+//! The tests (a) to (k) were written before the thing was built. Above
+//! each test: THE ONE CHANGE TO THE CODE THAT WOULD MAKE IT FAIL. Three
+//! failed until it was built, the node with the token running the claim
+//! again: (e), (f), and the test of what a pre-check remembers of a run.
+//! The others hold what must not change, and passed before as after.
 //!
-//! The three counters and the bound in bytes of what is remembered have no
-//! door to be read through yet: their tests are `nested_check_reuse_doors.rs`.
+//! The three counts and the bound in bytes of what is remembered are read
+//! through the doors of the memory: their tests are
+//! `nested_check_reuse_doors.rs`.
 
 mod common;
 mod nested_reuse;
@@ -37,7 +39,7 @@ mod nested_reuse;
 use nested_reuse::*;
 use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
 use psibase::{AccountNumber, Action, CodeByHashRow};
-use psinode_native::block_context::{forget_claim_runs, remember_claim_run};
+use psinode_native::block_context::{claim_work, forget_claim_runs, remember_claim_run};
 use psinode_native::claim_memory::{self, Called, Remembered};
 
 /// (a) THE LIMIT OF CALLS OPEN ONE INSIDE ANOTHER CHANGED BETWEEN THE
@@ -49,12 +51,9 @@ use psinode_native::claim_memory::{self, Called, Remembered};
 /// second calls no OTHER code: its run draws the setup of none
 /// (`Run::called` is 0), and all the same it hangs on the limit.
 ///
-/// Passes today (a run that made a call leaves a token that stands for
-/// nothing).
-///
 /// WOULD FAIL IF the limit of the state the run read were left out of what
 /// the token commits to; and, by its second shape, if "this run called
-/// nothing, its token keeps the bytes it has today" were decided by
+/// nothing, its token keeps the bytes it always had" were decided by
 /// `Run::called == 0` in place of whether the run made a call at all: the
 /// node with the token would take the remembered run and accept what the
 /// other refuses.
@@ -121,8 +120,6 @@ fn a_changed_depth_limit_refuses_on_both_nodes_in_a_block_they_are_given() {
 /// token, the check on the second fork runs the claim and refuses it, as
 /// the node that holds nothing does; on the first fork both accept.
 ///
-/// Passes today.
-///
 /// WOULD FAIL IF the token committed to the IDS of the called codes
 /// without the hash each was loaded with, or took the hash from what the
 /// process remembers in place of the state the check is made on: the node
@@ -178,13 +175,13 @@ fn the_same_id_naming_other_code_on_another_fork_is_run_and_judged_afresh() {
 /// failure. A block then stores the code. In the next block the claim is
 /// run by both nodes and accepted by both. And a pre-check that ran to its
 /// end and did not accept (the code it calls answers no): its claim is run
-/// at the block by both nodes too, and refused by both.
+/// at the block by both nodes too, and refused by both. Of neither
+/// pre-check does the memory hold anything.
 ///
-/// Passes today.
-///
-/// WOULD FAIL IF a pre-check that did not accept were remembered, or its
-/// token taken for a verdict: the node with the token would refuse, from
-/// memory, a claim the state accepts.
+/// WOULD FAIL IF a pre-check that did not accept were remembered (it would
+/// take the place of a run that can be taken), or its token taken for a
+/// verdict: the node with the token would refuse, from memory, a claim the
+/// state accepts.
 #[test]
 fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() {
     let _one = one_at_a_time();
@@ -198,8 +195,10 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
         &[(id_of(&top), b"a proof".to_vec())],
         None,
     );
+    let held = claim_memory::holds();
     let (token, ended) = pair.pre_check(&trx);
     assert_eq!(ended.as_deref(), Some(CALLS_NOT_HELD));
+    assert_eq!(claim_memory::holds(), held, "nothing is remembered of it");
     pair.block(vec![stores(&leaf)]);
     let [with, without] = pair.claim(&trx, token);
     assert!(without.checked.is_ok(), "{:?}", without.checked);
@@ -217,8 +216,10 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
         &[(id_of(&relays_no), b"a proof".to_vec())],
         None,
     );
+    let held = claim_memory::holds();
     let (token, ended) = pair.pre_check(&trx);
     assert_eq!(ended.as_deref(), Some(NOT_ACCEPTED));
+    assert_eq!(claim_memory::holds(), held, "nothing is remembered of it");
     let [with, without] = pair.claim(&trx, token);
     let refused = Err(NOT_ACCEPTED.to_string());
     assert_eq!((&with.checked, &without.checked), (&refused, &refused));
@@ -237,8 +238,6 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
 /// second claim and refuse it, in the node's words for a call of code the
 /// chain does not hold. THE BINDING OF THE ID IS STILL THERE, with the
 /// same hash (table 31 is for good): what is gone is the code.
-///
-/// Passes today.
 ///
 /// WOULD FAIL IF the check at the block found the hash of a called code by
 /// the binding of its id alone, and did not ask whether the chain still
@@ -300,8 +299,8 @@ fn a_called_code_no_longer_held_refuses_on_both_nodes_in_a_block_they_are_given(
 /// on both: the gas the sender is charged, and the run priced with the
 /// code it called and the pages of both instances.
 ///
-/// FAILS TODAY, in its last assertion: the node with the token runs the
-/// claim again (`(1, 1)` where `(0, 1)` is asked).
+/// FAILED UNTIL IT WAS BUILT, in its last assertion: the node with the
+/// token ran the claim again (`(1, 1)` where `(0, 1)` is asked).
 ///
 /// WOULD FAIL IF what the token commits to took in anything of the chain's
 /// state besides the claim's code, the limits for proofs, the called
@@ -358,8 +357,8 @@ fn a_calling_checkers_remembered_run_is_taken_in_a_block_a_node_is_given() {
 /// at the block in either case: the one run was the pre-check's, on a
 /// worker's thread.
 ///
-/// FAILS TODAY, in its last assertions: the node with the token runs each
-/// claim again (`(1, 1)` where `(0, 1)` is asked).
+/// FAILED UNTIL IT WAS BUILT, in its last assertions: the node with the
+/// token ran each claim again (`(1, 1)` where `(0, 1)` is asked).
 ///
 /// WOULD FAIL IF what is remembered of a calling run left out the codes it
 /// called or the pages (priced as a run that called nothing, it is under
@@ -474,8 +473,8 @@ fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_
 /// calls only its own id, which made a call and called no code; and a
 /// code that makes no call.
 ///
-/// FAILS TODAY: the node remembers nothing here, where each run is asked
-/// for.
+/// FAILED UNTIL IT WAS BUILT: the node remembered nothing of a run that
+/// made a call, where each run is asked for.
 ///
 /// WOULD FAIL IF a pre-check kept another count for a calling run than a
 /// run at a block leaves (the setups and pages it does not draw taken out
@@ -549,6 +548,208 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
     }
 }
 
+/// The stored checker of secp256k1 signatures, as the chain's packages
+/// have it (`packages/system/VerifyK1/service-rs`).
+const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
+/// What that checker ends a run with where the signature is not the key's.
+const INVALID: &str = "signature invalid";
+
+/// A public key on secp256k1 as that checker reads it from a claim: the
+/// DER SubjectPublicKeyInfo of the point (the neighbouring file's `spki`,
+/// `claim_gas_checkers.rs`).
+fn k1_public_key(point: &[u8]) -> Vec<u8> {
+    const ALGORITHM: &[u8] = &[
+        0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81,
+        0x04, 0x00, 0x0a,
+    ];
+    let mut key = vec![0x30, (ALGORITHM.len() + 3 + point.len()) as u8];
+    key.extend_from_slice(ALGORITHM);
+    key.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+    key.extend_from_slice(point);
+    key
+}
+
+/// THE SHAPE OF THE PACKAGED CHECKER THAT CALLS, WITH THE STORED KEY
+/// CHECKER BEHIND IT: what the reuse is for. The relay's checker
+/// (`packages/user/Relay/verify`) has a key checker look at each signature
+/// of the other chain: one call for each signature, all of them to ONE
+/// other code, and a signature that is not the key's ends the run. Its own
+/// module is not among the stored modules a test can load here, so the
+/// claim's code is a checker written here that makes those calls and does
+/// nothing else: it calls the stored checker of secp256k1 signatures once
+/// for each of 3 signatures, and of 15, with what it was handed, which is
+/// the hash the node hands a claim's code, a key, and that key's signature
+/// of the hash. Every call is a whole check of a signature.
+///
+/// The node that made the pre-check makes NO run where the transaction is
+/// checked for a block: it enters neither code there and counts no unit.
+/// The other makes the one run, through both codes, and checks every
+/// signature again. Both accept and leave the same: the run priced with
+/// the ONE code it called, however often, and the page of each of the two
+/// instances. Summed over the threads: one run on a worker, and then a
+/// remembered run taken at each of the four checks of the first node
+/// (three asked of it directly, one for the block) and a run made at each
+/// of the four of the other. And a signature that is not the key's is
+/// refused by the pre-check and, with a run each, by both nodes.
+///
+/// It prints what was counted and how long each check took (run with
+/// `--nocapture`; the times are of one machine and are asserted nowhere).
+///
+/// WOULD FAIL IF the remembered run of a checker that calls were not taken
+/// (the node with the token would check the signatures again); if a code
+/// called more than once were remembered or priced once for each call; or
+/// if the node with the token took a run for a proof no run accepted.
+fn the_relays_shape(path: Path) {
+    use k256::ecdsa::signature::hazmat::PrehashSigner;
+    use k256::ecdsa::{Signature, SigningKey};
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-relay-{path:?}"), path);
+    let key_checker = row_of(VERIFY_K1_WASM);
+    let sizes = [3usize, 15];
+    let checkers =
+        sizes.map(|times| row_of(&calls_often(times as u32, id_of(&key_checker), times)));
+    pair.block(vec![stores(&key_checker)]);
+    pair.block(checkers.iter().map(stores).collect());
+    let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+    let public = k1_public_key(key.verifying_key().to_encoded_point(true).as_bytes());
+    let signed = |hash: &[u8; 32]| {
+        let signature: Signature = key.sign_prehash(hash).unwrap();
+        let signature = signature.normalize_s().unwrap_or(signature);
+        signature.to_bytes().to_vec()
+    };
+    let called: Called = (
+        psibase::code_id(&key_checker.codeHash),
+        key_checker.codeHash,
+    );
+    // ONE SIGNATURE CHECKED BY THE KEY CHECKER ITSELF, as the code of a
+    // claim of its own: what one whole check counts
+    let alone = {
+        let claim = |proof: Vec<u8>| {
+            keyed_claim_trx(pair.slot(), ample(), id_of(&key_checker), &public, proof)
+        };
+        let hash = pair.with.signed_hash(&pair.with.head(), &claim(Vec::new()));
+        let checked = pair
+            .without
+            .check_at(&pair.without.head(), &claim(signed(&hash)), &[]);
+        checked.result.expect("accepted").runs[0]
+    };
+    assert_eq!((alone.called, alone.pages), (0, 1));
+    println!("one signature checked by the key checker itself: {alone:?}");
+    for (signatures, row) in sizes.into_iter().zip(&checkers) {
+        // (a whole check of a signature counted some 5,850,000 when this
+        // was written; the called code's setup and the two pages are
+        // 1,500,000 more under the default pair)
+        let needs = signatures as u64 * 6_000_000 + 2_000_000;
+        let budget = claim_gas::budget(DEFAULT_PAIR, &[needs]).unwrap();
+        let claim =
+            |proof: Vec<u8>| keyed_claim_trx(pair.slot(), budget, id_of(row), &public, proof);
+        let hash = pair.with.signed_hash(&pair.with.head(), &claim(Vec::new()));
+
+        // A SIGNATURE THAT IS NOT THE KEY'S OF THIS HASH: the key's, of
+        // another
+        let bad = claim(signed(&[0x5a; 32]));
+        let (bad_token, ended) = pair.pre_check(&bad);
+        assert!(
+            ended
+                .as_deref()
+                .is_some_and(|ended| ended.contains(INVALID)),
+            "{ended:?}"
+        );
+        let [with, without] = pair.checks(&bad, bad_token);
+        assert!(
+            matches!(&without.result, Err(words) if words.contains(INVALID)),
+            "{:?}",
+            without.result
+        );
+        assert_eq!(with, without);
+        assert_eq!(with.runs, 1);
+
+        // THE KEY'S SIGNATURE: one run, on a worker
+        let trx = claim(signed(&hash));
+        let before = claim_memory::counts_summed();
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(ended, None, "{signatures} signatures");
+        // The check on a node's head, asked twice so that the second has
+        // no loading of a module in it: what it answered, the units its
+        // runs drew on this thread, and how long it took
+        let twice = |node: &Node, tokens: &[[u8; 32]]| {
+            let head = node.head();
+            let first = node.check_at(&head, &trx, tokens);
+            let units = claim_work().units;
+            let began = std::time::Instant::now();
+            let again = node.check_at(&head, &trx, tokens);
+            let took = began.elapsed();
+            assert_eq!(first, again);
+            (again, claim_work().units - units, took)
+        };
+        let (with, with_units, with_took) = twice(&pair.with, &[token]);
+        let (without, without_units, without_took) = twice(&pair.without, &[]);
+        let run = without.result.as_ref().expect("accepted").runs[0];
+        assert_eq!(
+            (run.called, run.pages),
+            (1, 2),
+            "one other code, however often it is called"
+        );
+        // (what a check counts moves a little with the hash that was
+        // signed: within a twentieth of the one above)
+        assert!(
+            run.counted >= signatures as u64 * (alone.counted - alone.counted / 20),
+            "{run:?}: every call is a whole check of a signature, as {alone:?}"
+        );
+        assert_eq!(with.result, without.result);
+        assert_eq!((with.runs, with_units), (0, 0));
+        assert_eq!(without.runs, 1);
+        assert!(without_units >= run.counted, "{without_units} of {run:?}");
+        // What the pre-check left to be taken
+        assert_eq!(
+            claim_memory::recall(&token, |_| Ok::<_, psinode_native::Error>(Some(called.1)))
+                .unwrap(),
+            Some(Remembered {
+                run,
+                called: Some(vec![called]),
+            })
+        );
+
+        // THE BLOCK
+        let [in_with, in_without] = pair.claim(&trx, token);
+        assert_eq!(in_with.checked, in_without.checked);
+        assert_eq!((&in_with.refused, &in_without.refused), (&None, &None));
+        assert_eq!((in_with.runs, in_without.runs), (0, 1));
+        let now = claim_memory::counts_summed();
+        let counted = [
+            now.on_workers - before.on_workers,
+            now.at_blocks - before.at_blocks,
+            now.taken - before.taken,
+        ];
+        assert_eq!(counted, [1, 4, 4], "on workers, at blocks, taken");
+        println!(
+            "the relay's shape, {signatures} signatures, {path:?}: the run counted {} units, \
+             called {} code, held {} pages; checked for a block WITH the memory: {} runs, \
+             {with_units} units, {with_took:?}; WITHOUT: {} runs, {without_units} units, \
+             {without_took:?}; summed over the threads: {} run on a worker, {} at blocks, \
+             {} remembered runs taken",
+            run.counted,
+            run.called,
+            run.pages,
+            with.runs,
+            without.runs,
+            counted[0],
+            counted[1],
+            counted[2],
+        );
+    }
+}
+
+#[test]
+fn the_relays_shape_is_checked_once_on_a_worker_in_a_block_a_node_makes() {
+    the_relays_shape(Path::Produced);
+}
+
+#[test]
+fn the_relays_shape_is_checked_once_on_a_worker_in_a_block_a_node_is_given() {
+    the_relays_shape(Path::Received);
+}
+
 /// (g) A NODE STARTED AGAIN REMEMBERS NOTHING (`forget_claim_runs` is what
 /// stands for the new process's empty memory here; a test cannot end the
 /// process it runs in). A token of a pre-check it made before may still
@@ -557,8 +758,6 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
 /// calls nothing, and the claim of one that calls, are run and accepted as
 /// on the node that holds nothing, and the check leaves the same. And
 /// where the called code's last copy was removed as well, both refuse.
-///
-/// Passes today.
 ///
 /// WOULD FAIL IF a token that is the one the state makes were taken for
 /// the verdict by itself, where the process remembers no run under it
@@ -612,8 +811,8 @@ fn a_node_started_again_runs_every_claim_whatever_token_it_is_handed() {
 /// with the same left as on the node that holds nothing; so is the claim
 /// of a checker that calls.
 ///
-/// Passes today. (The bound in BYTES, and that the memory started over,
-/// are read through doors that do not exist yet: `nested_check_reuse_doors.rs`.)
+/// (The bound in BYTES, and that the memory started over, are asked in
+/// `nested_check_reuse_doors.rs`.)
 ///
 /// WOULD FAIL IF starting over left something behind that a check still
 /// answers from (the list of called ids kept apart from the runs and not
@@ -664,8 +863,6 @@ fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
 /// refuses it in the node's words for a call of code the chain does not
 /// hold, as the node that holds nothing does.
 ///
-/// Passes today.
-///
 /// WOULD FAIL IF an id the state does not bind were passed over where the
 /// token is made again from the state (left out of the list, or given the
 /// hash the process remembers for it) in place of ending the lookup with
@@ -713,25 +910,24 @@ fn a_called_id_bound_to_nothing_on_the_blocks_fork_is_run_and_refused_by_both_no
 }
 
 /// (k) THE CHAIN'S LIMITS FOR PROOFS CHANGED BETWEEN THE PRE-CHECK AND THE
-/// BLOCK, FOR A RUN THAT CALLS. The row of those limits is in what today's
-/// token commits to, and what a calling run is remembered under must keep
-/// it while it gains the list of called codes and the limit of open
-/// calls. Twice over. A row that changes no verdict (room for 31 codes in
-/// one check where a chain starts with 32): the node with the token RUNS
-/// the claim again, and both accept with the same left. Then a row under
-/// which the check cannot pass (room for ONE code, so none for the code
-/// the claim's code calls): both run it and both refuse, in the node's
-/// words for a code beyond the count.
+/// BLOCK, FOR A RUN THAT CALLS. The row of those limits is in what the
+/// token of a run that made no call commits to, and the token of a run
+/// that made one keeps it beside the list of called codes and the limit
+/// of open calls. Twice over. A row that changes no verdict (room for 31
+/// codes in one check where a chain starts with 32): the node with the
+/// token RUNS the claim again, and both accept with the same left. Then a
+/// row under which the check cannot pass (room for ONE code, so none for
+/// the code the claim's code calls): both run it and both refuse, in the
+/// node's words for a code beyond the count.
 ///
 /// That the change of the row reaches a token at all is shown in the same
 /// test by a checker that calls nothing: its remembered run, which would
 /// be taken, is not taken once the row has changed.
 ///
-/// Passes today. For the run that calls it passes for a reason the thing
-/// to be built takes away: today such a run's token stands for nothing
-/// whatever the row says, so the claim is run again by both nodes in any
-/// case. Once calling runs are remembered, only the row in what the token
-/// commits to keeps it passing.
+/// Before runs that made a call were remembered this passed for another
+/// reason: the token of such a run stood for nothing whatever the row
+/// said, so the claim was run again by both nodes in any case. Now only
+/// the row in what the token commits to keeps it passing.
 ///
 /// WOULD FAIL IF what a calling run's token commits to were made of the
 /// claim's code, the called codes and the limit of open calls WITHOUT the
@@ -809,23 +1005,21 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// (h) A CHECKER THAT CALLS NOTHING: ITS TOKEN IS THE BYTES IT IS TODAY,
-/// AND IT IS TAKEN AS IT IS TODAY. Two pins of the bytes. One is the
-/// rule, made here again from its parts: the hash of the run's outcome,
-/// its mode, the action, and a context that is the hash of the code's
-/// hash, the hash of the chain's limits for proofs as they are stored
-/// (none on this chain) and `false`. The other is one token as 32 bytes
-/// written here: of a made-up action on code stored in the form that is
-/// not compressed, so that nothing of it hangs on a block's id or on a
-/// compressor.
+/// (h) A CHECKER THAT CALLS NOTHING: ITS TOKEN IS THE BYTES IT WAS BEFORE
+/// RUNS THAT MADE A CALL WERE REMEMBERED, AND IT IS TAKEN AS IT WAS. Two
+/// pins of the bytes. One is the rule, made here again from its parts:
+/// the hash of the run's outcome, its mode, the action, and a context
+/// that is the hash of the code's hash, the hash of the chain's limits
+/// for proofs as they are stored (none on this chain) and `false`. The
+/// other is one token as 32 bytes written here: of a made-up action on
+/// code stored in the form that is not compressed, so that nothing of it
+/// hangs on a block's id or on a compressor.
 ///
 /// And what such a token does: its claim is taken with no run by the node
 /// that holds it, also AFTER the limit of open calls was changed (a run
 /// that made no call does not hang on it, and its token does not commit to
 /// it), in a block the node makes and in one it is given, with the same
 /// left as on the node that holds nothing.
-///
-/// Passes today.
 ///
 /// WOULD FAIL IF the token of EVERY accepted run were given the new
 /// content (an empty list of called codes and the limit of open calls
@@ -881,7 +1075,7 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
         assert_eq!(hex(&pinned), hex(&token_of(made_up, plain.codeHash)));
         assert_eq!(hex(&pinned), PINNED);
 
-        // TAKEN AS TODAY, the limit of open calls changed in between
+        // TAKEN AS BEFORE, the limit of open calls changed in between
         pair.block(vec![sets_depth(8)]);
         let [with, without] = pair.claim(&trx, token);
         assert!(without.checked.is_ok(), "{:?}", without.checked);

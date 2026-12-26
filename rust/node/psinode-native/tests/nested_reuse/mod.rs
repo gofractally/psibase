@@ -17,7 +17,7 @@
 //! that they say the same of every block, in the same words.
 //!
 //! What a node remembers of its pre-checks is the process's
-//! (`block_context::claim_runs`), and both nodes of a pair are in this
+//! (`psinode_native::claim_memory`), and both nodes of a pair are in this
 //! process. The node that holds nothing is the one whose check is handed
 //! no token: a check that is handed none looks nothing up.
 //!
@@ -175,6 +175,42 @@ pub fn claims_trx(
     SignedTransaction {
         transaction: psio::pssz::Nested::new(&transaction).unwrap(),
         proofs: claims.iter().map(|(_, proof)| proof.clone()).collect(),
+        subjectiveData: None,
+    }
+}
+
+/// A transaction of ONE claim whose own bytes are `key` (what a key
+/// checker reads the public key from), with `proof` beside it: it names
+/// the block of `slot` and states `budget`, and its one action does
+/// nothing. What is signed for it does not hang on the proof
+/// ([`Node::signed_hash`]), so it is made once with no proof, to have the
+/// hash, and once more with the signature.
+pub fn keyed_claim_trx(
+    slot: u8,
+    budget: u16,
+    id: u64,
+    key: &[u8],
+    proof: Vec<u8>,
+) -> SignedTransaction {
+    let transaction = Transaction {
+        tapos: psibase::Tapos {
+            refBlockIndex: slot,
+            claimBudget: budget,
+            ..Default::default()
+        },
+        actions: vec![Action {
+            sender: conf(),
+            service: conf(),
+            ..Default::default()
+        }],
+        claims: vec![Claim {
+            service: AccountNumber::new(id),
+            rawData: key.to_vec(),
+        }],
+    };
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: vec![proof],
         subjectiveData: None,
     }
 }
@@ -536,14 +572,20 @@ impl Node {
         (Some(failure.error.to_string()), runs)
     }
 
+    /// The hash a node hands the code of every claim of `trx` on this
+    /// state: what a key signs. No proof of the transaction is in it.
+    pub fn signed_hash(&self, revision: &ConstRevisionPtr, trx: &SignedTransaction) -> [u8; 32] {
+        let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let id = psibase::sha256(trx.transaction.bytes());
+        bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap()
+    }
+
     /// The action a node runs for the first claim of `trx` on this state:
     /// what a pre-check is posted with, and what the check of the
     /// transaction makes for the claim again.
     pub fn verify_action(&self, revision: &ConstRevisionPtr, trx: &SignedTransaction) -> Action {
-        let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
-        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
-        let id = psibase::sha256(trx.transaction.bytes());
-        let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
+        let signed = self.signed_hash(revision, trx);
         psibase::make_verify_for(trx, &signed, 0).unwrap()
     }
 
