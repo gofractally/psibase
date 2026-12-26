@@ -1,0 +1,32 @@
+# An account's record as the auth service (auth-sig) holds it now, with every key it holds and, beside each, the
+# id of the code that checks that key's signatures (`checker`, 8 bytes): what a claim for the key names
+# (gofractally/psibase#3275). Prepared when the page is built (web-apps.cmake, psibase_page_queries) against the
+# schema the service publishes, packages/system/AuthSig/schema.bin, and asked at the service's POST /pql.
+#
+# THE SELECTION IS THE ONE OF packages/system/AuthSig/test/vectors/record-pql.json, member for member and in its
+# order: the answers of that file are read with this query (src/auth-record.test.ts), so a member added, removed
+# or moved here is one that file's answers no longer hold this reader to.
+query ($name: AccountNumber!) {
+    account(name: $name) {
+        account
+        owner { checker key seq }
+        active { checker key seq }
+        partner
+        pauseSeconds
+        freezeSeconds
+        state
+        stateSince
+        stateUntil
+        pending {
+            kind
+            owner { checker key seq }
+            active { checker key seq }
+            partner
+            pauseSeconds
+            freezeSeconds
+            requested
+        }
+        priorOwners { checker key seq expires paused }
+        nextRequestId
+    }
+}

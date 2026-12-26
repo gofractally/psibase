@@ -451,6 +451,7 @@ psibase_page_queries(PowerPlay_js
     QUERIES ${POWERPLAY_DIR}/ui/src/queries
     OUT ${POWERPLAY_DIR}/ui/src/generated
 )
+psibase_page_queries(Supervisor_js SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/schema.bin QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/queries OUT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/generated)
 
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no
