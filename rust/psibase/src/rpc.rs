@@ -3664,4 +3664,222 @@ mod claim_id_tests {
         };
         assert_ne!(key_of(&received[2]), key_of(&received[8]));
     }
+
+    /// How a node that wants a sign-in for the reading leaves a signer
+    /// without it: it answers a guest 401 as well, at once or after it
+    /// gave the guest the schema; it refuses the guest login, here in
+    /// RTransact's words for a proof made by a clock that is not the
+    /// node's; it wants a sign-in for the guest login too.
+    #[derive(Clone, Copy, Debug)]
+    enum NoGuestReads {
+        AGuestIsAnsweredTheSame,
+        AGuestIsRefusedTheQuestion,
+        TheGuestLoginIsRefused,
+        TheGuestLoginWantsASignIn,
+    }
+
+    const EVERY_WAY: [NoGuestReads; 4] = [
+        NoGuestReads::AGuestIsAnsweredTheSame,
+        NoGuestReads::AGuestIsRefusedTheQuestion,
+        NoGuestReads::TheGuestLoginIsRefused,
+        NoGuestReads::TheGuestLoginWantsASignIn,
+    ];
+
+    /// Such a node, on a chain where `auth-sig` holds `records`.
+    async fn a_chain_no_guest_reads(
+        how: NoGuestReads,
+        records: &[StoredKeys],
+    ) -> (Url, reqwest::Client) {
+        const ANOTHER_CLOCK: &[u8] = b"Guest login proof expired or too far in the future";
+        let node = a_node_holding(records);
+        let (url, client, _) = a_chain_played_by(move |request| {
+            let a_guest_login = request.line == A_GUEST_LOGIN;
+            match how {
+                NoGuestReads::AGuestIsRefusedTheQuestion
+                    if request.line == THE_SCHEMA && as_a_guest(request) =>
+                {
+                    node(request)
+                }
+                _ if of_the_reading(request) => sign_in_required(),
+                NoGuestReads::TheGuestLoginIsRefused if a_guest_login => {
+                    Some((400, "text/html", ANOTHER_CLOCK.to_vec()))
+                }
+                NoGuestReads::TheGuestLoginWantsASignIn if a_guest_login => sign_in_required(),
+                _ => node(request),
+            }
+        })
+        .await;
+        (url, client)
+    }
+
+    /// What a person reads, cause under cause, where such a node stopped
+    /// a signing: today's sentence; what the node refused, with
+    /// `what_to_do` under it, the words of the road the signing came by;
+    /// and the node's own words, with nothing added to them.
+    fn told(how: NoGuestReads, node: &Url, what_to_do: &str) -> Vec<String> {
+        const A_GUEST_TOO: &str =
+            "The node wants a sign-in for that reading, and answered a guest the same.";
+        const NO_GUEST: &str =
+            "The node wants a sign-in for that reading, and gave no guest login to read as.";
+        let port = node.port().unwrap();
+        let (refused, said) = match how {
+            NoGuestReads::AGuestIsAnsweredTheSame => (
+                A_GUEST_TOO,
+                format!(
+                    "http://auth-sig.node.test:{port}/pql-schema: \
+                     401 Unauthorized: sign-in required"
+                ),
+            ),
+            NoGuestReads::AGuestIsRefusedTheQuestion => (
+                A_GUEST_TOO,
+                format!("http://auth-sig.node.test:{port}/pql: 401 Unauthorized: sign-in required"),
+            ),
+            NoGuestReads::TheGuestLoginIsRefused => (
+                NO_GUEST,
+                format!(
+                    "http://transact.node.test:{port}/guest-login: 400 Bad Request: \
+                     Guest login proof expired or too far in the future"
+                ),
+            ),
+            NoGuestReads::TheGuestLoginWantsASignIn => (
+                NO_GUEST,
+                format!(
+                    "http://transact.node.test:{port}/guest-login: \
+                     401 Unauthorized: sign-in required"
+                ),
+            ),
+        };
+        vec![
+            KEYS_NOT_READ.to_string(),
+            format!("{refused}\n{what_to_do}"),
+            said,
+        ]
+    }
+
+    /// A failure as a person reads it, cause under cause.
+    fn causes(failure: &anyhow::Error) -> Vec<String> {
+        failure.chain().map(|cause| cause.to_string()).collect()
+    }
+
+    /// What someone who signs in by key is told there: not to sign in.
+    const A_LOGIN_IS_TOLD: &str = "\
+        The login stopped before it was signed: a sign-in by key begins with that reading, \
+        so another try stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+        If not, take what the node said, which follows, to whoever runs it.";
+
+    /// What someone who pushes with a key is told there: that the sign-in
+    /// by key they might turn to makes the same reading.
+    const A_PUSH_IS_TOLD: &str = "\
+        The push stopped before it was signed. `psibase login --sign` begins with the same \
+        reading and stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+        If not, take what the node said, which follows, to whoever runs it.";
+
+    /// What a program that signs and sends itself is told there: nothing
+    /// of an option, which it may not have.
+    const A_PROGRAM_IS_TOLD: &str = "\
+        `psibase login --sign` begins with the same reading and stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if this program can be given one to send, give it that. \
+        If not, take what the node said, which follows, to whoever runs the node.";
+
+    #[tokio::test]
+    async fn a_sign_in_by_key_no_guest_reads_for_is_not_told_to_sign_in_by_key() {
+        let alices = a_key();
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            // `psibase login <ACCOUNT> --sign <KEY>`
+            let stopped = login_at_head(
+                &url,
+                &client,
+                std::slice::from_ref(&alices),
+                &alice_logs_in(),
+                a_login(),
+                |_| async { Ok::<(), anyhow::Error>(()) },
+            )
+            .await
+            .expect_err("a login was signed");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_LOGIN_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_no_guest_reads_for_is_told_that_a_sign_in_by_key_stops_there_too() {
+        let alices = a_key();
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            // `psibase <a command that pushes> --sign <KEY>`
+            let actions = vec![sent_by("alice")];
+            let afmt = ActionFormatter::new(crate::NullSchemaFetcher);
+            let stopped = push_at_head(
+                &url,
+                &client,
+                std::slice::from_ref(&alices),
+                &SignsFor::of_actions(&actions, &[]).with_key_of(),
+                |head, keys| {
+                    Ok(sign_transaction(
+                        head.transaction(ReplayMode::Hash, actions.clone()),
+                        head,
+                        keys,
+                    )?)
+                },
+                false,
+                TraceFormat::Error,
+                false,
+                None,
+                &afmt,
+            )
+            .await
+            .expect_err("a transaction was pushed");
+            assert_eq!(causes(&stopped), told(how, &url, A_PUSH_IS_TOLD), "{how:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_whose_keys_no_guest_reads_for_is_told_of_a_token_and_of_no_option() {
+        let alices = a_key();
+        let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            let keys = std::slice::from_ref(&alices);
+            let stopped = get_checked_keys(&url, &client, keys, &signs_for)
+                .await
+                .err()
+                .expect("the keys were given ids");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_PROGRAM_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_whose_claims_no_guest_reads_for_is_told_the_same() {
+        let alices = a_key();
+        let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            let stopped = get_key_claims(&url, &client, &[alices.public_key()], &signs_for)
+                .await
+                .err()
+                .expect("the keys were given claims");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_PROGRAM_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
 }
