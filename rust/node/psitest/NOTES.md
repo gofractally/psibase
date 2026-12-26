@@ -136,7 +136,14 @@ shared by all chains of a process, as in the C++.
   the C++ (one `TransactionTrace` is handed through all of them there).
 * **`runAction(mode, head, action)`** runs one action outside a transaction
   in the given run mode, on a new block context on the head or on the
-  chain's read context.
+  chain's read context. In the run mode `verify` the action names code by
+  its id, and the run is counted as a node counts its own pre-check of a
+  claim (`TransactionContext::count_pre_check`): it has a claim's action
+  and no transaction, so it is given one more than the larger limit of the
+  two pairs of the chain's claim gas record, and nothing is drawn for a
+  code or a page. A run that ends over that fails with "a run is over the
+  budget", whatever else it did. No other mode is counted
+  (`tests/run_action.rs`).
 * **`httpRequest`** runs `x-http::serve` in `rpc` mode on the head with a
   socket of its own; the reply the service sends (then or later) is kept for
   `socketRecv`. A request whose context ends without a reply is answered 500
