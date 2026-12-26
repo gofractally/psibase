@@ -1001,7 +1001,9 @@ pub fn duration_words(seconds: u32) -> String {
 
 /// Who a member is: an account, a key (the id of its checker's code and the key as that code reads it), or
 /// what the service would refuse (both, or neither). A key is the same member only under the same id: the
-/// same bytes under another checker's id are another key to the service, and are told as one here.
+/// same bytes under another checker's id are another member to the service. To a person they are THE SAME
+/// KEY, checked by other code, and a description says that (`rechecked_line`); it never shows the two as
+/// two lines that read alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub account: Option<String>,
@@ -1023,6 +1025,14 @@ impl Who {
             (None, Some((_, bytes))) => key(bytes),
             (Some(account), Some((_, bytes))) => format!("{account} with {}", key(bytes)),
             (None, None) => "Neither an account nor a key".to_string(),
+        }
+    }
+
+    /// The member, where it is a key and nothing else: the id of its checker's code, and its bytes.
+    fn only_key(&self) -> Option<(&CodeId, &[u8])> {
+        match (&self.account, &self.key) {
+            (None, Some((id, bytes))) => Some((id, bytes)),
+            _ => None,
         }
     }
 }
@@ -1233,8 +1243,10 @@ pub struct Described {
     pub cautions: Vec<String>,
     /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
     pub quoted: Option<String>,
-    /// False: the action changes a record, and that record as it is now could not be read, so no line says
-    /// what differs.
+    /// False: the action changes a record, and no line says what differs from that record as it is now,
+    /// because there was none to compare with. WHAT THE EXPORT ANSWERS THEN SAYS SO, AND WHY, in a caution
+    /// (`describe_asked`): in every case. True of every action that changes no record, and of one this
+    /// decoder cannot say anything about (nothing of it is described, so nothing is left uncompared).
     pub compared: bool,
 }
 
@@ -1246,35 +1258,39 @@ pub const TAKEN_OUT: &str = "Taken out";
 pub const OWN_LIST: &str = "Its own list";
 
 /// THE RECORD AN ACTION IS COMPARED WITH, from what the read of it came to (`asked`, with
-/// `RECORD_NOW_FIELDS`).
+/// `RECORD_NOW_FIELDS`): the record, where it was answered in full and can be read.
 ///
-/// The record, where it was answered in full and can be read. Else none, and nothing is compared
-/// (`Described::compared`). Of the reasons for none, these ARE SAID, each in a caution for whoever
-/// approves: the read failed (the words it failed with); the record was answered but cannot be read (what
-/// of it); nobody is signed in where the service was asked; the service has no record of the account. A
-/// record that is NOT SHOWN to this person because they are not one of its people (`Asked::NotMember`,
-/// `Asked::Public`: the service's own word) is no failure, and nothing is said of it here.
-pub fn record_to_compare(account: &str, asked: &Asked) -> (Option<RecordNow>, Option<String>) {
+/// `Err`: THERE IS NONE TO COMPARE WITH, AND THE WORDS SAY WHY, for whoever approves. Every case has its
+/// sentence, and each says that nothing was compared: the read failed (the words it failed with); the
+/// record was answered but cannot be read (what of it); nobody is signed in where the service was asked;
+/// the service has no record of the account; AND the record is not shown to this person, whole
+/// (`Asked::NotMember`) or without its people (`Asked::Public`). That last is no failure, and it is said
+/// all the same: where it was passed over in silence, a change that takes a key out or brings one in was
+/// approved by somebody who was never told that they could not see what it changes.
+pub fn record_to_compare(account: &str, asked: &Asked) -> Result<RecordNow, String> {
     let not_compared = "what this would change is not compared with it.";
-    let said = |what: String| (None, Some(what));
-    match asked {
+    let not_shown = |what: &str| {
+        format!("What this would change could not be compared with {account}'s record ({what}).")
+    };
+    Err(match asked {
         Asked::Shown(record) => match record_now(account, record) {
-            Ok(now) => (Some(now), None),
-            Err(what) => said(format!(
+            Ok(now) => return Ok(now),
+            Err(what) => format!(
                 "{account}'s record as it is now was answered and cannot be read ({what}): {not_compared}"
-            )),
+            ),
         },
-        Asked::NotMember | Asked::Public(_) => (None, None),
-        Asked::NoSession => said(format!(
+        Asked::NotMember => not_shown("you are not shown it"),
+        Asked::Public(_) => not_shown("you are not shown who is in it"),
+        Asked::NoSession => format!(
             "{account}'s record as it is now was not shown, because {NOT_SIGNED_IN}: {not_compared}"
-        )),
-        Asked::NoRecord => said(format!(
+        ),
+        Asked::NoRecord => format!(
             "The shared-account service has no record of {account}: there is nothing to compare what this would change with."
-        )),
-        Asked::Failed(why) => said(format!(
+        ),
+        Asked::Failed(why) => format!(
             "{account}'s record as it is now could not be read ({why}): {not_compared}"
-        )),
-    }
+        ),
+    })
 }
 
 /// The account whose record an action of this service changes, and so is compared with; none: no record is.
@@ -1377,29 +1393,104 @@ fn of(needed: u32, approvers: u32) -> String {
     format!("{needed} of {approvers}")
 }
 
+/// THE SAME KEY, TO BE CHECKED BY OTHER CODE: the one line of a key the record holds now under one id of
+/// code (`old`) and would hold under another (`person`), in place of it.
+///
+/// To the service these are two members, one taken out and one brought in. Told so, they are two lines
+/// that name the same key, and whoever approves reads that nothing happens to it. What happens is that
+/// OTHER CODE WOULD DECIDE WHETHER A SIGNATURE OF THIS KEY HOLDS, and that is what the line says, with the
+/// id of the code it would be and of the code it is now.
+fn rechecked_line(person: &Person, old: &Person) -> Line {
+    let code = |who: &Who| who.only_key().map(|(id, _)| hex(id)).unwrap_or_default();
+    Line {
+        name: person.who.name(),
+        value: format!(
+            "{}. The same key, to be checked by other code than now: {}",
+            level_word(person.level),
+            code(&person.who)
+        ),
+        now: Some(format!(
+            "{}. Checked by code {}",
+            level_word(old.level),
+            code(&old.who)
+        )),
+        change: Change::Changed,
+        label: person.label.clone(),
+        label_now: (old.label != person.label).then(|| old.label.clone()),
+    }
+}
+
 /// A `setRecord` in full: the people as they would be (each one, changed or not), who would no longer be in
 /// it, how many are keys, the approvals a send and a change of control would need, whether anyone may look, and
 /// how long proposals stay open. Where the record as it is now is known, every line that differs from it says
 /// what it is now.
+///
+/// A KEY IS NEVER TWO LINES THAT READ ALIKE. A key the record would hold under another id of code than it
+/// holds it under now, in place of that one, is one line that says so (`rechecked_line`). And where the
+/// same key's bytes still stand on more than one line (kept under one id and brought in under another;
+/// listed twice), each of those lines names the id of its code.
 fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Section> {
     let (_, members, needed, control, public, lifetime) = record;
     let people: Vec<Person> = members.iter().map(person_of).collect();
     let before = now.map(|record| &record.members[..]);
-    let mut lines: Vec<Line> = people
-        .iter()
-        .map(|person| person_line(person, before))
-        .collect();
-    for gone in before
+    // Who the record would no longer hold.
+    let mut gone: Vec<&Person> = before
         .into_iter()
         .flatten()
         .filter(|old| !people.iter().any(|person| person.who == old.who))
-    {
+        .collect();
+    // For each of the people as they would be: the member this key is now, under another id, where the
+    // record would hold the one in place of the other. (A key the record keeps as it is has no such.)
+    let rechecked: Vec<Option<&Person>> = people
+        .iter()
+        .map(|person| {
+            let (_, bytes) = person.who.only_key()?;
+            if before?.iter().any(|old| old.who == person.who) {
+                return None;
+            }
+            let at = gone
+                .iter()
+                .position(|old| old.who.only_key().is_some_and(|(_, old)| old == bytes))?;
+            Some(gone.remove(at))
+        })
+        .collect();
+    // The name of a line about one member: a key whose bytes stand on another line too says its code.
+    let name = |who: &Who| match who.only_key() {
+        Some((id, bytes))
+            if people
+                .iter()
+                .chain(gone.iter().copied())
+                .filter(|other| {
+                    other
+                        .who
+                        .only_key()
+                        .is_some_and(|(_, other)| other == bytes)
+                })
+                .count()
+                > 1 =>
+        {
+            format!("{} (checked by code {})", who.name(), hex(id))
+        }
+        _ => who.name(),
+    };
+    let mut lines: Vec<Line> = people
+        .iter()
+        .zip(&rechecked)
+        .map(|(person, old)| Line {
+            name: name(&person.who),
+            ..match old {
+                Some(old) => rechecked_line(person, old),
+                None => person_line(person, before),
+            }
+        })
+        .collect();
+    for old in &gone {
         lines.push(Line {
-            name: gone.who.name(),
+            name: name(&old.who),
             value: TAKEN_OUT.to_string(),
-            now: Some(level_word(gone.level)),
+            now: Some(level_word(old.level)),
             change: Change::Removed,
-            label: gone.label.clone(),
+            label: old.label.clone(),
             label_now: None,
         });
     }
@@ -1440,12 +1531,37 @@ fn cannot_say(act: &Act) -> Described {
     Described {
         known: false,
         title: plain_title(&act.service, &act.method),
+        // (Nothing of it is described, so nothing is left uncompared: `Described::compared`.)
+        compared: true,
         ..Described::default()
     }
 }
 
-/// WHAT ONE ACTION WOULD DO. `now`: the record, as it is now, of the account whose record the action changes
-/// (`compared_account`); a record of another account is not compared with.
+/// WHAT THE EXPORT `describe` ANSWERS: what one action would do (`describe`), against the record as it is
+/// now of the account whose record it changes. `ask`: reads that record (the account is its argument) and
+/// says what the read came to; it is called only for an action that changes a record.
+///
+/// WHERE NOTHING WAS COMPARED, THE DESCRIPTION SAYS SO, AND WHY, IN EVERY CASE: `compared` is false only
+/// together with the caution of `record_to_compare`, which has a sentence for each reason, "you are not
+/// shown it" among them. No case is left in which a person approves a change of a record and is not told
+/// that what it changes was not set against what is there.
+pub fn describe_asked(act: &Act, ask: impl FnOnce(&str) -> Asked) -> Described {
+    let Some(account) = compared_account(act) else {
+        return describe(act, None);
+    };
+    match record_to_compare(&account, &ask(&account)) {
+        Ok(now) => describe(act, Some(&now)),
+        Err(why) => {
+            let mut said = describe(act, None);
+            said.cautions.push(why);
+            said
+        }
+    }
+}
+
+/// WHAT ONE ACTION WOULD DO: its lines. `now`: the record, as it is now, of the account whose record the
+/// action changes (`compared_account`); a record of another account is not compared with. None: there is
+/// none to compare with, and WHY is the caller's to say (`describe_asked`, which the export answers with).
 ///
 /// An action of this service is described from its own data: a `setRecord` and an `inviteMembers` in full, any
 /// other in its one line. An action of ANOTHER service, a method this decoder does not know and data it cannot

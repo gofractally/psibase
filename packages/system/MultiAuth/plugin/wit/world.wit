@@ -64,6 +64,14 @@ interface api {
     pack-said: func(reason: string, lifetime: u32) -> result<list<u8>, error>;
 
     /// One line of what an action would do.
+    ///
+    /// A KEY IS NEVER TWO LINES THAT READ ALIKE. A key is named by how its bytes end ("Key …01010101"). To
+    /// the service the same key under another checker's code is another member; to a person it is the same
+    /// key, checked by other code. So a change that takes a key out and brings the same key in under
+    /// another id of code is ONE line, "changed": `value` is the level and "The same key, to be checked
+    /// by other code than now: <id>", `now` the level and "Checked by code <id>" (an id: 16 hex digits).
+    /// Where the same key still stands on more than one line (kept under one id and brought in under
+    /// another), each of those names says its code: "Key …01010101 (checked by code <id>)".
     record line {
         /// What the line is about: a person's account, a key, a rule ("To send").
         name: string,
@@ -99,13 +107,16 @@ interface api {
         /// record as it is now says what it is now.
         sections: list<section>,
         /// What an approver must be told before approving; empty for most. For a `setRecord` that leaves the
-        /// account public: what public opens. For an action that changes a record whose present state WAS
-        /// NOT READ: that nothing was compared, and why. The read failed (the words it failed with); or
-        /// the record was answered and cannot be read (what of it: which member, which number); or nobody
-        /// is signed in where the service was asked; or the service has no record of the account.
-        /// Not for a record that is not shown to whoever is signed in because they are not one of the
-        /// account's people: that is no failure. WHICH OF THESE IT IS, THE SERVICE SAYS, as a value
-        /// (`standing`): the words of a refusal or of a failure are never read for it.
+        /// account public: what public opens. For an action that changes a record that WAS NOT COMPARED
+        /// with as it is now (`compared` is false): that nothing was compared, and why, IN EVERY CASE. The
+        /// read failed (the words it failed with); or the record was answered and cannot be read (what of
+        /// it: which member, which number); or nobody is signed in where the service was asked; or the
+        /// service has no record of the account; or the record is not shown to whoever is signed in
+        /// ("What this would change could not be compared with <account>'s record (you are not shown
+        /// it)."; of a public record: "(you are not shown who is in it)"). That last is no failure, and
+        /// it is said all the same: a key can go out or come in under a change nobody could set against
+        /// what is there. WHICH OF THESE IT IS, THE SERVICE SAYS, as a value (`standing`): the words of
+        /// a refusal or of a failure are never read for it.
         cautions: list<string>,
         /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
         quoted: option<string>,
@@ -113,8 +124,9 @@ interface api {
         /// says one. THAT SERVICE'S words, never this page's description.
         says: option<string>,
         /// False: the action changes a record and that record as it is now was not there to compare with, so
-        /// no line says what differs: it is not shown to whoever is signed in (the service says they are
-        /// not one of the account's people), or it was not read (then a caution says so, and why).
+        /// no line says what differs. A caution then says so, and why: there is no case in which this is
+        /// false and nothing is said. True of an action that changes no record, and of one that is not
+        /// `known` (nothing of it is described, so nothing is left uncompared).
         compared: bool,
     }
 

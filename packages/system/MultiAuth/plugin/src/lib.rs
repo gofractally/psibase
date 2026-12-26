@@ -327,17 +327,10 @@ impl Api for AuthMulti {
         own_page_only("describe")?;
         let act = act(&action);
         // THE RECORD AS IT IS NOW, of the account whose record the action changes, as the service answers
-        // whoever is signed in. Where it is not answered, the action is described and nothing is compared;
-        // where the read FAILED, the words it failed with are a caution of the description
-        // (`record_to_compare`): whoever approves is told that nothing was compared, and why.
-        let (now, unread) = match compared_account(&act) {
-            Some(account) => {
-                record_to_compare(&account, &record_asked(&account, RECORD_NOW_FIELDS))
-            }
-            None => (None, None),
-        };
-        let mut said = logic::describe(&act, now.as_ref());
-        said.cautions.extend(unread);
+        // whoever is signed in. Where there is none to compare with, the action is described all the same,
+        // and whoever approves is told that nothing was compared, and why, in a caution: in every case,
+        // also where the record is simply not shown to them (`describe_asked`).
+        let said = describe_asked(&act, |account| record_asked(account, RECORD_NOW_FIELDS));
         // ANOTHER SERVICE'S ACTION: what its own plugin says of it (the host's `render-action`) is passed on
         // as that service's line. This plugin says nothing of it.
         let says = if action.service == SERVICE {

@@ -465,9 +465,19 @@ fn a_new_key_is_refused_in_words_where_the_list_has_no_checker_for_its_type() {
     assert_eq!(not_a_key[0].checker, None);
 }
 
+/// What a description says, in a caution, where the record it would be compared with is not shown to
+/// whoever is signed in: whole, and (a public record) without its people. In full, as a person reads them.
+const NOT_SHOWN: &str =
+    "What this would change could not be compared with acme's record (you are not shown it).";
+const NOT_SHOWN_WHO: &str = "What this would change could not be compared with acme's record (you are not shown who is in it).";
+/// And where nobody is signed in, and where the service has no record of the account.
+const NOT_SIGNED_IN_CAUTION: &str = "acme's record as it is now was not shown, because you are not signed in to the shared-account service: what this would change is not compared with it.";
+const NO_RECORD_CAUTION: &str = "The shared-account service has no record of acme: there is nothing to compare what this would change with.";
+
 /// THE FAULT: a failed read of the record an action is compared with dropped, so that the action is
 /// described with nothing compared and no word of why. The words the read failed with come back as a
-/// caution; a record that is not shown, by the service's own word, is no failure and says nothing.
+/// caution. A record that is not shown, by the service's own word, is no failure: it is said in words
+/// of its own, which are not those of a failed read.
 #[test]
 fn a_record_to_compare_with_that_could_not_be_read_is_a_caution_in_the_reads_words() {
     assert_eq!(
@@ -475,28 +485,27 @@ fn a_record_to_compare_with_that_could_not_be_read_is_a_caution_in_the_reads_wor
             "acme",
             &Asked::Failed("Http request error: the node did not answer".to_string())
         ),
-        (
-            None,
-            Some(
-                "acme's record as it is now could not be read (Http request error: the node did \
-                 not answer): what this would change is not compared with it."
-                    .to_string()
-            )
+        Err(
+            "acme's record as it is now could not be read (Http request error: the node did not \
+             answer): what this would change is not compared with it."
+                .to_string()
         )
     );
     let hidden = json!({ "members": [], "membersHidden": true });
     assert_eq!(
         record_to_compare("acme", &Asked::Public(hidden)),
-        (None, None)
+        Err(NOT_SHOWN_WHO.to_string())
     );
-    assert_eq!(record_to_compare("acme", &Asked::NotMember), (None, None));
+    assert_eq!(
+        record_to_compare("acme", &Asked::NotMember),
+        Err(NOT_SHOWN.to_string())
+    );
     let whole = json!({
         "members": [{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }],
         "membersHidden": false, "definedBy": null, "approvalsNeeded": 1, "approvers": 1,
         "public": false, "controlNeeded": 1, "lifetime": 604800,
     });
-    let (now, unread) = record_to_compare("acme", &Asked::Shown(whole));
-    assert_eq!(unread, None);
+    let now = record_to_compare("acme", &Asked::Shown(whole));
     assert_eq!(now.expect("the record is whole").members.len(), 1);
 }
 
@@ -1081,11 +1090,11 @@ fn set_record(account: &str, held: &Held) -> Act {
     )
 }
 
-/// That record as the query service answers one of its people (`RECORD_NOW_FIELDS`), read by `record_now`.
-fn as_now(account: &str, held: &Held) -> RecordNow {
+/// That record as the query service answers one of its people (`RECORD_NOW_FIELDS`).
+fn answer_of(held: &Held) -> serde_json::Value {
     let (members, needed, control, public, lifetime) = held;
     let word = |level: u8| ["none", "view", "propose", "approve"][level as usize];
-    let answer = json!({
+    json!({
         "members": members.iter().map(|m| json!({
             "account": m.account.map(|a| a.to_string()),
             "checker": m.key.as_ref().map(psibase::claimed_code_id),
@@ -1100,8 +1109,12 @@ fn as_now(account: &str, held: &Held) -> RecordNow {
         "public": public,
         "controlNeeded": control,
         "lifetime": lifetime,
-    });
-    record_now(account, &answer).expect("the record can be read")
+    })
+}
+
+/// The same, read by `record_now`.
+fn as_now(account: &str, held: &Held) -> RecordNow {
+    record_now(account, &answer_of(held)).expect("the record can be read")
 }
 
 /// A line as a test names it: (section, name, value, what it is now, how it stands, label, the label now).
@@ -1516,13 +1529,7 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
             ),
         ])
     );
-    // The same bytes under another checker's code are another key.
-    let mut moved = before.clone();
-    moved.0[3] = key_member(OTHER_CHECKER, &[9, 9, 9, 9, 1, 1, 1, 1], "cold");
-    assert_eq!(
-        differing(&describe(&set_record("larimerllc", &moved), Some(&now))).len(),
-        2
-    );
+    // (The same bytes under another checker's code: the test below this one.)
     // A second key beside it: both are listed apart, and the keys are counted.
     let mut two = before.clone();
     two.0
@@ -1594,6 +1601,343 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
             ),
         ])
     );
+}
+
+/// THE FAULT: a change of record that takes a key out and brings THE SAME KEY in under another checker's
+/// code told as two lines that name the same key ("Key …01010101", not in it; "Key …01010101", taken
+/// out). Whoever approves reads that nothing happens to the key, while other code would decide whether
+/// its signatures hold. It is ONE line, which says so, with the id of the code it would be and of the
+/// code it is now. And where the same key does stand on more than one line, each of them names its code.
+#[test]
+fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_read_alike() {
+    const KEY: [u8; 8] = [9, 9, 9, 9, 1, 1, 1, 1];
+    const THIRD_CHECKER: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    assert_eq!(
+        [hex(&CHECKER), hex(&OTHER_CHECKER), hex(&THIRD_CHECKER)],
+        ["8f11c000ff017a3d", "e29a045100b7661c", "1122334455667788"]
+    );
+    // alice, bob (Approve), carol (View), and these keys.
+    let with = |keys: &[PackedMember]| {
+        let mut record = held();
+        record.0.extend(keys.iter().cloned());
+        record
+    };
+    let before = with(&[key_member(CHECKER, &KEY, "cold")]);
+    let now = as_now("acme", &before);
+    let told = |record: &Held| differing(&describe(&set_record("acme", record), Some(&now)));
+
+    // IN PLACE OF IT, UNDER OTHER CODE: one line, "changed". Nothing else differs: one key, as now.
+    assert_eq!(
+        told(&with(&[key_member(OTHER_CHECKER, &KEY, "cold")])),
+        owned(&[(
+            "People",
+            "Key …01010101",
+            "Approve. The same key, to be checked by other code than now: e29a045100b7661c",
+            Some("Approve. Checked by code 8f11c000ff017a3d"),
+            "changed",
+            "cold",
+            None
+        )])
+    );
+    // With another level and another label at once: the line says each, and what it is now.
+    let mut weaker = key_member(OTHER_CHECKER, &KEY, "warm");
+    weaker.level = 2;
+    assert_eq!(
+        told(&with(&[weaker])),
+        owned(&[
+            (
+                "People",
+                "Key …01010101",
+                "Propose. The same key, to be checked by other code than now: e29a045100b7661c",
+                Some("Approve. Checked by code 8f11c000ff017a3d"),
+                "changed",
+                "warm",
+                Some("cold")
+            ),
+            (
+                "Rules",
+                "To send",
+                "1 of 2",
+                Some("1 of 3"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 2",
+                Some("2 of 3"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+
+    // ANOTHER KEY under other code is another key: one brought in, one taken out, as for any two keys.
+    assert_eq!(
+        told(&with(&[key_member(
+            OTHER_CHECKER,
+            &[9, 9, 9, 9, 2, 2, 2, 2],
+            "cold"
+        )])),
+        owned(&[
+            (
+                "People",
+                "Key …02020202",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "cold",
+                None
+            ),
+            (
+                "People",
+                "Key …01010101",
+                "Taken out",
+                Some("Approve"),
+                "removed",
+                "cold",
+                None
+            ),
+        ])
+    );
+
+    // KEPT, AND BROUGHT IN UNDER OTHER CODE AS WELL: two lines about one key, and each names its code.
+    let both = with(&[
+        key_member(CHECKER, &KEY, "cold"),
+        key_member(OTHER_CHECKER, &KEY, "spare"),
+    ]);
+    assert!(
+        said(&describe(&set_record("acme", &both), Some(&now))).contains(
+            &owned(&[(
+                "People",
+                "Key …01010101 (checked by code 8f11c000ff017a3d)",
+                "Approve",
+                None,
+                "",
+                "cold",
+                None
+            )])[0]
+        )
+    );
+    assert_eq!(
+        told(&both),
+        owned(&[
+            (
+                "People",
+                "Key …01010101 (checked by code e29a045100b7661c)",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "spare",
+                None
+            ),
+            ("People", "Keys", "2", Some("1"), "changed", "", None),
+            (
+                "Rules",
+                "To send",
+                "1 of 4",
+                Some("1 of 3"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 4",
+                Some("2 of 3"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+
+    // HELD UNDER TWO NOW, AND UNDER A THIRD AFTER: the first is the one it is in place of; the other is
+    // taken out, and both lines name their code.
+    let now_two = as_now("acme", &both);
+    assert_eq!(
+        differing(&describe(
+            &set_record("acme", &with(&[key_member(THIRD_CHECKER, &KEY, "cold")])),
+            Some(&now_two)
+        )),
+        owned(&[
+            (
+                "People",
+                "Key …01010101 (checked by code 1122334455667788)",
+                "Approve. The same key, to be checked by other code than now: 1122334455667788",
+                Some("Approve. Checked by code 8f11c000ff017a3d"),
+                "changed",
+                "cold",
+                None
+            ),
+            (
+                "People",
+                "Key …01010101 (checked by code e29a045100b7661c)",
+                "Taken out",
+                Some("Approve"),
+                "removed",
+                "spare",
+                None
+            ),
+            ("People", "Keys", "1", Some("2"), "changed", "", None),
+            (
+                "Rules",
+                "To send",
+                "1 of 3",
+                Some("1 of 4"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 3",
+                Some("2 of 4"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+
+    // WITH NO RECORD TO COMPARE WITH, a record that lists the key under two codes still tells them apart.
+    let unread: Vec<ToldLine> = said(&describe(&set_record("acme", &both), None))
+        .into_iter()
+        .filter(|(_, name, ..)| name.starts_with("Key "))
+        .collect();
+    assert_eq!(
+        unread,
+        owned(&[
+            (
+                "People",
+                "Key …01010101 (checked by code 8f11c000ff017a3d)",
+                "Approve",
+                None,
+                "",
+                "cold",
+                None
+            ),
+            (
+                "People",
+                "Key …01010101 (checked by code e29a045100b7661c)",
+                "Approve",
+                None,
+                "",
+                "spare",
+                None
+            ),
+        ])
+    );
+}
+
+/// THE FAULT: an action that changes a record described with nothing compared and NOT A WORD SAYING SO. It
+/// was so, by choice, where the record is not shown to whoever approves ("that is no failure"): a key
+/// could then go out or come in under a change that nobody set against what is there, and the person was
+/// not told. `compared` is false ONLY together with a caution that says nothing was compared, and why:
+/// for every reason there is. And the record is read only for an action that changes one.
+#[test]
+fn where_nothing_was_compared_the_description_says_so_and_why_in_every_case() {
+    let did_not_answer = "Http request error: the node did not answer";
+    let hidden = json!({ "members": [], "membersHidden": true });
+    // What the read of acme's record came to, and what the description then says of it. None: compared.
+    let states = [
+        (Asked::Shown(answer_of(&held())), None),
+        (
+            Asked::Shown(json!(null)),
+            Some(
+                "acme's record as it is now was answered and cannot be read (no record was \
+                 answered): what this would change is not compared with it.",
+            ),
+        ),
+        (Asked::NotMember, Some(NOT_SHOWN)),
+        (Asked::Public(hidden), Some(NOT_SHOWN_WHO)),
+        (Asked::NoSession, Some(NOT_SIGNED_IN_CAUTION)),
+        (Asked::NoRecord, Some(NO_RECORD_CAUTION)),
+        (
+            Asked::Failed(did_not_answer.to_string()),
+            Some(
+                "acme's record as it is now could not be read (Http request error: the node did \
+                 not answer): what this would change is not compared with it.",
+            ),
+        ),
+    ];
+    // Each of the three actions that change a record.
+    let mut public = held();
+    public.3 = true;
+    let changes = [
+        set_record("acme", &held()),
+        // (One that carries a caution of its own keeps it: the other is said beside it.)
+        set_record("acme", &public),
+        act(
+            "acme",
+            "auth-multi",
+            "inviteMembers",
+            &psio::to_pssz(&(
+                name("acme"),
+                vec![PackedInvite {
+                    person: name("dave"),
+                    level: 3,
+                    label: String::new(),
+                }],
+            )),
+        ),
+        act(
+            "acme",
+            "auth-multi",
+            "setDefiner",
+            &psio::to_pssz(&(name("acme"), Some(name("board-rules")))),
+        ),
+    ];
+    assert_eq!(
+        changes.each_ref().map(|change| cautions(change).len()),
+        [0, 1, 0, 0]
+    );
+    let now = as_now("acme", &held());
+    for change in &changes {
+        for (state, why) in &states {
+            let described = describe_asked(change, |account| {
+                assert_eq!(account, "acme");
+                state.clone()
+            });
+            let mut said = cautions(change);
+            said.extend(why.map(str::to_string));
+            assert_eq!(
+                (described.known, described.compared, &described.cautions),
+                (true, why.is_none(), &said),
+                "{} {state:?}",
+                change.method
+            );
+            // The lines are the action's own, set against the record only where there is one.
+            assert_eq!(
+                described.sections,
+                describe(change, why.is_none().then_some(&now)).sections
+            );
+        }
+    }
+
+    // AN ACTION THAT CHANGES NO RECORD: none is read, nothing is left uncompared, nothing is said.
+    let no_record_changed = [
+        act("bob", "auth-multi", "approve", &psio::to_pssz(&(7u64,))),
+        act("acme", "tokens", "credit", &[1, 2, 3]),
+        act("acme", "auth-multi", "setRecord", &[1, 2, 3]),
+        act("acme", "auth-multi", "sweep", &[]),
+    ];
+    for other in &no_record_changed {
+        let described = describe_asked(other, |account| {
+            panic!("{account}'s record is not read for {}", other.method)
+        });
+        assert!(
+            described.compared && described.cautions.is_empty(),
+            "{}: {}",
+            other.service,
+            other.method
+        );
+    }
 }
 
 #[test]
@@ -1751,34 +2095,28 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
         "it does not say whether its people are hidden"
     );
 
-    // What whoever approves is told: a broken record in a caution of its own, one that is not shown in
-    // none.
+    // What whoever approves is told: a broken record in a caution of its own, which is not the one for
+    // a record that is not shown.
     let mut half = answered(alice.clone(), false);
     half["members"][0]["level"] = json!("owner");
     assert_eq!(
         record_to_compare("acme", &Asked::Shown(half)),
-        (
-            None,
-            Some(
-                "acme's record as it is now was answered and cannot be read (member 1: its level \
-                 cannot be read): what this would change is not compared with it."
-                    .to_string()
-            )
+        Err(
+            "acme's record as it is now was answered and cannot be read (member 1: its level \
+             cannot be read): what this would change is not compared with it."
+                .to_string()
         )
     );
     assert_eq!(
         record_to_compare("acme", &Asked::Public(answered(json!([]), true))),
-        (None, None)
+        Err(NOT_SHOWN_WHO.to_string())
     );
     assert_eq!(
         record_to_compare("acme", &Asked::Shown(json!(null))),
-        (
-            None,
-            Some(
-                "acme's record as it is now was answered and cannot be read (no record was \
-                 answered): what this would change is not compared with it."
-                    .to_string()
-            )
+        Err(
+            "acme's record as it is now was answered and cannot be read (no record was \
+             answered): what this would change is not compared with it."
+                .to_string()
         )
     );
 }
@@ -1913,7 +2251,8 @@ fn what_is_not_shown_is_the_services_own_answer_and_never_the_words_of_a_failure
 /// THE FAULT: one of the states a record is not read in said as another, in any of the three reads.
 /// Nobody signed in, and no record, were "not shown" (nothing said: the send went by proposal with no
 /// word, the description carried no caution, the ask page said "its approvers decide"). Each is said as
-/// what it is; "not shown" with nothing said is kept for whoever is not one of the account's people.
+/// what it is. "Not shown" is kept for whoever is not one of the account's people: a send and the rule
+/// say nothing of it, and a description says that nothing was compared, in the words for that.
 #[test]
 fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
@@ -1925,12 +2264,16 @@ fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     };
     let hidden = json!({ "members": [], "membersHidden": true, "approvalsNeeded": 1, "approvers": 1, "lifetime": WEEK });
 
-    // NOT ONE OF ITS PEOPLE: nothing failed, and nothing is said.
+    // NOT ONE OF ITS PEOPLE: nothing failed. A send and the rule say nothing; a description says that
+    // nothing was compared, and that it is because the record is not shown.
     assert_eq!(
         own_keys("acme", &Asked::NotMember, &acts, never),
         proposal(None)
     );
-    assert_eq!(record_to_compare("acme", &Asked::NotMember), (None, None));
+    assert_eq!(
+        record_to_compare("acme", &Asked::NotMember),
+        Err(NOT_SHOWN.to_string())
+    );
     assert_eq!(rule_of("acme", &Asked::NotMember), Ok(None));
 
     // NOBODY IS SIGNED IN where the service was asked.
@@ -1943,14 +2286,7 @@ fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     );
     assert_eq!(
         record_to_compare("acme", &Asked::NoSession),
-        (
-            None,
-            Some(
-                "acme's record as it is now was not shown, because you are not signed in to the \
-                 shared-account service: what this would change is not compared with it."
-                    .to_string()
-            )
-        )
+        Err(NOT_SIGNED_IN_CAUTION.to_string())
     );
     assert_eq!(
         rule_of("acme", &Asked::NoSession),
@@ -1969,14 +2305,7 @@ fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     );
     assert_eq!(
         record_to_compare("acme", &Asked::NoRecord),
-        (
-            None,
-            Some(
-                "The shared-account service has no record of acme: there is nothing to compare \
-                 what this would change with."
-                    .to_string()
-            )
-        )
+        Err(NO_RECORD_CAUTION.to_string())
     );
     assert_eq!(
         rule_of("acme", &Asked::NoRecord),
@@ -2141,6 +2470,7 @@ fn another_services_action_is_named_by_service_and_method_and_not_described() {
         Described {
             known: false,
             title: "tokens: credit".to_string(),
+            compared: true,
             ..Described::default()
         }
     );
@@ -2162,6 +2492,7 @@ fn another_services_action_is_named_by_service_and_method_and_not_described() {
             Described {
                 known: false,
                 title: "evil-app: setRecord".to_string(),
+                compared: true,
                 ..Described::default()
             }
         );
@@ -2196,6 +2527,7 @@ fn an_action_of_this_service_that_cannot_be_read_or_is_not_known_is_not_describe
     let plain = |method: &str| Described {
         known: false,
         title: format!("auth-multi: {method}"),
+        compared: true,
         ..Described::default()
     };
     // Data that is not a record.
