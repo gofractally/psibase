@@ -3861,9 +3861,10 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         claims: vec![],
     };
 
-    // A login names no block. The ids and the chain's current pair, which
-    // its budget is counted in, are read from the node it is sent to. A
-    // refused login names a key that signed as a key no account holds.
+    // A login names no block. The ids and the pair of the node's signing
+    // head, which its budget is counted in and its door holds it to, are
+    // read from the node it is sent to. A refused login names a key that
+    // signed as a key no account holds.
     let login = transact::SERVICE.url(&args.node_args.api)?.join("/login")?;
     let reply: LoginReply = psibase::login_at_head(
         &args.node_args.api,

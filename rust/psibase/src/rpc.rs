@@ -894,7 +894,8 @@ where
 
 /// Reads, from the node a login is then sent to, the ids the claims of
 /// `keys` name ([`get_checked_keys`]; `signs_for` says whose records are
-/// read) and the chain's current pair, signs `login` for them
+/// read) and the pair of that node's signing head, which is the pair its
+/// door holds a login to, signs `login` for them
 /// ([`crate::sign_login`]: a login names no block) and has `send` post it
 /// to the same node. What `send` answers is the answer.
 ///

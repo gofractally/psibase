@@ -1263,8 +1263,10 @@ pub fn sign_transaction_stating(
 /// Signs a SIGN-IN with `keys`: a transaction that is never put in a
 /// block and names none. Its header's index is 0 and the keys sign
 /// [`crate::signed_hash`] with [`crate::NO_BLOCK_ID`] in the block's
-/// place, so it can never be used as a transaction. `pair` is the chain's
-/// current pair ([`crate::SigningHead::pair`] of a head just read).
+/// place, so it can never be used as a transaction. `pair` is the pair of
+/// a head just read from the node the sign-in is sent to
+/// ([`crate::SigningHead::pair`]): the pair that node's door holds it to
+/// (doc/consensus/claims-build.md, 3.5).
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_login(
     trx: crate::Transaction,
