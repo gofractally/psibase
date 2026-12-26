@@ -10,9 +10,9 @@
 //! in the browser's "Account & keys", where the passkey is; a recovery
 //! partner answers on the web page. The screen says so.
 //!
-//! WORDS: account, key, recovery partner. The plumbing's own (the service
-//! that checks a key's signatures, a key's sequence number) are behind
-//! `d`, Details, as on the page.
+//! WORDS: account, key, recovery partner. The plumbing's own (what a key
+//! is checked by, a key's sequence number) are behind `d`, Details, as on
+//! the page.
 
 use auth_sig_client_api::{self as api, Status};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
@@ -77,17 +77,35 @@ pub fn pending_words(s: &Status) -> Option<String> {
     })
 }
 
-/// What checks a key's signatures, as Details says it: the account that
-/// holds that code now, by the name the plugin gives for showing; where it
-/// gives none, that no checker account holds the code any more. (The
-/// checker itself is 8 bytes, and they are not written here: no id is
-/// shown as hex or as a name.)
-pub fn checker_words(key: &api::KeyInfo) -> String {
-    if key.checker_account.is_empty() {
-        "verifier: code that no checker account holds any more".to_string()
-    } else {
-        format!("verifier {}", key.checker_account)
+/// Said in place of an account's record where one of its keys came
+/// without the 8 bytes that name its checker ([`checked_by`]).
+pub const KEY_WITHOUT_CHECKER: &str = "a key came without the 8 bytes that name its checker";
+
+/// What a key is "Checked by", as Details says it under that label, in
+/// the words of the pages:
+///
+/// - the account that holds the code of the key's checker now, by the
+///   name the plugin gives for showing: the name alone (`verify-k1`);
+/// - where it gives none, `code that no checker account holds any more`,
+///   a middle dot, and the checker's 8 bytes as a person reads them: 16
+///   lower-case hex digits in four groups of four
+///   (`code that no checker account holds any more · 98a7 9e4e ef21 5b72`).
+///
+/// None: the key came without the 8 bytes of a checker. Such a key is not
+/// shown as a key at all ([`KEY_WITHOUT_CHECKER`]).
+pub fn checked_by(key: &api::KeyInfo) -> Option<String> {
+    let id: [u8; 8] = key.checker.as_slice().try_into().ok()?;
+    if !key.checker_account.is_empty() {
+        return Some(key.checker_account.clone());
     }
+    let groups: Vec<String> = id
+        .chunks(2)
+        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+        .collect();
+    Some(format!(
+        "code that no checker account holds any more \u{b7} {}",
+        groups.join(" ")
+    ))
 }
 
 /// The account's own record, as lines.
@@ -98,6 +116,13 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
             s.account
         )];
     }
+    // A key that came without the 8 bytes of its checker is not shown as
+    // a key at all: nothing of the record is, and the screen says so.
+    let (Some(sign_in_by), Some(owner_by)) = (checked_by(&s.sign_in), checked_by(&s.owner)) else {
+        return vec![format!(
+            "! Your account could not be read: {KEY_WITHOUT_CHECKER}"
+        )];
+    };
     let partner = match s.partner.is_empty() {
         true => None,
         false => Some(format!("@{}", s.partner)),
@@ -134,8 +159,7 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                {}   sequence {}",
-            checker_words(&s.sign_in),
+            "                Checked by {sign_in_by}   sequence {}",
             s.sign_in.sequence
         ));
     }
@@ -145,8 +169,7 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
     ));
     if details {
         out.push(format!(
-            "                {}   sequence {}",
-            checker_words(&s.owner),
+            "                Checked by {owner_by}   sequence {}",
             s.owner.sequence
         ));
     }
@@ -219,6 +242,11 @@ pub fn lines(m: &Model) -> Vec<String> {
         return out;
     };
     out.extend(status_lines(status, m.details));
+    if status.found && (checked_by(&status.sign_in).is_none() || checked_by(&status.owner).is_none())
+    {
+        // Not read: nothing else is said as if it were.
+        return out;
+    }
     if let Some(accounts) = m
         .partner_of
         .as_ref()

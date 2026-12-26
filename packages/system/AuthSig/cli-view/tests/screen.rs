@@ -76,7 +76,7 @@ fn an_account_in_use_shows_its_keys_partner_and_waits() {
 fn the_plumbings_words_are_behind_details() {
     let mut m = model(alice());
     let closed = shown(&m);
-    for word in ["verifier", "sequence", "verify-r1", "verify-k1"] {
+    for word in ["Checked by", "sequence", "verify-r1", "verify-k1"] {
         assert!(
             !closed.contains(word),
             "{word:?} is shown with Details closed:\n{closed}"
@@ -84,18 +84,24 @@ fn the_plumbings_words_are_behind_details() {
     }
     m.details = true;
     let open = shown(&m);
-    // Each key with ITS OWN service and number, under its own line.
+    // Each key with ITS OWN checker and number, under its own line: the
+    // label, then the name of the account that holds the checker's code,
+    // alone.
     let at = |needle: &str| {
         open.find(needle)
             .unwrap_or_else(|| panic!("{needle:?} is not shown:\n{open}"))
     };
-    assert!(at("Sign-in key") < at("verifier verify-r1   sequence 7"));
-    assert!(at("verifier verify-r1   sequence 7") < at("Owner key"));
-    assert!(at("Owner key") < at("verifier verify-k1   sequence 3"));
+    assert!(at("Sign-in key") < at("Checked by verify-r1   sequence 7"));
+    assert!(at("Checked by verify-r1   sequence 7") < at("Owner key"));
+    assert!(at("Owner key") < at("Checked by verify-k1   sequence 3"));
 }
 
-/// THE FAULT THIS CATCHES: a key whose checker's code no checker account holds any more shown with a
-/// blank where the name would be, or with its 8 bytes written out as a name or as hex.
+/// THE FAULT THIS CATCHES: a key whose checker's code no checker account
+/// holds any more shown with a blank where the name would be, under a
+/// made-up name, or with other words or another writing of its 8 bytes
+/// than the pages': the sentence, a middle dot between spaces, and the 16
+/// lower-case hex digits in four groups of four (a zero byte and a byte
+/// below 16 are written with both their digits).
 #[test]
 fn a_key_whose_checkers_code_no_account_holds_says_so() {
     let mut status = alice();
@@ -104,18 +110,66 @@ fn a_key_whose_checkers_code_no_account_holds_says_so() {
     let mut m = model(status);
     m.details = true;
     let open = shown(&m);
-    let at = |needle: &str| {
-        open.find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} is not shown:\n{open}"))
+    let line = |label: &str| {
+        let key = open
+            .lines()
+            .position(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("{label:?} is not shown:\n{open}"));
+        open.lines().nth(key + 1).unwrap().trim_start().to_string()
     };
-    assert!(
-        at("Sign-in key")
-            < at("verifier: code that no checker account holds any more   sequence 7")
+    assert_eq!(
+        line("Sign-in key"),
+        "Checked by code that no checker account holds any more · 8f11 c000 ff01 7a3d   sequence 7"
     );
-    // The owner key's line is its own.
-    assert!(at("Owner key") < at("verifier verify-k1   sequence 3"));
-    for digits in ["8f11c0", "8F11C0"] {
-        assert!(!open.contains(digits), "the id is written as hex:\n{open}");
+    // The owner key's line is its own: a name, and no id beside it.
+    assert_eq!(line("Owner key"), "Checked by verify-k1   sequence 3");
+}
+
+/// THE FAULT THIS CATCHES: a key that came without the 8 bytes of a
+/// checker (none, or another number of bytes) shown as a key all the same:
+/// with a blank, with what bytes there are, or as if no account held its
+/// code. Nothing of the record is shown, Details open or closed, and the
+/// screen says the account could not be read.
+#[test]
+fn a_key_without_the_8_bytes_of_its_checker_is_not_shown_as_a_key() {
+    for (bytes, name) in [(0, ""), (7, ""), (9, ""), (7, "verify-k1")] {
+        for owner in [false, true] {
+            for details in [false, true] {
+                let mut status = alice();
+                let key = match owner {
+                    true => &mut status.owner,
+                    false => &mut status.sign_in,
+                };
+                key.checker = vec![0xab; bytes];
+                key.checker_account = name.to_string();
+                let mut m = model(status);
+                m.partner_of = Some(vec!["carol".into()]);
+                m.details = details;
+                let text = shown(&m);
+                assert!(
+                    text.contains(
+                        "! Your account could not be read: \
+                         a key came without the 8 bytes that name its checker"
+                    ),
+                    "{bytes} bytes:\n{text}"
+                );
+                for word in [
+                    "Sign-in key",
+                    "Owner key",
+                    "ends",
+                    "Checked by",
+                    "sequence",
+                    "abab",
+                    "verify-",
+                    "Protected by a passkey",
+                    "Recovery",
+                    "People you can help",
+                    "Live data",
+                ] {
+                    assert!(!text.contains(word), "{word:?} is shown:\n{text}");
+                }
+            }
+        }
     }
 }
 
