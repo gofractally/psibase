@@ -100,3 +100,15 @@ all of them to it (`rust/psibase_client_plugin/tests/data/host-account-names.jso
 A host without the two services answers "no such method" (`Error::is_unknown_method`): then
 the text of the number (`AccountNumber::text`) is all there is. A plugin's own tests are
 answered by `names::testing::Played`, which is the rule above over the rows a test gives it.
+
+**Implementation.** The runtime has `host::account_names` and `host::account_of`
+(`psibase_client_plugin/src/host.rs`) and `rt::user_number` (`rt.rs`), with the rule and
+the played host in `names.rs`. The broker carries both calls. The browser's host answers
+them (`Supervisor/ui/src/host/host.ts` through `pql.ts` and
+`shared-ui/lib/account-resolver.ts`), and so does `clpsi` (`driver.rs`, `Naming`).
+Tests: the cases of `psibase_client_plugin/tests/data/host-account-names.json` in
+`psibase_client_plugin/tests/names.rs`, `driver::tests` and `host/account-names.test.ts`;
+`psibase_broker/tests/names.rs` (two apps' plugins, the app the broker names); and
+`host/live-wasm.test.ts` (a real plugin through the real `supervisor.wasm`). These use
+played hosts. Not built: a wording helper for a plugin's sentences; one request shared by two
+calls of an app that ask the same number at the same time (each makes its own).

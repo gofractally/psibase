@@ -10,7 +10,7 @@ The **picture** is one user's view of one service's state. Each service's client
 Implement both data flows, including for account and authentication pages:
 
 - **Chain → plugin.** The service streams an event for every change a query can show. The plugin **folds** each event into the picture by applying the change it describes.
-- **Plugin → view.** A view opens **live queries**. The plugin answers from the picture and sends a new answer whenever the result changes. The view sends **intents** back to the plugin.
+- **Plugin → view.** A view opens **live queries**. The plugin answers from the picture and sends a new answer whenever the result changes. The view sends **intents** back to the plugin. A view calls only its own app's plugin, never another app's.
 
 The plugin is the model. Put any logic, wording or state a second view would have to duplicate in the plugin. Keep only view-specific state, such as scroll position or the open tab, in the view.
 
@@ -19,14 +19,13 @@ Read the references that apply:
 | When | Read |
 |---|---|
 | You add or change an event or an action that affects query results | [events.md](references/events.md) |
+| You design or change the interface of a query service or client plugin: schemas, queries, intents, permission requests or caller checks | [plugin-interface.md](references/plugin-interface.md) |
 | You implement or consume live queries in a plugin, page or terminal view | [live-queries.md](references/live-queries.md) |
 | You change the browser or terminal host, the broker or the plugin runtime | [host-and-broker.md](references/host-and-broker.md) |
 
 Base new or changed rules on the project owner's agreement or a fact verified in the code, never on an agent's own practice.
 
 *Not built* marks a decision not yet implemented. Follow it as far as the code allows, report what is missing and do not build a workaround.
-
-When implementing the client plugin design, update **What is built** in *Client plugins and their hosts*.
 
 ## The picture
 
@@ -48,19 +47,6 @@ Keep these outside the picture:
 - **The plugin may prefetch new data its views will need**, such as details of a token it sees for the first time. If an event could cheaply carry the data, change the event instead.
 - **Never trigger reads on elapsed time.** Replace polling, plugin retry timers and calls to `host::sleep` with UI events or the host's subscription retry. Leave `host::sleep` itself in place. If a fact has no event, the service must emit one.
 - **Prepare all new reads.** Use `host::query_as(host::PQL, …)` and `host::subscribe_pql` instead of the older calls that send text and return JSON.
-
-## The interface
-
-Publish two schemas per app: one for the query service's data and one for the client plugin's entire interface.
-
-- **Schema roots.** Queries expose live reads, mutations express intents and subscriptions carry events from the plugin to its views. *Not built:* the mutation and subscription roots. For now, implement intents as plugin methods.
-- **Intents** add actions from the plugin's own service to a transaction. For its own view, the plugin opens and submits the transaction. For another app's plugin, it adds to the caller's open transaction.
-- **Queries never prompt.** Check for an existing permission with a query. Request permission or payment with a mutation. Include what you need and why, or the invoice, so the user can decide.
-- **Describe each plugin field's source:** the query service, a derived value or another app's plugin. For another app's data, expose the field in your own schema. Your plugin calls the other plugin or opens a live query against it. Your view never does.
-- **Declare who may call each field:** the app's own view, another app or anyone. *Not built:* the broker should reject other callers. For now, the plugin checks access.
-- **Provide a capped list form for every lookup by key.** Return results in request order, with null at each missing key's position. Batch lookups in other plugins the same way: one request for a page's distinct accounts.
-- **Use a connection for every list** and cap the page size. Use the list's typed key as the cursor, never text.
-- **Use doc comments as schema descriptions.** Make the schema test fail if any public type or field lacks one, as in AppStore's client plugin.
 
 ## Types and bytes
 
