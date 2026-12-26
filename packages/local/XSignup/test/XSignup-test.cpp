@@ -1180,6 +1180,65 @@ TEST_CASE("x-signup: a list is written only where the code the key's checker hol
    CHECK(stored().blob == blobOf('x'));
 }
 
+// A VERIFIER OF THE CHAIN IS AN ACCOUNT OF THE TABLE THAT CARRIES THE FLAG
+// `isVerify`, which the chain's own authority alone gives
+// (psibase/checker.hpp, checkerCode): any sender can make an account of the
+// table that the chain does not have, and give it any code. The key type's
+// checker account keeps its code here, the real checker, which accepts the
+// very signature of the write, and loses the flag: the write is refused in
+// words and the list is the one it was.
+//
+// Fails where the write asks "does the account hold code" and no more: the
+// code accepts the signature and the write is stored.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester (the guest
+// session and the first write have the checker's code asked):
+// gofractally/psibase#3275.
+TEST_CASE("x-signup: a list is not written where the key's checker account holds code without "
+          "the verify flag")
+{
+   Fixture     f;
+   auto        guest   = TestGuest::login(f.t);
+   std::string locator = std::string(64, 'f');
+   auto        path    = "/list/" + locator;
+   auto        blobOf  = [](char fill) { return std::vector<char>(4096, fill); };
+   auto        write   = [&](std::uint64_t version, const std::vector<char>& blob)
+   {
+      auto hash = sha256(blob.data(), blob.size());
+      auto text = std::format("psibase account list\n{}\n{}\n{}", locator, version,
+                              hex({reinterpret_cast<const char*>(hash.data()), hash.size()}));
+      auto reply = f.as(guest).put<HttpReply>(
+          path, ListWrite{blob, guest.keyBytes(), version, guest.sign(text)});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto stored = [&] { return f.t.http(XSignup::service).get<ListReply>(path); };
+
+   // With the flag: stored
+   REQUIRE(write(1, blobOf('x')).first == HttpStatus::ok);
+   CHECK(stored().version == 1);
+
+   // The chain's authority takes the flag; the account keeps its code
+   const auto checker = requireVerifierFor(guest.keyBytes());
+   const auto before  = f.t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(before.has_value());
+   REQUIRE((before->flags & CodeRow::isVerify) != 0);
+   REQUIRE(f.t.from(SetCode::service).to<SetCode>().setFlags(checker, 0).succeeded());
+   f.nextBlock();
+   const auto after = f.t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(after.has_value());
+   REQUIRE((after->flags & CodeRow::isVerify) == 0);
+   REQUIRE(after->codeHash == before->codeHash);
+   REQUIRE(after->codeHash != Checksum256{});
+
+   auto [status, text] = write(2, blobOf('y'));
+   INFO(text);
+   CHECK(status == HttpStatus::badRequest);
+   CHECK(text.find("This chain holds no code that checks this kind of key.") != std::string::npos);
+   // and the list is the one it was
+   CHECK(stored().version == 1);
+   CHECK(stored().blob == blobOf('x'));
+}
+
 TEST_CASE("x-signup: one passkey identity keeps few account lists and writes them slowly")
 {
    Fixture f;
