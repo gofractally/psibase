@@ -300,8 +300,6 @@ TEST_CASE("Test login")
 // the proof at this door, and the refusal for alice is her auth service's.
 // The fault this case fails on: an auth service that goes by the key alone
 // and not by the service the claim names.
-//
-// WRITTEN, NOT BUILT OR RUN.
 TEST_CASE("A sign-in whose claim names code that is not the key's verifier is not the account's")
 {
    DefaultTestChain t;
