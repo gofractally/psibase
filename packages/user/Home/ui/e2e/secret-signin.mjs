@@ -11,8 +11,9 @@
 //   sign out       Home's own "Sign out": Home as nobody
 //   sign in        "Log in to another account", the name, "Other options" under "Log in", the SAME key on the
 //                  vault's page: Home as the account again
-//   log in as      signed out again, the sign-in page lists the account: the small "Other options" under the
-//                  accounts, then its own row, "Log in as <name> with a secret key"; nothing typed but the key
+//   log in as      signed out again, the sign-in page lists the account, and its own row reads "Log in as <name>
+//                  with a secret key" by itself (this browser's record says it signs in here with its key; the
+//                  small link under the accounts reads "Use a passkey"): the row, and nothing typed but the key
 //   a transaction  1 is sent from the wallet after the sign-up and again after each sign-in, signed by the key the
 //                  typed secret made: the network takes it only if that is the account's key on the chain
 //   passkeys       asked for nowhere, by nobody: 0 requests a person would have been shown
@@ -148,7 +149,7 @@ const walk = async (view) => {
     await sendOne("signed in again with the key");
 
     await signOut();
-    await step(p, `[${ENGINE} ${view}] ${A}, signed out, logs in by the account's own row with the SAME key: "Other options" under the accounts, "Log in as ${A} with a secret key", the key on the vault's page, and they are in Home as ${A}`, async () => {
+    await step(p, `[${ENGINE} ${view}] ${A}, signed out, logs in by the account's own row with the SAME key: the row reads "Log in as ${A} with a secret key" by itself, nothing else is pressed, the key on the vault's page, and they are in Home as ${A}`, async () => {
         await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
         const from = went.length;
         const came = await logInAsWithSecretKey({ page: p.page, root, name: A, secret, touch }).catch((e) => {
