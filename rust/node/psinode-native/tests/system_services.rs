@@ -6318,3 +6318,767 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
     );
 }
 
+
+// ---------------------------------------------------------------------
+// auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
+// (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
+// Rust service of a shared account (packages/system/MultiAuth/service;
+// its `build.sh` stores the module), through the Rust transact, accounts,
+// setcode and verify services. What it calls beside those has no stored
+// module and is stood in by a module that answers one packed value:
+// `roles` (the registry it tells an account's members to, which answers
+// who was told before: here nobody) and a definer (which answers an
+// account's members).
+
+const AUTH_MULTI_WASM: &[u8] = include_bytes!("data/auth-multi-service.wasm");
+
+/// What `auth-multi` refuses a key with that is not in the record and
+/// does not name the code a checker of its type holds
+const NEW_KEY: &str = "a new key must name the code a verifier allowed for its type holds now";
+
+// `auth-multi`'s `Member`, `Record` and `MemberSet` and `roles`' `Grant`,
+// member for member as the services declare them: they pack the same.
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct MultiMember {
+    account: Option<AccountNumber>,
+    /// The claim a transaction carries for this key
+    key: Option<Claim>,
+    /// 3: may approve
+    level: u8,
+    label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct MultiRecord {
+    account: AccountNumber,
+    members: Vec<MultiMember>,
+    needed: u8,
+    control: u8,
+    public: bool,
+    lifetime: u32,
+    definer: Option<AccountNumber>,
+    changes: u32,
+    changed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct MultiSet {
+    members: Vec<MultiMember>,
+    needed: u8,
+    control: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct RolesGrant {
+    user: AccountNumber,
+    level: u8,
+}
+
+/// A service that answers every action with these bytes
+fn answering(bytes: &[u8]) -> Vec<u8> {
+    let data: String = bytes.iter().map(|byte| format!("\\{byte:02x}")).collect();
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 32768))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const {size}))))"#,
+        size = bytes.len()
+    ))
+    .unwrap()
+}
+
+/// Other code than `accepts_anything` that accepts whatever claim and
+/// proof it is handed
+fn accepts_anything_too() -> Vec<u8> {
+    answering(&[1])
+}
+
+/// A P-256 key
+fn p256_spki(seed: u8) -> Vec<u8> {
+    spki(
+        R1_ALGORITHM,
+        p256::ecdsa::SigningKey::from_slice(&[seed; 32])
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(true)
+            .as_bytes(),
+    )
+}
+
+/// A member that is a key: the claim a transaction carries for it, whose
+/// 8 bytes are `id`
+fn key_member(id: psibase::CodeId, spki: &[u8]) -> MultiMember {
+    MultiMember {
+        account: None,
+        key: Some(Claim {
+            service: id_number(id),
+            rawData: spki.to_vec().into(),
+        }),
+        level: 3,
+        label: String::new(),
+    }
+}
+
+/// `team` sets its record: these members, `needed` of them for a send
+/// and for a change of control
+fn set_record(team: &str, members: &[MultiMember], needed: u8) -> Action {
+    action(
+        team,
+        "auth-multi",
+        "setRecord",
+        psio::to_pssz(&(account(team), members.to_vec(), needed, needed, false, 3600u32)),
+    )
+}
+
+fn set_definer(sender: &str, team: &str, definer: Option<&str>) -> Action {
+    action(
+        sender,
+        "auth-multi",
+        "setDefiner",
+        psio::to_pssz(&(account(team), definer.map(account))),
+    )
+}
+
+/// The record `auth-multi` keeps of this account
+fn multi_record(chain: &Chain, team: &str) -> Option<MultiRecord> {
+    let mut at = psio::to_key(&(account("auth-multi"), 0u16, 0u8));
+    at.extend_from_slice(&psio::to_key(&account(team)));
+    chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Service, &at)
+        .unwrap()
+        .map(|row| psio::from_pssz(&row.to_vec()).unwrap())
+}
+
+/// The members of the record, and the definer it names
+fn members_of(chain: &Chain, team: &str) -> Option<(Vec<MultiMember>, Option<AccountNumber>)> {
+    multi_record(chain, team).map(|record| (record.members, record.definer))
+}
+
+/// One action by itself in a block of its own. No transaction, so nobody's
+/// auth service is asked: for what a test sets up, and for an action whose
+/// sender needs no approval of a shared account.
+fn by_itself(chain: &mut Chain, now: &mut i64, act: Action) -> Result<Vec<u8>, String> {
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let answer = chain.act_in(bc, DbMode::transaction(), packed_empty(act));
+    *now = seconds(status(chain).head.unwrap().header.time);
+    answer
+}
+
+/// A chain with `auth-multi` and what it calls, the accounts of `more`
+/// beside them, and the time of its head. `setcode` has counted the code
+/// of the first block (`init`), so a hold from here on is one more holder.
+fn multi_chain(name: &str, more: Vec<(&str, u64, Vec<u8>)>) -> (Chain, i64) {
+    let mut services = vec![
+        ("auth-multi", 0, AUTH_MULTI_WASM.to_vec()),
+        ("roles", 0, answering(&psio::to_pssz(&Vec::<RolesGrant>::new()))),
+        // Code that accepts every proof, under an account the table of
+        // verifiers does not name
+        ("yes-code", 0, accepts_anything()),
+        // and under a name the table allows for a P-256 key, with no flag:
+        // the chain's authority made it nobody's checker
+        ("verify-br1", 0, accepts_anything_too()),
+    ];
+    services.extend(more);
+    let mut chain = Chain::with_services(name, TRANSACT_WASM.to_vec(), true, services, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+    let mut now = 0;
+    assert_eq!(
+        by_itself(&mut chain, &mut now, action("yes-code", "setcode", "init", Vec::new())),
+        Ok(Vec::new())
+    );
+    (chain, now)
+}
+
+/// Makes the account `name`, under an auth service that asks nothing
+fn plain_account(chain: &mut Chain, now: &mut i64, name: &str) {
+    let made = by_itself(
+        chain,
+        now,
+        action(
+            "accounts",
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(account(name), account("auth-any"), NewAccountMode::RequireNew)),
+        ),
+    );
+    assert_eq!(made.map(|_| ()), Ok(()));
+}
+
+/// `team` selects `auth-multi`, which then has its record
+fn select_multi(chain: &mut Chain, now: &mut i64, team: &str) {
+    let selected = by_itself(
+        chain,
+        now,
+        action(team, "accounts", "setAuthServ", psio::to_pssz(&(account("auth-multi"),))),
+    );
+    assert_eq!(selected, Ok(Vec::new()));
+}
+
+/// Makes the account `team`, has it set this record and puts it under
+/// `auth-multi`
+fn multi_team(chain: &mut Chain, now: &mut i64, team: &str, members: &[MultiMember], needed: u8) {
+    plain_account(chain, now, team);
+    assert_eq!(by_itself(chain, now, set_record(team, members, needed)), Ok(Vec::new()));
+    select_multi(chain, now, team);
+}
+
+/// An ordinary action sent as `team`: it answers the account's auth
+/// service where the transaction is taken ([`taken_as_multi`])
+fn asks_its_auth(team: &str) -> Action {
+    action(team, "accounts", "getAuthOf", psio::to_pssz(&(account(team),)))
+}
+
+fn taken_as_multi() -> Result<Vec<u8>, String> {
+    Ok(psio::to_pssz(&account("auth-multi")))
+}
+
+/// What transact refuses an action with whose sender's auth service said
+/// no
+fn not_approved(team: &str, service: &str, method: &str) -> Result<Vec<u8>, String> {
+    Err(format!(
+        "Authorization for {team} -> {service}::{} failed",
+        MethodNumber::from(method)
+    ))
+}
+
+/// `verify-k1` is given the module not compressed: other bytes than the
+/// first block stored for it, so another id, and the same check. Answers
+/// that code's hash.
+fn give_k1_other_code(chain: &mut Chain, now: &mut i64) -> psibase::Checksum256 {
+    let plain = psibase::code_not_compressed(VERIFY_K1_WASM);
+    let hash = psibase::sha256(&plain);
+    assert_ne!(hash, genesis_hash(VERIFY_K1_WASM));
+    let given = by_itself(
+        chain,
+        now,
+        action(
+            "verify-k1",
+            "setcode",
+            "setCode",
+            psio::to_pssz(&(
+                account("verify-k1"),
+                0u8,
+                1u8,
+                VERIFY_K1_WASM.len() as u32,
+                plain.to_vec(),
+            )),
+        ),
+    );
+    assert_eq!(given, Ok(Vec::new()));
+    assert_eq!(code_of(chain, "verify-k1").map(|row| row.codeHash), Some(hash));
+    hash
+}
+
+// A NEW KEY IS STORED BY THE ID OF THE CODE ITS TYPE'S CHECKER HOLDS NOW,
+// AND `auth-multi` THEN HOLDS THAT CODE at `setcode`, as `auth-sig` does:
+// the hold is what keeps the key usable when the checker's account is
+// given other code. FAULT (before this change): `setRecord` looked at the
+// length of a key's bytes and at nothing else, and nothing held the code
+// a stored key names.
+#[test]
+fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_code() {
+    let (a, b) = (k1_key(41), k1_key(42));
+    let p256 = p256_spki(43);
+    let (mut chain, mut now) = multi_chain("auth-multi-new-key", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    let (k1_hash, r1_hash) = (genesis_hash(VERIFY_K1_WASM), genesis_hash(VERIFY_R1_WASM));
+    let (k1, r1) = (genesis_id(VERIFY_K1_WASM), genesis_id(VERIFY_R1_WASM));
+
+    // Each checker's code has one holder, the checker's account
+    assert_eq!((refs(&chain, &k1_hash), refs(&chain, &r1_hash)), (Some(1), Some(1)));
+    assert!(!held(&chain, "auth-multi", &k1_hash));
+
+    // AN ACCOUNT THAT IS NOT UNDER THE SERVICE YET sets its record, as
+    // every account does before it selects the service: the key is stored
+    // as the claim that names the code `verify-k1` holds, and the service
+    // is one more holder of that code.
+    plain_account(&mut chain, &mut now, TEAM);
+    let first = vec![key_member(k1, &a.spki)];
+    assert_eq!(by_itself(&mut chain, &mut now, set_record(TEAM, &first, 1)), Ok(Vec::new()));
+    assert_eq!(members_of(&chain, TEAM), Some((first.clone(), None)));
+    assert!(held(&chain, "auth-multi", &k1_hash));
+    assert_eq!(refs(&chain, &k1_hash), Some(2));
+    select_multi(&mut chain, &mut now, TEAM);
+    // The key signs for the account by a claim that names that id
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(k1), asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+
+    // UNDER THE SERVICE, BY ITS CONTROL RULE: a key of another type comes
+    // in with the id of the code its own type's checker holds, and that
+    // code is held too. A second key of the first type: the code is held
+    // already, and is held once.
+    let second = vec![key_member(k1, &a.spki), key_member(r1, &p256), key_member(k1, &b.spki)];
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(k1), set_record(TEAM, &second, 1), &[&a]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((second, None)));
+    assert!(held(&chain, "auth-multi", &r1_hash));
+    assert_eq!((refs(&chain, &k1_hash), refs(&chain, &r1_hash)), (Some(2), Some(2)));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(k1), asks_its_auth(TEAM), &[&b]),
+        (Ok(()), taken_as_multi())
+    );
+}
+
+// A NEW KEY THAT NAMES ANYTHING ELSE IS REFUSED, in the rule's words, as
+// an account's first record and beside the key of an account under the
+// service alike. FAULT (before this change): each of these was stored. The
+// first is the form the pages and the terminal still write (a checker
+// account's NUMBER: 8 bytes that name no code, which code could be made
+// for on purpose); the third and fourth are keys that code which accepts
+// everything would have signed for.
+#[test]
+fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
+    let (a, b) = (k1_key(44), k1_key(45));
+    let p256 = p256_spki(46);
+    let (mut chain, mut now) = multi_chain("auth-multi-refused-key", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const NEW: &str = "newteam";
+    let (k1, r1) = (genesis_id(VERIFY_K1_WASM), genesis_id(VERIFY_R1_WASM));
+    let (yes, br1) = (genesis_id(&accepts_anything()), genesis_id(&accepts_anything_too()));
+    // (what holds the two on this chain: neither carries the flag)
+    let holds = |chain: &Chain, name: &str| {
+        code_of(chain, name).map(|row| (psibase::code_id(&row.codeHash), row.flags))
+    };
+    assert_eq!(holds(&chain, "yes-code"), Some((yes, 0)));
+    assert_eq!(holds(&chain, "verify-br1"), Some((br1, 0)));
+    assert_ne!(yes, br1);
+
+    let stored = vec![key_member(k1, &a.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &stored, 1);
+    plain_account(&mut chain, &mut now, NEW);
+
+    let cases = [
+        (
+            "the number of the checker's account (today's form)",
+            key_member(account("verify-k1").value.to_le_bytes(), &b.spki),
+        ),
+        ("the zero id, which names no code", key_member([0; 8], &b.spki)),
+        (
+            "code that accepts everything, under an account the table does not name",
+            key_member(yes, &b.spki),
+        ),
+        (
+            "such code under a name the table allows for the key's type, without the flag",
+            key_member(br1, &p256),
+        ),
+        ("the code of another type's checker", key_member(r1, &b.spki)),
+        (
+            "a checker's code, for bytes that are no key of a type the table knows",
+            key_member(k1, b"no key"),
+        ),
+    ];
+    let refused: Result<Vec<u8>, String> = Err(NEW_KEY.to_string());
+    let (mut seen, mut meant) = (Vec::new(), Vec::new());
+    for (what, member) in &cases {
+        // As the first record of an account
+        let first = by_itself(&mut chain, &mut now, set_record(NEW, &[member.clone()], 1));
+        // Beside the key the record has, by the control rule (that key's
+        // claim)
+        let mut members = stored.clone();
+        members.push(member.clone());
+        let later = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            id_number(k1),
+            set_record(TEAM, &members, 1),
+            &[&a],
+        );
+        seen.push((*what, first, later));
+        meant.push((*what, refused.clone(), (Ok(()), refused.clone())));
+    }
+    assert_eq!(seen, meant);
+
+    // Nothing of them stayed, and nothing more is held
+    assert_eq!(multi_record(&chain, NEW), None);
+    assert_eq!(members_of(&chain, TEAM), Some((stored, None)));
+    for module in [accepts_anything(), accepts_anything_too(), VERIFY_R1_WASM.to_vec()] {
+        assert!(!held(&chain, "auth-multi", &genesis_hash(&module)));
+    }
+}
+
+// A KEY THAT IS IN THE RECORD IS KEPT AS IT IS: with the id it was stored
+// with, whatever its checker's account holds by then, and it goes on
+// signing by that id because `auth-multi` holds the code. FAULT (before
+// this change): nothing held that code, so a key member could approve
+// nothing from the moment its checker's account was given other code (a
+// new version; the same module compressed again by an install).
+#[test]
+fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code() {
+    let (a, b, c) = (k1_key(47), k1_key(48), k1_key(49));
+    let (mut chain, mut now) = multi_chain("auth-multi-kept-key", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    let first_hash = genesis_hash(VERIFY_K1_WASM);
+    let first = genesis_id(VERIFY_K1_WASM);
+    let by_first = id_number(first);
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(first, &a.spki)], 1);
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+
+    // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. No account runs the first
+    // code any more; the key still signs by the id it was stored with,
+    // checked by that code, which `auth-multi` alone holds now.
+    let second_hash = give_k1_other_code(&mut chain, &mut now);
+    let second = psibase::code_id(&second_hash);
+    let by_second = id_number(second);
+    assert_ne!(first, second);
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+    assert!(held(&chain, "auth-multi", &first_hash));
+    assert_eq!(refs(&chain, &first_hash), Some(1));
+    assert!(code_by_hash(&chain, &first_hash).is_some());
+    // A claim that names the code the account holds now: that code takes
+    // the proof, and the claim is not the member's
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), no.clone())
+    );
+
+    // THE RECORD IS SET AGAIN WITH THE KEY AS IT IS: kept, and not asked
+    // whether its id is still a checker's. The new key beside it names the
+    // code the account holds now, and that code is held from here.
+    assert!(!held(&chain, "auth-multi", &second_hash));
+    let kept = vec![key_member(first, &a.spki), key_member(second, &b.spki)];
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_record(TEAM, &kept, 1), &[&a]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((kept.clone(), None)));
+    assert!(held(&chain, "auth-multi", &second_hash));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, asks_its_auth(TEAM), &[&b]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&b]),
+        (Ok(()), no.clone())
+    );
+
+    // ONLY A KEY THAT IS IN THE RECORD: another key gets the id the stored
+    // key has no more, though the code is held
+    let mut with_another = kept.clone();
+    with_another.push(key_member(first, &c.spki));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_record(TEAM, &with_another, 1), &[&a]),
+        (Ok(()), Err(NEW_KEY.to_string()))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((kept, None)));
+
+    // THE KEY MOVES to the code its checker's account holds now when the
+    // record names it with that id (other 8 bytes: a new key by the rule).
+    // From then the id it had is not in the record, and it cannot go back.
+    let moved = vec![key_member(second, &a.spki), key_member(second, &b.spki)];
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_record(TEAM, &moved, 1), &[&a]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), no)
+    );
+    let back = vec![key_member(first, &a.spki), key_member(second, &b.spki)];
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, set_record(TEAM, &back, 1), &[&a]),
+        (Ok(()), Err(NEW_KEY.to_string()))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((moved, None)));
+}
+
+// A CLAIM COUNTS FOR A MEMBER'S KEY WHERE IT IS THAT MEMBER'S STORED
+// CLAIM: the same 8 bytes and the same key. Any stored code can check a
+// claim, so the key a claim carries says nothing by itself. (The service
+// compared whole claims before this change too: this did not fail against
+// the module as it was. It fails where a claim is counted by its key
+// alone.)
+#[test]
+fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it() {
+    let (a, b, c) = (k1_key(50), k1_key(51), k1_key(52));
+    let (mut chain, mut now) = multi_chain("auth-multi-claim", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const PAIR: &str = "pair";
+    let by_k1 = checker(VERIFY_K1_WASM);
+    let by_yes = checker(&accepts_anything());
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+
+    let stored = vec![key_member(k1, &a.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &stored, 1);
+    // The transaction's claim is the stored one
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), taken_as_multi())
+    );
+    // THE SAME KEY UNDER ANOTHER ID. The code named accepts everything, so
+    // the node takes the proof; the claim is not the member's.
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_yes, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), no.clone())
+    );
+    // The same for the control rule: the record is not changed by it
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_yes,
+            set_record(TEAM, &[key_member(k1, &c.spki)], 1),
+            &[&a]
+        ),
+        (Ok(()), not_approved(TEAM, "auth-multi", "setRecord"))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((stored, None)));
+    // Another key under the stored id, and no claim at all
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[&c]),
+        (Ok(()), no.clone())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[]),
+        (Ok(()), no)
+    );
+
+    // EACH CLAIM COUNTS FOR ONE MEMBER: two of two keys
+    multi_team(
+        &mut chain,
+        &mut now,
+        PAIR,
+        &[key_member(k1, &a.spki), key_member(k1, &b.spki)],
+        2,
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(PAIR), &[&a]),
+        (Ok(()), not_approved(PAIR, "accounts", "getAuthOf"))
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(PAIR), &[&a, &b]),
+        (Ok(()), taken_as_multi())
+    );
+}
+
+// A KEY IN A DEFINER'S ANSWER WAS NEVER SETTLED BY THIS SERVICE: it counts
+// only where the transaction's claim equals it AND its id is that of the
+// code a checker of the key's type holds now. FAULT (before this change):
+// a definer's key counted by equality alone, so a definer that answered a
+// key under code which accepts everything had made an account anybody
+// could send as who knew that key's public bytes.
+#[test]
+fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
+    let (a, d1, d2) = (k1_key(53), k1_key(54), k1_key(55));
+    let d3 = Key {
+        spki: p256_spki(56),
+        // (the proof is this key's signature: no proof of a P-256 key,
+        // and the code named takes it all the same)
+        signing: k256::ecdsa::SigningKey::from_slice(&[57u8; 32]).unwrap(),
+    };
+    let first = genesis_id(VERIFY_K1_WASM);
+    let (yes, br1) = (genesis_id(&accepts_anything()), genesis_id(&accepts_anything_too()));
+    let answer = MultiSet {
+        members: vec![
+            key_member(first, &d1.spki),
+            key_member(yes, &d2.spki),
+            key_member(br1, &d3.spki),
+        ],
+        needed: 1,
+        control: 1,
+    };
+    // (the definer: a module that answers this set to every `authSet`)
+    let (mut chain, mut now) = multi_chain(
+        "auth-multi-definer",
+        vec![("definer", 0, answering(&psio::to_pssz(&answer)))],
+    );
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    let by_first = id_number(first);
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+
+    // The account names the definer, a change of control by its key. From
+    // here no list is stored, and the key the record had is no member.
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(first, &a.spki)], 1);
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_first,
+            set_definer(TEAM, TEAM, Some("definer")),
+            &[&a]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((Vec::new(), Some(account("definer")))));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&a]),
+        (Ok(()), no.clone())
+    );
+
+    // The definer's key under the id of the code its type's checker holds
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&d1]),
+        (Ok(()), taken_as_multi())
+    );
+    // THE FAULT: its key under code that accepts everything. The claim is
+    // the definer's, the node takes the proof, and it counts for nothing.
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(yes), asks_its_auth(TEAM), &[&d2]),
+        (Ok(()), no.clone())
+    );
+    // The same under a name the table allows for the key's type, which
+    // carries no flag on this chain (K3)
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(br1), asks_its_auth(TEAM), &[&d3]),
+        (Ok(()), no.clone())
+    );
+
+    // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The definer's key, under
+    // the id of the code that account held, counts no more (the code is
+    // still stored, held for the key the record had, so the node takes
+    // the proof); and a claim under the id of the code held now is not
+    // what the definer answers.
+    let second = psibase::code_id(&give_k1_other_code(&mut chain, &mut now));
+    assert!(code_by_hash(&chain, &genesis_hash(VERIFY_K1_WASM)).is_some());
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(TEAM), &[&d1]),
+        (Ok(()), no.clone())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(second), asks_its_auth(TEAM), &[&d1]),
+        (Ok(()), no)
+    );
+}
+
+// `setDefiner` GIVING THE MEMBERS BACK TO THE RECORD FOLLOWS THE RULE OF
+// `setRecord`. The record has no members while a definer is named, so
+// every key of the definer's answer is a new key: it names the code a
+// checker of its type holds now, and `auth-multi` then holds that code.
+// FAULT (before this change): the answer became the stored list as it
+// was, a key under code that accepts everything included.
+#[test]
+fn auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record() {
+    let (a, d1, d2) = (k1_key(58), k1_key(59), k1_key(60));
+    let p256 = p256_spki(61);
+    let first = genesis_id(VERIFY_K1_WASM);
+    let second_hash = psibase::sha256(&psibase::code_not_compressed(VERIFY_K1_WASM));
+    let second = psibase::code_id(&second_hash);
+    let r1_hash = genesis_hash(VERIFY_R1_WASM);
+    let (r1, yes) = (genesis_id(VERIFY_R1_WASM), genesis_id(&accepts_anything()));
+    let answers_members = |members: Vec<MultiMember>| {
+        answering(&psio::to_pssz(&MultiSet {
+            members,
+            needed: 1,
+            control: 1,
+        }))
+    };
+    let now_members = vec![key_member(second, &d1.spki), key_member(r1, &p256)];
+    let (mut chain, mut now) = multi_chain(
+        "auth-multi-definer-back",
+        vec![
+            // A key under code that accepts everything
+            ("def-yes", 0, answers_members(vec![key_member(yes, &d2.spki)])),
+            // The key the record had when the first definer was named,
+            // under the id it had: the code `verify-k1` starts with
+            ("def-old", 0, answers_members(vec![key_member(first, &a.spki)])),
+            // Keys under the code `verify-k1` is given below, and under
+            // `verify-r1`'s
+            ("def-now", 0, answers_members(now_members.clone())),
+        ],
+    );
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+
+    // The account names a definer, by its key; then the checker's account
+    // is given other code
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(first, &a.spki)], 1);
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            id_number(first),
+            set_definer(TEAM, TEAM, Some("def-yes")),
+            &[&a]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(give_k1_other_code(&mut chain, &mut now), second_hash);
+    assert!(!held(&chain, "auth-multi", &second_hash) && !held(&chain, "auth-multi", &r1_hash));
+
+    // A KEY UNDER CODE THAT ACCEPTS EVERYTHING is not taken into the record
+    assert_eq!(
+        by_itself(&mut chain, &mut now, set_definer("def-yes", TEAM, None)),
+        Err(NEW_KEY.to_string())
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((Vec::new(), Some(account("def-yes")))));
+
+    // NOR IS THE KEY THE RECORD ONCE HAD, under the id it had then: it is
+    // not in the record now, and its checker's account holds other code.
+    // (A definer hands the account to another definer.)
+    assert_eq!(
+        by_itself(&mut chain, &mut now, set_definer("def-yes", TEAM, Some("def-old"))),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        by_itself(&mut chain, &mut now, set_definer("def-old", TEAM, None)),
+        Err(NEW_KEY.to_string())
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((Vec::new(), Some(account("def-old")))));
+
+    // KEYS UNDER THE CODE THEIR CHECKERS' ACCOUNTS HOLD NOW are taken, and
+    // `auth-multi` holds that code from here
+    assert_eq!(
+        by_itself(&mut chain, &mut now, set_definer("def-old", TEAM, Some("def-now"))),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        by_itself(&mut chain, &mut now, set_definer("def-now", TEAM, None)),
+        Ok(Vec::new())
+    );
+    assert_eq!(members_of(&chain, TEAM), Some((now_members, None)));
+    assert!(held(&chain, "auth-multi", &second_hash) && held(&chain, "auth-multi", &r1_hash));
+    // and the key signs for the account as any stored key does
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(second), asks_its_auth(TEAM), &[&d1]),
+        (Ok(()), taken_as_multi())
+    );
+}
