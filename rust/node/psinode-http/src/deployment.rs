@@ -10,6 +10,7 @@ use crate::websocket::{HealthSink, WsLink};
 use psibase::{deployments::MAX_TRANSITION_BYTES, AccountNumber, Checksum256, DbId, StatusRow};
 use psinode_native::{
     db::{ConstRevisionPtr, Database, SharedDatabase},
+    deployments::Proved,
     health::Sink,
     usage::UsageField,
     usage_meter::UsageHandle,
@@ -71,14 +72,29 @@ fn signed_head(db: &Database) -> Result<(Envelope, Checksum256, StatusRow)> {
     ))
 }
 
-fn read(node: &Node, app: Option<AccountNumber>, binary: bool) -> Result<Option<Vec<u8>>> {
+/// What a request of the deployments address is answered with.
+enum Answer {
+    Body(Vec<u8>),
+    /// The account has no leaf.
+    NoSuch,
+    /// The account's leaf has an entry of a further kind, which a proof
+    /// in this form does not carry: it is refused in words, and no proof
+    /// that would not verify is sent.
+    FurtherKinds,
+}
+
+const FURTHER_KINDS: &[u8] = br#"{"error":"This account has code entries of further kinds. A proof in this form carries none, so none is given for it."}"#;
+
+fn read(node: &Node, app: Option<AccountNumber>, binary: bool) -> Result<Answer> {
     let shared = &node.system.shared_database;
     let db = Database::new(shared.clone(), shared.get_head());
     let _session = db.start_read()?;
     let (mut head, root, status) = signed_head(&db)?;
     let proof = if let Some(account) = app {
-        let Some(proof) = psinode_native::deployments::proof(&db, account)? else {
-            return Ok(None);
+        let proof = match psinode_native::deployments::proof(&db, account)? {
+            Proved::Proof(proof) => proof,
+            Proved::Absent => return Ok(Answer::NoSuch),
+            Proved::FurtherKinds => return Ok(Answer::FurtherKinds),
         };
         if !proof.verify(account.value, &root) {
             return Err(unavailable());
@@ -89,7 +105,7 @@ fn read(node: &Node, app: Option<AccountNumber>, binary: bool) -> Result<Option<
     };
     if binary {
         head.proof = proof.map(Into::into);
-        return Ok(Some(to_pssz(&head)));
+        return Ok(Answer::Body(to_pssz(&head)));
     }
     let mut response = json!({
         "chain": to_hex_lower(head.chain),
@@ -106,7 +122,7 @@ fn read(node: &Node, app: Option<AccountNumber>, binary: bool) -> Result<Option<
         }
         response["consensus"] = json!(to_hex_lower(consensus));
     }
-    Ok(Some(response.to_string().into_bytes()))
+    Ok(Answer::Body(response.to_string().into_bytes()))
 }
 
 pub(crate) const STREAM: &[u8] = b"/native/deployments/stream";
@@ -285,11 +301,14 @@ pub(crate) fn response(node: &Node, req: &Request, builder: &HttpReplyBuilder) -
         let data = if req.target == PATH || app.is_some() {
             read(node, app, binary)
         } else {
-            Ok(None)
+            Ok(Answer::NoSuch)
         };
         match data {
-            Ok(Some(answer)) => builder.ok(answer, if binary { MIME } else { "application/json" }),
-            Ok(None) => refuse(404, br#"{"error":"No such deployment"}"#),
+            Ok(Answer::Body(answer)) => {
+                builder.ok(answer, if binary { MIME } else { "application/json" })
+            }
+            Ok(Answer::NoSuch) => refuse(404, br#"{"error":"No such deployment"}"#),
+            Ok(Answer::FurtherKinds) => refuse(501, FURTHER_KINDS),
             Err(_) => refuse(503, br#"{"error":"Signed deployment proof unavailable"}"#),
         }
     };

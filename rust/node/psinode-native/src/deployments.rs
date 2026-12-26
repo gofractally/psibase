@@ -1,27 +1,39 @@
-//! Native table 33. An account's unsigned 64-bit wire value is its radix key.
-//! Only actual forks and present accounts have rows. A branch carries its
-//! two child references, so replacing a leaf never reads the sibling subtrees.
-//! Rows are ordinary objective revision data: undo, forks, snapshots and
-//! state deltas see the same writes as the block whose header commits them.
+//! The deployment tree: native table 33 (gofractally/psibase#3374,
+//! doc/consensus/deployment-directory.md).
+//!
+//! A compressed binary radix tree over the account number. An account has
+//! a leaf while it has a code row with a hash or a row of code entries
+//! (native table 34); only forks that part two accounts and the leaves
+//! themselves have rows. A fork's row holds what names its two children,
+//! so changing a leaf never reads the subtrees beside its path. The rows
+//! are ordinary objective state: undo, forks, snapshots and state deltas
+//! see the same writes as the block whose header carries the root.
+//!
+//! A leaf is made of the node's own two rows and of nothing else: no
+//! table of any service is read here.
 use crate::{
     db::Database,
     error::{check, Error, Result},
 };
 use psibase::{
-    deployments::{branch, empty, Deployment, Proof, TransitionWriter, TABLE},
-    files_format as files, AccountNumber, Checksum256 as Hash, CodeRow, DbId,
+    deployments::{branch, empty, Leaf, Proof, TransitionWriter, TABLE},
+    AccountNumber, Checksum256 as Hash, CodeEntriesRow, CodeRow, DbId,
 };
-use std::{collections::BTreeSet, sync::OnceLock, time::Instant};
+use std::{cell::Cell, collections::BTreeSet};
 
 const ROOT: [u8; 3] = [0, TABLE as u8, 0];
 const NODE: [u8; 3] = [0, TABLE as u8, 1];
-fn ipfs() -> AccountNumber {
-    static ID: OnceLock<AccountNumber> = OnceLock::new();
-    *ID.get_or_init(|| AccountNumber::from_exact("ipfs").unwrap())
-}
-fn root_prefix() -> &'static [u8] {
-    static KEY: OnceLock<Vec<u8>> = OnceLock::new();
-    KEY.get_or_init(|| psio::to_key(&(ipfs(), 5u16, 0u8)))
+
+/// The account whose leaf a write of the row under `key` can change: the
+/// account of a code row or of a row of code entries. No other write is a
+/// reason to make a leaf again.
+pub(crate) fn candidate(db: DbId, key: &[u8]) -> Option<u64> {
+    let of = |table: psibase::NativeTable| key[..2] == table.to_be_bytes();
+    (db == DbId::Native
+        && key.len() == 11
+        && key[2] == psibase::NATIVE_TABLE_PRIMARY_INDEX
+        && (of(psibase::CODE_TABLE) || of(psibase::CODE_ENTRY_TABLE)))
+    .then(|| u64::from_be_bytes(key[3..].try_into().unwrap()))
 }
 
 #[derive(Default)]
@@ -34,16 +46,39 @@ impl Changes {
         if self.previous.is_none() {
             return;
         }
-        let hit = match db {
-            DbId::Native => key.len() == 11 && key.starts_with(&[0, psibase::CODE_TABLE as u8, 0]),
-            DbId::Service => key.len() == 19 && key.starts_with(root_prefix()),
-            _ => false,
-        };
-        if hit {
-            self.accounts
-                .insert(u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap()));
+        if let Some(account) = candidate(db, key) {
+            self.accounts.insert(account);
         }
     }
+}
+
+/// What the ends of blocks have done on this thread since it started:
+/// running totals, each thread its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Accounts whose leaf was made again from their rows.
+    pub candidates: u64,
+    /// Reads of code rows and of rows of code entries: two for each
+    /// candidate.
+    pub row_reads: u64,
+    /// Reads of rows of the tree: the root row and forks.
+    pub tree_reads: u64,
+    /// Rows of the tree put or removed.
+    pub tree_writes: u64,
+}
+
+thread_local! {
+    static WORK: Cell<Work> = const { Cell::new(Work {
+        candidates: 0,
+        row_reads: 0,
+        tree_reads: 0,
+        tree_writes: 0,
+    }) };
+}
+
+/// This thread's totals ([`Work`]).
+pub fn work() -> Work {
+    WORK.with(Cell::get)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,17 +145,15 @@ fn children(b: &[u8]) -> Result<[Link; 2]> {
     check(b.len() == 82, "invalid deployment branch length")?;
     Ok([Link::read(&b[..41])?, Link::read(&b[41..])?])
 }
-fn leaf(a: u64, b: &[u8]) -> Result<Deployment> {
-    check(b.len() == 66, "invalid deployment length")?;
-    let d = Deployment {
-        account: a,
-        site: b[..32].try_into().unwrap(),
-        code: b[32..64].try_into().unwrap(),
-        vm: b[64..].try_into().unwrap(),
-    };
-    check(a != 0 && !d.removed(), "empty deployment leaf")?;
-    Ok(d)
+fn leaf(a: u64, b: &[u8]) -> Result<Leaf> {
+    Leaf::of_row(a, b).map_err(Error::msg)
 }
+
+/// The form of a row of table 33 that a state delta carries, by its key
+/// and its bytes alone: the root row is a link; a fork's row is two links
+/// whose parent is the fork's key; a leaf's row is the one form a leaf
+/// writes, with its entries of further kinds ([`Leaf::of_row`]). A removal
+/// is held to its key. What is refused is the delta's, not this node's.
 pub(crate) fn validate(key: &[u8], value: Option<&[u8]>) -> Result<()> {
     if key == ROOT {
         if let Some(b) = value {
@@ -163,19 +196,12 @@ impl Rows for Database {
     }
 }
 
-#[derive(Default)]
-struct Stats {
-    reads: u64,
-    writes: u64,
-    bytes: u64,
-    added: i64,
-    changed: u64,
-    max_depth: u32,
-}
 struct Tree<'a, R> {
     db: &'a R,
     root: Option<Link>,
-    stats: Stats,
+    /// Rows of the tree read and written through this value.
+    reads: u64,
+    writes: u64,
 }
 impl<'a, R: Rows> Tree<'a, R> {
     fn open(db: &'a R) -> Result<Self> {
@@ -183,17 +209,15 @@ impl<'a, R: Rows> Tree<'a, R> {
         Ok(Self {
             db,
             root,
-            stats: Stats {
-                reads: 1,
-                ..Default::default()
-            },
+            reads: 1,
+            writes: 0,
         })
     }
     fn digest(&self) -> Hash {
         self.root.map_or_else(empty, |x| x.hash)
     }
     fn fork(&mut self, link: Link) -> Result<[Link; 2]> {
-        self.stats.reads += 1;
+        self.reads += 1;
         let b = self
             .db
             .read(&link.key())?
@@ -205,23 +229,24 @@ impl<'a, R: Rows> Tree<'a, R> {
         )?;
         Ok(kids)
     }
-    fn put(&mut self, key: &[u8], v: Option<&[u8]>, old: usize) -> Result<()> {
-        self.stats.writes += 1;
-        self.stats.bytes += (key.len() + v.map_or(0, <[u8]>::len)) as u64;
-        let cost = |n: usize| if n == 0 { 0 } else { (key.len() + n) as i64 };
-        self.stats.added += cost(v.map_or(0, <[u8]>::len)) - cost(old);
+    fn put(&mut self, key: &[u8], v: Option<&[u8]>) -> Result<()> {
+        self.writes += 1;
         self.db.write(key, v)
     }
-    fn put_fork(&mut self, kids: [Link; 2], new: bool) -> Result<Link> {
+    fn put_fork(&mut self, kids: [Link; 2]) -> Result<Link> {
         let parent = Link::parent(kids)?;
         let mut b = [0; 82];
         b[..41].copy_from_slice(&kids[0].pack());
         b[41..].copy_from_slice(&kids[1].pack());
-        self.put(&parent.key(), Some(&b), if new { 0 } else { 82 })?;
+        self.put(&parent.key(), Some(&b))?;
         Ok(parent)
     }
-    fn update(&mut self, d: Deployment) -> Result<()> {
-        let a = d.account;
+    /// Makes the leaf of account `a` this one (`None`: the account has no
+    /// leaf). A leaf that is as it was writes nothing: what names it
+    /// holds its hash, and neither its row nor a fork above it is put.
+    /// Otherwise the forks from the root to the leaf are read (at most
+    /// 64), and the leaf and each of them is put or removed.
+    fn update(&mut self, a: u64, leaf: Option<&Leaf>) -> Result<()> {
         let mut cursor = self.root;
         let mut parents = Vec::new();
         while let Some(link) = cursor {
@@ -234,47 +259,41 @@ impl<'a, R: Rows> Tree<'a, R> {
             cursor = Some(kids[edge]);
         }
         let exists = cursor.is_some_and(|l| l.len == 64 && l.prefix == a);
-        let mut next = if d.removed() {
-            if !exists {
-                return Ok(());
+        let mut next = match leaf {
+            None => {
+                if !exists {
+                    return Ok(());
+                }
+                self.put(&cursor.unwrap().key(), None)?;
+                None
             }
-            self.put(&cursor.unwrap().key(), None, 66)?;
-            None
-        } else {
-            let fresh = Link {
-                prefix: a,
-                len: 64,
-                hash: d.leaf(),
-            };
-            if Some(fresh) == cursor {
-                return Ok(());
-            }
-            let mut bytes = [0; 66];
-            bytes[..32].copy_from_slice(&d.site);
-            bytes[32..64].copy_from_slice(&d.code);
-            bytes[64..].copy_from_slice(&d.vm);
-            self.put(&fresh.key(), Some(&bytes), if exists { 66 } else { 0 })?;
-            if let Some(old) = cursor.filter(|_| !exists) {
-                Some(self.put_fork(
-                    if old.prefix < a {
+            Some(leaf) => {
+                let fresh = Link {
+                    prefix: a,
+                    len: 64,
+                    hash: leaf.hash(),
+                };
+                if Some(fresh) == cursor {
+                    return Ok(());
+                }
+                self.put(&fresh.key(), Some(&leaf.row()))?;
+                if let Some(old) = cursor.filter(|_| !exists) {
+                    Some(self.put_fork(if old.prefix < a {
                         [old, fresh]
                     } else {
                         [fresh, old]
-                    },
-                    true,
-                )?)
-            } else {
-                Some(fresh)
+                    })?)
+                } else {
+                    Some(fresh)
+                }
             }
         };
-        self.stats.changed += 1;
-        self.stats.max_depth = self.stats.max_depth.max(parents.len() as u32);
         for (p, mut kids, edge) in parents.into_iter().rev() {
             next = Some(if let Some(n) = next {
                 kids[edge] = n;
-                self.put_fork(kids, false)?
+                self.put_fork(kids)?
             } else {
-                self.put(&p.key(), None, 82)?;
+                self.put(&p.key(), None)?;
                 kids[1 - edge]
             });
         }
@@ -286,12 +305,14 @@ impl<'a, R: Rows> Tree<'a, R> {
             self.put(
                 &ROOT,
                 self.root.map(Link::pack).as_ref().map(|v| v.as_slice()),
-                if old == empty() { 0 } else { 41 },
             )?;
         }
         Ok(())
     }
-    fn proof(&mut self, account: u64) -> Result<Option<Proof>> {
+    /// The leaf of `account` and the path from it to the root: the bits
+    /// at which a fork parts it from others, and the other child of each,
+    /// bottom first. `None`: the account has no leaf.
+    fn path(&mut self, account: u64) -> Result<Option<(Leaf, u64, Vec<Hash>)>> {
         let Some(mut link) = self.root else {
             return Ok(None);
         };
@@ -302,13 +323,9 @@ impl<'a, R: Rows> Tree<'a, R> {
                 return Ok(None);
             }
             if link.len == 64 {
-                let deployment = self.read_leaf(link)?;
+                let leaf = self.read_leaf(link)?;
                 siblings.reverse();
-                return Ok(Some(Proof {
-                    deployment,
-                    mask: bits,
-                    siblings,
-                }));
+                return Ok(Some((leaf, bits, siblings)));
             }
             let kids = self.fork(link)?;
             let edge = side(account, link.len);
@@ -317,14 +334,27 @@ impl<'a, R: Rows> Tree<'a, R> {
             link = kids[edge];
         }
     }
-    fn read_leaf(&mut self, link: Link) -> Result<Deployment> {
-        self.stats.reads += 1;
+    fn proof(&mut self, account: u64) -> Result<Proved> {
+        Ok(match self.path(account)? {
+            None => Proved::Absent,
+            Some((leaf, mask, siblings)) => match leaf.deployment() {
+                Some(deployment) => Proved::Proof(Proof {
+                    deployment,
+                    mask,
+                    siblings,
+                }),
+                None => Proved::FurtherKinds,
+            },
+        })
+    }
+    fn read_leaf(&mut self, link: Link) -> Result<Leaf> {
+        self.reads += 1;
         let data = self
             .db
             .read(&link.key())?
             .ok_or_else(|| Error::msg("missing deployment"))?;
         let d = leaf(link.prefix, &data)?;
-        check(d.leaf() == link.hash, "deployment data mismatch")?;
+        check(d.hash() == link.hash, "deployment data mismatch")?;
         Ok(d)
     }
 
@@ -342,6 +372,18 @@ impl<'a, R: Rows> Tree<'a, R> {
     }
 }
 
+/// What the transition format carries of a leaf that changed. It has no
+/// place for an entry of a further kind: a transition over such a leaf is
+/// not made, and whoever follows the stream is sent a reset.
+fn carried(leaf: Option<Leaf>) -> Result<Option<psibase::deployments::Deployment>> {
+    leaf.map(|leaf| {
+        leaf.deployment().ok_or_else(|| {
+            Error::msg("a changed leaf has an entry of a further kind; a transition carries none")
+        })
+    })
+    .transpose()
+}
+
 fn transition_inner<R: Rows>(
     old: &mut Tree<'_, R>,
     new: &mut Tree<'_, R>,
@@ -357,8 +399,8 @@ fn transition_inner<R: Rows>(
         (None, None) => return Err(invalid()),
     };
     if len == 64 {
-        let before = a.map(|l| old.read_leaf(l)).transpose()?;
-        let after = b.map(|l| new.read_leaf(l)).transpose()?;
+        let before = carried(a.map(|l| old.read_leaf(l)).transpose()?)?;
+        let after = carried(b.map(|l| new.read_leaf(l)).transpose()?)?;
         return out.change(before, after).ok_or_else(invalid);
     }
     out.fork(63 - len).ok_or_else(invalid)?;
@@ -380,6 +422,8 @@ fn transition_proof<R: Rows>(old: &mut Tree<'_, R>, new: &mut Tree<'_, R>) -> Re
 
 /// Compare two immutable revisions with active read sessions. Reads the
 /// root references and descends only the paths whose subtrees differ.
+/// An error where a leaf that changed has an entry of a further kind,
+/// before or after: the format does not carry it.
 pub fn transition(before: &Database, after: &Database) -> Result<Vec<u8>> {
     transition_proof(&mut Tree::open(before)?, &mut Tree::open(after)?)
 }
@@ -394,80 +438,114 @@ pub(crate) fn check_root(db: &Database, expected: Option<Hash>) -> Result<()> {
     )
 }
 
-pub fn proof(db: &Database, account: AccountNumber) -> Result<Option<Proof>> {
+/// What the tree of a state answers when asked to prove one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proved {
+    /// The account has no leaf.
+    Absent,
+    /// The account's leaf and its path to the root.
+    Proof(Proof),
+    /// The account's leaf has an entry of a further kind. [`Proof`]
+    /// carries a `Deployment`, which has no place for one and would not
+    /// hash to the leaf: no proof of this account is made in this form.
+    FurtherKinds,
+}
+
+pub fn proof(db: &Database, account: AccountNumber) -> Result<Proved> {
     Tree::open(db)?.proof(account.value)
 }
 
-// RootTable primary key (ipfs,5,0,account), then the stored top folder
-// (ipfs,102,digest). Read the final committed rows, never a UI event or
-// a transaction's uncommitted candidate. An ordinary user file change
-// that leaves the /site entry alone causes no directory write.
-#[derive(psio::PsszPack, psio::PsszUnpack)]
-struct Top {
-    account: AccountNumber,
-    folder: Hash,
-}
-fn deployment(db: &Database, a: u64) -> Result<Deployment> {
-    let id = AccountNumber::new(a);
-    let mut d = Deployment {
-        account: a,
-        ..Default::default()
-    };
-    if let Some(row) = db.kv_get::<CodeRow, _>(DbId::Native, &psibase::code_key(id))? {
-        if row.codeHash != [0; 32] {
-            d.code = row.codeHash;
-            d.vm = [row.vmType, row.vmVersion];
-        }
-    }
-    if let Some(top) = db.kv_get::<Top, _>(DbId::Service, &(ipfs(), 5u16, 0u8, id))? {
-        check(top.account == id, "IPFS account mismatch")?;
-        let key = psio::to_key(&(ipfs(), 102u16, top.folder));
-        let data = db
-            .kv_get_raw(DbId::Service, &key)?
-            .ok_or_else(|| Error::msg("IPFS root data missing"))?;
-        let folder: files::StoredFolder =
-            psio::from_pssz(&data).map_err(|_| Error::msg("invalid IPFS folder"))?;
-        let name = psio::pssz::BoundedRawString(b"site".to_vec());
-        if let Some(site) = folder.0.get(&name).filter(|v| v.kind == files::FOLDER) {
-            let cid =
-                files::Cid::from_bytes(&site.id).ok_or_else(|| Error::msg("invalid site CID"))?;
-            check(!cid.is_raw(), "invalid site codec")?;
-            d.site = cid.digest;
-        }
-    }
-    Ok(d)
+/// The leaf the rows of a state give an account: of its code row and its
+/// row of code entries, two reads of the `native` database. Each row was
+/// held to its form where it was written (a service's put, the first
+/// block, a state delta), so a row here that is not of its form is damage
+/// to this node's state and not something a block did.
+fn leaf_of_rows(db: &Database, account: u64) -> Result<Option<Leaf>> {
+    let id = AccountNumber::new(account);
+    let code = db
+        .kv_get_raw(DbId::Native, &psio::to_key(&psibase::code_key(id)))?
+        .map(|bytes| {
+            psio::from_pssz::<CodeRow>(&bytes).map_err(|e| {
+                Error::msg(format!("the code row of account {id} does not decode: {e}"))
+            })
+        })
+        .transpose()?;
+    let key = psio::to_key(&psibase::code_entries_key(id));
+    let entries = db
+        .kv_get_raw(DbId::Native, &key)?
+        .map(|bytes| {
+            CodeEntriesRow::canonical(&key, &bytes).map_err(|why| {
+                Error::msg(format!("the row of code entries of account {id}: {why}"))
+            })
+        })
+        .transpose()?;
+    Ok(Leaf::of_rows(id, code.as_ref(), entries.as_ref()))
 }
 
-pub(crate) fn finish(db: &Database, block: u32, changes: Changes) -> Result<Option<Hash>> {
+fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash> {
+    let mut tree = Tree::open(db)?;
+    check(
+        tree.digest() == previous,
+        "the root row is not the root of the header before",
+    )?;
+    let mut candidates = 0;
+    // (Account 0 has no leaf: no name is the number 0, and the proof and
+    // the transition formats give that number no place.)
+    for account in accounts.iter().copied().filter(|account| *account != 0) {
+        candidates += 1;
+        tree.update(account, leaf_of_rows(db, account)?.as_ref())?;
+    }
+    tree.finish(previous)?;
+    WORK.with(|work| {
+        let mut total = work.get();
+        total.candidates += candidates;
+        total.row_reads += 2 * candidates;
+        total.tree_reads += tree.reads;
+        total.tree_writes += tree.writes;
+        work.set(total);
+    });
+    Ok(tree.digest())
+}
+
+/// THE END OF A BLOCK DOES NOT FAIL FROM WHAT A BLOCK HOLDS. Every row it
+/// reads was held to its form where it was written, and the tree's rows
+/// are written by nobody but this function. So whatever stops it (a row
+/// of the tree that does not decode, a fork that is not there, a tree
+/// that is not the one the header before names, a code row or a row of
+/// code entries that is not of its form, the store itself) is this node's
+/// own state or store, and says nothing of the block: it leaves here as
+/// the store's failure ([`Error::Storage`]), which a node that produces
+/// and one that follows both stop on, with the block neither produced nor
+/// marked. A store with no room keeps its own kind.
+fn own(error: Error) -> Error {
+    match error {
+        Error::Other(text) => Error::Storage(format!("deployment tree: {}", &*text)),
+        Error::Storage(text) => Error::Storage(format!("deployment tree: {text}")),
+        other => other,
+    }
+}
+
+/// The end of a block: the leaf of each account whose code row or row of
+/// code entries the block wrote is made again from those two rows, the
+/// tree's rows are put, and the root is the one the block's header
+/// carries. A block that wrote no such row reads nothing and has the root
+/// of the block before.
+pub(crate) fn finish(db: &Database, changes: Changes) -> Result<Option<Hash>> {
     let Some(previous) = changes.previous else {
         return Ok(None);
     };
     if changes.accounts.is_empty() {
         return Ok(Some(previous));
     }
-    let start = Instant::now();
-    let mut t = Tree::open(db)?;
-    check(
-        t.digest() == previous,
-        "deployment directory disagrees with previous header",
-    )?;
-    let count = changes.accounts.len();
-    for account in changes.accounts {
-        if account != 0 {
-            t.update(deployment(db, account)?)?;
-        }
-    }
-    t.finish(previous)?;
-    if std::env::var_os("PSIBASE_DEPLOYMENT_METRICS").is_some() {
-        let s = &t.stats;
-        eprintln!("DEPLOYMENT block={block} candidates={count} changed={} reads={} writes={} write_bytes={} added_bytes={} max_depth={} us={}",s.changed,s.reads,s.writes,s.bytes,s.added,s.max_depth,start.elapsed().as_micros());
-    }
-    Ok(Some(t.digest()))
+    apply(db, previous, &changes.accounts)
+        .map(Some)
+        .map_err(own)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use psibase::deployments::Deployment;
     use std::{cell::RefCell, collections::BTreeMap};
 
     type Memory = RefCell<BTreeMap<Vec<u8>, Vec<u8>>>;
@@ -498,10 +576,23 @@ mod tests {
             ..Default::default()
         }
     }
+    /// Makes the account's leaf what `d` carries; none where it carries
+    /// nothing.
+    fn set(tree: &mut Tree<'_, Memory>, d: Deployment) {
+        let leaf = (!d.removed()).then(|| Leaf::from(d));
+        tree.update(d.account, leaf.as_ref()).unwrap()
+    }
+    fn proved(tree: &mut Tree<'_, Memory>, account: u64) -> Option<Proof> {
+        match tree.proof(account).unwrap() {
+            Proved::Absent => None,
+            Proved::Proof(proof) => Some(proof),
+            Proved::FurtherKinds => panic!("a leaf with an entry of a further kind"),
+        }
+    }
     fn install(db: &Memory, items: impl Iterator<Item = u64>) -> Hash {
         let mut tree = Tree::open(db).unwrap();
         for a in items {
-            tree.update(site(a)).unwrap()
+            set(&mut tree, site(a))
         }
         tree.finish(empty()).unwrap();
         tree.digest()
@@ -517,11 +608,11 @@ mod tests {
         assert_eq!(a, b);
         for (i, account) in ids.into_iter().enumerate() {
             let mut tree = Tree::open(&a).unwrap();
-            let proof = tree.proof(account).unwrap().unwrap();
+            let proof = proved(&mut tree, account).unwrap();
             assert!(proof.verify(account, &old));
-            tree.update(clear(account)).unwrap();
+            set(&mut tree, clear(account));
             tree.finish(old).unwrap();
-            assert!(tree.proof(account).unwrap().is_none());
+            assert!(proved(&mut tree, account).is_none());
             assert!(!proof.verify(account, &tree.digest()));
             assert_eq!(a.borrow().len(), 2 * (ids.len() - i - 1));
             old = tree.digest();
@@ -538,7 +629,7 @@ mod tests {
             std::iter::once(u64::MAX).chain((0..64).map(|i| u64::MAX ^ (1 << i))),
         );
         let mut tree = Tree::open(&db).unwrap();
-        let mut p = tree.proof(u64::MAX).unwrap().unwrap();
+        let mut p = proved(&mut tree, u64::MAX).unwrap();
         assert_eq!(p.mask, u64::MAX);
         assert!(p.verify(u64::MAX, &root));
         p.siblings[33][9] ^= 1;
@@ -559,62 +650,251 @@ mod tests {
         let a = ids.clone().last().unwrap();
         let mut tree = Tree::open(&db).unwrap();
         for id in ids {
-            assert!(tree.proof(id).unwrap().unwrap().verify(id, &old));
+            assert!(proved(&mut tree, id).unwrap().verify(id, &old));
         }
-        let proof = tree.proof(a).unwrap().unwrap();
+        let proof = proved(&mut tree, a).unwrap();
         let depth = proof.siblings.len() as u64;
-        tree.update(site(a)).unwrap();
-        tree.update(clear(0)).unwrap();
+        // A leaf that is as it was, and an account that has none and
+        // gets none: nothing is written.
+        set(&mut tree, site(a));
+        set(&mut tree, clear(0));
         tree.finish(old).unwrap();
-        assert_eq!(tree.stats.writes, 0);
+        assert_eq!(tree.writes, 0);
+        // A leaf that changes: its forks are read, and it, they and the
+        // root row are put.
         let mut tree = Tree::open(&db).unwrap();
-        tree.update(Deployment {
-            code: [9; 32],
-            ..site(a)
-        })
-        .unwrap();
+        set(
+            &mut tree,
+            Deployment {
+                code: [9; 32],
+                ..site(a)
+            },
+        );
         tree.finish(old).unwrap();
-        assert_eq!(tree.stats.reads, 1 + depth);
-        assert_eq!(tree.stats.writes, 2 + depth);
-        assert_eq!(tree.stats.added, 0);
+        assert_eq!(tree.reads, 1 + depth);
+        assert_eq!(tree.writes, 2 + depth);
+        assert_eq!(db.borrow().len(), 20_000);
         let changed = tree.digest();
         assert!(!proof.verify(a, &changed));
-        tree.update(clear(a)).unwrap();
+        // A leaf that goes takes the fork above it; one that comes back
+        // makes it again.
+        set(&mut tree, clear(a));
         tree.finish(changed).unwrap();
-        assert_eq!(tree.stats.added, -172);
+        assert_eq!(db.borrow().len(), 19_998);
         let removed = tree.digest();
-        tree.update(site(a)).unwrap();
+        set(&mut tree, site(a));
         tree.finish(removed).unwrap();
-        assert_eq!(tree.stats.added, 0);
+        assert_eq!(db.borrow().len(), 20_000);
         assert_eq!(Tree::open(&db).unwrap().digest(), old);
     }
 
     #[test]
-    fn record_only_primary_deployment_keys() {
-        let a = ipfs();
+    fn a_candidate_is_the_account_of_a_code_row_or_of_a_row_of_code_entries() {
+        let a = AccountNumber::from_exact("alice").unwrap();
         let code = psio::to_key(&psibase::code_key(a));
-        let top = psio::to_key(&(ipfs(), 5u16, 0u8, a));
-        let mut c = Changes::default();
-        c.record(DbId::Native, &code);
-        assert!(c.accounts.is_empty());
-        c.previous = Some(empty());
-        c.record(DbId::Service, &code);
-        c.record(DbId::Native, &top);
-        c.record(DbId::Service, &psio::to_key(&(ipfs(), 5u16, 1u8, a)));
-        assert!(c.accounts.is_empty());
-        c.record(DbId::Native, &code);
-        assert_eq!(std::mem::take(&mut c.accounts), BTreeSet::from([a.value]));
-        c.record(DbId::Service, &top);
-        c.record(DbId::Service, &top);
-        assert_eq!(c.accounts, BTreeSet::from([a.value]));
+        let entries = psio::to_key(&psibase::code_entries_key(a));
+        assert_eq!(candidate(DbId::Native, &code), Some(a.value));
+        assert_eq!(candidate(DbId::Native, &entries), Some(a.value));
+        // The same bytes in another database, a row of a service (the key
+        // of the file store's root among them), another table of `native`,
+        // another index, another length, the tree's own rows.
+        let in_service = psio::to_key(&(AccountNumber::from_exact("ipfs").unwrap(), 5u16, 0u8, a));
+        for (db, key) in [
+            (DbId::Service, code.clone()),
+            (DbId::WriteOnly, entries.clone()),
+            (DbId::Service, in_service.clone()),
+            (DbId::Native, in_service),
+            (DbId::Native, psio::to_key(&psibase::status_key())),
+            (DbId::Native, [&[0, 3, 0][..], &code[3..]].concat()),
+            (DbId::Native, [&[0, 2, 1][..], &code[3..]].concat()),
+            (DbId::Native, code[..10].to_vec()),
+            (DbId::Native, [&code[..], &[0][..]].concat()),
+            (DbId::Native, ROOT.to_vec()),
+            (
+                DbId::Native,
+                Link {
+                    prefix: a.value,
+                    len: 64,
+                    hash: [0; 32],
+                }
+                .key()
+                .to_vec(),
+            ),
+        ] {
+            assert_eq!(candidate(db, &key), None, "{db:?} {key:02x?}");
+        }
+        let mut changes = Changes::default();
+        changes.record(DbId::Native, &code);
+        assert!(changes.accounts.is_empty());
+        changes.previous = Some(empty());
+        changes.record(DbId::Native, &code);
+        changes.record(DbId::Native, &entries);
+        assert_eq!(changes.accounts, BTreeSet::from([a.value]));
     }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The trees of doc/consensus/vectors/deployment-tree.json: the leaves
+    /// of each, put in rising and in falling order of account, leave the
+    /// file's rows and the file's root; each leaf has a proof exactly
+    /// where it has no entry of a further kind; and with every leaf gone
+    /// again no row is left.
+    #[test]
+    fn the_trees_are_as_the_vectors_say() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../doc/consensus/vectors/deployment-tree.json"
+        )))
+        .unwrap();
+        let bytes = |value: &serde_json::Value| unhex(value.as_str().unwrap());
+        let leaf_of = |name: &serde_json::Value| {
+            let case = file["leaves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == *name)
+                .unwrap();
+            let account: u64 = case["account"].as_str().unwrap().parse().unwrap();
+            leaf(account, &bytes(&case["row"])).unwrap()
+        };
+        let trees = file["trees"].as_array().unwrap();
+        assert_eq!(trees.len(), 6);
+        let (mut proofs, mut without) = (0, 0);
+        for case in trees {
+            let name = case["name"].as_str().unwrap();
+            let leaves: Vec<Leaf> = case["leaves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(leaf_of)
+                .collect();
+            let rows: BTreeMap<Vec<u8>, Vec<u8>> = case["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (bytes(&row["key"]), bytes(&row["value"])))
+                .collect();
+            let root: Hash = bytes(&case["root"]).try_into().unwrap();
+            for falling in [false, true] {
+                let db = Memory::default();
+                let mut order: Vec<&Leaf> = leaves.iter().collect();
+                if falling {
+                    order.reverse();
+                }
+                let mut tree = Tree::open(&db).unwrap();
+                for &leaf in &order {
+                    tree.update(leaf.account, Some(leaf)).unwrap();
+                }
+                tree.finish(empty()).unwrap();
+                assert_eq!(tree.digest(), root, "{name}");
+                assert_eq!(*db.borrow(), rows, "{name}");
+                for &leaf in &order {
+                    match (tree.proof(leaf.account).unwrap(), leaf.deployment()) {
+                        (Proved::Proof(proof), Some(deployment)) => {
+                            assert_eq!(proof.deployment, deployment, "{name}");
+                            assert!(proof.verify(leaf.account, &root), "{name}");
+                            proofs += 1;
+                        }
+                        (Proved::FurtherKinds, None) => without += 1,
+                        other => panic!("{name}: {other:?}"),
+                    }
+                }
+                for &leaf in &order {
+                    tree.update(leaf.account, None).unwrap();
+                }
+                tree.finish(root).unwrap();
+                assert_eq!(tree.digest(), empty(), "{name}");
+                assert!(db.borrow().is_empty(), "{name}");
+            }
+        }
+        assert_eq!((proofs, without), (2 * (1 + 2 + 2 + 5 + 9), 2 * 4));
+    }
+
+    /// A row of table 33 in a state delta is held to its form: the rows
+    /// the tree writes pass (every write of these tests goes through the
+    /// check), a leaf's row with entries of further kinds among them, and
+    /// a row one rule away from them does not.
+    #[test]
+    fn a_row_of_a_delta_is_held_to_its_form() {
+        let extended = Leaf {
+            account: 7,
+            site: [1; 32],
+            code: [2; 32],
+            vm: [0, 1],
+            further: vec![(2, [3; 32]), (7, [4; 32])],
+        };
+        let key = Link {
+            prefix: 7,
+            len: 64,
+            hash: [0; 32],
+        }
+        .key();
+        let row = extended.row();
+        validate(&key, Some(&row)).unwrap();
+        validate(&key, None).unwrap();
+        let refused = |key: &[u8], row: &[u8], why: &str| {
+            assert_eq!(validate(key, Some(row)), Err(Error::msg(why)));
+        };
+        refused(&key, &row[..131], "invalid deployment leaf length");
+        let mut falling = row.clone();
+        falling[99] = 2;
+        refused(
+            &key,
+            &falling,
+            "deployment leaf's further kinds do not rise from 2",
+        );
+        let mut site_twice = row.clone();
+        site_twice[66] = 1;
+        refused(
+            &key,
+            &site_twice,
+            "deployment leaf's further kinds do not rise from 2",
+        );
+        let mut no_hash = row.clone();
+        no_hash[67..99].fill(0);
+        refused(
+            &key,
+            &no_hash,
+            "deployment leaf has a further entry with no hash",
+        );
+        // (the leaf of account 0, and a key that is not a node's)
+        let zero = Link {
+            prefix: 0,
+            len: 64,
+            hash: [0; 32],
+        }
+        .key();
+        refused(&zero, &row, "empty deployment leaf");
+        refused(&key[..11], &row, "invalid deployment key");
+        // a fork under a key that is not its children's parent
+        let db = Memory::default();
+        install(&db, [1, 3].into_iter());
+        let (fork_key, fork) = db
+            .borrow()
+            .iter()
+            .find(|(key, _)| key.len() == 12 && key[3] < 64)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .unwrap();
+        validate(&fork_key, Some(&fork)).unwrap();
+        let mut elsewhere = fork_key.clone();
+        elsewhere[3] -= 1;
+        refused(&elsewhere, &fork, "deployment branch at wrong prefix");
+        refused(&fork_key, &fork[..81], "invalid deployment branch length");
+        refused(&ROOT, &fork[..40], "invalid deployment link length");
+    }
+
     use psibase::deployments::{verify_transition, MAX_TRANSITION_BYTES};
 
     fn edit(db: &Memory, changes: impl IntoIterator<Item = Deployment>) -> Hash {
         let mut tree = Tree::open(db).unwrap();
         let root = tree.digest();
         for d in changes {
-            tree.update(d).unwrap()
+            set(&mut tree, d)
         }
         tree.finish(root).unwrap();
         tree.digest()
@@ -622,6 +902,64 @@ mod tests {
 
     fn witnessed(old: &Memory, new: &Memory) -> Vec<u8> {
         transition_proof(&mut Tree::open(old).unwrap(), &mut Tree::open(new).unwrap()).unwrap()
+    }
+
+    /// A leaf with an entry of a further kind has no proof in the form
+    /// that carries none, and a change of such a leaf, to it or from it,
+    /// has no transition: the answer says so and the stream is reset. A
+    /// change elsewhere in the same tree has its transition as before.
+    #[test]
+    fn a_leaf_with_a_further_kind_has_no_proof_and_no_transition() {
+        let old = Memory::default();
+        let was = install(&old, [1, 3, 8].into_iter());
+        let further = Leaf {
+            further: vec![(2, [5; 32])],
+            ..Leaf::from(site(3))
+        };
+        let put = |db: &Memory, leaf: Option<&Leaf>| {
+            let mut tree = Tree::open(db).unwrap();
+            let root = tree.digest();
+            tree.update(3, leaf).unwrap();
+            tree.finish(root).unwrap();
+            tree.digest()
+        };
+        let new = old.clone();
+        let now = put(&new, Some(&further));
+        assert_ne!(was, now, "the further entry is in the root");
+        let mut tree = Tree::open(&new).unwrap();
+        assert_eq!(tree.proof(3).unwrap(), Proved::FurtherKinds);
+        assert!(proved(&mut tree, 1).unwrap().verify(1, &now));
+        assert_eq!(tree.proof(2).unwrap(), Proved::Absent);
+        let transition = |a: &Memory, b: &Memory| {
+            transition_proof(&mut Tree::open(a).unwrap(), &mut Tree::open(b).unwrap())
+        };
+        let refusal = Err(Error::msg(
+            "a changed leaf has an entry of a further kind; a transition carries none",
+        ));
+        assert_eq!(transition(&old, &new), refusal);
+        assert_eq!(transition(&new, &old), refusal);
+        // (also where the leaf comes or goes whole, and where only its
+        // further entry changes)
+        let gone = new.clone();
+        put(&gone, None);
+        assert_eq!(transition(&new, &gone), refusal);
+        assert_eq!(transition(&gone, &new), refusal);
+        let other = new.clone();
+        put(
+            &other,
+            Some(&Leaf {
+                further: vec![(2, [6; 32])],
+                ..further.clone()
+            }),
+        );
+        assert_eq!(transition(&new, &other), refusal);
+        // A change of another leaf of the tree that holds it
+        let beside = new.clone();
+        let after = edit(&beside, [clear(8)]);
+        assert_eq!(
+            verify_transition(&now, &after, &witnessed(&new, &beside)),
+            Some(vec![(8, None)])
+        );
     }
 
     #[test]
@@ -799,10 +1137,7 @@ mod tests {
         });
         let key = keys.clone().next().unwrap();
         let was = install(&old, keys);
-        let depth = Tree::open(&old)
-            .unwrap()
-            .proof(key)
-            .unwrap()
+        let depth = proved(&mut Tree::open(&old).unwrap(), key)
             .unwrap()
             .siblings
             .len();
@@ -821,12 +1156,11 @@ mod tests {
         );
         assert_eq!(proof.len(), 73 + 34 * depth);
         for tree in [&t0, &t1] {
-            assert_eq!(tree.stats.reads, depth as u64 + 2);
-            assert_eq!(tree.stats.writes, 0);
+            assert_eq!(tree.reads, depth as u64 + 2);
+            assert_eq!(tree.writes, 0);
         }
-        eprintln!("sitesaaa replacement / 10000 accounts: {depth} forks, {} transition bytes, {} total tree reads",proof.len(),t0.stats.reads+t1.stats.reads);
         let same = transition_proof(&mut t0, &mut Tree::open(&old).unwrap()).unwrap();
         assert!(same.is_empty());
-        assert_eq!(t0.stats.reads, depth as u64 + 2);
+        assert_eq!(t0.reads, depth as u64 + 2);
     }
 }

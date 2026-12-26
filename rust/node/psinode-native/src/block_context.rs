@@ -1502,11 +1502,8 @@ impl BlockContext {
 
         // Kept in this revision and its delta before hashing/signing. The
         // received value is never copied: the executor recomputes the ID.
-        current.header.deploymentRoot = crate::deployments::finish(
-            &self.db,
-            current.header.blockNum,
-            self.db.deployments.take(),
-        )?;
+        current.header.deploymentRoot =
+            crate::deployments::finish(&self.db, self.db.deployments.take())?;
         status.current.deploymentRoot = current.header.deploymentRoot;
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());

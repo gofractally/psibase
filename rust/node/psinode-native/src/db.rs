@@ -3673,7 +3673,7 @@ impl Database {
     }
 
     pub fn kv_put_raw(&self, db: DbId, key: &[u8], value: &[u8]) -> Result<()> {
-        if (db == DbId::Native && key.len() == 11) || (db == DbId::Service && key.len() == 19) {
+        if db == DbId::Native && key.len() == 11 {
             self.deployments.borrow_mut().record(db, key);
         }
         if is_node_record(db) {
@@ -3747,7 +3747,7 @@ impl Database {
     }
 
     pub fn kv_remove_raw(&self, db: DbId, key: &[u8]) -> Result<()> {
-        if (db == DbId::Native && key.len() == 11) || (db == DbId::Service && key.len() == 19) {
+        if db == DbId::Native && key.len() == 11 {
             self.deployments.borrow_mut().record(db, key);
         }
         if is_node_record(db) {
