@@ -287,6 +287,8 @@ const transferArgs = (d) => {
     };
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+// (The chain's checker ACCOUNTS, from the one table of them in JavaScript.)
+import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -1630,7 +1632,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 console.log(
                     `     NOTE EVIDENCE: the supervisor.wasm this chain serves is OLDER than this tree's broker (rust/psibase_broker: it exports no host_lists_verifiers/set_verifiers), so it refuses every evidence: the EVIDENCE steps below will FAIL with "no verify service is known to be ${SHOP}'s" until the chain's Supervisor package carries the tree's supervisor.wasm.`,
                 );
-            const SIGNERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"].map(accountNumber);
+            // (Every checker account of the table: verify-k1, verify-r1, verify-br1, verify-384. No list is kept here.)
+            const SIGNERS = checkerAccounts().map(accountNumber);
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
             // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
             const CLAIM_TEXT = "a deposit of 7";

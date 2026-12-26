@@ -132,7 +132,10 @@ does `read_file`'s.
    call asks again, and what one call was answered answers no other.
 4. **Only the list is an answer.** The bytes are given only for status 200 with the content
    type `application/octet-stream`, and they are given as they came: the host does not read
-   them, so a body it could not read as a list goes to the plugin unchanged. No bytes,
+   them, so a body it could not read as a list goes to the plugin unchanged. A 200 is the
+   list when the MEDIA TYPE of its content type is `application/octet-stream`: the part
+   before the first `;`, trimmed, letters' case not counted, as HTTP has it; the not-bytes
+   sentence quotes the content type as it came. No bytes,
    answered so, ARE an answer: the empty list is the node's to say. Anything else FAILS the
    call, with the kind `host` (the host could not get what was asked), in words: for another
    status, the status and the node's own words (404: the node has no such path); for a 200

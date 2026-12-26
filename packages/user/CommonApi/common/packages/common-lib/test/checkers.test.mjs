@@ -201,6 +201,24 @@ test("what a host answered instead is carried as data beside the words: its stat
     await assert.rejects(fetchCheckersBytes(), (e) => e === lost);
 });
 
+// WHAT MAKES A 200 THE LIST is the MEDIA TYPE of its content type, as HTTP has it: the part before the first `;`,
+// trimmed, its letters' case not counted. Each case below differs from `application/octet-stream` in one of those.
+test("a 200 is the list when the media type of its content type is application/octet-stream: other letters' case, parameters after a `;`, space before the `;`", async () => {
+    /** The body read from a host that answers the list as the content type `type`. */
+    const readAs = async (type) => {
+        host(200, bytesOf(ONE.packed), type);
+        return hexOf(await fetchCheckersBytes());
+    };
+    assert.equal(await readAs("Application/Octet-Stream"), ONE.packed);
+    assert.equal(await readAs("application/octet-stream;charset=binary"), ONE.packed);
+    assert.equal(await readAs("application/octet-stream ; charset=binary"), ONE.packed);
+});
+
+test("a media type that only BEGINS as application/octet-stream is not bytes, and the content type is carried as it came", async () => {
+    host(200, bytesOf(ONE.packed), "Application/Octet-StreamX; Version=1");
+    await assert.rejects(fetchCheckersBytes(), (e) => e.status === 200 && e.type === "Application/Octet-StreamX; Version=1");
+});
+
 // WHAT A PAGE TELLS A PERSON OF A READING THAT FAILED hangs on which of two kinds it is: one that asking again cannot
 // mend, and one that it may.
 test("a reading that failed is one of two kinds: THIS NETWORK CANNOT (no such path; no entry for the key's type), which asking again does not mend, or it DID NOT ANSWER, which it may", async () => {
