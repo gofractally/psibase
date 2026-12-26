@@ -256,11 +256,12 @@ namespace
 }  // namespace
 
 // FAULTS: an action that says nothing (the partner's lists and the account's
-// own page keep what they read before); one that tells the partner of the
-// account's own active key; one that leaves the partner before untold when
-// another account becomes the partner (its list keeps an account that is no
-// longer its to act on); an event for a refused action; an event to
-// everybody; a body that is not the file's.
+// own page keep what they read before); one that leaves the partner untold of
+// a new active key (its list shows a key that is no longer the account's); one
+// that leaves the partner before untold when another account becomes the
+// partner (its list keeps an account that is no longer its to act on); one
+// that tells a partner of what no list shows; an event for a refused action;
+// an event to everybody; a body that is not the file's.
 TEST_CASE("auth-sig says what changed: to the account, and to its partner by the table")
 {
    Fixture f;
@@ -296,10 +297,10 @@ TEST_CASE("auth-sig says what changed: to the account, and to its partner by the
                .succeeded());
    says("newNamed", said(f.hashed, {f.hashed, bob}));
 
-   // setActive: the account alone. The partner's lists do not change and it
-   // has nothing to act on.
+   // setActive: the partner too. Its list shows the account's active key, and
+   // would go on showing one that is no longer the account's.
    REQUIRE(f.push(f.as.setActive(active2.spec()), {&owner}).succeeded());
-   says("setActive", said(user, {user}));
+   says("setActive", said(user, {user, alice}));
    // A refused action says nothing
    CHECK(f.push(f.byBob.confirm(user)).failed(notPartner));
    says("confirm by another account than the partner", nothing);
@@ -343,7 +344,8 @@ TEST_CASE("auth-sig says what changed: to the account, and to its partner by the
    // refresh where what is stored is as it was: nothing is said
    REQUIRE(f.push(f.byAlice.refresh(user)).succeeded());
    says("refresh with nothing due", nothing);
-   // ... and here setActive, which by itself tells the account alone
+   // ... and here setActive, which by itself tells the partner there is: bob
+   // is the partner now, and alice, as stored, was
    REQUIRE(f.push(f.as.requestPartnerChange(bob), {&owner}).succeeded());
    says("requestPartnerChange a third time", said(user, {user, alice}));
    f.advance(day + 10);

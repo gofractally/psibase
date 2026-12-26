@@ -5863,11 +5863,12 @@ fn auth_sig_keys_and_the_states_of_an_account() {
 // step below, with the action's name.
 //
 // FAULTS: an action that says nothing (the partner's lists and the
-// account's own page keep what they read before); one that tells the
-// partner of the account's own active key; one that leaves the partner
-// before untold when another account becomes the partner (its list keeps
-// an account that is no longer its to act on); an event for a refused
-// action; an event to everybody.
+// account's own page keep what they read before); one that leaves the
+// partner untold of a new active key (its list shows a key that is no
+// longer the account's); one that leaves the partner before untold when
+// another account becomes the partner (its list keeps an account that is
+// no longer its to act on); one that tells a partner of what no list
+// shows; an event for a refused action; an event to everybody.
 //
 // RED UNTIL THE STORED MODULE IS REBUILT (tests/data/auth-sig-service.wasm:
 // once, where this work and the work on sign-ins are joined): the module
@@ -6032,8 +6033,8 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
         "newNamed"
     );
 
-    // setActive: the account alone. The partner's lists do not change
-    // and it has nothing to act on.
+    // setActive: the partner too. Its list shows the account's active
+    // key, and would go on showing one that is no longer the account's.
     assert_eq!(
         step(
             &mut chain,
@@ -6041,7 +6042,7 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
             sig("setActive", psio::to_pssz(&(active2.spec(),))),
             &[&owner]
         ),
-        (ok(), said(USER, &[USER])),
+        (ok(), said(USER, &[USER, "alice"])),
         "setActive"
     );
     // A refused action says nothing
@@ -6162,7 +6163,8 @@ fn auth_sig_says_what_changed_to_the_account_and_to_its_partner_by_the_table() {
         (ok(), nothing()),
         "refresh with nothing due"
     );
-    // ... and here setActive, which by itself tells the account alone
+    // ... and here setActive, which by itself tells the partner there
+    // is: bob is the partner now, and alice, as stored, was
     assert_eq!(
         step(
             &mut chain,

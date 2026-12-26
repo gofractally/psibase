@@ -277,8 +277,8 @@ namespace SystemService
       /// `account` changed, its record or the sets of new keys that wait for its
       /// partner while it is frozen. Emitted once by an action that changed it, and by
       /// none that is refused. Not public: sent to the account, and to its recovery
-      /// partner where the action changes what the partner's two lists hold or what
-      /// the partner may act on (the table at `changed`, AuthSig.cpp).
+      /// partner where the action changes something the partner's two lists show or
+      /// what the partner may act on (the table at `changed`, AuthSig.cpp).
       ///
       /// IT NAMES THE ACCOUNT AND CARRIES NOTHING OF THE RECORD, on purpose. An
       /// event's data is at most 2048 bytes (`psibase::maxUiEventData`), and a record

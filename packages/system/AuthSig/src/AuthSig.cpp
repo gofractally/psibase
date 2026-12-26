@@ -325,19 +325,19 @@ namespace SystemService
 
          // WHAT IS STORED OF AN ACCOUNT CHANGED, AND WHO IS TOLD (the UI
          // event `Changed`, gofractally/psibase#2712). The account always.
-         // Its recovery partner only where the action changes what the
-         // partner's two lists hold (the accounts that name it, and those
-         // of them that wait for it; both are read by what is STORED) or
-         // what the partner may act on:
+         // Its recovery partner wherever the action changes something the
+         // partner's two lists show (the accounts that name it, and those
+         // of them that wait for it; an account is listed with its whole
+         // record, and both lists are read by what is STORED) or what the
+         // partner may act on:
          //
          //   newAccount, newNamed     the partner it names, if it names one
          //   setKeys                  the partner of a record it replaces,
          //                            if that had one (the account leaves
          //                            its list)
-         //   setActive                nobody else
-         //   requestOwnerChange, requestPartnerChange, requestDelays,
-         //   pause, freeze, proposeRecovery, reject, endPause, unfreeze,
-         //   rejectRecovery, unfreezeWith
+         //   setActive, requestOwnerChange, requestPartnerChange,
+         //   requestDelays, pause, freeze, proposeRecovery, reject, endPause,
+         //   unfreeze, rejectRecovery, unfreezeWith
          //                            the partner
          //   confirm                  the partner; where it made another
          //                            account the partner, that account and
@@ -353,6 +353,14 @@ namespace SystemService
          // a partner that is only asked for (`requestPartnerChange`) is
          // told nothing until it is the partner. One event, and its readers
          // in this order: the account, the partner now, the partner before.
+         //
+         // `setActive` is the account's own business and tells the partner
+         // all the same: the partner's list shows the account's active key,
+         // and a list that shows a key which is no longer the account's is
+         // a wrong fact on a page about keys. `refresh` that only writes
+         // away a replaced owner key that expired tells the account alone:
+         // no list showed that key any more, an answer leaves an expired
+         // one out.
          //
          // `partners`: whether the partners are told. `was`, `is`: the
          // partner in what was stored when the action began, and in what
@@ -504,7 +512,7 @@ namespace SystemService
          own.record.active = resolve(std::move(active));
          own.table.put(own.record);
          keysChanged(own.record.account);
-         changed(own, false);
+         changed(own, true);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
