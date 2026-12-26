@@ -1041,6 +1041,38 @@ class TestUiEvents(unittest.TestCase):
                 self.assertEqual(await t.sent(other), ['for all'])
 
     @testutil.psinode_test
+    async def test_origin_null_opens_no_socket(self, cluster):
+        # `Origin: null` is what a browser sends for a page that has no
+        # origin of its own to name: a frame that is sandboxed, a page
+        # opened from a file. It NAMES an origin, and not one of this
+        # network's hosts, so it is held as a page of another site is: no
+        # socket is opened for it (400), with nothing more, with a cookie
+        # of alice's, and with a token of hers in the header. It is not the
+        # client that names no origin at all, which opens a socket as
+        # nobody (the case above, and the last step here).
+        #
+        # Fails if `null` is taken for no origin (the socket opens), and if
+        # the check of the origin goes with the read of the session, which
+        # the opening request no longer gets.
+        t = self.socket_owners(cluster)
+        async def refused(headers):
+            '''The status an opening request is refused with'''
+            with self.assertRaises(websockets.exceptions.InvalidHandshake) as refusal:
+                async with open_socket(t.a, t.url, headers):
+                    pass
+            # (the exception's shape depends on the version of the module)
+            response = getattr(refusal.exception, 'response', None)
+            return response.status_code if response is not None else refusal.exception.status_code
+        null = {'Origin': 'null'}
+        for headers in (null, {**null, **t.cookie(t.alice)}, {**null, **t.bearer(t.alice)}):
+            self.assertEqual(await refused(headers), 400, headers)
+        # (no origin named: a socket, and it is nobody's)
+        async with open_socket(t.a, t.url, t.cookie(t.alice)) as ws:
+            listener = await t.listen(ws)
+            await t.emit()
+            self.assertEqual(await t.sent(listener), ['for all'])
+
+    @testutil.psinode_test
     async def test_bearer_header_at_the_handshake_is_nobody(self, cluster):
         # A token in the Authorization header of the opening request is not
         # read either, from a page of another host or from a client that
