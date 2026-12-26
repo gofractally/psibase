@@ -6,7 +6,7 @@
 //! signatures may stop verifying when the standard is published.
 //!
 //! A claim is the 897-byte verifying key and a proof is the 666-byte
-//! signature over the transaction id as the message, with no pre-hashing
+//! signature over the signed hash as the message, with no pre-hashing
 //! and the empty context. Every rule is in `verify_falcon_core`, which also
 //! says what "FN-DSA" means while there is no standard; this is the
 //! service's entry and nothing else.

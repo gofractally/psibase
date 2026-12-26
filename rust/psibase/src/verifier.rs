@@ -2,9 +2,9 @@
 //!
 //! Each verifier service handles one kind of key. A kind of key has a
 //! default verifier and may have others that an account can choose instead;
-//! a claim for a key names one of them. Everything that builds or checks a
-//! claim asks here instead of naming a service. This mirrors
-//! `psibase/verifier.hpp`; the two must agree.
+//! a claim for a key names the code of one of them. Everything that builds
+//! or checks a claim asks here instead of naming a service. The table
+//! mirrors `psibase/verifier.hpp`; the two must agree.
 //!
 //! A claim does not name a verifier's account. It names CODE, by its id
 //! (`psibase::CodeId`: the first 8 bytes of the hash of the stored code;
@@ -13,9 +13,9 @@
 //! ACCOUNTS hold the standard verifiers; the functions at the end of this
 //! file read which code they hold now.
 //!
-//! - A claim on its own (a credential, a guest key) is acceptable if it
-//!   names the code that a verifier allowed for its key holds now:
-//!   `is_current_checker`.
+//! - A claim for a key that no service stored with an id (a credential's
+//!   key, a key under `auth-recover`) is acceptable if it names the code
+//!   that a verifier allowed for its key holds now: `is_current_checker`.
 //! - A claim for an account must name the id the account's auth service
 //!   stored with its key (auth-sig): the id of the code the key's verifier
 //!   held when the key was stored. The default verifier is `verifier_for`.
@@ -46,8 +46,8 @@ pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br
 pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
 /// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
-/// 32-byte transaction id, r || s in 96 bytes, low-S
-/// (gofractally/psibase#2554).
+/// 32 bytes a checker is handed (`signedHash`, doc/consensus/claims.md),
+/// r || s in 96 bytes, low-S (gofractally/psibase#2554).
 pub const VERIFY_384: AccountNumber = AccountNumber::new(account_raw!("verify-384"));
 
 // The verifiers allowed for each key type, the default first.
@@ -145,8 +145,9 @@ pub fn key_type(spki: &[u8]) -> Option<KeyType> {
 }
 
 /// The default verifier for the key whose DER SubjectPublicKeyInfo is
-/// `spki`: the service a claim for this key names unless another allowed
-/// verifier was chosen for it. `None` if no verifier accepts the key.
+/// `spki`: the account whose code a claim for this key names unless another
+/// allowed verifier was chosen for it. `None` if no verifier accepts the
+/// key.
 pub fn verifier_for(spki: &[u8]) -> Option<AccountNumber> {
     key_type(spki).map(KeyType::verifier)
 }
@@ -165,40 +166,61 @@ pub fn verified_key_type(service: AccountNumber) -> Option<KeyType> {
 }
 
 /// Whether `service` is one of the verifiers allowed for the key whose DER
-/// SubjectPublicKeyInfo is `spki`: whether a claim of `service` and this key
-/// is one that can be verified.
+/// SubjectPublicKeyInfo is `spki`: whether this key may be checked by the
+/// code that account holds.
 pub fn is_allowed_verifier(service: AccountNumber, spki: &[u8]) -> bool {
     allowed_verifiers(spki).contains(&service)
 }
 
-/// The id of the code `account` holds, if it holds code the chain runs: its
-/// code row is there, names code and has `vmType` 0. This is what a claim
-/// names to be checked by that code. For a service: it reads the chain's
-/// state (`native`, which every service may read).
-pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
+/// The code `account` holds, if the account is a verifier of this chain:
+/// its code row is there, carries the flag `isVerify`, names code and has
+/// `vmType` 0. The flag is what ties a NAME of the table above to the
+/// chain's own authority, which alone sets it (through `setcode`): any
+/// sender can make an account this chain does not have and give it any
+/// code. For a service: it reads the chain's state (`native`, which every
+/// service may read).
+pub fn checker_code(account: AccountNumber) -> Option<crate::CodeRow> {
     let native = crate::KvHandle::new(crate::DbId::Native, &[], crate::KvMode::Read);
     let code = crate::kv_get::<crate::CodeRow, _>(&native, &crate::code_key(account)).unwrap()?;
-    (code.codeHash != crate::Checksum256::default() && code.vmType == 0)
-        .then(|| crate::code_id(&code.codeHash))
+    (code.flags & crate::CodeRow::IS_VERIFY != 0
+        && code.codeHash != crate::Checksum256::default()
+        && code.vmType == 0)
+        .then_some(code)
 }
 
-/// The ids of the code that the verifiers allowed for the key whose DER
-/// SubjectPublicKeyInfo is `spki` hold now, the default verifier's first.
-/// A verifier the chain does not have gives none. For a service.
-pub fn current_checker_ids(spki: &[u8]) -> Vec<CodeId> {
-    allowed_verifiers(spki)
-        .iter()
-        .filter_map(|verifier| checker_id(*verifier))
-        .collect()
+/// The id of the code `account` holds, if the account is a verifier of
+/// this chain (`checker_code`). This is what a claim names to be checked
+/// by that code. For a service.
+pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
+    checker_code(account).map(|code| crate::code_id(&code.codeHash))
 }
 
 /// Whether `id` is the id of the code that one of the verifiers allowed
-/// for the key holds now: whether a claim of this id and this key, standing
-/// on its own, is one to take. For a service.
+/// for the key holds now: whether a claim of this id and this key, for a
+/// key that no service stored with an id of its own, is one to take. For
+/// a service.
 pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
     allowed_verifiers(spki)
         .iter()
         .any(|verifier| checker_id(*verifier) == Some(id))
+}
+
+/// KEEPS THE CODE A STORED KEY IS CHECKED BY. A service that stores a key
+/// with the id of its checker's code calls this when it settles the id:
+/// `setcode` then counts the service as one more holder of that code, and
+/// the code stays stored whoever else lets go of it (the checker's account
+/// is given a newer version; a package is installed again and compresses
+/// the same module to other bytes). Without it the key could not be used
+/// from the moment the last account that runs the code is given other
+/// code (doc/consensus/claims-build.md, 3.3). For a service; calling it
+/// again for code the service already holds changes nothing.
+pub fn hold_checker_code(code: &crate::CodeRow) {
+    use crate::service::ServiceWrapper;
+    crate::services::setcode::Wrapper::call().holdCode(
+        code.codeHash.clone(),
+        code.vmType,
+        code.vmVersion,
+    );
 }
 
 #[cfg(test)]

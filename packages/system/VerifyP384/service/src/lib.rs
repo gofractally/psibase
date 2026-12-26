@@ -3,7 +3,7 @@
 //! package say `p384`; `verify-p384` is too long to be an account name.)
 //!
 //! A claim is the DER SubjectPublicKeyInfo of the key and a proof is the
-//! 96-byte signature r || s, low S, over the transaction id as the message
+//! 96-byte signature r || s, low S, over the signed hash as the message
 //! (the digest that is signed is SHA-384 of the 32-byte id). Every rule is
 //! in `verify_p384_core`, which is what the published vectors are run
 //! against; this is the service's entry and nothing else.

@@ -402,9 +402,11 @@ pub struct RecoveryRequest {
 /// The `auth-sig` service authenticates the actions of accounts that are
 /// controlled by keys: an active key for ordinary actions and an owner key
 /// for everything, with changes of control that are pending, pausable and
-/// freezable. The authority is the C++ service
-/// (`packages/system/AuthSig/include/services/system/AuthSig.hpp`); see it
-/// for the rules.
+/// freezable. The state machine of an account is written out in the C++
+/// service's header
+/// (`packages/system/AuthSig/include/services/system/AuthSig.hpp`). How a
+/// key's checker is named and kept, by the id of its code, is in
+/// doc/consensus/claims-build.md, 3.3; the Rust build has it first.
 #[crate::service(name = "auth-sig", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {

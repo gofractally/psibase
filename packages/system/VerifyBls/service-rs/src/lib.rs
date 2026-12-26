@@ -122,12 +122,17 @@ pub mod service {
     /// A proof that the holder of `key` signed for `account` with it: a
     /// signature under the possession tag of the account's number, low
     /// byte first, and the key.
+    ///
+    /// It returns `true` or aborts with the refusal's text, as `verifySys`
+    /// does: a caller takes `true` and nothing else for a yes
+    /// (doc/consensus/claims-build.md, 3.3).
     #[action]
-    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) {
+    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) -> bool {
         let k = self::key(&key);
         let sig = signature(&proof);
         let mut message = account.value.to_le_bytes().to_vec();
         message.extend_from_slice(&key);
         verify(&k, &sig, &message, POSSESSION_TAG);
+        true
     }
 }

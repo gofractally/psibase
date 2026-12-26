@@ -1,5 +1,5 @@
 //! The built service, run as the node runs a verify service: `verifySys`
-//! in verify mode with the transaction id, the claim and the proof, and
+//! in verify mode with the signed hash, the claim and the proof, and
 //! nothing else. (The rules themselves are held to the library's known
 //! answers in ../../core/tests/vectors.rs.)
 

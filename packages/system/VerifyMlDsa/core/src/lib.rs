@@ -1,7 +1,7 @@
 //! What the `verify-mld` service decides: ML-DSA-44 and ML-DSA-65
 //! signatures (FIPS 204), on the `ml-dsa` crate.
 //!
-//! - What is signed: the 32-byte transaction id as the message, with the
+//! - What is signed: the 32-byte `signedHash` as the message, with the
 //!   empty context: `ML-DSA.Verify` (FIPS 204, Algorithm 3), the "pure"
 //!   form. A signature over a pre-hashed message (HashML-DSA) is another
 //!   scheme's and is refused.
@@ -58,7 +58,7 @@ pub const SPKI_65: [u8; 22] = [
     0x12, 0x03, 0x82, 0x07, 0xa1, 0x00,
 ];
 
-/// Whether `proof` is `key`'s signature over the transaction id: what the
+/// Whether `proof` is `key`'s signature over the signed hash: what the
 /// service answers.
 pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
     verify_message(key, b"", id, proof)
@@ -66,7 +66,7 @@ pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
 
 /// The same over a message of any length and with a context (the published
 /// test vectors have both; the service's message is always the 32-byte
-/// transaction id and its context is always empty).
+/// signed hash and its context is always empty).
 pub fn verify_message(
     key: &[u8],
     context: &[u8],

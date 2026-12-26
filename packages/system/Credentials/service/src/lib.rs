@@ -168,7 +168,12 @@ pub mod service {
             .expiry_date
     }
 
-    /// Gets the `id` of the active credential
+    /// Gets the `id` of the active credential: the one whose key a claim of
+    /// the transaction carries. A claim counts only where the code its id
+    /// names is what a verifier allowed for the key holds now, as in
+    /// `checkAuthSys`: any stored code can check a claim, so the key a
+    /// claim carries says nothing by itself
+    /// (doc/consensus/claims-build.md, 3.3).
     #[action]
     fn get_active() -> Option<u32> {
         let claims = Transact::call().getTransaction().claims;
@@ -177,6 +182,9 @@ pub mod service {
         let mut active_id = None;
         let now = psibase::seconds_of(Transact::call().currentBlock().time);
         for claim in claims {
+            if !psibase::is_current_checker(psibase::claimed_code_id(&claim), &claim.rawData) {
+                continue;
+            }
             if let Some(credential) = table.get(&psibase::sha256(&claim.rawData)) {
                 assert!(
                     active_id.is_none(),

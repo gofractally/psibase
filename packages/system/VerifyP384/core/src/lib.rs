@@ -1,7 +1,7 @@
 //! What the `verify-384` service decides: ECDSA over secp384r1 (P-384)
 //! with SHA-384, on the `p384` crate.
 //!
-//! - What is signed: the 32-byte transaction id as the message. The digest
+//! - What is signed: the 32-byte `signedHash` as the message. The digest
 //!   is SHA-384(id); the signature is verified against it.
 //! - Key: exactly the DER SubjectPublicKeyInfo for the curve (id-ecPublicKey,
 //!   secp384r1), holding an uncompressed (04 || X || Y, 97 bytes) or
@@ -81,7 +81,7 @@ pub fn ec_point(spki: &[u8]) -> Option<&[u8]> {
     Some(&spki[header..])
 }
 
-/// Whether `proof` is `key`'s signature over the transaction id: what the
+/// Whether `proof` is `key`'s signature over the signed hash: what the
 /// service answers.
 pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
     verify_message(key, id, proof)
@@ -89,7 +89,7 @@ pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
 
 /// The same over a message of any length (the published test vectors sign
 /// messages of every length; the service's message is always the 32-byte
-/// transaction id).
+/// signed hash).
 pub fn verify_message(key: &[u8], message: &[u8], proof: &[u8]) -> Result<(), Error> {
     if proof.len() != PROOF_SIZE {
         return Err(Error::InvalidSignature);

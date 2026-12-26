@@ -31,8 +31,13 @@ mod service {
     /// A proof of possession, made for one account: the signature by `key`
     /// itself, under the tag of proofs, of the account's number (8 bytes,
     /// least significant first) and then the 48 bytes of `key`.
+    ///
+    /// It returns `true` or aborts with the refusal's text: a caller takes
+    /// `true` and nothing else for a yes (doc/consensus/claims-build.md,
+    /// 3.3). NOT SO YET in the C++ build of the service, which returns
+    /// nothing until it has moved.
     #[action]
-    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) {
+    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) -> bool {
         unimplemented!()
     }
 }

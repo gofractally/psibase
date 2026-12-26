@@ -41,6 +41,7 @@ const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
 const AUTH_SIG_WASM: &[u8] = include_bytes!("data/auth-sig-service.wasm");
 const VERIFY_BLS_WASM: &[u8] = include_bytes!("data/verify-bls-service.wasm");
 const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
+const CREDENTIALS_WASM: &[u8] = include_bytes!("data/credentials-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
@@ -2600,6 +2601,182 @@ fn producers_its_rows_checks_and_texts() {
     );
 }
 
+/// Whether `holder` holds this code at setcode (`holdCode`)
+fn held(chain: &Chain, holder: &str, hash: &psibase::Checksum256) -> bool {
+    setcode_row(chain, 4, &psio::to_key(&(account(holder), *hash, 0u8, 1u8))).is_some()
+}
+
+// CODE THAT AN ACCOUNT HOLDS STAYS STORED (doc/consensus/claims-build.md,
+// 3.3): `holdCode` makes the sender one more holder of code that is
+// stored, without running it. FAULT (found by the second reading of the
+// services): a key is stored with the id of its checker's code, and
+// nothing kept that code. This is what a key service keeps it with.
+#[test]
+fn setcode_keeps_code_that_an_account_holds() {
+    let mut chain = Chain::new("setcode-hold");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("setcode", result, text);
+    const NOT_STORED: &str = "the code to hold is not stored";
+    const NO_HOLD: &str = "the sender does not hold that code";
+    let module_one = module(1);
+    let size = module_one.len() as u32;
+    let one = psibase::compress_code(&module_one);
+    let h1 = psibase::sha256(&one);
+    let set = |service: &str, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, 0u8, size, code.to_vec()))
+    };
+    let of = |hash: &psibase::Checksum256, version: u8| psio::to_pssz(&(*hash, 0u8, version));
+
+    // HELD BEFORE `init` HAS COUNTED ANYTHING (a chain's first block): the
+    // hold is there, and `init` counts it beside the account that runs
+    // the code.
+    let db = genesis_hash(DB_WASM);
+    assert_eq!(sc(&mut chain, "keeper", "holdCode", of(&db, 1)), nothing);
+    assert!(held(&chain, "keeper", &db));
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(counted(&chain, &db), Some((DB_WASM.len() as u32, 2)));
+
+    // Code nobody stored is not held; nor is code under a version it is
+    // not stored under (version 0 is not read as the chain's default)
+    no(sc(&mut chain, "keeper", "holdCode", of(&h1, 1)), NOT_STORED);
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", size, &one)), nothing);
+    no(sc(&mut chain, "keeper", "holdCode", of(&h1, 0)), NOT_STORED);
+    assert_eq!((refs(&chain, &h1), held(&chain, "keeper", &h1)), (Some(1), false));
+
+    // A hold is one more holder. A second by the same account changes
+    // nothing; another account's is its own.
+    assert_eq!(sc(&mut chain, "keeper", "holdCode", of(&h1, 1)), nothing);
+    assert_eq!((refs(&chain, &h1), held(&chain, "keeper", &h1)), (Some(2), true));
+    assert_eq!(sc(&mut chain, "keeper", "holdCode", of(&h1, 1)), nothing);
+    assert_eq!(refs(&chain, &h1), Some(2));
+    assert_eq!(sc(&mut chain, "other", "holdCode", of(&h1, 1)), nothing);
+    assert_eq!(refs(&chain, &h1), Some(3));
+
+    // THE ONLY ACCOUNT THAT RUNS THE CODE LETS GO OF IT: the code stays
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, &[])), nothing);
+    assert!(code_of(&chain, "alice").is_none());
+    assert_eq!(counted(&chain, &h1), Some((size, 2)));
+    assert!(code_by_hash(&chain, &h1).is_some());
+    // (`init` counts the holds again)
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(counted(&chain, &h1), Some((size, 2)));
+
+    // Letting go: only of a hold the sender has. The last holder's
+    // removes the code, as for any holder.
+    no(sc(&mut chain, "alice", "releaseCode", of(&h1, 1)), NO_HOLD);
+    assert_eq!(sc(&mut chain, "other", "releaseCode", of(&h1, 1)), nothing);
+    no(sc(&mut chain, "other", "releaseCode", of(&h1, 1)), NO_HOLD);
+    assert_eq!((refs(&chain, &h1), held(&chain, "other", &h1)), (Some(1), false));
+    assert!(code_by_hash(&chain, &h1).is_some());
+    assert_eq!(sc(&mut chain, "keeper", "releaseCode", of(&h1, 1)), nothing);
+    assert_eq!((refs(&chain, &h1), held(&chain, "keeper", &h1)), (None, false));
+    assert!(code_by_hash(&chain, &h1).is_none());
+
+    // THE ZERO HASH NAMES NO CODE, whatever is counted under it: an
+    // account that has flags and no code has a row of the zero hash, and
+    // `init` counts it. FAULT (found by the second reading): that count
+    // let the zero hash be held.
+    let zero = psibase::Checksum256::default();
+    assert_eq!(
+        sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("flagged"), 4u64))),
+        nothing
+    );
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    no(sc(&mut chain, "keeper", "holdCode", of(&zero, 0)), NOT_STORED);
+    assert!(setcode_row(&chain, 4, &psio::to_key(&(account("keeper"), zero, 0u8, 0u8))).is_none());
+}
+
+/// A service that answers every action with one byte, or with nothing
+fn answers(byte: Option<u8>) -> Vec<u8> {
+    let body = match byte {
+        Some(byte) => format!("(call $setRetval (i32.const {}) (i32.const 1))", byte),
+        None => "(nop)".to_string(),
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\00\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32) {body}))"#
+    ))
+    .unwrap()
+}
+
+// A CANDIDATE'S KEY IS PROVEN ONLY WHERE ITS CHECKER ANSWERS `true`
+// (doc/consensus/claims-build.md, 3.3: a checker accepts by returning the
+// one byte 01, and for nothing else). FAULT (found by the second reading
+// of the services): `producers` threw the answer away, so a checker that
+// returned without accepting had proven the key.
+#[test]
+fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
+    let mut chain = Chain::with_services(
+        "producers-proof",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![
+            ("says-yes", CodeRow::IS_VERIFY, answers(Some(1))),
+            ("says-no", CodeRow::IS_VERIFY, answers(Some(0))),
+            ("says-nothing", CodeRow::IS_VERIFY, answers(None)),
+        ],
+        |_| {},
+    );
+    let key = |service: &str| Claim {
+        service: account(service),
+        rawData: vec![1, 2, 3],
+    };
+    let candidate = |claim: &Claim| psio::to_pssz(&("a:1".to_string(), claim.clone(), b"proof".to_vec()));
+    let proven = |chain: &mut Chain, who: &str| {
+        let row = pr(chain, "bob", "getCandidate", psio::to_pssz(&(account(who),))).unwrap();
+        psio::from_pssz::<Option<(AccountNumber, String, Claim, Option<Claim>, bool)>>(&row)
+            .unwrap()
+            .map(|row| row.4)
+    };
+    refused_by(
+        "producers",
+        pr(&mut chain, "alice", "regCandidate", candidate(&key("says-no"))),
+        "the claim's code did not accept the proof",
+    );
+    // (an answer that is no `bool` at all: the caller stops where it reads it)
+    let no_bool = |result: Result<Vec<u8>, String>, action: &str| {
+        let text = result.unwrap_err();
+        assert!(
+            text.contains(&format!("value returned from {action} was not serialized as expected")),
+            "{text}"
+        );
+    };
+    no_bool(
+        pr(&mut chain, "alice", "regCandidate", candidate(&key("says-nothing"))),
+        "verifySys",
+    );
+    assert_eq!(proven(&mut chain, "alice"), None);
+    assert_eq!(
+        pr(&mut chain, "alice", "regCandidate", candidate(&key("says-yes"))),
+        Ok(Vec::new())
+    );
+    assert_eq!(proven(&mut chain, "alice"), Some(true));
+
+    // THE PROOF THAT A FINALITY KEY IS HELD, the same way (`verifyPop`).
+    // FAULT (found by the second reading, second round): `regFinality`
+    // went on wherever the checker returned, whatever it answered.
+    let finality = |service: &str| psio::to_pssz(&(Some(key(service)), b"proof".to_vec()));
+    let registered = |chain: &mut Chain| {
+        let row = pr(chain, "bob", "getCandidate", psio::to_pssz(&(account("alice"),))).unwrap();
+        psio::from_pssz::<Option<(AccountNumber, String, Claim, Option<Claim>, bool)>>(&row)
+            .unwrap()
+            .and_then(|row| row.3)
+    };
+    refused_by(
+        "producers",
+        pr(&mut chain, "alice", "regFinality", finality("says-no")),
+        "the claim's code did not accept the proof",
+    );
+    no_bool(pr(&mut chain, "alice", "regFinality", finality("says-nothing")), "verifyPop");
+    assert_eq!(registered(&mut chain), None);
+    assert_eq!(pr(&mut chain, "alice", "regFinality", finality("says-yes")), Ok(Vec::new()));
+    assert_eq!(registered(&mut chain), Some(key("says-yes")));
+}
+
 // ---------------------------------------------------------------------
 // transact: the Rust service in the place of the stub. Transactions go
 // through its `processTransaction`, in blocks begun with its startBlock.
@@ -3416,7 +3593,7 @@ fn r1() -> Curve {
 }
 
 #[test]
-fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
+fn the_verify_services_accept_and_refuse_by_their_vectors() {
     let mut chain = Chain::with_transact(
         "verify",
         wat::parse_str(TRANSACT_WAT).unwrap(),
@@ -3426,9 +3603,8 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
     for curve in [k1(), r1()] {
         let name = curve.service;
         // As the node runs the code a transaction's claim names: by the
-        // id of the stored code, with no account and no account's flag
-        // (doc/consensus/claims-build.md, 3.2 and 3.3). What is accepted
-        // is accepted because the code returned `true`.
+        // id of the stored code (doc/consensus/claims-build.md, 3.2 and
+        // 3.3). An accepted case is the one byte 01 the code returned.
         let named = checker(if name == "verify-k1" {
             VERIFY_K1_WASM
         } else {
@@ -3753,8 +3929,9 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         TRANSACT_WASM.to_vec(),
         true,
         vec![
-            // An allowed checker's account that has no flag: none is asked
-            ("verify-r1", 0, VERIFY_R1_WASM.to_vec()),
+            // An allowed checker of this chain: its account carries the
+            // flag, which only the chain's own authority sets
+            ("verify-r1", CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()),
             // Another holder of the code `verify-k1` starts with
             ("k1-keeper", 0, VERIFY_K1_WASM.to_vec()),
         ],
@@ -3838,9 +4015,8 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         (not_held.clone(), unauthorized("getAuthOf", "accounts"))
     );
 
-    // The checker named for a key, and a checker's account with no flag.
-    // FAULT (of a check left in): a key refused because its checker's
-    // account has no isVerify flag, which a claim's code is not asked for.
+    // A key of another type is stored with the id of the code its own
+    // type's checker holds; then the checker named for a key.
     let r1_point = {
         let mut point = vec![0x02];
         point.extend_from_slice(&[0x11; 32]);
@@ -3882,8 +4058,64 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
 
     // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The stored pairs are as
     // they were, and the keys are checked by the code they were stored
-    // with, which another account still holds.
+    // with.
     assert_eq!(direct(&mut chain, &mut now, "alice", "setcode", "init", Vec::new()), Ok(Vec::new()));
+    // (the first code has three holders: the checker's account, the other
+    // account that runs it, and auth-sig, which stored keys with its id
+    // in the first block)
+    assert_eq!(refs(&chain, &genesis_hash(VERIFY_K1_WASM)), Some(3));
+
+    // AN ALLOWED CHECKER'S NAME, TAKEN BY ANYBODY. The table of verifiers
+    // names accounts, and an account this chain does not have can be made
+    // by any sender and given any code. It is a checker of this chain only
+    // where the chain's own authority made it one: the flag `isVerify` on
+    // its code row, which only setcode's own authority sets.
+    // FAULT (found by the second reading of the services): K3 asked only
+    // that the account held code. Code that accepts everything, put under
+    // the name of a checker this chain lacked, was stored as a key's
+    // checker, and a claim that named it was taken for a credential's key
+    // and for every key under auth-recover (the same library function).
+    let yes = accepts_anything();
+    assert_eq!(
+        direct(
+            &mut chain,
+            &mut now,
+            "alice",
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(account("verify-br1"), account("auth-any"), NewAccountMode::RequireNew)),
+        )
+        .map(|_| ()),
+        Ok(())
+    );
+    assert_eq!(
+        direct(
+            &mut chain,
+            &mut now,
+            "verify-br1",
+            "setcode",
+            "setCode",
+            psio::to_pssz(&(
+                account("verify-br1"),
+                0u8,
+                1u8,
+                yes.len() as u32,
+                psibase::code_not_compressed(&yes).to_vec()
+            )),
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(code_of(&chain, "verify-br1").map(|row| row.flags), Some(0));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&other_checker), &[&owner]),
+        (
+            Ok(()),
+            Err("this chain has no verify-br1 service: P-256 keys cannot be used here".to_string())
+        )
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
+
     let set_code = |holder: &str, code: &[u8]| {
         psio::to_pssz(&(account(holder), 0u8, 1u8, VERIFY_K1_WASM.len() as u32, code.to_vec()))
     };
@@ -3925,42 +4157,194 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         (Ok(()), unauthorized("getAuthOf", "accounts"))
     );
 
-    // NO ACCOUNT HOLDS THE FIRST CODE ANY MORE: its bytes are gone, and the
-    // key stored with its id cannot sign until the same bytes are stored
-    // again, by anyone.
+    // NO ACCOUNT RUNS THE FIRST CODE ANY MORE, AND ITS BYTES STAY: auth-sig
+    // holds the code of every id it stores a key with (`setcode::holdCode`),
+    // so a key stored with that id goes on signing.
+    // FAULT (found by the second reading of the services): nothing kept
+    // that code. Once the checker's account and every other holder had
+    // other code (a new version; the same module compressed again by an
+    // install) no key stored with the id could sign, not even to move
+    // itself to the code the account holds now.
+    let first_hash = genesis_hash(VERIFY_K1_WASM);
     assert_eq!(
         direct(&mut chain, &mut now, "k1-keeper", "setcode", "setCode", set_code("k1-keeper", &plain)),
         Ok(Vec::new())
     );
-    assert!(code_by_hash(&chain, &genesis_hash(VERIFY_K1_WASM)).is_none());
-    let (proofs, _) =
-        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]);
-    assert_eq!(proofs, not_held);
-    // The same MODULE compressed another way is other bytes: other code,
-    // with another id. It does not bring the key back.
-    let other_stream = psibase::compress_code(VERIFY_K1_WASM);
-    let same_bytes = psibase::compress_code_quick(VERIFY_K1_WASM);
-    assert_eq!(psibase::code_id(&psibase::sha256(&same_bytes)), first);
-    assert_ne!(psibase::code_id(&psibase::sha256(&other_stream)), first);
+    assert!(held(&chain, "auth-sig", &first_hash));
+    assert_eq!(refs(&chain, &first_hash), Some(1));
+    assert!(code_by_hash(&chain, &first_hash).is_some());
     assert_eq!(
-        direct(&mut chain, &mut now, "alice", "setcode", "setCode", set_code("alice", &other_stream)),
-        Ok(Vec::new())
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, ordinary(), &[&owner]),
+        (Ok(()), taken.clone())
     );
-    let (proofs, _) =
-        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]);
-    assert_eq!(proofs, not_held);
-    // The same bytes, stored by an account that has nothing to do with
-    // the key or its checker
-    assert_eq!(
-        direct(&mut chain, &mut now, "alice", "setcode", "setCode", set_code("alice", &same_bytes)),
-        Ok(Vec::new())
-    );
+    // (the code a key was stored with later is held as well)
+    assert!(held(&chain, "auth-sig", &psibase::sha256(&plain)));
+    // The owner key moves the account's keys as before
     assert_eq!(
         run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]),
         (Ok(()), Ok(Vec::new()))
     );
     let r = record(&mut chain, &mut now, &mut nonce);
     assert_eq!((r.owner.verifier, r.active.verifier), (first, second));
+
+    // A PAIR IS SETTLED WHEN ITS ACTION RUNS, NOT WHEN IT TAKES EFFECT. A
+    // change of the owner key is asked while the checker's account holds
+    // one code and confirmed after the account was given another: the new
+    // keys have the id of the code held at the asking.
+    // (A change of a checker's code is a change of consensus, and setcode
+    // refuses the next one until that one is final: `Cannot update verify
+    // services while a consensus update is pending`. Seen here first, then
+    // a block whose header says the block of the change is final, and the
+    // block after it takes the change up.)
+    assert_eq!(
+        direct(
+            &mut chain,
+            &mut now,
+            "verify-k1",
+            "setcode",
+            "setCode",
+            set_code("verify-k1", &psibase::compress_code(VERIFY_K1_WASM))
+        ),
+        Err("Cannot update verify services while a consensus update is pending".to_string())
+    );
+    let pending_since = status(&chain).consensus.next.unwrap().blockNum;
+    let bc = chain.block_final(pending_since);
+    bc.call_start_block().unwrap();
+    chain.finish(bc);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    chain.finish(bc);
+    assert!(status(&chain).consensus.next.is_none());
+    now = seconds(status(&chain).head.unwrap().header.time);
+
+    let (owner2, active3) = (k1_key(14), k1_key(15));
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_first,
+            action(
+                USER,
+                "auth-sig",
+                "requestOwnerChange",
+                psio::to_pssz(&(owner2.spec(), active3.spec()))
+            ),
+            &[&owner]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let third_stream = psibase::compress_code(VERIFY_K1_WASM);
+    let third = psibase::code_id(&psibase::sha256(&third_stream));
+    assert!(third != first && third != second);
+    assert_eq!(
+        direct(&mut chain, &mut now, "verify-k1", "setcode", "setCode", set_code("verify-k1", &third_stream)),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        direct(&mut chain, &mut now, "alice", "auth-sig", "confirm", psio::to_pssz(&(account(USER),))),
+        Ok(Vec::new())
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert!(r.pending.is_none());
+    assert_eq!((r.owner.verifier, r.active.verifier), (second, second));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, ordinary(), &[&active3]),
+        (Ok(()), taken.clone())
+    );
+    // (the code the account holds now takes the proof; the claim is not
+    // counted for a key settled with the other id)
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, id_number(third), ordinary(), &[&active3]),
+        (Ok(()), unauthorized("getAuthOf", "accounts"))
+    );
+}
+
+/// Code that accepts whatever claim and proof it is handed
+fn accepts_anything() -> Vec<u8> {
+    answers(Some(1))
+}
+
+// A CREDENTIAL IS THE ACTIVE ONE ONLY FOR A CLAIM THAT NAMES A CHECKER OF
+// ITS KEY (doc/consensus/claims-build.md, 3.3). Any stored code can check
+// a claim, so every reader of a transaction's claims has to ask which code
+// a claim names, not only which key it carries.
+// FAULT (found by the second reading of the services): `get_active` took
+// a claim for a credential's key by the key alone. A claim that named code
+// which accepts everything, with the public key of somebody's credential,
+// made that credential the active one: an invite could be accepted, and
+// its funds spent, by anyone who had seen its public key.
+#[test]
+fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
+    let key = k1_key(31);
+    let mut chain = Chain::with_services(
+        "credential-active",
+        TRANSACT_WASM.to_vec(),
+        true,
+        vec![
+            ("credential", 0, CREDENTIALS_WASM.to_vec()),
+            // (what the service's `init` calls: here it answers nothing)
+            ("nft", 0, answers(None)),
+            ("yes-code", 0, accepts_anything()),
+        ],
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str, auth: &str| {
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(account(name), account(auth), NewAccountMode::RequireNew)),
+                )
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    new("alice", "auth-any"),
+                    new("cred-sys", "credential"),
+                    action("credential", "credential", "init", Vec::new()),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        },
+    );
+    let mut nonce = 0u32;
+    let issued = chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(psibase::sha256(&key.spki), None::<u32>, Vec::<MethodNumber>::new())),
+        )
+        .unwrap();
+    let id: u32 = psio::from_pssz(&issued).unwrap();
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let active = || action("alice", "credential", "get_active", Vec::new());
+    let answer = |id: Option<u32>| Ok::<Vec<u8>, String>(psio::to_pssz(&id));
+
+    // No claim: none is active
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, AccountNumber::default(), active(), &[]),
+        (Ok(()), answer(None))
+    );
+    // The key's claim names the code its checker's account holds: active
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, checker(VERIFY_K1_WASM), active(), &[&key]),
+        (Ok(()), answer(Some(id)))
+    );
+    // THE FAULT: the same key, claimed with code that accepts everything.
+    // The node takes the proof (that code said yes); the credential is
+    // not the active one.
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, checker(&accepts_anything()), active(), &[&key]),
+        (Ok(()), answer(None))
+    );
 }
 
 #[test]
@@ -4610,8 +4994,9 @@ fn verify_bls_accepts_and_refuses() {
         .iter()
         .map(|secret| secret.sign(&HASH, SIGNATURE_TAG, &[]))
         .collect();
+    // (a claim names the code, as the claim the node hands a checker does)
     let claim = |key: &[u8]| Claim {
-        service: account("verify-bls"),
+        service: named,
         rawData: key.to_vec().into(),
     };
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
@@ -4797,7 +5182,7 @@ fn verify_bls_accepts_and_refuses() {
             "verifyPop",
             psio::to_pssz(&(who, keys[0].clone(), possession.clone()))
         ),
-        ok
+        Ok(vec![1])
     );
     refused_by(
         "verify-bls",

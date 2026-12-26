@@ -1,8 +1,10 @@
 //! The `auth-sig` service: the auth service for accounts controlled by
-//! keys. The Rust form of `../../src/AuthSig.cpp` and of the state machine
-//! in `../../include/services/system/AuthSig.hpp`: the same tables, rows,
-//! order of checks and texts. What the service decides, and why, is
-//! written there.
+//! keys. The state machine of an account is written out in the C++ build
+//! (`../../src/AuthSig.cpp`, `../../include/services/system/AuthSig.hpp`),
+//! and this build has its tables, rows, order of checks and texts, with
+//! one difference until that build has moved: a stored key's `verifier` is
+//! the id of its checker's CODE, a claim counts for a key by that id, and
+//! the service holds that code (doc/consensus/claims-build.md, 3.3).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -264,14 +266,17 @@ pub mod service {
             is_allowed_verifier(verifier, &spec.key.0),
             "verifier is not allowed for this type of key",
         );
-        let Some(id) = checker_id(verifier) else {
+        let Some(code) = checker_code(verifier) else {
             abort_message(&format!(
                 "this chain has no {verifier} service: {} keys cannot be used here",
                 key_type_name(verified_key_type(verifier).unwrap())
             ))
         };
+        // This service holds the code from here on, so that the key can be
+        // checked whatever the verifier's account is given later.
+        hold_checker_code(&code);
         AuthKey {
-            verifier: id,
+            verifier: code_id(&code.codeHash),
             key: spec.key,
             seq: spec.seq,
         }
