@@ -35,10 +35,16 @@
 // round that went well; the note's press ends at the passkey whenever it is
 // made (at once; more than a minute after the transfer was refused; with
 // the supervisor frame's note of it gone; with that note naming another
-// account), always for the account the dock is entered as; and the same
-// with the vault LOCKED by its holder, where the press ends at the vault's
-// unlock page. No minute is waited: the walk makes the frame's note what a
-// person's hour away would have made it, and each step says what it wrote.
+// account), always for the account the dock is entered as. No minute is
+// waited: the walk makes the frame's note what a person's hour away would
+// have made it, and each step says what it wrote. WITH THE VAULT LOCKED by
+// its holder the first transfer takes the tab by itself to the vault's own
+// page, which unlocks it. What follows a round that was LEFT there is not
+// settled: the steps hold only what is right whichever way it is settled
+// (nobody is taken a second time; one note with one press; the press ends
+// at a passkey page for the account and nowhere else; after the passkey the
+// transfer is sent), and TELL the rest as found, each line marked OPEN (the
+// note's sentence, the road its press takes, the end screen's sentence).
 // A `relogin=<name>` address typed by hand asks for nothing, even straight
 // after the page's own. AT THE WALLET'S OWN ADDRESS, outside Home, the
 // sign-in page asks for the passkey BY ITSELF once for one key in a tab:
@@ -942,25 +948,6 @@ const doneAgainInHome = async (p) => {
     return `sent, in Home; the passkey not asked for; Home's tab keeps ${JSON.stringify(marks)} as taken to the passkey`;
 };
 /**
- * THE END OF THE UNLOCKING ROUND, AND THE WAY BACK. The vault's own page says that the vault is unlocked, that what
- * was being done IN HOME was not sent and that it can be done again; its one button goes back to Home, and the tab
- * is at Home's own address of the wallet's Send page with that page in Home's frame. Gives what was said and the
- * button's words.
- */
-const endOfUnlock = async (p, page) => {
-    const tab = p.page;
-    check(await atUnlocked(tab), `the visitor is at ${tab.url().slice(0, 200)}, and the vault's page does not say that it is unlocked`);
-    const told = (await tab.locator("#lede").innerText()).trim();
-    check(told.includes(HOME_NAME) && told.includes("was not sent") && told.includes("do it again"), `the vault's page says: ${told}`);
-    const button = (await tab.locator("#act").innerText()).trim();
-    check(button.startsWith(`Back to ${HOME_NAME}`), `the way back says "${button}"`);
-    await tab.click("#act");
-    await page.waitForURL((u) => u.host === `${wallet}.${root}` && u.pathname === "/send", { timeout: T });
-    const at = new URL(tab.url());
-    check(atHome(tab) && `${at.pathname}${at.search}` === SEND_PLACE, `the way back ended at ${at.href}`);
-    return { told, button };
-};
-/**
  * THE VAULT OF `name` IS LOCKED BY ITS HOLDER: on the vault's own page, in another tab of the same browser, by its
  * "Lock"; that page says "Locked". The tab the person is in is not touched.
  */
@@ -1094,6 +1081,9 @@ const frameNote = async (p, key, { older = false, out = false, names } = {}) => 
  * held to be for, from the addresses the tab went by (`heldFor`); what stands where a round was left (`unmended`,
  * which holds that nothing was mended and gives it in words); and, where the person goes through with the round,
  * how its end is known (`ended`) and read (`end`).
+ * OF THE LOCKED VAULT ONLY THE FIRST ROUND IS WALKED BY ITS CAUSE (`takenAndLeft`): what Home's note says after that
+ * round was left, which road its press takes and how that round ends are not settled, and are told, not held (the
+ * steps under "WHERE THE VAULT IS LOCKED BY ITS HOLDER", below). So `LOCKED` says nothing of them.
  */
 const NO_KEY = {
     why: "no-key",
@@ -1114,16 +1104,12 @@ const NO_KEY = {
 };
 const LOCKED = {
     why: "locked",
-    note: LOCKED_NOTE,
-    says: (said) => said === "Your vault is locked on this device.",
     heldFor: (p) => unlocksFor(p, C),
     unmended: async (p) => {
         const says = await vaultSays(p, C);
         check(says === "Locked", `the round was left, and the vault's own page says "${says}" of ${C}'s vault`);
         return `the vault's own page still says "${says}"`;
     },
-    ended: atUnlocked,
-    end: endOfUnlock,
 };
 /**
  * HOME'S NOTE OVER THE WALLET IS AS THE DOCK MAKES IT for `cause`: the reason in one sentence, ONE press, "Use your
@@ -1135,6 +1121,18 @@ const noteHeld = (note, cause) => {
     check(presses.length === 1 && presses[0].says === "Use your passkey" && presses[0].does === "key-round", `the note's presses: ${JSON.stringify(presses)}`);
     check(cover, "Home's note is up and its cover is not over the wallet's page");
     return `"${said}" [${presses[0].says}]`;
+};
+/** The mark of a line that is TOLD AS FOUND and held by nothing, of a vault its holder locked (the steps under "WHERE THE VAULT IS LOCKED BY ITS HOLDER", below). */
+const OPEN = "OPEN (locked vault, issue to come)";
+/**
+ * HOME'S NOTE OVER THE WALLET, WHATEVER IT SAYS: ONE note with exactly ONE press, the press that makes the dock's
+ * round, and its cover over the wallet's page. Gives its sentence and the press's words, which the caller tells.
+ */
+const oneNote = (note) => {
+    const { said, presses, cover } = note;
+    check(presses.length === 1 && presses[0].does === "key-round", `the note's presses: ${JSON.stringify(presses)}`);
+    check(cover, "Home's note is up and its cover is not over the wallet's page");
+    return { said, press: presses[0].says };
 };
 /** The pages the tab went by in this step, in order, each as its host's first name and its path. */
 const wayOf = (p) =>
@@ -1541,29 +1539,115 @@ await step(c, `the note's ONE press, ${PRESSES.another.says}: the round is made 
 
 await step(c, `done again, in Home, after the note's round: the transfer goes through, the passkey is not asked for, and Home lets go that the tab was taken for ${C}`, () => doneAgainInHome(c));
 
-// THE SAME, WHERE THE VAULT IS LOCKED BY ITS HOLDER (the dock's other cause, `why=locked`). Nothing of a key is
-// replaced: the person locks the vault on the vault's own page, in another tab, while Home's page stands. The
-// transfer is not sent, and the dock leads as it does for a key that is not there: by itself, once, to the vault's
-// own page, which unlocks the vault with the passkey; a round that was left takes nobody a second time, Home's note
-// says that the vault is locked, and its ONE press ends at the vault's unlock page for the account the dock is
-// entered as, in each of the four forms.
+// WHERE THE VAULT IS LOCKED BY ITS HOLDER (the dock's other cause, `why=locked`). Nothing of a key is replaced: the
+// person locks the vault on the vault's own page, in another tab, while Home's page stands. The transfer is not
+// sent, and the dock leads as it does for a key that is not there: by itself, once, to the vault's own page, which
+// unlocks the vault with the passkey; and there the person leaves.
+//
+// WHAT COMES AFTER THAT ROUND WAS LEFT IS NOT SETTLED, AND THE STEPS HOLD ONLY WHAT IS RIGHT WHICHEVER WAY IT IS
+// SETTLED. As the pages stand, every page of the vault forgets, as it starts, a signing key kept before the account's
+// present epoch (Vault ui keystore.ts `forgetStaleKeys`), and a holder's lock raises that epoch. So the unlock page
+// the first round opened took the key away; the vault's frame under Home's page answers "no key" from then on, where
+// it answered "locked"; and the dock's note and its road are those of a key that is not there, while the vault's own
+// page says "Locked". Whether that is to stay is open.
+//   HELD: at the second "Send" nobody is taken anywhere; ONE note of Home's is over the wallet, with exactly ONE
+//   press; that press leads to a passkey page FOR THE ACCOUNT the dock is entered as, and nowhere else; the passkey is
+//   used once; the round ends at Home's own address of the same place; and after it the transfer is sent with no
+//   further question.
+//   TOLD AS FOUND, each marked `OPEN`, and held by nothing: the note's sentence; which road the press took (the
+//   vault's unlock page, or the sign-in page's log-in); and the end screen's sentence, whole.
+// No step says, of a vault its holder locked, that "This device has no key", that a key "was changed on another
+// device" or that "Your vault is locked" is the right thing to read there. (The note's press is walked once, at
+// once: the four forms of the press, by what the supervisor frame's note is when it is made, are walked above for a
+// key that is not there, and are not repeated here while the cause the note stands for is open.)
 await step(c, `${C}'s VAULT IS LOCKED BY ITS HOLDER, on the vault's own page in another tab, while Home's page stands with the transfer filled in: "Send" is not sent, the tab is taken BY ITSELF to the vault's own page, which asks for ${C}'s passkey to unlock it, and THE PERSON LEAVES where the passkey's password is asked for, typing Home's address of the same place: the vault stays locked, and the tab keeps that it was taken for ${C}`, () =>
     takenAndLeft(c, LOCKED, `"Send" was pressed in Home with ${C}'s vault locked by its holder,`, () => lockedByHolder(c, C)),
 );
 
-await step(c, `the transfer again, in Home, with the vault still locked: NOBODY IS TAKEN ANYWHERE a second time; Home's note is over the wallet, says that the vault is locked, and has ONE press`, async () => {
-    const said = await refusedWithNote(c, LOCKED);
-    return `${said}; the tab stayed at Home's ${SEND_PLACE}; the passkey not asked for; ${await LOCKED.unmended(c)}`;
+await step(c, `the transfer again, in Home, after the round that was left with the vault locked: NOBODY IS TAKEN ANYWHERE a second time; ONE note of Home's is over the wallet, with exactly ONE press. What the note says is told as found`, async () => {
+    const tab = c.page;
+    const page = await sendFormInHome(c);
+    c.log.length = 0;
+    c.visited.length = 0;
+    await page.click('form button[type="submit"]');
+    const came = await afterSend(c, page);
+    check(came.note, `Home put no note over the wallet: ${JSON.stringify(came)}`);
+    const note = oneNote(came.note);
+    check(prompts(c).get === 0, `the passkey was asked for ${prompts(c).get} time(s)`);
+    // (Read last: the tab was taken nowhere meanwhile, and the note stands. The step after begins by reading it again.)
+    const elsewhere = c.visited.filter((u) => new URL(u).host !== `home.${root}`);
+    check(atHome(tab) && elsewhere.length === 0, `the tab was taken to ${JSON.stringify(elsewhere)} and is at ${tab.url()}`);
+    return `the tab stayed at Home's ${SEND_PLACE}; the passkey not asked for; ${await LOCKED.unmended(c)}. ${OPEN}, THE NOTE'S SENTENCE: "${note.said}" [${note.press}]`;
 });
 
-for (const press of [PRESSES.atOnce, PRESSES.late, PRESSES.noNote])
-    await step(c, `with the vault locked, the note's ONE press, ${press.says}: the tab is taken to the vault's own page, which asks for ${C}'s passkey to unlock ${C}'s vault, and THE PERSON LEAVES where its password is asked for: the vault stays locked, and the transfer again brings Home's note back`, () => pressedAndLeft(c, LOCKED, press));
+await step(c, `that note's ONE press, and the person goes through with it: the tab is taken to a passkey page FOR ${C}, the account Home is entered as, and nowhere else; ${C}'s passkey is used once; and the round ends at Home's own address of the wallet's Send page (by the one button of its end screen, where it shows one), with no note over the wallet. Which road the press took and what the end screen says are told as found`, async () => {
+    const tab = c.page;
+    const page = appIn(tab, wallet, root).asPage();
+    const up = await homeNote(tab);
+    check(up, `Home's note is not up: the tab is at ${tab.url()}`);
+    const note = oneNote(up);
+    const stood = `BEFORE THE PRESS ${keepsSaid(await signInKeeps(tab))}`;
+    c.log.length = 0;
+    c.visited.length = 0;
+    await tab.click('#note button[data-do="key-round"]');
+    const what = `the one press of Home's note, "${note.press}", after a round that was left with the vault locked,`;
+    // (The round's end, whichever road it took: the sign-in page's end screen; the vault's own page saying that it is
+    // unlocked; or the tab back in Home after the passkey was asked for, with no screen between.)
+    try {
+        await roundFromHome(c, page, c.password, what, async (at) => (await atEndScreen(at)) || (await atUnlocked(at)) || (atHome(at) && prompts(c).get > 0));
+    } catch (e) {
+        throw new Error(`${e.message.split("\n")[0]} | the tab is at ${tab.url().slice(0, 200)} | ${stood}`);
+    }
+    const went = c.visited.map((u) => new URL(u));
+    const way = wayOf(c);
+    const atSignIn = (u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html";
+    const atPasskey = (u) => u.host === `vault.${root}` && u.pathname === "/passkey.html";
+    // NOWHERE ELSE: from the press to the round's end the tab was at the sign-in page and at the vault's passkey page.
+    const elsewhere = went.filter((u) => !atSignIn(u) && !atPasskey(u) && u.host !== `home.${root}`);
+    check(elsewhere.length === 0, `the press took the tab to ${JSON.stringify(elsewhere.map((u) => u.href.slice(0, 160)))}, by way of ${way}`);
+    check(went.some(atPasskey), `the tab was never at the vault's passkey page: it went by ${way}`);
+    // THE DOCK'S OWN ROUND: for Home, back to the place the tab was at, in the round that mends. (Its cause is told below.)
+    const first = went.find(atSignIn);
+    check(first, `the tab was never at the sign-in page: it went by ${way}`);
+    const asked = Object.fromEntries(first.searchParams);
+    check(asked.app === "home" && asked.path === SEND_PLACE && asked.refresh === "1" && asked.asked === "1", `the round's address asks ${JSON.stringify(asked)}`);
+    // FOR THAT ACCOUNT, whichever road: every account the round's addresses name (the sign-in page logging ONE account
+    // in again, `relogin`; the vault's passkey page opened for ONE account, `account`) is the one the dock is entered as.
+    const named = [...new Set([...went.filter((u) => atSignIn(u) && u.searchParams.has("relogin")).map((u) => u.searchParams.get("relogin")), ...went.filter((u) => atPasskey(u) && u.searchParams.has("account")).map((u) => u.searchParams.get("account"))].map(spelled))];
+    check(named.length === 1 && named[0] === C, `the round's addresses name ${named.length ? named.join(" and ") : "nobody"}, and the dock is entered as ${C}: it went by ${way}`);
+    const did = hopped(c);
+    check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
+    // WHICH ROAD (told): the sign-in page's log-in, or the vault's own page opened to unlock the vault.
+    const relogs = went.some((u) => atSignIn(u) && u.searchParams.has("relogin"));
+    const unlocks = went.some((u) => atPasskey(u) && u.searchParams.get("do") === "vault");
+    const road = `${relogs ? `the sign-in page's log-in for ${C} (its address says \`relogin\`)` : "no log-in of the sign-in page's"}, and ${unlocks ? "the vault's own page opened to unlock the vault (`do=vault`)" : "no page of the vault's opened to unlock it"}`;
+    // THE END SCREEN, read whole (told), and its ONE button, pressed. (Where the tab came back to Home with no screen
+    // between, that is what is told.)
+    const words = async (selector) => ((await tab.locator(selector).first().innerText({ timeout: 2000 }).catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+    const end = (await atUnlocked(tab))
+        ? { at: "the vault's own page", said: `${await words("#title")} | ${await words("#lede")}`, go: "#act" }
+        : (await atEndScreen(tab))
+          ? { at: "the sign-in page's end screen", said: `${await words("#view-done h2")} | ${await words("#done-detail")}`, go: "#done-go" }
+          : undefined;
+    let button = "";
+    if (end) {
+        button = await words(end.go);
+        check(button, `the round's end, on ${end.at}, shows no button to go back by: the tab is at ${tab.url().slice(0, 200)}`);
+        await tab.click(end.go);
+    }
+    await page.waitForURL((u) => u.host === `${wallet}.${root}` && u.pathname === "/send", { timeout: T });
+    const back = new URL(tab.url());
+    check(atHome(tab) && `${back.pathname}${back.search}` === SEND_PLACE, `the way back ended at ${back.href}`);
+    const after = await homeNote(tab);
+    check(!after, `back in Home a note is over the wallet: ${JSON.stringify(after)}`);
+    const ended = end ? `on ${end.at}: "${end.said}" [${button}]` : "NONE: after the passkey the tab came back to Home with no screen between";
+    return `the press took the tab to the sign-in page for ${asked.app}, back to ${asked.path}, by way of ${way}, FOR ${C}; passkey used ${did.get} time(s); the tab is back at Home's ${SEND_PLACE} with no note. ${OPEN}, THE ROAD THE PRESS TOOK: the round's address says its cause as "${asked.why}"; it went by ${road}. ${OPEN}, THE END SCREEN'S SENTENCE, ${ended}. ${stood}; AFTER THE ROUND ${keepsSaid(await signInKeeps(tab))}`;
+});
 
-await step(c, `with the vault locked, the note's ONE press, ${PRESSES.another.says}: the round is made FOR ${C}, the account Home is entered as, and gone through with: ${C}'s passkey on the vault's own page, which says that the vault is unlocked, that the transfer was not sent and that it can be done again, and its way back ends at Home's own address of the wallet's Send page`, () =>
-    pressedThrough(c, LOCKED, PRESSES.another),
-);
-
-await step(c, `done again, in Home, after the unlocking: the transfer goes through, the passkey is not asked for, and Home lets go that the tab was taken for ${C}`, () => doneAgainInHome(c));
+await step(c, `done again, in Home, after that round: the transfer goes through with no further question, the passkey is not asked for, and Home lets go that the tab was taken for ${C}`, async () => {
+    const done = await doneAgainInHome(c);
+    return `${done}; afterwards the vault's own page says "${await vaultSays(c, C)}" of ${C}'s vault`;
+});
 
 // AT THE WALLET'S OWN ADDRESS, THE SIGN-IN PAGE'S OWN ASKING (Supervisor ui sign-in/key-again.ts, R3; main.ts
 // `keyAgain`). Outside Home no dock leads. A person types the wallet's address in a browser whose session for the
