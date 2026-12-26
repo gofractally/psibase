@@ -1361,7 +1361,10 @@ table). 13 was written before the node kept an abort to its first 4,096 bytes an
 fail on the node as it was (said with it); what it and 11 hold of `getResult` the node
 did already, and that was seen to fail by a fault (the table). 14, and what the third
 round added to 8 (the event) and to 12 (the claim's `service`), hold what the node and
-the library did already: each was seen to fail by a fault (the tables).
+the library did already: each was seen to fail by a fault (the tables). So do 15 and
+what the fourth round added to 8 (the code under the asked code) and to 13 (what the
+code inside the call was told, the character across the cut, the range): each was seen
+to fail by a fault (the last five rows of the table).
 
 1. `a_service_has_a_claim_checked_by_the_code_an_id_names`: a checker that reads its
    proof answers `01` for a good one, `00` for a bad one, two bytes, or nothing, and the
@@ -1411,7 +1414,10 @@ the library did already: each was seen to fail by a fault (the tables).
    call of the node, after it was told: the run ends with the node's text. It sends an
    event for the user interface after it was told: the run ends with the text of its
    mode (`events can only be emitted by a transaction`), the same as when it was not
-   told; an event of another kind after it was told is going on. A trap in the
+   told; an event of another kind after it was told is going on. One call down: a code
+   UNDER the asked code returns after it was told, and the asked code then aborts for
+   itself: the run ends with the node's text, `no` named, and the service is not
+   answered that abort. A trap in the
    code, and a write to memory it was refused: the run ends, with the engine's text.
    (Before the rule, at its first run: `a service went on after it was told of an abort:
    no`.)
@@ -1475,6 +1481,15 @@ the library did already: each was seen to fail by a fault (the tables).
     And the service's own abort of 4,097 bytes ends its run with the first 4,096 as the
     error, and with a service's cause. (Before the rule, at its first question: told of
     4,097, `-4098`.)
+    Added by the second reading. The code inside the call says what it was TOLD, in an
+    abort of 24 bytes: `-4097`, the last 8 of the 4,096 bytes, and 8 bytes after them
+    that nothing wrote (what it passes on would be cut to the same bytes whatever it had
+    been told). The cut is by bytes: an abort whose bytes 4,096 and 4,097 are the two
+    bytes of one character is told as 4,096, the first byte of the character is the last
+    byte given, and the trace has the words, 4,095 bytes and a replacement character.
+    The range is read before the cut: an abort of the 4,096 bytes that end where the
+    code's memory ends is an abort; of 4,097 from the same place, the node's refusal
+    (`host span is outside linear memory`), which ends the service's run.
 14. `an_id_and_an_account_of_one_number_are_counted_apart` ("The count": an id and a
     name are counted apart): an account whose name is the number of the id of a code.
     Called, it answers nothing; the code, asked, answers `01`. With room for two, the
@@ -1482,16 +1497,21 @@ the library did already: each was seen to fail by a fault (the tables).
     the id none for the account; each of the two by itself is taken twice over. With
     room for three both are taken, each is then free, and a service the run has not
     entered is refused.
+15. `the_abort_maximum_is_the_tables` (in `tests/host_api_table.rs`; point 15): the
+    number the node cuts an abort at is `MAX_ABORT_BYTES` of `host-api.json`, the table
+    both node programs build from.
 
 Faults put into the node after the change was committed, one at a time, each caught by
 the test named and by no test of another thing but where said. The first ten rows are the
 first round's. Nine of them were put again into the second round's code and caught as
 before; the tenth is of a line that is gone (the caller's count is no longer set aside
 for the call). The rows after them, down to the value set while a code starts, are the
-second round's, each run with the tests 1 to 12 in place. The last nine rows are the
-third round's (the largest abort, and what a second reading found held by no test), each
-put into the code as it is now and run against both test binaries. The rows of the first
-two rounds were not put again into the third round's code.
+second round's, each run with the tests 1 to 12 in place. The nine rows after those are
+the third round's (the largest abort, and what a second reading found held by no test),
+each put into the code as it was then and run against both test binaries. The last five
+rows are the fourth round's (what a second reading of the third round found held by no
+test), each put in by hand and alone into the code as it is now, and run against the
+test binaries. The rows of a round were not put again into the code of a later one.
 
 | The fault | Caught by | With |
 |---|---|---|
@@ -1530,6 +1550,11 @@ two rounds were not put again into the third round's code.
 | an account is not counted where an id of its number was run for its group | 14 | with room for two, the account was entered after the id |
 | an event for the user interface is held to the check of going on | 8 | `a service went on after it was told of an abort: no` where the text of the mode is right |
 | a code that was told may send its event whatever its mode | 8 | the event was taken, the code aborted in its turn, and the service was answered and its run taken |
+| the table of numbers states another maximum than the node's (4,097) | 15 | `4097` where the node has `4096` |
+| a service that returns after it was told of an abort is not stopped where its caller's `call` returns | 8, at the code under the asked code and nowhere else | the run was taken: the asked code's own abort (`o`) was an answer. The asked code that itself returns was still stopped, and no other test of the two binaries failed |
+| an abort is cut at the end of its last whole character | 13 | told of 4,095 (`-4096`) for the abort with a character across byte 4,096 |
+| the cut is made where an abort is an answer, not where it is made | 13 | the code inside the call reported `-4098` and the 4,097th byte after its 4,096; what it passed on was cut to the same bytes as before |
+| the length an abort states is cut before its range is read | 13 | the abort of 4,097 bytes that ends one byte past the memory was an answer, where the node's refusal is right |
 
 Faults put into the library after the function was committed, one at a time, the stand-in
 service built again with each. Each was caught by test 12, at the question named:
@@ -1559,14 +1584,6 @@ the pool's check of 128 by itself (no run reaches it while the count is in place
 table has it with the count taken out); that abort or value is not read off a size
 (point 15: only an answer of 2^31 bytes or more differs, which takes a module of 32,768
 pages and an answer of 2 GiB, and an abort can no longer be that long).
-
-Not tested yet, and a test of each follows this text: a code UNDER the asked code that
-RETURNS after it was told (point 13: test 8 has the asked code itself go on. One check
-alone stops a code under it, where its caller's `call` returns; with that check gone the
-asked code aborts for itself and the service is answered); that the cut of an abort is
-by bytes (point 15: the bytes of every test are ASCII, so a node that cut at the end of
-a character would pass them all); an abort whose range leaves the code's memory (point
-15); and that the number in the node is the number of the table (`host-api.json`).
 
 Held by no test, because no test could fail without it. That the caller has its figure
 of the stack back after the call: the host function `call` gives it back, as after any
