@@ -60,6 +60,15 @@
 //
 // And for rules 1 to 3 such a key counts as NO key (`keyKeptNow`).
 //
+// THE SCREENS NAME WHAT THE ACCOUNT SIGNS IN WITH HERE (`refusedWords`,
+// `replacedWords`; gofractally/psibase#3310). An account that was opened on
+// this browser with its SECRET KEY typed in a passkey's place (../opened-by.ts)
+// signs in here with that key, and these pages never ask it for a passkey.
+// Its keys are made of the key and the two numbers as a passkey's are, so
+// rule 0 holds for it as for any other; its screen says "secret key" where a
+// passkey's account reads "passkey", and so does the screen of rule 3. A
+// passkey's sentences are word for word what they were.
+//
 // WHERE THE PAGE CANNOT SAY (the key record could not be read, there is
 // none, this browser's record does not have the account, or the key it
 // keeps for the account was brought in and not made from the two numbers:
@@ -84,6 +93,7 @@
 //   is kept and the login fails all the same (the node does not answer), the
 //   session is ended and none is made, as before. A login made while the
 //   kept one stands is host:login's to offer.
+import type { SignsInBy } from "../opened-by";
 
 /** What the page does with a visitor an app sent straight back, the node honouring this browser's own session. */
 export type OnceMore = "anew" | "goes-on" | "stops";
@@ -100,9 +110,22 @@ export const onceMore = (retried: boolean, keyKept: boolean | undefined): OnceMo
  * What the screen says under its title, of the app's `host`. That the
  * passkey is not needed again is said ONLY WHERE A KEY IS KEPT (`keyKeptNow`):
  * where none is, "Try again" asks for it, and nothing is said in that
- * sentence's place.
+ * sentence's place. `by`: how the account signs in on this browser
+ * (../opened-by.ts). Of an account that signs in here with its secret key
+ * the sentence says the key, and nothing of a passkey.
  */
-export const refusedWords = (host: string, keyKept: boolean | undefined): string => `${host} did not accept the sign-in and sent you back here.${keyKept === true ? " Your passkey is not needed again." : ""}`;
+export const refusedWords = (host: string, keyKept: boolean | undefined, by: SignsInBy): string =>
+    `${host} did not accept the sign-in and sent you back here.${keyKept === true ? ` Your ${by === "key" ? "secret key" : "passkey"} is not needed again.` : ""}`;
+
+/**
+ * RULE 0'S SCREEN, IN WORDS: the first screen's line for `account`, whose
+ * keys were replaced while this browser has the old ones. It names the way
+ * back in, which is what the log-in under it asks for (`by`: how the account
+ * signs in on this browser): its secret key for an account that signs in
+ * here with that, its passkey for every other.
+ */
+export const replacedWords = (account: string, by: SignsInBy): string =>
+    `The keys of ${account} were replaced on another device, so this browser can no longer sign as ${account}. Log in with ${account}'s ${by === "key" ? "secret key" : "passkey"} to use it here again.`;
 
 /**
  * "A KEY IS KEPT", for `onceMore` and `refusedWords`: the vault's frame in

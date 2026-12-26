@@ -546,6 +546,11 @@ export const keysReplaced = (made: Pick<ListedAccount, "ownerSeq" | "activeSeq">
  * the pasted one whatever the record names since. After a change of the account's owner key it still signs, under
  * numbers that are no longer the record's.
  *
+ * AN ACCOUNT OPENED HERE WITH ITS SECRET KEY TYPED IN A PASSKEY'S PLACE (`byKey`, ../opened-by.ts) IS NOT SUCH A ONE:
+ * the typed key is the seed a passkey's answer is made into, and the account's keys are made of it and the two
+ * numbers exactly as from a passkey (Vault passkey/secret-key.ts). Its numbers speak, and it is told that its keys
+ * were replaced as any other is, in the words for its key (once-more.ts `replacedWords`).
+ *
  * THE ONE PLACE THAT SAYS SO, asked before `keysReplaced` by the accounts' check (`recheckDevice`) and by the page an
  * app sent the visitor straight back to (`keptKeyReplaced`). Where the numbers do not speak, these pages cannot say
  * "replaced", and do not.

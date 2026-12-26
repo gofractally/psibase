@@ -54,8 +54,9 @@ vi.mock("@psibase/common-lib", async (original) => ({
 
 import { recordRequest } from "../auth-record";
 import { chooserRow } from "./chooser-row";
-import { type Network, chooseWayFor, claimByName, credentialFor, loadDevice, openedHereBy, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
+import { type Network, chooseWayFor, claimByName, credentialFor, fetchRecord, keptKeyReplaced, loadDevice, openedHereBy, recheckDevice, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
 import { vaultPageAddress } from "./enter";
+import { replacedWords } from "./once-more";
 import { type Unlocked, chooseOtherWay, leaveWayToVault, readPasskey, toExportKeyPage } from "./passkey";
 
 const DEVICE = "psibase.accounts.v1";
@@ -259,5 +260,27 @@ describe("WHAT THE VAULT'S PAGE IS ASKED on a press of a chooser's row (account.
     it("and the key account's own log-in that names no way, after it, asks for the key again", async () => {
         await press("kay", true);
         expect((await logIn("kay")).get("other")).toBe("1");
+    });
+});
+
+// ITS KEYS WERE REPLACED (gofractally/psibase#3369). A key account's keys are made of the typed key and the two
+// numbers, exactly as a passkey's are (Vault passkey/secret-key.ts), so this browser's numbers speak for the key it
+// keeps for it (device.ts `numbersSpeakFor`). Not so a key that was BROUGHT IN, pasted from a key file
+// (keys-replaced.test.ts). So a key account is told that its keys were replaced as any other account is, and the
+// screen names its secret key as the way back in, never a passkey.
+describe("A KEY ACCOUNT WHOSE KEYS WERE REPLACED is told so as any other account is, in the words for its key", () => {
+    // (This browser's record has the signing key's number one less than the account's record names now: the signing
+    // key was replaced since.)
+    beforeEach(() => keep([signedIn({ activeSeq: String(RECORD.active.seq - 1), credentialId: STAND_IN, byKey: true })]));
+    it("THE ACCOUNTS' CHECK (`recheckDevice`) marks it as not held", async () => {
+        await recheckDevice(net);
+        expect(entryOf(SIGNED)?.held).toBe(false);
+    });
+    it("THE PAGE AN APP SENT THE VISITOR BACK TO (`keptKeyReplaced`) says the same of it", async () => {
+        expect(keptKeyReplaced(true, loadDevice().accounts, SIGNED, await fetchRecord(AUTH, SIGNED, net.token))).toBe(true);
+    });
+    it("AND THE SCREEN THAT SAYS SO NAMES ITS SECRET KEY: after the check it is still an account that signs in here with its key", async () => {
+        await recheckDevice(net);
+        expect(replacedWords(SIGNED, signsInHere(SIGNED))).toBe(`The keys of ${SIGNED} were replaced on another device, so this browser can no longer sign as ${SIGNED}. Log in with ${SIGNED}'s secret key to use it here again.`);
     });
 });
