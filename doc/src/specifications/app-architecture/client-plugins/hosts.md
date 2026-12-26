@@ -134,10 +134,17 @@ does `read_file`'s.
    type `application/octet-stream`, and they are given as they came: the host does not read
    them, so a body it could not read as a list goes to the plugin unchanged. No bytes,
    answered so, ARE an answer: the empty list is the node's to say. Anything else FAILS the
-   call, with the kind `refused` (the kind of a read the node did not answer), in words:
-   for another status, the status and the node's own words (404: the node has no such
-   path); for a 200 that is not bytes, the content type it came as; for a node that was not
-   reached, why. Nothing ever stands in for a list that could not be read.
+   call, with the kind `host` (the host could not get what was asked), in words: for another
+   status, the status and the node's own words (404: the node has no such path); for a 200
+   that is not bytes, the content type it came as; for a node that was not reached, why. ONE
+   kind, and the words tell the three apart:
+   `the node did not say which code checks a key (404): <the node's words>`,
+   `the node did not say which code checks a key: its answer is not bytes (<content type>)`,
+   `the node did not say which code checks a key: it was not reached (<why>)`. (The node's
+   words are at most 200 characters, and where it gave none nothing follows the status;
+   where it named no content type, `no content type` is said.) It is not `refused`: that is
+   said of a query of the plugin's own service. Nothing ever stands in for a list that could
+   not be read.
 5. **Any client plugin may call it**, and it is one of its app's own reads: where a host
    makes an app whose reads keep failing wait, this one waits and counts with them. A view
    or a page gets nothing new by it.

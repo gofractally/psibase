@@ -18,6 +18,7 @@ const turns = () => new Promise((r) => setTimeout(r, 0));
 /** What a reading came to: its bytes in hex, or the words it failed with. */
 const cameTo = (reading: Promise<Uint8Array>) => reading.then(hexOf, (e: Error) => `FAILED ${e.message}`);
 
+// (EVERY FAILURE IS OF ONE KIND, `host`: the host could not get what was asked. The words tell them apart.)
 describe("the list of key checkers as the host is given it (deps.ts `keyCheckers`)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
@@ -69,36 +70,36 @@ describe("the list of key checkers as the host is given it (deps.ts `keyCheckers
         const n = await node((asking) => (asking === 2 ? says("busy", "text/plain", 503) : says(asking === 1 ? LIST : LIST.subarray(16))));
         expect([await cameTo(n.read()), await cameTo(n.read()), await cameTo(n.read())]).toEqual([
             hexOf(LIST),
-            "FAILED refused: the node did not say which code checks a key (503): busy",
+            "FAILED host: the node did not say which code checks a key (503): busy",
             hexOf(LIST.subarray(16)),
         ]);
     });
 
     it("a node that has no such path (404) fails in the node's own words with the status: never an answer of no bytes", async () => {
         const n = await node(() => says("Not found", "text/plain", 404));
-        expect(await cameTo(n.read())).toBe("FAILED refused: the node did not say which code checks a key (404): Not found");
+        expect(await cameTo(n.read())).toBe("FAILED host: the node did not say which code checks a key (404): Not found");
     });
 
     it("any other status fails the same way, with or without words; a 401 puts nobody's sign-in in doubt (it was asked as nobody)", async () => {
         const wordless = await node(() => says("", null, 502));
-        expect(await cameTo(wordless.read())).toBe("FAILED refused: the node did not say which code checks a key (502)");
+        expect(await cameTo(wordless.read())).toBe("FAILED host: the node did not say which code checks a key (502)");
         const n = await node(() => says("who is this", "text/plain", 401));
-        expect(await cameTo(n.read())).toBe("FAILED refused: the node did not say which code checks a key (401): who is this");
+        expect(await cameTo(n.read())).toBe("FAILED host: the node did not say which code checks a key (401): who is this");
         expect(n.refused).not.toHaveBeenCalled();
     });
 
     it("a 200 that is not answered as bytes is no answer, whatever its body: it fails and says the content type it came as", async () => {
         const page = await node(() => says(LIST, "text/html; charset=utf-8"));
-        expect(await cameTo(page.read())).toBe("FAILED refused: the node did not say which code checks a key: its answer is not bytes (text/html; charset=utf-8)");
+        expect(await cameTo(page.read())).toBe("FAILED host: the node did not say which code checks a key: its answer is not bytes (text/html; charset=utf-8)");
         const untyped = await node(() => says(new Uint8Array(0), null));
-        expect(await cameTo(untyped.read())).toBe("FAILED refused: the node did not say which code checks a key: its answer is not bytes (no content type)");
+        expect(await cameTo(untyped.read())).toBe("FAILED host: the node did not say which code checks a key: its answer is not bytes (no content type)");
     });
 
     it("a node that was not reached fails and says why", async () => {
         const n = await node(() => {
             throw new TypeError("Failed to fetch");
         });
-        expect(await cameTo(n.read())).toBe("FAILED refused: the node did not say which code checks a key: it was not reached (Failed to fetch)");
+        expect(await cameTo(n.read())).toBe("FAILED host: the node did not say which code checks a key: it was not reached (Failed to fetch)");
     });
 });
 
@@ -165,7 +166,7 @@ describe("a plugin's key_checkers (host.ts)", () => {
     });
 
     it("a reading that failed fails the call in its words, as they are: never an answer of no bytes", async () => {
-        const words = "refused: the node did not say which code checks a key (404): Not found";
+        const words = "host: the node did not say which code checks a key (404): Not found";
         const h = made(async () => {
             throw new Error(words);
         });
@@ -187,7 +188,7 @@ describe("a plugin's key_checkers (host.ts)", () => {
         let fails = true;
         const h = made(
             async () => {
-                if (fails) throw new Error("refused: the node did not say which code checks a key (503)");
+                if (fails) throw new Error("host: the node did not say which code checks a key (503)");
                 return LIST;
             },
             {
