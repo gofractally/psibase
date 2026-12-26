@@ -62,9 +62,14 @@ pub struct Asking {
     pub app: String,
     /// The account whose program would be replaced.
     pub account: String,
-    /// The SHA-256 of the program, in hex: an approval is of these bytes.
+    /// The SHA-256, in hex, of the code exactly as the app handed it over:
+    /// the hash the chain holds for that code once it takes it (of the
+    /// bytes as they are stored, not of a program's file). An approval is
+    /// of these bytes. Nothing here says that they are a program.
     pub code_hash: String,
-    /// The program's size in bytes.
+    /// The size the app STATED for the code, in bytes: what it says the
+    /// code inflates to. Nothing here checks it; the chain refuses code
+    /// that inflates to another size.
     pub size: u32,
     /// The question, in accounts' own words: "Allow <app> to replace the
     /// program of <account>?".
