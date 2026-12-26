@@ -1,4 +1,4 @@
-// THE SHARED ACCOUNT'S HOOKS MODULE (../../site/hooks.js):
+// THE SHARED ACCOUNT'S HOOKS MODULE (../src/account-hooks.js):
 // - where it carries what an action would do from the service's plugin to the page: whole, and never with words of
 //   its own (the decoding itself is the plugin's: ../../plugin/tests/logic.rs);
 // - where it sends what is approved: THE ACCOUNT'S OWN SEND first, one call of the plugin with the proposal's
@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
 
-const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => Promise<any>> };
+const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => Promise<any>> };
 
 const ACTION = { sender: "larimer1", service: "auth-multi", method: "setRecord", rawData: new Uint8Array([1, 2, 3]) };
 /** What the plugin's `describe` answers (plugin/wit/world.wit `described`), as the supervisor hands it on. */

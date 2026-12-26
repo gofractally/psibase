@@ -69,3 +69,47 @@ fn the_pages_query_and_its_answers() {
     assert!(!item.followed);
     kept("shared.unfollowed.answer", &item.answer);
 }
+
+/// The query the page of ONE shared account ships (`ui/new/src/queries/waiting.graphql`, prepared when its hooks
+/// are built: `onWaitingChanged`), and what the plugin answers it as OTHER people act: the same kind of files,
+/// read by that page's tests.
+const WAITING: &str = include_str!("../../ui/new/src/queries/waiting.graphql");
+
+#[test]
+fn the_account_pages_query_and_its_answers() {
+    // alice approves in larimerllc, where a proposal of bob's is open, and only views famtrust.
+    let mut node = sample();
+    node.set_record("famtrust", &[("alice", 1), ("bob", 3), ("carol", 3)], 2, 2);
+    let mut host = Host::start(node);
+    let waiting = Prepared::new(WAITING);
+    kept("waiting.request", &waiting.request());
+    let page = host.open(waiting.request());
+    let item = host.item(page);
+    assert!(!item.pending);
+    assert!(item.followed);
+    kept("waiting.answer", &item.answer);
+
+    // Somebody else rejects what waits in larimerllc: it stays open, and only who rejected it differs.
+    let events = host.node.reject(31, "carol");
+    host.block(events);
+    kept("waiting.rejected.answer", &host.item(page).answer);
+
+    // The same member approves it after all: it has its approvals.
+    let events = host.node.approve(31, "carol");
+    host.block(events);
+    kept("waiting.approved.answer", &host.item(page).answer);
+
+    // Something is proposed in ANOTHER account of hers: what waits in larimerllc is as it was.
+    let (_, events) = host
+        .node
+        .propose("famtrust", "bob", "the roof", &[("tokens", "credit")]);
+    host.block(events);
+    kept("waiting.other.answer", &host.item(page).answer);
+
+    // The events are no longer followed.
+    host.hold_subscriptions = true;
+    host.end_subscription(psibase_client_plugin::kind::LOST);
+    let item = host.items(page).pop().unwrap();
+    assert!(!item.followed);
+    kept("waiting.unfollowed.answer", &item.answer);
+}

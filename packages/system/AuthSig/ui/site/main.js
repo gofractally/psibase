@@ -356,12 +356,41 @@ const reread = () => {
 dock.onVisibility((shown) => shown && reread());
 window.addEventListener("focus", reread);
 window.addEventListener("pageshow", reread);
-// A shared account's Waiting list changes by what its other people do: read again while it is in front (the list
-// only; an open proposal and anything being typed are left alone).
-setInterval(() => {
-    const now = tabNow();
-    if (!SAMPLE && config.shared && me && document.visibilityState === "visible" && now.tab === "waiting" && now.id === undefined && !said) void drawWaiting().catch(() => {});
-}, 5000);
+
+/**
+ * WHAT WAITS IN A SHARED ACCOUNT CHANGES BY WHAT ITS OTHER PEOPLE DO, AND THE HOOKS TELL IT (`onWaitingChanged`).
+ * NO TIMER READS. While the Waiting tab of a shared account is shown the page has ONE watch open, for the account
+ * of its address. At the watch's first word and at each change it tells after that, the list is read again if it
+ * is in front (the list only: an open proposal and anything just said are left alone). The watch is CLOSED when the
+ * page is no longer shown, at another tab, at another account and when nobody is signed in: nothing of this page is
+ * left asking. Shown again, a watch is opened anew, and its first word reads the list again.
+ *
+ * WHERE CHANGES DO NOT ARRIVE BY THEMSELVES (the watch says `followed: false`: the node's events are not reaching
+ * this browser, or the account is not one of the person's own) nothing reads by the clock either. The watch is
+ * opened anew when the person comes back to the page (focus, a page shown again from the browser's cache), and in
+ * between the list is as of its last read.
+ */
+let inFront = document.visibilityState === "visible"; // from here on by the library's one answer to "shown or not"
+let watched; // the one watch that is open: { key, followed, stop }
+const watchWaiting = (anew = false) => {
+    const key = !SAMPLE && config.shared && me && inFront && subject() && tabNow().tab === "waiting" ? `${me} ${subject()}` : undefined;
+    if (watched?.key === key && !(anew && key)) return;
+    watched?.stop();
+    watched = undefined;
+    if (!key) return;
+    const watch = (watched = { key, followed: true, stop: () => {} });
+    watch.stop = hooks.onWaitingChanged(subject(), ({ followed }) => {
+        if (watched !== watch) return;
+        watch.followed = followed;
+        if (document.visibilityState === "visible" && tabNow().id === undefined && !said) void drawWaiting().catch(() => {});
+    });
+};
+dock.onVisibility((now) => ((inFront = now), watchWaiting()));
+const cameBack = () => {
+    if (watched && !watched.followed && document.visibilityState === "visible") watchWaiting(true);
+};
+window.addEventListener("focus", cameBack);
+window.addEventListener("pageshow", cameBack);
 
 // -------------------------------------------------------------------- People
 
@@ -807,6 +836,8 @@ const openProposal = (p, told, who, maySend) => {
 const draw = async () => {
     // (Another tab, another account or another person: the field the person was in is left.)
     leaveField();
+    // (What is watched goes by who is signed in and by the address: the Waiting tab of a shared account, or nothing.)
+    watchWaiting();
     said = undefined;
     const next = sayNext;
     sayNext = undefined;

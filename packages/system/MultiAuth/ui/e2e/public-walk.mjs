@@ -12,6 +12,11 @@
 //   6. opened, its approving controls are IN THE WINDOW, with what public opens in view above them, at 1280x800 and
 //      at 390x844, at the top of the page and scrolled to its end, with a description many times the window long.
 // The words themselves come from the plugin (`describe`), whose tests are in ../../plugin/tests.
+// And, after all of that, of the Waiting list, which changes by what the account's other people do:
+//   7. told by its hooks that what waits changed, the page reads its lists again;
+//   8. it asks nothing while nothing happens: a minute of the page's own clock passes and it reads nothing. (For
+//      these two the sample hooks are served saying that they are a network's, SAMPLE = false, with their watch in
+//      this script's hand and their readings counted: the page watches nothing of a sample.)
 // And, before all of that, of the People tab's field that takes who to add, which is nobody's sign-in:
 //   0. to this engine it says what the library has such a field say (common-lib quiet-field.ts), has no `name`, none
 //      of a password manager's words, and the rule that keeps Safari's own buttons out of it; and it is left as the
@@ -33,6 +38,8 @@
 //     field-describes   its placeholder describes ("Add person: account name") instead of giving an example
 //     field-buttons     the stylesheet's rule that keeps Safari's buttons out of it is for another field
 //     field-stays       the field is not left as what is drawn goes
+//     told-unheard      told that what waits changed, the page reads nothing
+//     timer-back        the Waiting list is read every 5 seconds again, as it was
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -69,6 +76,13 @@ const PLANTS = {
     "field-buttons": ["/base.css", "input[data-form-type=\"other\"]::-webkit-credentials-auto-fill-button,", "input[data-form-type=\"none\"]::-webkit-credentials-auto-fill-button,"],
     "field-stays": ["/main.js", "import { account, dock, leaveField, ownsTab, quietField } from \"/common/common-lib.js\";", "import { account, dock, ownsTab, quietField } from \"/common/common-lib.js\";\nconst leaveField = () => false;"],
     "caution-scrolls": ["/main.js", "h(\"div\", { class: \"told\", data: { told: \"\" } },", "h(\"div\", { class: \"cautions\" }, cautionsOf(told)), h(\"div\", { class: \"told\", data: { told: \"\" } },"],
+    "told-unheard": ["/main.js", "        if (document.visibilityState === \"visible\" && tabNow().id === undefined && !said) void drawWaiting().catch(() => {});\n", ""],
+    // (The timer as it was, word for word, after the last line of what took its place.)
+    "timer-back": [
+        "/main.js",
+        "window.addEventListener(\"pageshow\", cameBack);",
+        "window.addEventListener(\"pageshow\", cameBack);\nsetInterval(() => {\n    const now = tabNow();\n    if (!SAMPLE && config.shared && me && document.visibilityState === \"visible\" && now.tab === \"waiting\" && now.id === undefined && !said) void drawWaiting().catch(() => {});\n}, 5000);",
+    ],
 };
 const plant = process.env.PLANT;
 if (plant && !PLANTS[plant]) throw new Error(`no plant named ${plant}: ${Object.keys(PLANTS).join(", ")}`);
@@ -85,6 +99,16 @@ ${stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8"))}
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already
 let long = false; // the sample account, with forty more people in it: a description many windows long
+// THE SAMPLE SAID TO BE A NETWORK'S (SAMPLE = false), for the Waiting list's two steps: the page watches what waits
+// only where its hooks are not a sample. The watch the page opens is put in this script's hand (`__watches`: the
+// account, what the page wants to be told, whether the page closed it), and each reading of the lists is counted
+// (`__read`: a reading asks what waits for the person once).
+let watched = false;
+const WATCHED = [
+    ["export const SAMPLE = true;", "export const SAMPLE = false;"],
+    ["    onWaitingChanged: (account, fn) => () => {},", "    onWaitingChanged: (account, fn) => {\n        const watch = { account, fn, closed: false };\n        (globalThis.__watches ??= []).push(watch);\n        return () => void (watch.closed = true);\n    },"],
+    ["    awaiting: (person) => ok(open(person).filter((p) => p.canStillApprove.includes(person))),", "    awaiting: (person) => ((globalThis.__read = (globalThis.__read ?? 0) + 1), ok(open(person).filter((p) => p.canStillApprove.includes(person)))),"],
+];
 const serve = async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== APP) return route.abort();
@@ -103,6 +127,7 @@ const serve = async (route) => {
     if (plant === "caution-scrolls" && name === "/main.js") swap("h(\"div\", { class: \"cautions\" }, cautionsOf(told), controlLine(p))", "h(\"div\", { class: \"cautions\" }, controlLine(p))");
     if (name === "/hooks.js" && alreadyPublic) swap("approvalsNeeded: 2, approvers: 3, public: false", "approvalsNeeded: 2, approvers: 3, public: true");
     if (name === "/hooks.js" && long) swap('line("carol", "Approve")];', 'line("carol", "Approve"), ...Array.from({ length: 40 }, (_, i) => line(`member${i + 1}`, "View"))];');
+    if (name === "/hooks.js" && watched) for (const [from, to] of WATCHED) swap(from, to);
     return route.fulfill({ contentType: TYPES[path.extname(file)] ?? "text/plain", body });
 };
 
@@ -286,6 +311,28 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     });
     long = false;
 }
+// THE WAITING LIST CHANGES BY WHAT THE ACCOUNT'S OTHER PEOPLE DO: its hooks tell the page, and no clock reads.
+watched = true;
+await page.setViewportSize({ width: 1100, height: 1000 });
+const readings = () => page.evaluate(() => globalThis.__read ?? 0);
+await step("told by its hooks that what waits in the account changed, the page reads its lists again", async () => {
+    await open("waiting", '[data-proposal="51"]');
+    const watches = await page.evaluate(() => (globalThis.__watches ?? []).map((watch) => `${watch.account}${watch.closed ? ", closed" : ""}`));
+    check(watches.length === 1 && watches[0] === "acme-treasury", `the page's watches: [${watches.join("; ")}], not one, open, of acme-treasury`);
+    const before = await readings();
+    await page.evaluate(() => globalThis.__watches[0].fn({ followed: true }));
+    const read = await page.waitForFunction((n) => (globalThis.__read ?? 0) > n, before, { timeout: 5000 }).then(() => true, () => false);
+    check(read, `told that what waits changed, the page read nothing (${before} reading(s) before, ${await readings()} after)`);
+});
+await step("the Waiting list asks nothing while nothing happens: a minute of the page's own clock passes and it reads nothing", async () => {
+    await page.clock.install();
+    await open("waiting", '[data-proposal="51"]');
+    const before = await readings();
+    check(before >= 1, "the list is drawn and nothing was read for it: the count says nothing");
+    await page.clock.runFor(61_000);
+    const after = await readings();
+    check(after === before, `over 61 s of the page's clock the page read its lists ${after - before} time(s) that nobody asked for`);
+});
 check(errors.length === 0 || (console.log(`page errors: ${errors.join(" | ").slice(0, 400)}`), failed++, true), "");
 await browser.close();
 console.log(`${n - Math.min(failed, n)} of ${n} steps passed (${ENGINE})${plant ? ` (PLANT=${plant})` : ""}`);

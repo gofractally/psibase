@@ -159,7 +159,12 @@
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
- * @property {(action: ActionView) => Promise<Told>} describe             What one action would do, in full: see `Told`.
+ * @property {(account: Account, fn: (state: { followed: boolean }) => void) => () => void} onWaitingChanged
+ *   WHAT WAITS IN `account`, WATCHED: `fn` is told at the watch's first word and whenever what waits there changed
+ *   after that, whoever changed it. `followed` false: changes do not arrive by themselves (the node's events are not
+ *   reaching this browser, or the account is not one of the person's own), and what was read is as of then. Returns
+ *   the function that closes the watch: nothing is left asking after it.
+ * @property {(action: ActionView) => Promise<Told>} describe            What one action would do, in full: see `Told`.
  * @property {(account: Account) => string} nameOf                        NOT THE ACCOUNT SERVICE'S: an account's display name is its profile's.
  */
 
@@ -251,6 +256,8 @@ export const hooks = {
     reject: (id, reason) => ok(void closedHere.add(id)),
     withdraw: (id) => ok(void closedHere.add(id)),
     onEvent: (fn) => () => {},
+    // (The sample does not change: nothing is told.)
+    onWaitingChanged: (account, fn) => () => {},
     describe: (action) => ok(structuredClone(SAID.get(`${action.rawData?.[0]}/0`) ?? [...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.says.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? foreign(action.service, action.method))),
     nameOf: (account) => NAMES[account] ?? account,
 };

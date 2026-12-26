@@ -6,6 +6,8 @@
 //
 //   reads     the service's client plugin (/client/client-plugin.wasm), which asks the query service `auth-multi+1`
 //             as whoever is signed in. The page holds no token and opens no connection.
+//   watched   what waits in one account (`onWaitingChanged`): a live query of that client plugin, which keeps what
+//             waits by the service's events and says each change. Nothing here reads by the clock.
 //   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record,
 //             propose-invite-members (somebody added is invited, and is a member once they accept) are the
 //             person's own transactions. THE SEND OF AN APPROVED PROPOSAL IS THE ACCOUNT'S OWN, AND THE ACCOUNT
@@ -16,7 +18,15 @@
 //
 // A page never packs or reads bytes: packed arguments travel as the plugin gave them (hex text from the client
 // plugin), and what they say is the plugin's to work out (`describe`).
+//
+// THIS FILE IS BUILT: an entry of this package's build (vite.config.mts), served as `/hooks.js`, which the account
+// page's module imports by that name. It is built because the watched query is PREPARED when a page is built
+// (queries/waiting.graphql, pql-prepared.vite.ts). THE LIBRARY STAYS THE NODE'S OWN `/common/common-lib.js`, left
+// outside the build: the account page's module takes that one too, and a page has one library.
 import { clientPlugin, getSupervisor } from "/common/common-lib.js";
+
+import { watching } from "./live-watch";
+import waitingQuery from "./queries/waiting.graphql";
 
 /** False: every answer below is read from this network. */
 export const SAMPLE = false;
@@ -155,6 +165,22 @@ let person = null; // who the page last asked about: the person signed in
 const OUT_OF_FUEL = "out-of-fuel: ";
 const outOfFuel = (e) => Boolean(e && typeof e === "object" && e.pluginId?.service === SERVICE && e.pluginId?.plugin === "plugin" && typeof e.message === "string" && e.message.startsWith(OUT_OF_FUEL));
 
+// WHAT WAITS, WATCHED. The client plugin's live query (live-watch.ts; the query is queries/waiting.graphql): the
+// open proposals of every shared account of the signed-in person, each with who approved and who rejected it. The
+// plugin keeps them by the service's events (a proposal made, approved, rejected, sent, withdrawn, expired; a
+// record changed) and answers again whenever what this query selects changed. Nothing is read as time passes.
+const watchWaiting = watching(reads, waitingQuery);
+/**
+ * What an answer holds of what waits in `account`, as ONE TEXT to hold the next answer against. null: the answer has
+ * no such account (it is not one of the person's own). undefined: the answer does not say the person's accounts.
+ */
+const waitingIn = (account) => (data) => {
+    if (!data.shared) return undefined;
+    const group = data.shared.find((one) => one.account === account);
+    // (A proposal's number is 64 bits: the reader may hand it over as a BigInt, which has no JSON of its own.)
+    return group ? JSON.stringify(group.waiting, (_name, value) => (typeof value === "bigint" ? String(value) : value)) : null;
+};
+
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
     mayAct: (role, who) => read("may_act", { role, person: who }),
@@ -245,6 +271,27 @@ export const hooks = {
     // The client plugin says `roles_members_changed` {account} for every change of an account's people that this
     // person is sent (the service's event 6). Returns the function that stops it.
     onMembersChanged: (fn) => reads.on("roles_members_changed", (args) => fn(args?.account)),
+    // WHAT WAITS IN `account` CHANGED, whoever changed it: `fn` is told at the first answer of the plugin's live
+    // query (each time the plugin is asked anew: what was told before is void then) and at every later answer in
+    // which what waits in that account differs from what was told last. A change in another account of the
+    // person's is not told. `followed`: changes arrive by themselves, which takes both that the plugin follows the
+    // service's events (its own word, on every answer) and that the account is among what it holds for the person;
+    // an account that is not, and an answer that could not be read, are told as not followed. Returns the function
+    // that closes the watch: the plugin's live query is ended with it.
+    onWaitingChanged: (account, fn) => {
+        let told; // what was told last of the query that is open: { part, followed }
+        return watchWaiting(
+            waitingIn(account),
+            (item) => {
+                const part = item.data ?? null;
+                const followed = item.followed && part !== null;
+                if (told && told.part === part && told.followed === followed) return;
+                told = { part, followed };
+                fn({ followed });
+            },
+            () => (told = undefined),
+        );
+    },
     // WHAT ONE ACTION WOULD DO, in full (`Told`): worked out by this service's plugin (`describe`: the one decoder,
     // packages/system/MultiAuth/plugin/src/logic.rs) from the action's own data and the account's record as it is
     // now. This file only carries its answer to the page; nothing is decoded here. Of another service's action

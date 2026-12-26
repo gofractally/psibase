@@ -1,6 +1,6 @@
 // THE SHARED ACCOUNT'S PAGE OVER ITS REAL HOOKS MODULE, for a person and an account whose names do not fit their
 // numbers (long names, gofractally/psibase#2608, #2718 item 8). Drawn in happy-dom: the account page's own module
-// (packages/system/AuthSig/ui/site/main.js) as it is, over ../../site/hooks.js as it is; what is played is the
+// (packages/system/AuthSig/ui/site/main.js) as it is, over ../src/account-hooks.js as it is; what is played is the
 // client plugin's reads and the service's plugin (`describe`, the commands), EACH AS IT ANSWERS IN THE BROWSER:
 //   - a read says every account BY ITS NAME: the host writes an account of a compiled answer by its name before
 //     the client plugin has it (packages/user/Supervisor/ui/src/host/pql.ts, `compiled`), and the plugin hands the
@@ -18,11 +18,11 @@
 //   - the People tab knows which row is theirs;
 //   - the address the host is given for an action of the account opens the account's page.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
 
-const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
+const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
 
 /** The person signed in (their name does not fit their number: its text is `#nocuqinptieqa`), as the host names them. */
 const ME = "tkpklnzl";
@@ -127,8 +127,6 @@ const show = async (tab: string) => {
 };
 
 beforeAll(async () => {
-    // (The page asks nothing by the clock in a test.)
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     document.body.innerHTML = `<div class="frame"><div class="acct-page tabbed" id="page"></div></div>`;
     world.hooks = hooks;
     await import("../../../../AuthSig/ui/site/main.js" as string);
