@@ -158,15 +158,14 @@ pub enum WsCommand {
     Pump,
     /// The socket closed on the execution thread: the close frame goes out
     /// when everything accepted before it has been written, however long
-    /// that takes. `Some`: the code and the reason a service kept for the
-    /// frame (`socketSend` with the `close` flag); `None`: 1000 and no
-    /// reason.
-    Close(Option<(u16, String)>),
+    /// that takes. What the frame carries:
+    /// [`CommandReceiver::close_frame`].
+    Close,
     /// The node itself closes the socket (the event hub, the health
-    /// stream), with a close code and a reason the client is told, and
-    /// within a second whatever the peer does. `drop_pending`: what waits
-    /// to be written is dropped (the socket is too slow); otherwise it is
-    /// written first.
+    /// stream), with a close code and a reason of its own that the client
+    /// is told, and within a second whatever the peer does.
+    /// `drop_pending`: what waits to be written is dropped (the socket is
+    /// too slow); otherwise it is written first.
     CloseWith {
         code: u16,
         reason: &'static str,
@@ -207,6 +206,12 @@ struct CommandState {
     closed: bool,
     /// The connection (the receiver) is gone: commands are dropped.
     abandoned: bool,
+    /// The code and the reason the socket's service said its close frame
+    /// is to carry (`socketSend` with the `close` flag), until the frame
+    /// is written. It is here and not in a command because a connection
+    /// also closes when the node's thread tells it nothing: when the node
+    /// stops, the server tells every connection to close.
+    close_said: Option<(u16, String)>,
 }
 
 impl Commands {
@@ -234,6 +239,15 @@ impl CommandSender {
         // Dropped outside the lock: a completion runs.
         drop(command);
         false
+    }
+
+    /// The socket's service said what the close frame is to carry
+    /// (`socketSend` with the `close` flag). Nothing is sent and nothing
+    /// closes: the two are kept for the frame
+    /// ([`CommandReceiver::close_frame`]). A later pair replaces an
+    /// earlier one.
+    pub fn keep_close(&self, code: u16, reason: &str) {
+        self.0.state().close_said = Some((code, reason.to_string()));
     }
 }
 
@@ -272,6 +286,26 @@ impl CommandReceiver {
 }
 
 impl CommandReceiver {
+    /// What the socket's close frame carries. One order for every close
+    /// of the connection, the same in the node program written in C++:
+    ///
+    /// 1. the node's own code and reason where the node has set them for
+    ///    this close (`nodes`: the event hub's 1008 and 1013, a log
+    ///    reader that is refused), and then nothing of the service's;
+    /// 2. else what the socket's service kept
+    ///    ([`CommandSender::keep_close`]), also when it is the node that
+    ///    asks for the close and has no code of its own (the peer manager
+    ///    closes the socket, its service takes no more messages, the node
+    ///    stops);
+    /// 3. else `None`: 1000 and no reason.
+    pub fn close_frame(
+        &self,
+        nodes: Option<(u16, std::borrow::Cow<'static, str>)>,
+    ) -> Option<(u16, std::borrow::Cow<'static, str>)> {
+        let kept = self.0.state().close_said.take();
+        nodes.or(kept.map(|(code, reason)| (code, reason.into())))
+    }
+
     /// An event message of `bytes` bytes has been written.
     pub fn ui_written(&self, bytes: usize) {
         self.ui_written_at(bytes, clock_ms())
@@ -610,10 +644,6 @@ pub struct WebSocket {
     /// a service first subscribes the socket (C++ `uiSubscribedOnce`), so
     /// a WebSocket that never subscribes holds nothing for it.
     ui_sink: RefCell<Option<Arc<WsSink>>>,
-    /// The code and the reason the service said this socket's close frame
-    /// is to carry (`socketSend` with the `close` flag), until the socket
-    /// closes.
-    close_said: RefCell<Option<(u16, String)>>,
 }
 
 impl WebSocket {
@@ -642,7 +672,6 @@ impl WebSocket {
             setup: RefCell::new(Some(setup)),
             normal: Cell::new(true),
             ui_sink: RefCell::new(None),
-            close_said: RefCell::new(None),
         });
         node.websockets.borrow_mut().insert(key, socket.clone());
         (
@@ -779,8 +808,14 @@ impl Socket for WebSocket {
             // already, where the send entered it; the same check reads
             // the two out here.)
             let (code, reason) = close_payload(data)?;
-            if self.normal.get() {
-                *self.close_said.borrow_mut() = Some((code, reason.to_string()));
+            // A payload given after the socket's close was asked (`closed`:
+            // `on_close` has been called, as C++ `closeAsked`) is checked
+            // and not kept: what the frame carries does not depend on how
+            // far the close has come when a late payload arrives. `normal`
+            // alone does not say it: it holds until the job that
+            // `on_close` posts has run.
+            if self.normal.get() && !self.base.closed.get() {
+                self.commands.keep_close(code, reason);
             }
             return Ok(());
         }
@@ -860,17 +895,12 @@ impl Socket for WebSocket {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        // What the close frame says: what the service kept for it, whoever
-        // asked for the close. A close the node asked for itself
-        // (`Sockets::async_close`: the peer manager closes the socket, or
-        // its service takes no more messages) has no code of the node's.
-        let said = self.close_said.borrow_mut().take();
         node.post_local(Box::new(move |node| {
             self.normal.set(false);
             self.setup.borrow_mut().take();
             self.ui_closed();
             call_close(node, &*self);
-            let _ = self.commands.send(WsCommand::Close(said));
+            let _ = self.commands.send(WsCommand::Close);
             node.websockets.borrow_mut().remove(&self.key);
             // C++: the close ends in `error(closed)`, which ends the peer
             // manager's read; the service was told first.
@@ -883,8 +913,7 @@ impl Socket for WebSocket {
         // The lock is of a socket set that has stopped.
         self.setup.borrow_mut().take();
         self.read_callback.borrow_mut().take();
-        // (The node stops: the close is its own.)
-        let _ = self.commands.send(WsCommand::Close(None));
+        let _ = self.commands.send(WsCommand::Close);
     }
 }
 

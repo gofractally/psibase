@@ -2222,12 +2222,13 @@ pub(crate) async fn websocket_session(
     // do not fail. A peer that does not answer is dropped after a second.
     //
     // `said`: what the close frame carries when it is not 1000 and no
-    // reason. Either the code and the reason of a socket the event hub
-    // closed (C++ `uiCloseCode`, `closeReason`): such a peer may not be
-    // reading at all (which is why it is too slow), so the whole of that
-    // close has a deadline (C++ `uiCloseDeadline`). Or the code and the
-    // reason a service kept for its own close of the socket
-    // (`WsCommand::Close`), which has no deadline.
+    // reason (`CommandReceiver::close_frame` at every call). Either the
+    // node's own code and reason, of a socket the event hub closed (C++
+    // `uiCloseCode`, `closeReason`): such a peer may not be reading at all
+    // (which is why it is too slow), so the whole of that close has a
+    // deadline (C++ `uiCloseDeadline`). Or the code and the reason the
+    // socket's service kept for the frame, which give the close no
+    // deadline.
     async fn close(
         ws: &mut WebSocketStream<BoxStream>,
         said: Option<(u16, std::borrow::Cow<'static, str>)>,
@@ -2285,11 +2286,9 @@ pub(crate) async fn websocket_session(
     // The execution side closed the socket: the close frame goes out when
     // the outbox has (C++ `StateType::draining`).
     let mut draining = false;
-    // What the close frame says, if the event hub closed the socket or a
-    // service kept a code for its own close.
+    // The event hub closed the socket: what the close frame says, and by
+    // when the connection ends whatever the peer does.
     let mut said: Option<(u16, std::borrow::Cow<'static, str>)> = None;
-    // The event hub closed the socket: by when the connection ends
-    // whatever the peer does.
     let mut deadline: Option<tokio::time::Instant> = None;
     // A reader of the log (`websocket::LogStream`): records wait for it.
     // They are taken while fewer than this many messages wait to be
@@ -2337,7 +2336,8 @@ pub(crate) async fn websocket_session(
                 }
                 writing = Some((written, event));
             } else if draining {
-                Box::pin(close(&mut ws, said.take())).await;
+                let said = link.commands.close_frame(said.take());
+                Box::pin(close(&mut ws, said)).await;
                 break;
             }
         }
@@ -2345,10 +2345,6 @@ pub(crate) async fn websocket_session(
         let step = tokio::select! {
             step = std::future::poll_fn(|cx| {
                 use std::task::Poll;
-                // Nothing is taken after a close: the first close decides
-                // what the close frame says. A socket the event hub closed
-                // keeps the hub's code and reason when the service closes
-                // it afterwards with ones of its own.
                 if !draining {
                     if let Poll::Ready(command) = link.commands.poll_recv(cx) {
                         return Poll::Ready(Step::Command(command));
@@ -2366,8 +2362,11 @@ pub(crate) async fn websocket_session(
                 }
                 Poll::Pending
             }) => step,
+            // The node stops. It gives the close no code of its own: the
+            // frame is what any close of this socket would carry.
             _ = stopped(&mut stop, CLOSING) => {
-                Box::pin(close(&mut ws, None)).await;
+                let said = link.commands.close_frame(said.take());
+                Box::pin(close(&mut ws, said)).await;
                 break;
             }
             // A socket the hub closed that does not take its last message
@@ -2403,15 +2402,7 @@ pub(crate) async fn websocket_session(
             }
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
             Step::Command(Some(WsCommand::Pump)) => pump = true,
-            // The socket closed on the execution thread. What a service
-            // kept for the close frame changes what the frame says and
-            // nothing else: as for a close without a code, what was
-            // accepted before it is written first, with no deadline.
-            Step::Command(Some(WsCommand::Close(kept))) => {
-                said = kept.map(|(code, reason)| (code, reason.into()));
-                draining = true;
-            }
-            Step::Command(None) => draining = true,
+            Step::Command(Some(WsCommand::Close) | None) => draining = true,
             Step::Command(Some(WsCommand::CloseWith {
                 code,
                 reason,
