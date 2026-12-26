@@ -3989,6 +3989,28 @@ the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all
   B2, B4, a claim a remembered run is over for) is a trace of its own with the text and
   no action.
 
+**A node that runs no code of a claim** (BUILT in the Rust node: `check_before_runs`;
+`a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`). A
+node may be started to take the producers' word for the proofs of the transactions in
+the blocks it receives (`block-sections.md`, section 5). WHAT SUCH A NODE SKIPS IS THE
+RUNS, AND NOTHING ELSE. B1, B0, B0a and B2 read the transaction and the chain's state
+and no proof: it asks them of every transaction of every block it applies, in the order
+of the table and with the table's texts, by the same function a node that checks asks
+them with, and it refuses a block that breaks one. B3 and B4 it does not ask, nor G6
+(4.2), which is asked with what the runs left.
+
+- Such a node also takes a block that comes WITHOUT its proofs section. It then has the
+  claims and nothing to count against them: a transaction with no claim is taken as one
+  with no proof (B1), and of a transaction with claims B0 and B2 are asked and B0a is
+  not.
+- So the two kinds of node differ only in the blocks that a run refuses (a claim whose
+  code does not accept, a run over `R`, a sum over `R`, a put that G6 refuses) and, for
+  a block without its proofs section, in the count of its proofs.
+- Before this was written the Rust node asked nothing but B0a there: a block whose
+  transaction states a budget with no claim, has a claim and states the budget 0, or
+  has a claim and names a block that is not held was applied by such a node and refused
+  by every other (found by the second reading).
+
 **A service's question: the same count, the budget of one claim** (BUILT in the Rust
 node: `exec_verify_call`; `the_code_a_service_asks_is_held_to_the_budget_of_one_claim`).
 The code a service asks by `call` with the flag value 3 (3.5) is verify code named by its
@@ -4181,8 +4203,10 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   BUILT (`validate_transaction_signatures`;
   `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets`: a block whose
   transaction's claim never ends is refused, wherever in the code it loops). A node that
-  was told not to check the proofs of the transactions in the blocks it receives checks
-  no budget either: it takes the producers' word for both.
+  was told not to check the proofs of the transactions in the blocks it receives runs no
+  code of a claim, so it asks neither B3 nor B4: it takes the producers' word for what
+  only a run can say. What needs no run (B1, B0, B0a, B2) it asks as every node does
+  (4.3, "A node that runs no code of a claim").
 - **A producer** taking a transaction from its queue makes the same check. Its own time
   limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
   declines a transaction it could have taken, which is no rule of the chain. BUILT
@@ -4453,11 +4477,27 @@ pages of an instance not drawn, made with and grown by).
     transaction is over its budget, and one whose claim's code never ends in its start
     section's function, in its export `start` or in `called`, is refused by the node that
     checks, with the budget's text and without a clock; what the check left is the
-    transaction's when the block runs (G6); a node that takes the producers' word checks
-    neither. (Seen failing with a block's transaction that has no claim not checked: the
-    block of a transaction with no claim and a budget, applied; with G6 not asked at the
-    put: a block applied with nothing said of its proofs; and with the pages an instance
-    is made with not drawn: the block of a transaction over its budget, applied.)
+    transaction's when the block runs (G6); a node that takes the producers' word runs
+    no claim's code and is not asked G6. (Seen failing with a block's transaction that
+    has no claim not checked: the block of a transaction with no claim and a budget,
+    applied; with G6 not asked at the put: a block applied with nothing said of its
+    proofs; and with the pages an instance is made with not drawn: the block of a
+    transaction over its budget, applied.)
+25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
+    (4.3): ten blocks, each made by a producer that did not check its transaction's
+    proofs, and each answered by three nodes built alike: one that takes the producers'
+    word, given the block with its proofs section; the same, given it without; and one
+    that checks. A budget with no claim (B1), a claim and the budget 0 (B2), a claim and
+    a block not held (B0; with the budget 0 too, so B0 comes first): refused by all
+    three, with the table's texts. A claim with no proof, and a proof with no claim
+    (B0a): refused by the two that have the section. A claim whose code never ends, and
+    one whose code does not accept: applied by the node that runs no code, with the
+    section and without, and refused by the node that checks. No claim, the budget 0 and
+    a block not held; a claim within its budget: applied by all three. And in
+    `tests/fork_db.rs`, on a state that holds no block, the same door:
+    `a_node_that_trusts_the_producers_does_not_verify_transaction_proofs`. (Seen failing
+    with the node as it was, which asked only B0a there: the first four blocks applied,
+    with the section and without.)
 26. Not built: that an accepted transaction's whole stated gas reaches `useCpuSys` (4.7).
 
 BUILT, G6 in the node (4.2):

@@ -421,9 +421,13 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
 }
 
 /// Rust only (`SystemContext::verify_transaction_proofs`): a node that
-/// takes the producers' word does not verify the proofs of a received
-/// block's transactions; every other node does. That a transaction has as
-/// many proofs as claims is checked by both.
+/// takes the producers' word runs no code of a claim of a received block's
+/// transactions; every other node does. What needs no run is checked by
+/// both (doc/consensus/claims-build.md, 4.3): here, on a state that holds
+/// no block, that a transaction with a claim names a block the chain
+/// holds, and that it has as many proofs as claims. (With code a chain
+/// holds, and for the budget: `native_functions.rs`,
+/// `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`.)
 #[test]
 fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
     use psibase::{Claim, SignedTransaction, Transaction};
@@ -480,11 +484,16 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
             "{error}"
         );
     };
-    // A full node: the proof is verified, and cannot be.
+    let names_no_block = |block: &Block| {
+        assert_eq!(
+            validate(block).unwrap_err().to_string(),
+            "the transaction names a block this chain does not hold"
+        );
+    };
+    // A full node: a claim is checked, and this one cannot be.
     assert!(system_context.verifies_transaction_proofs());
-    assert!(validate(&block_of(signed(1, 1))).is_err());
+    names_no_block(&block_of(signed(1, 1)));
     refuses_a_missing_proof();
-    // A node that trusts the producers (there is no way back): not looked at.
     // A block without its proofs section: a node that verifies proofs
     // refuses it, whatever its transactions claim.
     let without = |trx: SignedTransaction| block_of(trx).without_proofs();
@@ -492,13 +501,20 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
         let error = validate(&without(signed(claims, claims))).unwrap_err();
         assert_eq!(error.to_string(), "block has no proofs section");
     }
+    // A node that trusts the producers (there is no way back) runs no code
+    // of a claim, and skips nothing else: the block a transaction with a
+    // claim names is held, whether the block came with its proofs section
+    // or without.
     system_context.trust_producers_for_transaction_proofs();
     assert!(!system_context.verifies_transaction_proofs());
-    assert_eq!(validate(&block_of(signed(1, 1))).unwrap().len(), 0);
+    names_no_block(&block_of(signed(1, 1)));
+    names_no_block(&without(signed(1, 1)));
     // Still, where the section is there: a proof for every claim.
     refuses_a_missing_proof();
-    // And the block without the section is taken.
-    assert_eq!(validate(&without(signed(1, 1))).unwrap().len(), 0);
+    // And a block whose transaction has no claim is taken, with the
+    // section and without.
+    assert_eq!(validate(&block_of(signed(0, 0))).unwrap().len(), 0);
+    assert_eq!(validate(&without(signed(0, 0))).unwrap().len(), 0);
     // Sections of different lengths are no block, for either node.
     let mut short = block_of(signed(0, 0));
     short.subjectiveData.clear();

@@ -8307,6 +8307,192 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
     assert_eq!(follower.chain.apply(&block, true), Ok(()));
 }
 
+/// A NODE THAT TAKES THE PRODUCERS' WORD FOR THE PROOFS RUNS NO CODE OF A
+/// CLAIM, AND SKIPS NOTHING ELSE (4.3, "A node that runs no code of a
+/// claim"; 4.6). The rules of 4.3 that read only the transaction and the
+/// chain's state hold there as on every node. B1: no claim and no proof
+/// states the budget 0. For every other, B0: the block it names is held;
+/// B0a: as many proofs as claims, where the block came with its proofs
+/// section; B2: the budget covers a setup for each claim. A block that
+/// breaks one is refused by such a node, with its proofs section and
+/// without. What only a run can say it does not ask: a block whose claim's
+/// code never ends, or does not accept, is applied there, and refused by a
+/// node that checks.
+///
+/// Each block is made by a producer that did not check its transaction's
+/// proofs, on a chain built like the ones that apply it.
+#[test]
+fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
+    const SIZES: &str = "proofs and claims must have same size";
+    const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    // A slot of the record of recent blocks that holds none
+    const UNHELD: u8 = 100;
+    // The chains, alike: each holds the burner, a code that never ends and
+    // one that does not accept
+    let twin = |name: &str| -> (Changing, u64, u64) {
+        let mut on = Changing::new(name);
+        let endless = stored_checker(&mut on.chain, "", "(loop $again (br $again))");
+        let refusing = stored(
+            &mut on.chain,
+            &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
+        );
+        (on, endless, refusing)
+    };
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    // The transaction of one claim of the burner with no proof
+    let no_proof = |slot: u8, burner: u64| {
+        let mut trx = claims_trx(slot, one, &[burns(burner, BURNER_FIXED)], None);
+        trx.proofs.clear();
+        trx
+    };
+    // The transaction with no claim and one proof
+    let stray_proof = |slot: u8| {
+        let mut trx = claims_trx(slot, 0, &[], None);
+        trx.proofs.push(b"a proof".to_vec());
+        trx
+    };
+    type Made<'a> = &'a dyn Fn(&Changing, u64, u64) -> SignedTransaction;
+    // What three nodes answer the block of the transaction: one that takes
+    // the producers' word, given the block with its proofs section; the
+    // same, given it without; and a node that checks. (`None`: applied.)
+    let answers = |name: &str, trx: Made| -> [Option<String>; 3] {
+        let (mut producer, endless, refusing) = twin(&format!("claim-budget-norun-{name}-made"));
+        let trx = trx(&producer, endless, refusing);
+        assert_eq!(producer.chain.take_unchecked(trx), Ok(()), "{name}");
+        let block = producer.chain.last.clone().expect("the block");
+        let answer = |node: &str, block: &psibase::Block, trusts: bool| {
+            let (mut follower, ..) = twin(&format!("claim-budget-norun-{name}-{node}"));
+            if trusts {
+                follower
+                    .chain
+                    .system_context
+                    .trust_producers_for_transaction_proofs();
+            }
+            let head = follower.chain.head_slot();
+            let error = follower.chain.apply(block, true).err();
+            assert_eq!(
+                follower.chain.head_slot() == head,
+                error.is_some(),
+                "{name}, {node}: a block refused is not applied"
+            );
+            error
+        };
+        [
+            answer("with", &block, true),
+            answer("without", &block.clone().without_proofs(), true),
+            answer("checks", &block, false),
+        ]
+    };
+    let cases: [(&str, Made, [Option<&str>; 3]); 10] = [
+        // B1
+        (
+            "a budget and no claim",
+            &|on, _, _| claims_trx(on.chain.head_slot(), 1, &[], None),
+            [Some(NO_CLAIM); 3],
+        ),
+        // (and nothing else is asked of a transaction with no claim: not
+        // which block it names)
+        (
+            "no claim, the budget 0, a block not held",
+            &|_, _, _| claims_trx(UNHELD, 0, &[], None),
+            [None; 3],
+        ),
+        // B2
+        (
+            "a claim and the budget 0",
+            &|on, _, _| {
+                claims_trx(
+                    on.chain.head_slot(),
+                    0,
+                    &[burns(on.burner, BURNER_FIXED)],
+                    None,
+                )
+            },
+            [Some(UNDER_SETUP); 3],
+        ),
+        // B0, and B0 before B2
+        (
+            "a claim and a block not held",
+            &|on, _, _| claims_trx(UNHELD, one, &[burns(on.burner, BURNER_FIXED)], None),
+            [Some(NAMES_NO_BLOCK); 3],
+        ),
+        (
+            "a claim, a block not held and the budget 0",
+            &|on, _, _| claims_trx(UNHELD, 0, &[burns(on.burner, BURNER_FIXED)], None),
+            [Some(NAMES_NO_BLOCK); 3],
+        ),
+        // B0a where there is a section to count: without it the claims
+        // are all a node has, and the block is the producers' word
+        (
+            "a claim and no proof",
+            &|on, _, _| no_proof(on.chain.head_slot(), on.burner),
+            [Some(SIZES), None, Some(SIZES)],
+        ),
+        (
+            "a proof and no claim",
+            &|on, _, _| stray_proof(on.chain.head_slot()),
+            [Some(SIZES), None, Some(SIZES)],
+        ),
+        // WHAT ONLY A RUN CAN SAY is not asked by the node that runs none
+        (
+            "a claim whose code never ends",
+            &|on, endless, _| {
+                claims_trx(
+                    on.chain.head_slot(),
+                    one,
+                    &[(endless, b"a proof".to_vec())],
+                    None,
+                )
+            },
+            [None, None, Some(OVER)],
+        ),
+        (
+            "a claim whose code does not accept",
+            &|on, _, refusing| {
+                claims_trx(
+                    on.chain.head_slot(),
+                    one,
+                    &[(refusing, b"a proof".to_vec())],
+                    None,
+                )
+            },
+            [None, None, Some(NOT_ACCEPTED)],
+        ),
+        // (and a transaction within the rules is applied by all three)
+        (
+            "a claim within its budget",
+            &|on, _, _| {
+                claims_trx(
+                    on.chain.head_slot(),
+                    one,
+                    &[burns(on.burner, BURNER_FIXED)],
+                    None,
+                )
+            },
+            [None, None, None],
+        ),
+    ];
+    // Every case is asked before any is judged, so that a node that skips
+    // a rule shows every block it then takes
+    let mut differs = Vec::new();
+    for (number, (name, trx, expected)) in cases.iter().enumerate() {
+        let answered = answers(&number.to_string(), *trx);
+        let answered = answered.each_ref().map(|answer| answer.as_deref());
+        if answered != *expected {
+            differs.push(format!("{name}: {answered:?}, expected {expected:?}"));
+        }
+    }
+    assert!(
+        differs.is_empty(),
+        "with the proofs section, without it, a node that checks:\n{}",
+        differs.join("\n")
+    );
+}
+
 /// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
 /// it costs"; 4.3, "A service's question"): `call` with the flag value 3
 /// runs the code counted, by the same table and with the same draws as a

@@ -411,7 +411,10 @@ Such a node:
 - does not verify the proofs of the transactions in received blocks: it
   takes the producers' word that each transaction was authorized. (The
   proofs of a transaction it is given directly, by a client, it verifies as
-  any node does.);
+  any node does.) What it leaves out is the RUN of each claim's code and
+  nothing else: what is asked of a transaction's claims before any run, the
+  budget it states and the block it names among it, it asks as any node
+  does (`claims-build.md`, 4.3, "A node that runs no code of a claim");
 - does not check a block against `maxBlockSize` beyond what it has: the
   limit counts the bytes of the packed transactions and of the proofs, and
   it counts the transactions only. A block the limit forbids is refused by

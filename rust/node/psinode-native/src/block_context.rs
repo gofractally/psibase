@@ -225,6 +225,23 @@ pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
     runs.insert(*token, run);
 }
 
+/// What a transaction was found to be by the checks made before any code
+/// of a claim is run (`BlockContext::before_runs`).
+enum BeforeRuns {
+    /// No claim and no proof, and the budget 0: accepted, with nothing to
+    /// run.
+    NoClaim,
+    /// Claims: what their keys signed, the pair the transaction is held
+    /// to, the budget it states and what that leaves the runs after the
+    /// setups (`R`).
+    Claims {
+        signed: Checksum256,
+        pair: psibase::claim_gas::Pair,
+        budget: u16,
+        limit: u64,
+    },
+}
+
 /// B1 (doc/consensus/claims-build.md, 4.3): a transaction with no claim
 /// states the budget 0, under whatever pair (the library's `run_limit`
 /// for no claim, which looks at no pair).
@@ -1797,11 +1814,81 @@ impl BlockContext {
         Ok(self.named_block_of(slot, id)?.1)
     }
 
+    /// WHAT 4.3 ASKS OF A TRANSACTION BEFORE ANY CODE OF A CLAIM IS RUN
+    /// (doc/consensus/claims-build.md, 4.3), in its order: that this
+    /// context is one a check is made on and the transaction decodes; B1
+    /// of a transaction with no claim and no proof; of every other B0,
+    /// B0a and B2. They read the transaction and the chain's state and
+    /// no proof, so EVERY node asks them of every transaction of a block
+    /// it applies, a node that runs no code of a claim too
+    /// ([`check_before_runs`](Self::check_before_runs)).
+    ///
+    /// `proofs`: how many proofs the transaction came with. `None` where
+    /// its block came without its proofs section, which only a node that
+    /// asked for such blocks takes: it has nothing to count, so a
+    /// transaction with no claim is one with no proof, and B0a is not
+    /// asked.
+    fn before_runs(
+        &self,
+        transaction: &[u8],
+        id: &Checksum256,
+        proofs: Option<usize>,
+    ) -> Result<BeforeRuns> {
+        use psibase::claim_gas;
+        self.check_active()?;
+        let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+        let budget = body.tapos.claimBudget;
+        let claims = body.claims.len();
+        let refused = |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
+        // B1, and nothing more of a transaction with no claim and no
+        // proof
+        if claims == 0 && proofs.is_none_or(|proofs| proofs == 0) {
+            check_no_claim_budget(budget).map_err(refused)?;
+            return Ok(BeforeRuns::NoClaim);
+        }
+        // B0
+        let (named, signed) = self.named_block_of(body.tapos.refBlockIndex, id)?;
+        // B0a
+        check(
+            proofs.is_none_or(|proofs| proofs == claims),
+            "proofs and claims must have same size",
+        )?;
+        // The pair the transaction is held to: the one in force at the
+        // block it names, whose number is the first 4 bytes of its id.
+        let named = u32::from_be_bytes([named[0], named[1], named[2], named[3]]);
+        let record = crate::native_functions::claim_gas_record(&self.db)?;
+        let pair = claim_gas::in_force(&record, Some(named));
+        // B2
+        let limit = claim_gas::run_limit(pair, budget, claims).map_err(refused)?;
+        Ok(BeforeRuns::Claims {
+            signed,
+            pair,
+            budget,
+            limit,
+        })
+    }
+
+    /// THE CHECK OF A TRANSACTION BY A NODE THAT RUNS NO CODE OF A CLAIM
+    /// (4.3, "A node that runs no code of a claim"): a node that takes
+    /// the producers' word for the proofs of the blocks it applies
+    /// (`SystemContext::trust_producers_for_transaction_proofs`). WHAT
+    /// SUCH A NODE SKIPS IS THE RUNS, AND NOTHING ELSE: this is everything
+    /// [`verify_proofs`](Self::verify_proofs) asks before the first run,
+    /// by the same function, so in the same order and the same words. It
+    /// is made on a context at the state of the start of the block.
+    /// `proofs` as for [`before_runs`](Self::before_runs).
+    pub fn check_before_runs(&self, transaction: &[u8], proofs: Option<usize>) -> Result<()> {
+        let id = psibase::sha256(transaction);
+        self.before_runs(transaction, &id, proofs).map(|_| ())
+    }
+
     /// THE CHECK OF ALL THE PROOFS OF ONE TRANSACTION, UNDER ITS BUDGET
     /// (doc/consensus/claims-build.md, 4.3): the one function every node
-    /// path asks, for every transaction, also one with no claim. It is
-    /// made on a context at the state of the start of the block. In this
-    /// order, the first that fails refusing the transaction:
+    /// path that runs a claim's code asks, for every transaction, also
+    /// one with no claim. It is made on a context at the state of the
+    /// start of the block. In this order, the first that fails refusing
+    /// the transaction:
     ///
     /// * B1: with no claim and no proof it states the budget 0, and is
     ///   accepted here. Nothing else is asked of it: no key signed it for
@@ -1847,37 +1934,24 @@ impl BlockContext {
         // Whether the failure is in the last trace already (a claim's run)
         let mut traced = false;
         let result = (|| -> Result<ProofsChecked> {
-            self.check_active()?;
-            let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
-                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
-            let budget = body.tapos.claimBudget;
             let refused =
                 |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
-            // B1, and nothing more of a transaction with no claim and no
-            // proof
-            if body.claims.is_empty() && proofs.is_empty() {
-                check_no_claim_budget(budget).map_err(refused)?;
+            // B1, or B0, B0a and B2
+            let BeforeRuns::Claims {
+                signed,
+                pair,
+                budget,
+                limit,
+            } = self.before_runs(transaction, &id, Some(proofs.len()))?
+            else {
+                // No claim and no proof: the budget it states is 0 (B1)
                 return Ok(ProofsChecked {
                     id,
                     gas: 0,
-                    budget,
+                    budget: 0,
                     runs: Vec::new(),
                 });
-            }
-            // B0
-            let (named, signed) = self.named_block_of(body.tapos.refBlockIndex, &id)?;
-            // B0a
-            check(
-                proofs.len() == body.claims.len(),
-                "proofs and claims must have same size",
-            )?;
-            // The pair the transaction is held to: the one in force at the
-            // block it names, whose number is the first 4 bytes of its id.
-            let named = u32::from_be_bytes([named[0], named[1], named[2], named[3]]);
-            let record = crate::native_functions::claim_gas_record(&self.db)?;
-            let pair = claim_gas::in_force(&record, Some(named));
-            // B2
-            let limit = claim_gas::run_limit(pair, budget, proofs.len()).map_err(refused)?;
+            };
             let mut checked = ProofsChecked {
                 id,
                 gas: claim_gas::gas(pair.limit, budget),

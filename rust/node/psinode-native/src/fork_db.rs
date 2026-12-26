@@ -748,7 +748,10 @@ pub fn validate_delta_commit_signature(
 /// C++ `ForkDb::validateTransactionSignatures`: every proof of every
 /// transaction of the block, against the state at the start of the block.
 /// Returns the traces of the verifications that ran: none in a node that
-/// does not verify them (`SystemContext::verify_transaction_proofs`).
+/// runs no code of a claim (`SystemContext::verify_transaction_proofs`).
+/// Such a node skips the runs and nothing else: what a transaction is
+/// asked before any run (doc/consensus/claims-build.md, 4.3: B1, or B0,
+/// B0a and B2) it is asked there too.
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -772,6 +775,11 @@ pub fn validate_transaction_signatures(
             !system_context.verifies_transaction_proofs(),
             "block has no proofs section",
         )?;
+        // What needs no proof is asked of each of its transactions all
+        // the same; only the count of its proofs cannot be.
+        for transaction in &block.transactions {
+            verify_bc.check_before_runs(transaction.bytes(), None)?;
+        }
         return Ok(traces);
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
@@ -784,9 +792,11 @@ pub fn validate_transaction_signatures(
             "proofs and claims must have same size",
         )?;
         // Rust only: a node that takes the producers' word for the proofs
-        // (`SystemContext::verify_transaction_proofs`). The count above is
-        // still checked.
+        // (`SystemContext::verify_transaction_proofs`). IT RUNS NO CODE OF
+        // A CLAIM, AND SKIPS NOTHING ELSE: the budget the transaction
+        // states and the block it names are held as on every node.
         if !system_context.verifies_transaction_proofs() {
+            verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;
         }
         // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
