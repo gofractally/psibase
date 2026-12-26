@@ -1847,6 +1847,15 @@ only by someone who has read what changed. The names are the engine's (its parse
 operator names, and its fields for the costs by size); eight of the costs by size are of a
 proposal the node admits no code of.
 
+A node that keeps compiled code from one run of the program to the next keeps a claim
+engine's code UNDER A DIGEST OF THIS TABLE: code compiled under another table counts
+otherwise and is not found. That is a node's own matter and no rule between nodes; it is
+said here because the table changed once with the key as it was (the two grows by size,
+from 1 to 0), and only the engine's own comparison of a loaded artifact with its settings
+kept the old code out (found by the second reading). BUILT: `artifact_key` of
+`rust/node/psizam/src/engine/cache.rs`, where a fixed word stood for the table;
+`an_artifact_compiled_under_another_cost_table_is_not_reused`.
+
 **A grow costs 1. DECIDED** (BUILT: the two entries of the node's cost table for a grow,
 `memory_grow_per_page` and `table_grow_per_element`, are 0, and nine of the vectors hold a
 grow at the operator's 1: granted and refused, the amount read, a constant, and a constant
@@ -2577,6 +2586,11 @@ claim's code is run, on the engines that count a claim's gas, the counts by hand
     given 10 it runs and leaves 8. In the node: a run that states no amount fails on a new
     instance and on one an earlier run left gas in. (Seen failing: the instance held the
     largest amount there is, less what the engine had counted while it made it.)
+3f. `an_artifact_compiled_under_another_cost_table_is_not_reused` (the engine crate,
+    `tests/engine.rs`): the key of a claim engine's stored artifact differs under a table
+    with the grows by size at 1 and under one with one operator's entry changed; the
+    table is no part of another engine's key; in a store, an artifact kept under the other
+    table's key is not loaded and the code is asked for. (Seen failing: the same key.)
 
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 

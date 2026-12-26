@@ -1032,3 +1032,94 @@ fn an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some() {
     instance.init_without_start(1 << 20).unwrap();
     assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
 }
+
+/// THE KEY OF A CLAIM ENGINE'S ARTIFACT NAMES THE COST TABLE ITSELF: a
+/// digest of every entry of it. Code compiled under another table counts
+/// otherwise and is not this table's artifact, whatever else of the key is
+/// the same. (The table changed once with the key as it was: a grow lost
+/// its units for each page and element, and only the engine's own check of
+/// an artifact it loads kept the old code out.)
+#[test]
+fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
+    use psizam::engine::{artifact_key_under, every_operator_cost};
+    let options = VmOptions::default();
+    let wasm = corpus("host.wat");
+    let key = key_of(&wasm, &options, 0);
+    let claims = EngineOptions::pooled(FloatProfile::Strict, false, 4).metered_every_operator();
+    let table = every_operator_cost();
+    // The key in use is the key under the table in use.
+    assert_eq!(
+        artifact_key(&key, &claims),
+        artifact_key_under(&key, &claims, &table)
+    );
+    // The table as it was while a grow cost a unit for each page and
+    // element, and a table with one operator's entry changed: other keys.
+    let mut grow_by_size = table.clone();
+    grow_by_size.variable.memory_grow_per_page = 1;
+    grow_by_size.variable.table_grow_per_element = 1;
+    let mut free_nop = table.clone();
+    free_nop.Nop = 0;
+    let before = artifact_key_under(&key, &claims, &grow_by_size);
+    assert_ne!(before, artifact_key(&key, &claims));
+    assert_ne!(
+        artifact_key_under(&key, &claims, &free_nop),
+        artifact_key(&key, &claims)
+    );
+    assert_ne!(artifact_key_under(&key, &claims, &free_nop), before);
+    // The table is no part of the key of an engine that does not use it:
+    // those keys are as they were.
+    for other in [
+        EngineOptions::pooled(FloatProfile::Strict, false, 4),
+        EngineOptions::pooled(FloatProfile::Strict, false, 4).metered(),
+    ] {
+        assert_eq!(
+            artifact_key_under(&key, &other, &table),
+            artifact_key_under(&key, &other, &free_nop)
+        );
+        assert_ne!(artifact_key(&key, &other), artifact_key(&key, &claims));
+    }
+
+    // In a store: what a cache of the claim engines compiled is kept under
+    // the key of its table, and found again there...
+    let runtimes =
+        Runtimes::metered_every_operator(false, 4, &host_imports::<Double>().unwrap()).unwrap();
+    let cache_over = |store: &Arc<MemoryStore>| {
+        ModuleCache::new(
+            &runtimes,
+            8,
+            Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
+        )
+    };
+    let store = Arc::new(MemoryStore::default());
+    let cache = cache_over(&store);
+    cache
+        .obtain(
+            &key,
+            &options,
+            Scope::DebugChain,
+            || Ok::<_, String>(wasm.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!((cache.stats().compiled, cache.stats().loaded), (1, 0));
+    let stored: [u8; 32] = *store.0.lock().unwrap().keys().next().unwrap();
+    assert_eq!(stored, artifact_key(&key, &claims));
+    let cache = cache_over(&store);
+    cache
+        .obtain(&key, &options, Scope::DebugChain, no_code, None)
+        .unwrap();
+    assert_eq!((cache.stats().compiled, cache.stats().loaded), (0, 1));
+    // ...and the same artifact, kept under the key of the other table, is
+    // not this table's: nothing is loaded, and the code is asked for.
+    let artifact = ArtifactCache::new(Box::new(Shared(store.clone())))
+        .load(&stored)
+        .unwrap();
+    let other_store = Arc::new(MemoryStore::default());
+    ArtifactCache::new(Box::new(Shared(other_store.clone()))).store(&before, &artifact);
+    let cache = cache_over(&other_store);
+    assert!(matches!(
+        cache.obtain(&key, &options, Scope::DebugChain, no_code, None),
+        Err(ObtainError::Code(_))
+    ));
+    assert_eq!(cache.stats().loaded, 0);
+}

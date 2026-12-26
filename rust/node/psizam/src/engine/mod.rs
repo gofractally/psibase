@@ -35,12 +35,13 @@ pub mod stack_meter;
 pub mod testing;
 
 pub use cache::{
-    artifact_key, ArtifactCache, ArtifactStore, CacheStats, CodeKey, Compiled, ModuleCache,
-    ObtainError, Runtimes,
+    artifact_key, artifact_key_under, ArtifactCache, ArtifactStore, CacheStats, CodeKey, Compiled,
+    ModuleCache, ObtainError, Runtimes,
 };
 pub use config::{
-    build_identity, engine_config, Costs, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
-    NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, WASMTIME_REVISION,
+    build_identity, engine_config, every_operator_cost, Costs, EngineHandle, EngineOptions,
+    DEFAULT_POOL_INSTANCES, NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
+    STACK_USAGE_FOR_CALL, WASMTIME_REVISION,
 };
 pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};
