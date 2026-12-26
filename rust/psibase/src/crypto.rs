@@ -924,10 +924,9 @@ pub struct AnyPrivateKey {
 pub struct CheckedKey {
     key: AnyPrivateKey,
     checker: crate::CodeId,
-    from_the_list: bool,
-    /// For a key whose id is the list's: the accounts a person named as
-    /// the holders of the keys. None of them holds this one.
-    named: Vec<AccountNumber>,
+    /// For a key whose id is the list's: the accounts `auth-sig` was asked
+    /// about. It holds this key for none of them.
+    asked: Option<crate::SignsFor>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -949,14 +948,13 @@ impl CheckedKey {
     /// now, taken from the node's list because no record that was read
     /// holds the key: the key signs as a key no account holds.
     pub fn from_the_list(&self) -> bool {
-        self.from_the_list
+        self.asked.is_some()
     }
 }
 
 /// The ending of a public key (the DER bytes of its SubjectPublicKeyInfo)
 /// as a person sees the key: the last 8 characters of its PEM text, which
 /// is what `psibase key show KEY` prints and a public key file holds.
-#[cfg(not(target_family = "wasm"))]
 pub fn key_ending(spki: &[u8]) -> String {
     let pem = public_key_pem(spki);
     let body: Vec<char> = pem
@@ -969,63 +967,65 @@ pub fn key_ending(spki: &[u8]) -> String {
 
 /// One line for a person whose transaction a node refused, where a key
 /// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
-/// key, and what to do. `None` where every key's id came from a record.
+/// key, and the accounts `auth-sig` was asked about, for none of which it
+/// holds the key. `None` where every key's id came from a record.
 ///
-/// Where no account was named: how to name the account that holds the
-/// key. The usual reason for such a refusal is that the key is the key of
-/// an account that is not a sender (the account that owns the sender), and
-/// it was stored with the id of code its checker's account no longer
-/// holds. Where accounts were named: that none of them holds the key.
+/// The accounts are the ones that were asked about, with a record or
+/// without one, whatever the tool sends as: a tool that asks about fewer
+/// accounts than it has senders says so by this.
 ///
-/// Only `auth-sig`'s records are read, and the line says so: the option
-/// does not reach the key of a member of a shared account (`auth-multi`).
+/// Where the tool has the option `--key-of` ([`crate::SignsFor::has_key_of`])
+/// and no account was named with it, the line says how to name the account
+/// that holds the key. The usual reason for such a refusal is that the key
+/// is the key of an account that is not a sender (the account that owns
+/// the sender), and it was stored with the id of code its checker's
+/// account no longer holds. The line says too that the option does not
+/// reach the key of a member of a shared account (`auth-multi`): only
+/// `auth-sig`'s records are read. A tool without the option is told of
+/// none.
+///
+/// The line is for a node's REFUSAL of what was sent
+/// ([`crate::refused_key_line`] gives it there and nowhere else): it says
+/// how a key signed, not why a send failed.
 #[cfg(not(target_family = "wasm"))]
 pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
-    const NOT_REACHED: &str =
-        "the option does not reach a shared account's member keys, auth-multi";
-    let listed: Vec<&CheckedKey> = keys.iter().filter(|key| key.from_the_list).collect();
+    let listed: Vec<(&CheckedKey, &crate::SignsFor)> = keys
+        .iter()
+        .filter_map(|key| Some((key, key.asked.as_ref()?)))
+        .collect();
     let endings: Vec<String> = listed
         .iter()
-        .map(|key| format!("`...{}`", key_ending(&key.key.public_key())))
+        .map(|(key, _)| format!("`...{}`", key_ending(&key.key.public_key())))
         .collect();
-    let (which, what, one, all) = match endings.len() {
+    let (which, what, held, advice) = match endings.len() {
         0 => return None,
-        1 => ("The key ending in", "a key", "it", "it"),
-        _ => ("The keys ending in", "keys", "one", "them"),
+        1 => (
+            "The key ending in",
+            "a key",
+            "auth-sig holds it for none of",
+            "If auth-sig holds it for another account",
+        ),
+        _ => (
+            "The keys ending in",
+            "keys",
+            "auth-sig holds none of them for any of",
+            "If auth-sig holds one of them for another account",
+        ),
     };
-    let signed = format!(
-        "{which} {} signed as {what} no account holds",
-        endings.join(", ")
+    // One reading asks about the same accounts for every key
+    let asked = listed[0].1;
+    let mut line = format!(
+        "{which} {} signed as {what} no account holds: {held} {}",
+        endings.join(", "),
+        asked.asked_words()
     );
-    // One reading names the same accounts for every key
-    let named: Vec<String> = listed[0]
-        .named
-        .iter()
-        .map(|account| format!("`{account}`"))
-        .collect();
-    Some(if named.is_empty() {
-        format!(
-            "{signed}: if auth-sig holds {one} for an account, name that account with \
-             --key-of ACCOUNT ({NOT_REACHED})"
-        )
-    } else {
-        format!(
-            "{signed}: auth-sig holds {all} neither for {}, named with --key-of, nor for a \
-             sender ({NOT_REACHED})",
-            named.join(", ")
-        )
-    })
-}
-
-/// What a refused push is called, with [`key_of_hint`]'s line under it
-/// where there is one.
-#[cfg(not(target_family = "wasm"))]
-pub fn failed_push(keys: &[CheckedKey]) -> String {
-    const FAILED: &str = "Failed to push transaction";
-    match key_of_hint(keys) {
-        Some(hint) => format!("{FAILED}\n{hint}"),
-        None => FAILED.to_string(),
+    if asked.has_key_of {
+        if asked.named.is_empty() {
+            line += &format!(". {advice}, name that account with --key-of ACCOUNT");
+        }
+        line += " (the option does not reach a shared account's member keys, auth-multi)";
     }
+    Some(line)
 }
 
 /// Splits `VERIFIER=KEY`, the form in which a key is given together with
@@ -1054,24 +1054,21 @@ impl AnyPrivateKey {
         CheckedKey {
             key: self.clone(),
             checker,
-            from_the_list: false,
-            named: vec![],
+            asked: None,
         }
     }
 
     /// The same, `checker` being the id the key type's checker account
     /// holds now, taken from the node's list because no record that was
-    /// read holds the key ([`CheckedKey::from_the_list`]). `named`: the
-    /// accounts a person named as the holders of the keys, none of which
-    /// holds this one.
+    /// read holds the key ([`CheckedKey::from_the_list`]). `asked`: the
+    /// accounts `auth-sig` was asked about.
     pub fn checked_by_the_list(
         &self,
         checker: crate::CodeId,
-        named: &[AccountNumber],
+        asked: &crate::SignsFor,
     ) -> CheckedKey {
         CheckedKey {
-            from_the_list: true,
-            named: named.to_vec(),
+            asked: Some(asked.clone()),
             ..self.checked_by(checker)
         }
     }

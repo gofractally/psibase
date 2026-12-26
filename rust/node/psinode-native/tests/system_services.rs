@@ -5518,11 +5518,30 @@ fn auth_sig_keys_and_the_states_of_an_account() {
 #[test]
 fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may() {
     let (first, second, other) = (k1_key(21), k1_key(22), k1_key(23));
+    // Two accounts with the same keys and the same story. The first
+    // freezes from the state Normal, the second pauses and freezes from
+    // the state Paused.
     const USER: &str = "keyholder";
+    // (a name auth-sig takes for a new account has 8 characters or more)
+    const PAUSER: &str = "keypauser";
     let mut chain = Chain::with_transact("auth-sig-roles", TRANSACT_WASM.to_vec(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
+        };
+        // One key as the owner key and as the active key
+        let made = |user: &str| {
+            action(
+                "alice",
+                "auth-sig",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(user),
+                    first.spec(),
+                    first.spec(),
+                    Some(account("alice")),
+                )),
+            )
         };
         push(
             bc,
@@ -5539,18 +5558,8 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
                         NewAccountMode::RequireNew,
                     )),
                 ),
-                // One key as the owner key and as the active key
-                action(
-                    "alice",
-                    "auth-sig",
-                    "newAccount",
-                    psio::to_pssz(&(
-                        account(USER),
-                        first.spec(),
-                        first.spec(),
-                        Some(account("alice")),
-                    )),
-                ),
+                made(USER),
+                made(PAUSER),
                 action("transact", "transact", "finishBoot", Vec::new()),
             ],
         )
@@ -5565,25 +5574,26 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
             proofs.expect("proof");
             answer
         };
-    let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
-    let ordinary = || {
+    let sig = |user: &str, method: &str, args: Vec<u8>| action(user, "auth-sig", method, args);
+    let ordinary = |user: &str| {
         action(
-            USER,
+            user,
             "accounts",
             "getAuthOf",
-            psio::to_pssz(&(account(USER),)),
+            psio::to_pssz(&(account(user),)),
         )
     };
     let record =
         |chain: &mut Chain,
          now: &mut i64,
-         run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>|
+         run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>,
+         user: &str|
          -> AuthRecord {
             let get = action(
                 "alice",
                 "auth-sig",
                 "getRecord",
-                psio::to_pssz(&(account(USER),)),
+                psio::to_pssz(&(account(user),)),
             );
             let answer = run(chain, now, get, &[]).unwrap();
             psio::from_pssz::<Option<AuthRecord>>(&answer)
@@ -5592,9 +5602,9 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
         };
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
     let as_auth_sig: Result<Vec<u8>, String> = Ok(psio::to_pssz(&account("auth-sig")));
-    let unauthorized = |method: &str, service: &str| {
+    let unauthorized = |user: &str, method: &str, service: &str| {
         Err::<Vec<u8>, String>(format!(
-            "Authorization for {USER} -> {service}::{} failed",
+            "Authorization for {user} -> {service}::{} failed",
             MethodNumber::from(method)
         ))
     };
@@ -5602,88 +5612,126 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
     // The owner key is changed to another key; the old key stays the
     // active key. Nobody confirms: the change takes effect when the pause
     // runs out, and leaves the replaced key its freeze window.
+    for user in [USER, PAUSER] {
+        assert_eq!(
+            run(
+                &mut chain,
+                &mut now,
+                sig(
+                    user,
+                    "requestOwnerChange",
+                    psio::to_pssz(&(second.spec(), first.spec()))
+                ),
+                &[&first]
+            ),
+            ok,
+            "{user}"
+        );
+    }
+    now += 86_400 + 10;
+    for user in [USER, PAUSER] {
+        let r = record(&mut chain, &mut now, &mut run, user);
+        assert_eq!(
+            (r.state, r.pending.is_none()),
+            (AccountState::Normal, true),
+            "{user}"
+        );
+        assert_eq!(
+            (r.owner.key.0, r.active.key.0),
+            (second.spki.clone(), first.spki.clone())
+        );
+        assert_eq!(r.priorOwners.len(), 1);
+        // The same pair twice in the record: the active key and a
+        // replaced owner key
+        assert_eq!(
+            (r.priorOwners[0].key.0.clone(), r.priorOwners[0].verifier),
+            (first.spki.clone(), r.active.verifier)
+        );
+
+        // INSIDE THE WINDOW the old key is still the active key: an
+        // ordinary action signed with it is taken
+        assert_eq!(
+            run(&mut chain, &mut now, ordinary(user), &[&first]),
+            as_auth_sig,
+            "{user}"
+        );
+        // It is not the owner key: what needs the owner key is refused
+        assert_eq!(
+            run(
+                &mut chain,
+                &mut now,
+                sig(user, "setActive", psio::to_pssz(&(other.spec(),))),
+                &[&first]
+            ),
+            unauthorized(user, "setActive", "auth-sig")
+        );
+        assert_eq!(
+            run(&mut chain, &mut now, ordinary(user), &[&first]),
+            as_auth_sig,
+            "{user}"
+        );
+        // A key that is neither is nothing, as before
+        assert_eq!(
+            run(&mut chain, &mut now, ordinary(user), &[&other]),
+            unauthorized(user, "getAuthOf", "accounts")
+        );
+    }
+
+    // And it is still a replaced owner key. FROM THE STATE NORMAL it
+    // freezes the account
     assert_eq!(
         run(
             &mut chain,
             &mut now,
-            sig(
-                "requestOwnerChange",
-                psio::to_pssz(&(second.spec(), first.spec()))
-            ),
+            sig(USER, "freeze", Vec::new()),
             &[&first]
         ),
         ok
-    );
-    now += 86_400 + 10;
-    let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!((r.state, r.pending.is_none()), (AccountState::Normal, true));
-    assert_eq!(
-        (r.owner.key.0, r.active.key.0),
-        (second.spki.clone(), first.spki.clone())
-    );
-    assert_eq!(r.priorOwners.len(), 1);
-    // The same pair twice in the record: the active key and a replaced
-    // owner key
-    assert_eq!(
-        (r.priorOwners[0].key.0.clone(), r.priorOwners[0].verifier),
-        (first.spki.clone(), r.active.verifier)
     );
 
-    // INSIDE THE WINDOW the old key is still the active key: an ordinary
-    // action signed with it is taken
-    assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&first]),
-        as_auth_sig
-    );
-    // It is not the owner key: what needs the owner key is refused
+    // In the other account it pauses first
     assert_eq!(
         run(
             &mut chain,
             &mut now,
-            sig("setActive", psio::to_pssz(&(other.spec(),))),
+            sig(PAUSER, "pause", Vec::new()),
             &[&first]
         ),
-        unauthorized("setActive", "auth-sig")
-    );
-    assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&first]),
-        as_auth_sig
-    );
-    // A key that is neither is nothing, as before
-    assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&other]),
-        unauthorized("getAuthOf", "accounts")
-    );
-    // And it is still a replaced owner key: it pauses the account
-    assert_eq!(
-        run(&mut chain, &mut now, sig("pause", Vec::new()), &[&first]),
         ok
     );
-    let r = record(&mut chain, &mut now, &mut run);
+    let r = record(&mut chain, &mut now, &mut run, PAUSER);
     assert_eq!(r.state, AccountState::Paused);
     // PAUSED: `freeze` alone, from the owner key or a replaced owner key.
     // That the key is the active key too gives it nothing here: an
     // ordinary action signed with it is refused
     assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&first]),
-        unauthorized("getAuthOf", "accounts")
+        run(&mut chain, &mut now, ordinary(PAUSER), &[&first]),
+        unauthorized(PAUSER, "getAuthOf", "accounts")
     );
-    // ... and as a replaced owner key it freezes the paused account
+    // ... and as a replaced owner key it freezes FROM THE STATE PAUSED
     assert_eq!(
-        run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&first]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(PAUSER, "freeze", Vec::new()),
+            &[&first]
+        ),
         ok
     );
-    let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!(r.state, AccountState::Frozen);
-    // Frozen: nothing ordinary, by any key
-    assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&first]),
-        unauthorized("getAuthOf", "accounts")
-    );
-    assert_eq!(
-        run(&mut chain, &mut now, ordinary(), &[&second]),
-        unauthorized("getAuthOf", "accounts")
-    );
+
+    for user in [USER, PAUSER] {
+        let r = record(&mut chain, &mut now, &mut run, user);
+        assert_eq!(r.state, AccountState::Frozen, "{user}");
+        // Frozen: nothing ordinary, by any key
+        assert_eq!(
+            run(&mut chain, &mut now, ordinary(user), &[&first]),
+            unauthorized(user, "getAuthOf", "accounts")
+        );
+        assert_eq!(
+            run(&mut chain, &mut now, ordinary(user), &[&second]),
+            unauthorized(user, "getAuthOf", "accounts")
+        );
+    }
 }
 
 // ---------------------------------------------------------------------

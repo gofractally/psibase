@@ -862,7 +862,7 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
         ReplayMode::Hash => None,
     };
-    let signs_for = psibase::SignsFor::of_actions(&actions, &sig_args.key_of);
+    let signs_for = psibase::SignsFor::of_actions(&actions, &sig_args.key_of).with_key_of();
     push_at_head(
         base_url,
         client,
@@ -3848,7 +3848,7 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
     // A login is signed with the keys the account would sign a
     // transaction with: each claim names the id read for its key, from
     // the account's record first.
-    let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of);
+    let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of).with_key_of();
     let tapos = Tapos {
         expiration: expiration,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
