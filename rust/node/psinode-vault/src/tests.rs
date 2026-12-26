@@ -1078,3 +1078,265 @@ fn a_touch_is_spent_on_a_grant_of_one_bound_signature() {
 fn verify_any(spki: &[u8], digest: &[u8], signature: &[u8]) -> bool {
     signature.len() == 64 && verify(spki, digest, signature)
 }
+
+// ---------------------------------------------------------------------
+// THE NODE ADMIN'S SECRET KEY (gofractally/psibase#3019; VAULT.md section
+// 2). An admin without a passkey has 32 bytes in its place. Two things are
+// made from them on the admin page, each under its own label, neither from
+// the other, and neither is the 32 bytes themselves:
+//
+//   the unlock secret   HKDF-SHA256(the 32 bytes, salt empty,
+//                       "psibase node vault unlock v1"): exactly what is
+//                       made from a passkey's PRF answer (`unlock_secret`).
+//                       The vault is shown this and nothing else; it cannot
+//                       tell the two routes apart, and nothing in this
+//                       crate's code changes for the key.
+//   the sign-in key     the P-256 key `derive_key(the 32 bytes,
+//                       "psibase node admin key sign-in v1")`: the same
+//                       construction every key of this crate is made by.
+//                       Its public half is enrolled with x-admin in a
+//                       passkey's place, and a sign-in is its signature.
+//
+// The admin's identifier is SHA-256 of that public key as x-admin keeps a
+// passkey's (DER SubjectPublicKeyInfo). A proof is the signature (r and s,
+// 32 bytes each) over SHA-256 of `admin_key_proof_message`.
+//
+// THIS IS THE ONE DEFINITION. `admin-key-vectors.json` beside Cargo.toml is
+// written by the test below and read by the admin page's test
+// (packages/local/XAdmin/ui/test), by x-admin's (packages/local/XAdmin/test)
+// and by the node's (programs/psinode/tests): none of them has numbers of
+// its own. No private scalar is in the file.
+
+use sha2::Digest;
+
+const ADMIN_KEY_SIGN_IN_INFO: &str = "psibase node admin key sign-in v1";
+const ADMIN_KEY_PROOF_INFO: &str = "psibase node admin key proof v1";
+
+/// What a proof signs: the label, what the proof is for ("enroll" or
+/// "sign-in"), the admin host, the service's one-time challenge as it sent
+/// it (text), each ended by a zero byte, then SHA-256 of the box that goes
+/// with it (of nothing, if none goes).
+fn admin_key_proof_message(purpose: &str, host: &str, challenge: &str, boxed: &[u8]) -> Vec<u8> {
+    let mut message = Vec::new();
+    for part in [ADMIN_KEY_PROOF_INFO, purpose, host, challenge] {
+        message.extend_from_slice(part.as_bytes());
+        message.push(0);
+    }
+    message.extend_from_slice(&Sha256::digest(boxed));
+    message
+}
+
+fn spki_of(key: &SecretKey) -> Vec<u8> {
+    key.public_key().to_public_key_der().unwrap().as_bytes().to_vec()
+}
+
+fn admin_key_inputs() -> Vec<(&'static str, [u8; 32])> {
+    let mut example = [0u8; 32];
+    example.copy_from_slice(
+        &unhex("0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d").unwrap(),
+    );
+    let mut one = [0u8; 32];
+    one[31] = 1;
+    vec![
+        ("0x66 thirty-two times (the page's vector for the unlock secret)", [0x66; 32]),
+        ("the example key of psibase/wif.hpp", example),
+        ("the number one", one),
+        ("0xfe thirty-two times", [0xfe; 32]),
+    ]
+}
+
+fn admin_key_vectors_text() -> String {
+    let keys: Vec<serde_json::Value> = admin_key_inputs()
+        .into_iter()
+        .map(|(name, key)| {
+            let unlock = unlock_secret(&key);
+            let spki = spki_of(&derive_key(&key, ADMIN_KEY_SIGN_IN_INFO));
+            // What a wrong derivation would give: the sign-in key taken
+            // from the unlock secret, and the 32 bytes used as the key.
+            let from_unlock = spki_of(&derive_key(&unlock, ADMIN_KEY_SIGN_IN_INFO));
+            let as_scalar = SecretKey::from_slice(&key).map(|k| hex(&spki_of(&k))).ok();
+            serde_json::json!({
+                "name": name,
+                "key": hex(&key),
+                "unlockSecret": hex(&unlock),
+                "publicKey": hex(&spki),
+                "identifier": hex(&Sha256::digest(&spki)),
+                "never": {
+                    "publicKeyIfMadeFromTheUnlockSecret": hex(&from_unlock),
+                    "publicKeyIfTheKeyWereTheScalar": as_scalar,
+                },
+            })
+        })
+        .collect();
+
+    // One proof, and what it is not a proof of.
+    let key = [0x66u8; 32];
+    let signer = SigningKey::from(derive_key(&key, ADMIN_KEY_SIGN_IN_INFO));
+    let purpose = "sign-in";
+    let host = "x-admin.node.example";
+    let challenge = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    let boxed: Vec<u8> = (0u8..125).collect();
+    let message = admin_key_proof_message(purpose, host, challenge, &boxed);
+    let signature: Signature = signer.sign_prehash(&Sha256::digest(&message)).unwrap();
+    let case = |name: &str, purpose: &str, host: &str, challenge: &str, boxed: &[u8], valid: bool| {
+        serde_json::json!({
+            "name": name,
+            "key": hex(&key),
+            "purpose": purpose,
+            "host": host,
+            "challenge": challenge,
+            "box": hex(boxed),
+            "message": hex(&admin_key_proof_message(purpose, host, challenge, boxed)),
+            "signature": hex(&signature.to_bytes()),
+            "valid": valid,
+        })
+    };
+    let other_box: Vec<u8> = (1u8..126).collect();
+    let proofs = vec![
+        case("a sign-in's proof", purpose, host, challenge, &boxed, true),
+        case("the same signature for an enrolment", "enroll", host, challenge, &boxed, false),
+        case("the same signature at another host", purpose, "x-admin.other.example", challenge, &boxed, false),
+        case(
+            "the same signature for another challenge",
+            purpose,
+            host,
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+            &boxed,
+            false,
+        ),
+        case("the same signature with another box", purpose, host, challenge, &other_box, false),
+        case("the same signature with no box", purpose, host, challenge, &[], false),
+    ];
+
+    let file = serde_json::json!({
+        "comment": [
+            "The node admin's secret key (gofractally/psibase#3019): what is made from its 32 bytes.",
+            "Written by the test `admin_key_vectors` of rust/node/psinode-vault (src/tests.rs), which is the definition;",
+            "read by the admin page's test, x-admin's and the node's. Do not edit: run that test with",
+            "PSINODE_VAULT_WRITE_VECTORS=1 to write it again.",
+            "unlockSecret = HKDF-SHA256(key, salt empty, info labels.unlock).",
+            "The sign-in key is the P-256 key HKDF-SHA256(key, salt empty, info labels.signIn then one byte, a counter from 0)",
+            "at the first counter whose 32 bytes are a scalar of the curve (not zero, below the order); it is not written here.",
+            "publicKey = that key's public half, DER SubjectPublicKeyInfo. identifier = SHA-256(publicKey).",
+            "A proof's message = labels.proof, purpose, host, challenge (as text), each followed by a zero byte, then SHA-256(box);",
+            "signature = ECDSA P-256 with SHA-256 over the message, r then s, 32 bytes each.",
+            "Everything binary is hex."
+        ],
+        "labels": {
+            "unlock": UNLOCK_INFO,
+            "signIn": ADMIN_KEY_SIGN_IN_INFO,
+            "proof": ADMIN_KEY_PROOF_INFO,
+        },
+        "keys": keys,
+        "proofs": proofs,
+    });
+    serde_json::to_string_pretty(&file).unwrap() + "\n"
+}
+
+#[test]
+fn admin_key_vectors() {
+    let text = admin_key_vectors_text();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("admin-key-vectors.json");
+    if std::env::var_os("PSINODE_VAULT_WRITE_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        kept == text,
+        "admin-key-vectors.json is not what this test writes: run it once with PSINODE_VAULT_WRITE_VECTORS=1"
+    );
+
+    // The two things made from the 32 bytes: each under its own label,
+    // neither from the other, and neither the 32 bytes themselves.
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_ne!(ADMIN_KEY_SIGN_IN_INFO, UNLOCK_INFO);
+    for key in file["keys"].as_array().unwrap() {
+        assert_ne!(key["unlockSecret"], key["key"]);
+        assert_ne!(key["publicKey"], key["never"]["publicKeyIfMadeFromTheUnlockSecret"]);
+        assert_ne!(key["publicKey"], key["never"]["publicKeyIfTheKeyWereTheScalar"]);
+        assert_eq!(key["publicKey"].as_str().unwrap().len(), 2 * 91);
+        // No private scalar is written: nothing of the file but `key` itself opens anything.
+        assert!(key.as_object().unwrap().keys().all(|k| k != "scalar" && k != "privateKey"));
+    }
+    assert_eq!(
+        file["keys"][0]["unlockSecret"],
+        "32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e"
+    );
+    // The proof verifies with the public key of the file, and with no other message.
+    let spki = unhex(file["keys"][0]["publicKey"].as_str().unwrap()).unwrap();
+    let mut valid = 0;
+    for proof in file["proofs"].as_array().unwrap() {
+        let message = unhex(proof["message"].as_str().unwrap()).unwrap();
+        let signature = unhex(proof["signature"].as_str().unwrap()).unwrap();
+        let holds = verify(&spki, &Sha256::digest(&message), &signature);
+        assert_eq!(holds, proof["valid"].as_bool().unwrap(), "{}", proof["name"]);
+        valid += usize::from(holds);
+    }
+    assert_eq!(valid, 1);
+}
+
+/// The issue's test at the vault: the same 32 bytes given as `prf` by a
+/// passkey and given as a secret key make the same `U` and unlock the same
+/// vault.
+///
+/// The vault has one way in for both: it is shown `U` in a box under the
+/// admin's identifier and cannot know how the page came by it. So the two
+/// sides here are taken from two places. BY A PASSKEY: [`unlock_secret`] of
+/// the 32 bytes, which is this crate's function for a passkey's PRF answer.
+/// BY THE KEY'S ROUTE: the `unlockSecret` that admin-key-vectors.json holds
+/// for the same 32 bytes, read from the file and not made here; the page's
+/// code for the key, x-admin's test and the node's are held to that file. A
+/// key's route that made its `U` in any other way (a label of its own,
+/// say) would have another number there, and the vault below would stay
+/// locked.
+#[test]
+fn a_secret_keys_32_bytes_stand_where_the_prf_answer_stands() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("admin-key-vectors.json");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let keys = file["keys"].as_array().unwrap();
+    assert!(keys.len() > 1);
+    let bytes32 = |text: &serde_json::Value| -> [u8; 32] {
+        <[u8; 32]>::try_from(unhex(text.as_str().unwrap()).unwrap()).unwrap()
+    };
+    for (at, entry) in keys.iter().enumerate() {
+        let name = &entry["name"];
+        let bytes = bytes32(&entry["key"]);
+        let from_a_passkey = unlock_secret(&bytes);
+        let from_a_key = bytes32(&entry["unlockSecret"]);
+        // One admin, so one identifier: the vault knows an admin by it and
+        // keeps its master secret sealed under it.
+        let id = unhex(entry["identifier"].as_str().unwrap()).unwrap();
+
+        // The vault is made with the 32 bytes as a passkey's answer, and holds a key.
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = NodeVault::open(dir.path()).unwrap();
+        let first = sign_in(&mut vault, &id, &from_a_passkey);
+        assert_eq!(vault.unlock("admin", &first.touch()).unwrap(), Unlock::Made, "{name}");
+        vault.ensure_key(SIGNING).unwrap();
+        let spki = vault.spki(SIGNING, None).unwrap();
+        drop(vault);
+
+        // Started again: locked. What the key's route makes of OTHER 32
+        // bytes does not open it, and neither do the 32 bytes themselves
+        // in the unlock secret's place.
+        let mut vault = NodeVault::open(dir.path()).unwrap();
+        assert_eq!(vault.state(), State::Locked);
+        let of_another_key = bytes32(&keys[(at + 1) % keys.len()]["unlockSecret"]);
+        for wrong in [of_another_key, bytes] {
+            let other = sign_in(&mut vault, &id, &wrong);
+            assert_eq!(vault.unlock("admin", &other.touch()).unwrap_err(), WRONG, "{name}");
+            assert_eq!(vault.state(), State::Locked, "{name}");
+        }
+        // What the key's route makes of the SAME 32 bytes does: the same
+        // vault, with the key it held.
+        let again = sign_in(&mut vault, &id, &from_a_key);
+        assert_eq!(
+            vault.unlock("admin", &again.touch()).unwrap(),
+            Unlock::Unlocked,
+            "{name}"
+        );
+        assert_eq!(vault.state(), State::Unlocked, "{name}");
+        assert_eq!(vault.spki(SIGNING, None).unwrap(), spki, "{name}: the same vault");
+    }
+}

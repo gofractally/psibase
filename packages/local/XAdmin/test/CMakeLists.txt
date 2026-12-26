@@ -1,5 +1,11 @@
 add_local_test(XAdmin XAdmin-test.cpp)
 
+# What is made from an admin's secret key (gofractally/psibase#3019) is read
+# from the one vector file, which the node's vault crate writes and the admin
+# page's test and the node's read too: the test reads it beside itself.
+configure_file(${ROOT_SOURCE_DIR}/rust/node/psinode-vault/admin-key-vectors.json
+               ${ROOT_BINARY_DIR}/admin-key-vectors.json COPYONLY)
+
 # The test makes the box an admin passkey's unlock secret travels in
 # (VaultBox.hpp): P-256 from Botan's curve arithmetic, as the service's own
 # check of a passkey has it.

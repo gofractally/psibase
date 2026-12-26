@@ -1,5 +1,7 @@
 // The screens shown in the place of the admin pages to a visitor the node
 // does not take for an admin (gofractally/psibase#2395): see gate.tsx.
+// (The screens of an admin whose way in is a secret key, reached from the
+// one link "Other options" here, are key-screens.tsx.)
 import { KeyRound } from "lucide-react";
 import { type CSSProperties, type FormEvent, type ReactNode, useState } from "react";
 
@@ -27,7 +29,7 @@ import {
 type Node = ReturnType<typeof adminLogin>;
 
 /** The host the heading names: the network's root host (a node without a chain has no name). */
-const hostOf = (state: AdminLoginState) =>
+export const hostOf = (state: AdminLoginState) =>
     state.rootHost || state.rpId || window.location.hostname;
 
 export const Screen = ({
@@ -62,7 +64,7 @@ export const Screen = ({
     </div>
 );
 
-const Failure = ({ children }: { children: ReactNode }) => (
+export const Failure = ({ children }: { children: ReactNode }) => (
     <p
         className="text-destructive text-sm"
         role="alert"
@@ -72,7 +74,7 @@ const Failure = ({ children }: { children: ReactNode }) => (
     </p>
 );
 
-const Note = ({ children }: { children: ReactNode }) => (
+export const Note = ({ children }: { children: ReactNode }) => (
     <p className="text-muted-foreground text-sm" data-testid="admin-login-note">
         {children}
     </p>
@@ -84,76 +86,24 @@ const Code = ({ children }: { children: ReactNode }) => (
     </code>
 );
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export const DevPasswordScreen = ({
-    state,
-    node,
-    onDone,
-}: {
-    state: AdminLoginState;
-    node: Node;
-    onDone: () => Promise<void> | void;
-}) => {
-    const [password, setPassword] = useState("");
-    const [busy, setBusy] = useState(false);
-    const [failure, setFailure] = useState<string>();
-
-    const submit = async (event: FormEvent) => {
-        event.preventDefault();
-        if (busy || !password) return;
-        setBusy(true);
-        setFailure(undefined);
-        try {
-            await node.devPassword(password);
-            setPassword("");
-            await onDone();
-        } catch (e) {
-            setFailure(said(e));
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    return (
-        <Screen
-            testId="admin-login-dev-password"
-            title={`Node admin of ${hostOf(state)}`}
-            description="Sign in with the development password for this test node."
-        >
-            <form className="space-y-4" onSubmit={(e) => void submit(e)}>
-                <div className="space-y-2">
-                    <Label htmlFor="admin-login-password">Development password</Label>
-                    <Input
-                        id="admin-login-password"
-                        type="password"
-                        autoComplete="current-password"
-                        autoFocus
-                        value={password}
-                        disabled={busy}
-                        onChange={(e) => setPassword(e.target.value)}
-                    />
-                </div>
-                {state.signedIn ? <Note>You are signed in, but the node’s vault is locked.</Note> : null}
-                {failure ? <Failure>{failure}</Failure> : null}
-                <Button type="submit" className="w-full" disabled={busy || !password}>
-                    {busy ? "Signing in…" : "Sign in"}
-                </Button>
-            </form>
-        </Screen>
-    );
-};
-
-/** No passkey is enrolled and enrolment is armed: the one-time password, then a passkey. */
+/**
+ * No passkey is enrolled and enrolment is armed: the one-time password, then
+ * a passkey. `onOther`: the one small link under the button, to the way in
+ * without a passkey (key-screens.tsx), which is offered nowhere else.
+ */
 export const EnrollScreen = ({
     state,
     node,
     onDone,
+    onOther,
 }: {
     state: AdminLoginState;
     node: Node;
     /** `vault`: what the sign-in did to the node's vault (the banner of the admin pages says it). */
     onDone: (vault?: VaultOutcome) => Promise<void> | void;
+    onOther?: () => void;
 }) => {
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
@@ -231,6 +181,21 @@ export const EnrollScreen = ({
             ) : (
                 <Failure>{CANNOT_ENROLL}</Failure>
             )}
+            {onOther ? (
+                <p className="text-center">
+                    <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="text-muted-foreground"
+                        data-testid="admin-login-other-options"
+                        disabled={busy}
+                        onClick={onOther}
+                    >
+                        Other options
+                    </Button>
+                </p>
+            ) : null}
         </Screen>
     );
 };

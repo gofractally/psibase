@@ -5,9 +5,11 @@
 //
 // What can go wrong is one of two things for the person: the admin's consent is no longer good (it lasts ten
 // minutes and is good for one signature), or something was refused, in words. Either way the page offers ONE press,
-// "Hand over", which takes the admin's passkey again and finishes with the keys already here ([`beginAgain`]).
+// "Hand over", which takes the admin's touch again and finishes with the keys already here ([`beginAgain`]). The
+// touch is the admin's passkey touched or, on a node whose admin is a secret key, the key asked for
+// (lib/vault-touch.ts): which it is, is the page's to know, and nothing here differs by it.
 //
-// Nothing here reads `window`: the page gives its `fetch`, its push and its passkey (test/handover-finish.test.mjs
+// Nothing here reads `window`: the page gives its `fetch`, its push and its touch (test/handover-finish.test.mjs
 // gives its own).
 import { BEGIN_PATH, COMPLETE_PATH, FINISH_PATH, forgetHandover } from "./handover-return.ts";
 
@@ -35,7 +37,7 @@ const wordsOf = async (reply: Response): Promise<string> => {
  * Whether the account is ALREADY on exactly the keys that came back, as the chain says (lib/producer-account.ts,
  * `keysAreOnChain`). A hand-over can be done although the page was told otherwise: its transaction was applied and
  * the answer was lost, or the tab was loaded again after it. Asked before the page says the hand-over failed, and
- * before it takes the passkey again: where the chain has the keys, the hand-over is done, and nothing more is
+ * before it takes the admin's touch again: where the chain has the keys, the hand-over is done, and nothing more is
  * signed or sent. Where the chain cannot be asked, nothing is assumed.
  */
 type Already = () => Promise<boolean>;
@@ -89,10 +91,10 @@ export const completeHandover = async (how: { post: Post; push: Push; state: str
 };
 
 /**
- * THE ONE PRESS, "Hand over": the admin's passkey is touched again (`touch`; a test node asks for none and gives
- * `undefined`), the node is given the touch for the SAME request and account (the proof that came back names that
- * request), and the hand-over is finished with the keys already here. The touch goes to the node and is kept
- * nowhere.
+ * THE ONE PRESS, "Hand over": the admin's touch is taken again (`touch`: their passkey touched, or their secret key
+ * asked for; a test node asks for none and gives `undefined`), the node is given the touch for the SAME request and
+ * account (the proof that came back names that request), and the hand-over is finished with the keys already here.
+ * The touch goes to the node and is kept nowhere.
  */
 export const beginAgain = async (how: {
     post: Post;

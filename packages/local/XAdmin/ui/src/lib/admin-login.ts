@@ -4,14 +4,17 @@
 // The routes are x-admin's own, on this page's host, JSON in and out, every
 // binary field base64url without padding:
 //
-//   GET  /admin-login/state         {enrolled, armed, devPassword?, signedIn, authorized, rpId, rootHost}
-//   POST /admin-login/dev-password  {password}  -> {signedIn} and a session cookie
+//   GET  /admin-login/state         {enrolled, armed, keyAdmin?, signedIn, authorized, rpId, rootHost}
 //   POST /admin-login/enroll/begin  {password}  -> the options for `navigator.credentials.create`
 //   POST /admin-login/enroll/finish {challenge, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm}
 //   POST /admin-login/begin         {}          -> the options for `navigator.credentials.get`, and `vault`
 //   POST /admin-login/finish        {challenge, credentialId, clientDataJSON, authenticatorData, signature, box?}
 //                                               -> {signedIn, vault}
 //   POST /admin-login/out
+//   POST /admin-login/key/enroll/begin   {password} -> {challenge, rpId, vault}
+//   POST /admin-login/key/enroll/finish  {challenge, publicKey, signature, box?} -> {signedIn, vault}
+//   POST /admin-login/key/begin          {}         -> {challenge, rpId, vault}
+//   POST /admin-login/key/finish         {challenge, signature, box?} -> {signedIn, vault}
 //
 // THE NODE'S VAULT (rust/node/psinode/VAULT.md, section 2). A sign-in is
 // also what unlocks the node's keys. The passkey is asked for a secret of
@@ -22,6 +25,20 @@
 // logged or put in an error: both are wiped when the box is made. What the
 // vault said comes back with the session (`vault` in the answer to
 // `finish`): the admin is signed in whatever it said.
+//
+// AN ADMIN WITHOUT A PASSKEY (gofractally/psibase#3019). The node's admin
+// may be a secret key in the passkey's place: 32 bytes that stand exactly
+// where the passkey's PRF answer stands (src/lib/admin-key.ts reads and
+// writes them). Everything after that point is the passkey's own code
+// (`boxFor`): the vault is shown the same unlock secret in the same box
+// and cannot tell the two apart. The state says which the node has
+// (`keyAdmin`, and nothing made from the key). What the page asks of the
+// node for a key is `KeyRoute`, and src/lib/admin-key-route.ts makes its
+// requests: where a passkey answers the node's challenge with an
+// assertion, a key answers it with a signature by a key of its own, made
+// from the 32 bytes under another label than the unlock secret's
+// (src/lib/admin-key-proof.ts). The node checks that signature, with the
+// public half it keeps, before its vault is asked anything.
 //
 // A node that does not have the routes answers 404 for the first of them,
 // and the admin pages are then shown as they were before there was a
@@ -37,8 +54,8 @@ export interface AdminLoginState {
     enrolled: boolean;
     /** Enrolment is open: a one-time password is set, unspent, and no passkey is enrolled. */
     armed: boolean;
-    /** This test node accepts a development password instead of enrolment. */
-    devPassword?: boolean;
+    /** The node's admin is a secret key, not a passkey: the sign-in asks for the key. */
+    keyAdmin: boolean;
     /** A valid admin session came with the request (the cookie). */
     signedIn: boolean;
     /** The request is an admin's by any means: the cookie, loopback, an appointed account, Basic. */
@@ -55,7 +72,6 @@ export type AdminLoginScreen =
     | "open"
     /** The admin pages. */
     | "admin"
-    | "dev-password"
     /** The one-time password, and a passkey is enrolled. */
     | "enroll"
     /** The node has no admin passkey and none can be enrolled: how one is. */
@@ -148,7 +164,8 @@ export const parseState = (body: unknown): AdminLoginState | undefined => {
     return {
         enrolled: b.enrolled,
         armed: b.armed,
-        devPassword: b.devPassword === true,
+        // (Said by a node whose admin is a key; a node that does not say it has a passkey, or none.)
+        keyAdmin: b.keyAdmin === true,
         signedIn: b.signedIn,
         authorized:
             typeof b.authorized === "boolean"
@@ -169,7 +186,6 @@ export const screenFor = (
     // but the way in by it, whatever else the node would take this visitor
     // for (`authorized`: a connection from the node's own machine is one).
     if (state.enrolled) return "sign-in";
-    if (state.devPassword) return "dev-password";
     if (state.armed) return "enroll";
     // No passkey and none can be enrolled: a node run without one (a
     // development node), whose admin is whoever the node says is.
@@ -461,6 +477,46 @@ export const NOT_ASKED =
     "The passkey is enrolled. The node stays locked until you sign in with it.";
 export const LOCKED =
     "This node is locked. Sign in with the passkey to unlock it.";
+export const LOCKED_KEY =
+    "This node is locked. Sign in with the secret key to unlock it.";
+export const KEY_WRONG = "This is not the secret key of this node's admin.";
+export const KEY_REMOVED = "This secret key was removed from this node's admins.";
+export const KEY_WAITING =
+    "This secret key is waiting for another admin to approve it before it can unlock this node.";
+/** The node's answer to a key's `begin` names another host than this page's own: nothing is signed for it (src/lib/admin-key-route.ts). */
+export const KEY_OTHER_NODE = "This page is not the admin page of the node that answered.";
+export const KEY_NOT_SEALED =
+    "This page could not seal the secret key for the node, so nothing was changed. Try again.";
+
+/**
+ * A sentence of the node's about what it was shown, said of a secret key.
+ * The vault cannot tell a key from a passkey (that is the design), so its
+ * own refusals name a passkey; the page knows which it sent. Any other
+ * sentence is the node's own, as it said it.
+ */
+export const keyWords = (said: string): string => {
+    const sentence = said.replace(/\.$/, "").toLowerCase();
+    // (The node's own refusal of a proof that is not the admin's key's, which it says before its vault is asked.)
+    if (sentence === "this is not the secret key of this node's admin") return KEY_WRONG;
+    if (sentence === "this passkey cannot unlock the node's vault") return KEY_WRONG;
+    if (sentence === "this passkey was removed from the node's vault") return KEY_REMOVED;
+    if (said === WAITING) return KEY_WAITING;
+    return said;
+};
+
+/** What a sign-in by key did to the node's vault: `vaultOutcome`, in the key's words. */
+export const keyOutcome = (
+    outcome: VaultOutcome | undefined,
+): VaultOutcome | undefined => {
+    if (!outcome) return undefined;
+    // The node saw no box. Of a passkey that is one that gives no secret; a
+    // key IS the secret, so the page did not seal it.
+    if (outcome.answer === "no-prf") return { answer: "refused", words: KEY_NOT_SEALED };
+    if (outcome.answer === "waiting") return { answer: "waiting", words: KEY_WAITING };
+    return outcome.words === undefined
+        ? outcome
+        : { answer: outcome.answer, words: keyWords(outcome.words) };
+};
 
 /**
  * What the node's answer to `finish` says of the vault; nothing from a node
@@ -517,7 +573,6 @@ export const gateScreen = (
     const screen = screenFor(state);
     if (screen !== "admin" || vaultIsOpen(vault)) return screen;
     if (state?.enrolled) return "sign-in";
-    if (state?.devPassword) return "dev-password";
     return state?.armed ? "enroll" : "not-armed";
 };
 
@@ -554,7 +609,9 @@ export const lockedWords = (
     if (!state?.signedIn) return undefined;
     return outcome && vaultIsLocked(outcome) && outcome.words
         ? outcome.words
-        : LOCKED;
+        : state.keyAdmin
+          ? LOCKED_KEY
+          : LOCKED;
 };
 
 /** Whether the outcome is one the admin has to be told of: the node's keys are not unlocked. */
@@ -605,7 +662,38 @@ export interface Passkeys {
     }): Promise<unknown>;
 }
 
-type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
+export type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * THE KEY'S WAY IN: what the page asks of the node for an admin who has a
+ * secret key and no passkey. `key` is always the key's 32 bytes
+ * (`readKey`), never its text; each method wipes them when it is done, and
+ * nothing of them is in what it returns or throws. Each throws
+ * `AdminLoginError` with the node's own words when the node refuses.
+ */
+export interface KeyRoute {
+    /**
+     * Whether `password` is the node's one-time password, unspent, on a
+     * node that has no admin yet. Resolves if it is and spends nothing; a
+     * wrong one is the node's refusal (and counts as a wrong try, as it
+     * does for a passkey).
+     */
+    keyPassword(password: string): Promise<void>;
+    /**
+     * Sets the node's admin up as this key: the one-time password is
+     * spent, the node's vault is made for the key, and the visitor is
+     * signed in. What the vault said, as a sign-in's (`made` on a node
+     * that had no vault); nothing from a node without a vault.
+     */
+    enrollKey(password: string, key: Uint8Array): Promise<VaultOutcome | undefined>;
+    /**
+     * Signs in with the admin's key, which unlocks the node's vault. What
+     * the vault said, in the key's words (`keyOutcome`). A key that is not
+     * the admin's signs nobody in: the node refuses it before its vault is
+     * asked, and that is thrown, with `KEY_WRONG`.
+     */
+    signInKey(key: Uint8Array): Promise<VaultOutcome | undefined>;
+}
 
 /**
  * The node's own words for a request it refused: its own error
@@ -633,13 +721,14 @@ const refusal = async (reply: Response): Promise<AdminLoginError> => {
 };
 
 /**
- * The node's routes, asked of this page's own host with its cookies and no
- * other's (`fetch` is the browser's unless a test gives another).
+ * A POST to one of the node's routes on this page's own host, with its
+ * cookies and no other's: the node's answer, or its refusal thrown in its
+ * own words (`AdminLoginError`). `fetch` is the browser's unless a test
+ * gives another.
  */
-export const adminLogin = (
-    ask: Fetch = (address, init) => fetch(address, init),
-) => {
-    const post = async (path: string, body: object): Promise<Response> => {
+export const postTo =
+    (ask: Fetch = (address, init) => fetch(address, init)) =>
+    async (path: string, body: object): Promise<Response> => {
         const reply = await ask(path, {
             method: "POST",
             credentials: "same-origin",
@@ -650,6 +739,17 @@ export const adminLogin = (
         if (!reply.ok) throw await refusal(reply);
         return reply;
     };
+
+/**
+ * The node's routes, asked of this page's own host with its cookies and no
+ * other's (`fetch` is the browser's unless a test gives another). The
+ * routes of an admin who is a secret key are `keyRoute`
+ * (src/lib/admin-key-route.ts).
+ */
+export const adminLogin = (
+    ask: Fetch = (address, init) => fetch(address, init),
+) => {
+    const post = postTo(ask);
     const signIn = async (
         passkeys: Passkeys,
     ): Promise<VaultOutcome | undefined> => {
@@ -684,9 +784,6 @@ export const adminLogin = (
             if (!reply.ok) throw await refusal(reply);
             // (An older node may answer any address it does not know with the page itself.)
             return parseState(await reply.json().catch(() => undefined));
-        },
-        devPassword: async (password: string): Promise<void> => {
-            await post("/admin-login/dev-password", { password });
         },
         /**
          * The one-time password for a passkey: the node keeps the new

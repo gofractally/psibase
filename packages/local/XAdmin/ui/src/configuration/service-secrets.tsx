@@ -1,9 +1,11 @@
 // SERVICE SECRETS: what a service of this node must present to somebody
 // else (a sign-in provider's client secret), kept in the node's vault
 // (rust/node/psinode/VAULT.md). A list of names, each set or not; Set and
-// Remove, each one touch of the passkey that the node's vault itself
-// checks (src/lib/vault-admin.ts). A value is typed, sent once, and never
-// shown again: the node tells the page names only.
+// Remove, each one touch of the admin's that the node's vault itself
+// checks (src/lib/vault-admin.ts): their passkey or, on a node whose admin
+// is a secret key, the key, asked for at each one
+// (src/admin-login/use-vault-touch.ts). A value is typed, sent once, and
+// never shown again: the node tells the page names only.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -26,6 +28,7 @@ import {
     TableRow,
 } from "@shared/shadcn/ui/table";
 
+import { useVaultTouch } from "../admin-login/use-vault-touch";
 import { wasCancelled } from "../lib/admin-login";
 import { signupAdmin } from "../lib/signup-admin";
 import { vaultAdmin } from "../lib/vault-admin";
@@ -43,6 +46,8 @@ type Editing = { label: string; fixed: boolean } | undefined;
 
 export const ServiceSecretsContent = () => {
     const client = useQueryClient();
+    // How a change is proven on this node: the admin's passkey, or the box that asks for the admin's secret key.
+    const vaultTouch = useVaultTouch();
     const { data: contents, error } = useQuery({
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
@@ -69,8 +74,10 @@ export const ServiceSecretsContent = () => {
     ].sort();
     const isSet = (name: string) => contents?.secrets.includes(name) ?? false;
     const touchNote = contents?.development
-        ? "This is a test node: no passkey is asked for."
-        : "You will be asked to touch your passkey.";
+        ? vaultTouch.byKey
+            ? "This is a test node: no secret key is asked for."
+            : "This is a test node: no passkey is asked for."
+        : vaultTouch.words.before;
 
     const close = () => {
         setEditing(undefined);
@@ -87,7 +94,7 @@ export const ServiceSecretsContent = () => {
         setSaid("");
         try {
             const now = await vault.change(method, name, {
-                passkeys: navigator.credentials,
+                ...vaultTouch.how,
                 development: contents.development,
                 value: secret,
             });
@@ -100,11 +107,7 @@ export const ServiceSecretsContent = () => {
             );
             close();
         } catch (e) {
-            setSaid(
-                wasCancelled(e)
-                    ? "The passkey was not touched: nothing was changed."
-                    : words(e),
-            );
+            setSaid(wasCancelled(e) ? vaultTouch.words.notGiven : words(e));
         } finally {
             setBusy(false);
         }

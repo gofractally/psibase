@@ -7,6 +7,8 @@ export * from "./tapos";
 export * from "./verifier";
 export * from "./wif";
 export * from "./webauthn-recover";
+// P-256 from a private key held as bytes, which is never made text: its public point and a signature over a digest (p256.ts).
+export { p256PublicPoint, p256SignDigest } from "./p256";
 export * from "./messaging";
 export * from "./utils";
 export * from "./prompts";
