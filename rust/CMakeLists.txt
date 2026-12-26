@@ -1220,6 +1220,26 @@ set_tests_properties(rust-node-ui-events-test_slowest_is_shed
     TIMEOUT 1800
 )
 
+# The sign-up service's roads that act for a guest, against a page of
+# another host (gofractally/psibase#3386; programs/psinode/tests/
+# test_signup.py, the C++ node's test too), with psinode-rs as the node: no
+# road takes a body a page can send without asking, and a guest's cookie on
+# a request that names another origin is no guest. Two cases of that file;
+# its first (test_own_pages) is not among them: nobody has tried it on the
+# Rust node.
+add_test(
+    NAME rust-node-signup-guest-roads
+    COMMAND ${rust_node_python_test} --test test_signup --time-limit 600
+            TestSignup.test_guest_roads_from_another_hosts_page
+            TestSignup.test_guest_cookie_from_another_hosts_page_is_no_guest
+)
+set_tests_properties(rust-node-signup-guest-roads PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # A query that names the block it wants to be answered at or after
 # (gofractally/psibase#2425; programs/psinode/tests/test_at_least_block.py):
 # held until the block is published or the wait ends, eight at a time for a
