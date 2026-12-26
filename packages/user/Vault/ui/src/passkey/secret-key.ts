@@ -205,10 +205,15 @@ export interface GatedParts {
  * is already beside the button.
  *
  * A key that is not whole yet is said quietly; what more typing cannot put right is said as a fault (`notice`).
+ *
+ * RETURN IN THE FIELD IS THE BUTTON'S PRESS: a browser submits a form from its field, and the form's submit is what
+ * is set here. So the keyboard's own key says so (`enterkeyhint`): on a phone the keyboard can stand over the button,
+ * and its key is then the way on.
  */
 export const gatedForm = (parts: GatedParts, words: (text: string) => string, onText: (text: string) => void): void => {
     const { form, field, go, why } = parts;
     let given = false;
+    field.setAttribute("enterkeyhint", "go");
     const look = (): boolean => {
         const typed = asTyped(field.value);
         if (typed !== field.value) field.value = typed;
@@ -250,6 +255,13 @@ export type Maker = { createElement(tag: string): HTMLElement };
  * What a key looks like is the field's example. The button, and why it is off, beside it: `gatedForm`, with the
  * count of characters as they are typed, hidden or shown.
  *
+ * THE BUTTON IS THE FIRST THING UNDER THE KEY'S FIELD WHENEVER IT CAN BE PRESSED, and with nothing typed: a phone's
+ * keyboard leaves little room under a field. "Show" is in the field's own line, at its right end (`key-line`,
+ * vault.css), and only the reason's line is ever between the field and the button, while the button is off for what
+ * is typed. A keyboard walks them as the document has them: the name, the key, "Show", the button, the way back.
+ * The keyboard's own key is the way on as well: in the key's field it is the button's press (`gatedForm`), and in the
+ * name's field it says what return does there with no key typed, which is to put the caret in the key's field.
+ *
  * `onKey` is given the 32 bytes, once. THE FIELD IS NOT EMPTIED HERE: the page empties it a little after the form
  * is out of view, for a manager that reads a form late (page.ts). Going back to the passkey empties it at once.
  *
@@ -273,7 +285,7 @@ export const secretKeyForm = (
     nameLabel.textContent = WORDS.name;
     nameLabel.htmlFor = "sk-name";
     const name = page.createElement("input") as HTMLInputElement;
-    for (const [mark, value] of Object.entries({ id: "sk-name", name: "username", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false" })) name.setAttribute(mark, value);
+    for (const [mark, value] of Object.entries({ id: "sk-name", name: "username", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false", enterkeyhint: "next" })) name.setAttribute(mark, value);
     name.value = account;
     const label = page.createElement("label") as HTMLLabelElement;
     label.textContent = WORDS.label;
@@ -291,14 +303,14 @@ export const secretKeyForm = (
         "aria-describedby": "sk-why",
     }))
         field.setAttribute(mark, value);
-    const row = page.createElement("p");
-    row.className = "row";
+    const line = page.createElement("div");
+    line.className = "key-line";
     const show = page.createElement("button") as HTMLButtonElement;
     show.type = "button";
     show.id = "sk-show";
     show.className = "link";
     show.textContent = WORDS.show;
-    row.append(show);
+    line.append(field, show);
     const why = page.createElement("p");
     why.id = "sk-why";
     why.setAttribute("role", "status");
@@ -336,7 +348,7 @@ export const secretKeyForm = (
         field.value = "";
         onBack();
     });
-    form.append(nameLabel, name, label, field, row, why, go, back);
+    form.append(nameLabel, name, label, line, why, go, back);
     return form;
 };
 

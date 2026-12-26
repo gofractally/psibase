@@ -252,7 +252,14 @@ describe("what is said of what is typed so far", () => {
 /** A form's elements, as much of them as `gatedForm` touches; `press`: what a browser does at a press of the button. */
 const gated = (held = "") => {
     const did = { prevented: 0, focused: 0 };
-    const field = { value: held, oninput: null as null | (() => void), onchange: null as null | (() => void), focus: () => void did.focused++ };
+    const field = {
+        value: held,
+        attributes: {} as Record<string, string>,
+        oninput: null as null | (() => void),
+        onchange: null as null | (() => void),
+        focus: () => void did.focused++,
+        setAttribute: (name: string, value: string) => void (field.attributes[name] = value),
+    };
     const form = { onsubmit: null as null | ((event: { preventDefault(): void }) => void) };
     const go = { attributes: {} as Record<string, string>, disabled: false, setAttribute: (name: string, value: string) => void (go.attributes[name] = value) };
     const why = { textContent: "left from before", className: "small notice", hidden: false };
@@ -345,6 +352,13 @@ describe("a form that takes a key", () => {
         expect(s.did).toEqual({ prevented: 1, focused: 1 });
         expect(s.shown()).toEqual({ off: true, said: { words: "why: 52", fault: true } });
     });
+
+    it("SAYS ON THE KEYBOARD'S OWN KEY THAT RETURN IN THE FIELD IS THE BUTTON'S PRESS, on the field of whichever form it is given", () => {
+        // (Return in a form's field is the form's submit in a browser: the handler `press` calls here. The forms it
+        // is given are the key's, and a passkey's password on the two pages that ask for one; those two are given
+        // to it by their pages, which no test here draws.)
+        expect(gated().field.attributes.enterkeyhint).toBe("go");
+    });
 });
 
 // ------------------------------------------------------------------ the form
@@ -362,6 +376,8 @@ type Fake = {
     className?: string;
     htmlFor?: string;
     noValidate?: boolean;
+    tabIndex?: number;
+    disabled?: boolean;
     focused: number;
     setAttribute(name: string, value: string): void;
     getAttribute(name: string): string | null;
@@ -406,7 +422,8 @@ const drawn = (onKey: (secret: Uint8Array) => void = () => undefined, onBack: ()
     const [name, field] = made.filter((el) => el.tag === "input");
     const [show, go, back] = made.filter((el) => el.tag === "button");
     const [nameLabel, label] = made.filter((el) => el.tag === "label");
-    const [row, why] = made.filter((el) => el.tag === "p");
+    const [why] = made.filter((el) => el.tag === "p");
+    const [line] = made.filter((el) => el.tag === "div");
     const type = (text: string) => {
         field.value = text;
         field.fire("input");
@@ -415,7 +432,21 @@ const drawn = (onKey: (secret: Uint8Array) => void = () => undefined, onBack: ()
     const off = () => go.attributes["aria-disabled"] === "true";
     /** What is beside the button: its words where it is shown, and whether it is said as a fault. */
     const said = () => (why.hidden ? undefined : { words: why.textContent, fault: why.className === "small notice" });
-    return { made, form, name, field, show, go, back, nameLabel, label, row, why, type, off, said };
+    return { made, form, name, field, show, go, back, nameLabel, label, line, why, type, off, said };
+};
+
+/** What an element is called: its id where it has one, else its class. */
+const named = (el: Fake) => el.attributes.id ?? el.id ?? el.className ?? el.tag;
+
+/**
+ * WHERE A KEYBOARD'S TAB STOPS IN `el`, in order: its fields and buttons as the document has them, one with a tab
+ * index above 0 before the others, and one with a tab index under 0, or one a browser holds disabled, not at all.
+ */
+const stops = (el: Fake): Fake[] => {
+    const inOrder = (at: Fake): Fake[] => [at, ...at.children.flatMap(inOrder)];
+    const index = (at: Fake) => at.tabIndex ?? Number(at.attributes.tabindex ?? 0);
+    const all = inOrder(el).filter((at) => (at.tag === "input" || at.tag === "button") && !at.disabled && index(at) >= 0);
+    return [...all.filter((at) => index(at) > 0).sort((a, b) => index(a) - index(b)), ...all.filter((at) => index(at) === 0)];
 };
 
 describe("the form the key is typed in", () => {
@@ -425,15 +456,41 @@ describe("the form the key is typed in", () => {
         expect(made).toEqual([]);
     });
 
-    it("is the account's name, its key with Show beside it, the reason's line, one primary button and the way back, on the vault's own page", () => {
-        const { made, form, name, field, show, go, back, nameLabel, label, row, why } = drawn();
+    it("is the account's name, its key with Show in the key's own line, the reason's line, one primary button and the way back, on the vault's own page", () => {
+        const { made, form, name, field, show, go, back, nameLabel, label, line, why } = drawn();
         expect(made.filter((el) => el.tag === "input")).toEqual([name, field]);
-        expect(form.children).toEqual([nameLabel, name, label, field, row, why, go, back]);
-        expect(row.children).toEqual([show]);
+        expect(form.children).toEqual([nameLabel, name, label, line, why, go, back]);
+        // (THE KEY'S OWN LINE: the field, and Show after it. Nothing else is in it.)
+        expect(line.children.map(named)).toEqual(["sk-field", "sk-show"]);
         expect(made.filter((el) => el.className === "primary")).toEqual([go]);
         expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", "Continue", "button", "Use a passkey instead"]);
         expect([nameLabel.textContent, nameLabel.htmlFor, label.textContent, label.htmlFor]).toEqual(["Username", name.attributes.id, "Secret key", field.attributes.id]);
-        expect([show.type, show.className, row.className]).toEqual(["button", "link", "row"]);
+        expect([show.type, show.className, line.className]).toEqual(["button", "link", "key-line"]);
+    });
+
+    it("IS WALKED BY A KEYBOARD AS IT READS: the name, the key, Show, the button, the way back, and every one of them is a stop", () => {
+        expect(stops(drawn().form).map(named)).toEqual(["sk-name", "sk-field", "sk-show", "sk-go", "sk-back"]);
+    });
+
+    it("HAS THE BUTTON AS THE FIRST THING UNDER THE KEY'S LINE with nothing typed and with a whole key; while a key is typed only the reason's line is between, and it is never under the button", () => {
+        const { form, line, type } = drawn();
+        /** What is drawn under the key's line, from it down. */
+        const under = () => form.children.slice(form.children.indexOf(line) + 1).filter((el) => !el.hidden).map(named);
+        expect(under()).toEqual(["sk-go", "sk-back"]);
+        type(KEY.slice(0, 31));
+        expect(under()).toEqual(["sk-why", "sk-go", "sk-back"]);
+        type(PASTED);
+        expect(under()).toEqual(["sk-go", "sk-back"]);
+    });
+
+    it("SAYS ON THE KEYBOARD'S OWN KEY WHAT RETURN DOES: in the key's field the button's press; in the name's field, with no key typed, the way on to the key's field", () => {
+        const { form, name, field } = drawn();
+        expect(field.attributes.enterkeyhint).toBe("go");
+        expect(name.attributes.enterkeyhint).toBe("next");
+        // (Return in either field is the form's submit in a browser. With no key typed it gives nothing, and the
+        // caret is in the key's field.)
+        form.fire("submit");
+        expect(field.focused).toBe(1);
     });
 
     it("says of the way back what the page that draws it says it is, where that is not the way to a passkey", () => {

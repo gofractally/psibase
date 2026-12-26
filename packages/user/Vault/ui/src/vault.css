@@ -161,6 +161,15 @@ ul.safe li {
 /* (16 px, as every field: at 13.5 px WebKit on a phone zoomed the page in as the key field took the caret, and the
    key screens stood wider than the window, their fields partly off its right side.) */
 #sk-field { font: 16px ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* THE KEY'S OWN LINE (src/passkey/secret-key.ts `secretKeyForm`): the field, and "Show" after it at the line's right
+   end, as high as the field and as wide whichever of its two words it says, so that the field keeps its width at a
+   press. Nothing but the reason's line (below) is then ever between the field and the button under it: a phone's
+   keyboard leaves little room there. */
+.key-line { display: flex; align-items: stretch; gap: 6px; }
+.key-line input { flex: 1; min-width: 0; }
+.key-line button.link { flex: none; display: flex; align-items: center; justify-content: center; min-width: 52px; padding: 0 6px; font-size: 13.5px; }
+/* (Where a finger presses: 44 px high at the least, whatever a field's height becomes.) */
+@media (pointer: coarse) { .key-line button.link { min-height: 44px; } }
 
 /* Why a form's button is off, in one line between the field and the button: quiet while what is typed is only not
    whole yet, in the colour of a fault where more typing cannot put it right (src/passkey/secret-key.ts
