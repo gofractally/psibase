@@ -116,9 +116,10 @@ stored, so that no block can lead to an account that verify mode cannot run:
   (after the check that the account is flagged for verify mode, which has the text it had). No
   block, header or delta leads there, nor a snapshot file that is taken. It is the last lock,
   and the one that is live for a row that came into a database in any other way (a snapshot
-  from a peer, above); the test reaches it by writing the row into the database directly. The check is on the account's row, which is
-  where the node finds the code to run. A way to pick the code that checks a claim by anything
-  else than that row (there is none in this tree) has to hold the same there.
+  from a peer, above); the test reaches it by writing the row into the database directly. The
+  check is on the account's row, which is where the node finds the code to run. A way to pick
+  the code that checks a claim by anything else than that row (there is none in this tree) has
+  to hold the same there.
 
 ## 2. Admission
 
