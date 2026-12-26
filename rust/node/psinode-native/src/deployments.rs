@@ -37,13 +37,15 @@ pub(crate) fn candidate(db: DbId, key: &[u8]) -> Option<u64> {
 }
 
 /// What the ends of blocks have done on this thread since it started:
-/// running totals, each thread its own.
+/// running totals, each thread its own. Each figure is counted where the
+/// thing is done, none is worked out from another; a block's end adds
+/// its figures when it has ended, and one that stops adds nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// Accounts whose leaf was made again from their rows.
     pub candidates: u64,
-    /// Reads of code rows and of rows of code entries: two for each
-    /// candidate.
+    /// Reads of code rows and of rows of code entries: one of each for a
+    /// candidate ([`leaf_of_rows`]).
     pub row_reads: u64,
     /// Reads of rows of the tree: the root row and forks.
     pub tree_reads: u64,
@@ -443,7 +445,8 @@ pub fn proof(db: &Database, account: AccountNumber) -> Result<Proved> {
 }
 
 /// The leaf the rows of a state give an account: of its code row and its
-/// row of code entries, two reads of the `native` database. Each row was
+/// row of code entries, two reads of the `native` database, each counted
+/// in `reads` where it is made ([`Work::row_reads`]). Each row was
 /// held to its form where a block wrote it (a service's put, the first
 /// block) and where a state delta brought it. A snapshot's rows are NOT
 /// held to their form one by one: the hash of the whole state, which the
@@ -451,10 +454,13 @@ pub fn proof(db: &Database, account: AccountNumber) -> Result<Proved> {
 /// here that is not of its form is damage to this node's state, or came
 /// in a snapshot the producers signed: either way it is not something the
 /// block did.
-fn leaf_of_rows(db: &Database, account: u64) -> Result<Option<Leaf>> {
+fn leaf_of_rows(db: &Database, account: u64, reads: &mut u64) -> Result<Option<Leaf>> {
     let id = AccountNumber::new(account);
-    let code = db
-        .kv_get_raw(DbId::Native, &psio::to_key(&psibase::code_key(id)))?
+    let mut read = |key: &[u8]| {
+        *reads += 1;
+        db.kv_get_raw(DbId::Native, key)
+    };
+    let code = read(&psio::to_key(&psibase::code_key(id)))?
         .map(|bytes| {
             psio::from_pssz::<CodeRow>(&bytes).map_err(|e| {
                 Error::msg(format!("the code row of account {id} does not decode: {e}"))
@@ -462,8 +468,7 @@ fn leaf_of_rows(db: &Database, account: u64) -> Result<Option<Leaf>> {
         })
         .transpose()?;
     let key = psio::to_key(&psibase::code_entries_key(id));
-    let entries = db
-        .kv_get_raw(DbId::Native, &key)?
+    let entries = read(&key)?
         .map(|bytes| {
             CodeEntriesRow::canonical(&key, &bytes).map_err(|why| {
                 Error::msg(format!("the row of code entries of account {id}: {why}"))
@@ -480,6 +485,7 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
         "the root row is not the root of the header before",
     )?;
     let mut candidates = 0;
+    let mut row_reads = 0;
     // An account whose primary is 0 is no account (the numbers 0 to 255:
     // no name's spelling is one, and 1 to 255 have a text all the same)
     // and has no leaf. Such a number is not looked at: its rows are not
@@ -489,13 +495,14 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
     let is_account = |account: &u64| AccountNumber::new(*account).base().value != 0;
     for account in accounts.iter().copied().filter(is_account) {
         candidates += 1;
-        tree.update(account, leaf_of_rows(db, account)?.as_ref())?;
+        let leaf = leaf_of_rows(db, account, &mut row_reads)?;
+        tree.update(account, leaf.as_ref())?;
     }
     tree.finish(previous)?;
     WORK.with(|work| {
         let mut total = work.get();
         total.candidates += candidates;
-        total.row_reads += 2 * candidates;
+        total.row_reads += row_reads;
         total.tree_reads += tree.reads;
         total.tree_writes += tree.writes;
         work.set(total);
