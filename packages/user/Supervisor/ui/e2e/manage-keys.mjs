@@ -10,10 +10,16 @@
 //   node manage-keys.mjs <port>
 //
 // (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
-// command-line check is skipped, and the run says so.
+// command-line check is skipped, and the run says so. (Supervisor ui e2e
+// production-signed-log.mjs hands both to the walk it starts. The client
+// first signs in as the account with the exported key file, `psibase
+// login`: a node that asks its visitors to sign in answers the client's own
+// questions to nobody else. It reaches the node through its socket; a node
+// that does not answer it there is reached at its https address with the CA
+// of PSIBASE_CA. Never plain http on a port.)
 // The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
-// directory is named with TOKENS_E2E: the account that sends a transfer
-// first accepts the network's token and claims its welcome, in the wallet.
+// directory is named with TOKENS_E2E: the account that sends a transfer is
+// first seen to have the sign-up's gift as its own, in the wallet.
 //
 // LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
 // counted from 1 in the order they are run), as it ends after its last, and
@@ -40,6 +46,7 @@ import {
     check,
     done,
     equip,
+    goesOnIn,
     newAccount,
     passkeys,
     person,
@@ -80,7 +87,7 @@ const step = async (p, label, fn) => {
 };
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
-const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
+const { NETWORK_TOKEN, WELCOME, giftIsOwn } = await import(new URL("welcome.mjs", tokensE2e).href);
 
 const A = readableName("ma1");
 const B = readableName("mb1");
@@ -270,21 +277,41 @@ await step(a, `the keys of ${A} are rows of the panel under "Key name" and "Key 
     return shown.join("; ");
 });
 
-const cli = process.env.PSIBASE && process.env.CHAIN_DIR
-    ? (...args) =>
-          execFileSync(process.env.PSIBASE, [...args, "-a", `http://${root.replace(/:\d+$/, "")}/`, "--proxy", `unix:${process.env.CHAIN_DIR}/socket`], {
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-          })
-    : undefined;
+// THE COMMAND-LINE CLIENT, for the one check that needs it. PSIBASE is the client and CHAIN_DIR the node's
+// directory. THE WAYS TO THE NODE, in the order they are tried: through its socket; and, where the node does not
+// answer the client there, at its https address, which the client trusts by the CA of PSIBASE_CA (as part 1 of the
+// production walk reaches a node started as a person starts one). The step says which way it took. Never plain http
+// on a port.
+const clientWays =
+    process.env.PSIBASE && process.env.CHAIN_DIR
+        ? [
+              { name: "the node's socket", to: ["-a", `http://${root.replace(/:\d+$/, "")}/`, "--proxy", `unix:${process.env.CHAIN_DIR}/socket`] },
+              { name: "the node's https address", to: ["-a", `${S}://${root}/`] },
+          ]
+        : undefined;
+/**
+ * The client, one way to the node. `token`: who is asking, as `psibase login` printed it; it is handed to the client
+ * IN ITS ENVIRONMENT (PSIBASE_TOKEN), never as an argument, and is printed nowhere.
+ */
+const cli = (way, token, ...args) => {
+    const env = { ...process.env };
+    delete env.PSIBASE_TOKEN;
+    if (token) env.PSIBASE_TOKEN = token;
+    return execFileSync(process.env.PSIBASE, [...args, ...way.to], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000, env });
+};
+/** What the client said of a failure: its lines that name one, or all it said. */
+const clientSaid = (e) => {
+    const said = String(e.stderr ?? "") + String(e.stdout ?? "") || String(e.message);
+    return (said.split("\n").filter((l) => /abort|error|invalid|refus|fail|denied/i.test(l)).join(" | ") || said).replace(/\s+/g, " ").trim();
+};
 
 await step(a, `export signing key: shown on the vault's page after the passkey, as text and as a key file, and nowhere else; the command-line client signs as ${A} with either`, async (page) => {
     await manage(page, A);
     a.log.length = 0;
     await act(page, "Export signing key");
     await page.waitForSelector("#export:not([hidden]) #export-wif", { timeout: T });
-    const at = new URL(page.url());
-    check(at.host === `vault.${root}` && at.pathname === "/passkey.html", `the key is shown at ${page.url()}`);
+    const shownAt = new URL(page.url());
+    check(shownAt.host === `vault.${root}` && shownAt.pathname === "/passkey.html", `the key is shown at ${page.url()}`);
     check(prompts(a).get === 1, `the passkey was asked for ${prompts(a).get} times`);
     const wif = (await page.locator("#export-wif").innerText()).trim();
     check(/^[KL][1-9A-HJ-NP-Za-km-z]{51}$/.test(wif), "what is shown is not a key in the usual text form");
@@ -299,39 +326,58 @@ await step(a, `export signing key: shown on the vault's page after the passkey, 
     check(!(await page.content()).includes(wif), "the key is on the manage page");
     // The key is the account's signing key on the chain: the command-line
     // client pushes an action as the account with it.
-    if (!cli) return "shown and downloaded; the command-line check was skipped (set PSIBASE and CHAIN_DIR)";
+    if (!clientWays) return "shown and downloaded; the command-line check was skipped (set PSIBASE and CHAIN_DIR)";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "export-key-"));
-    const actions = path.join(dir, "actions.json");
-    // An ordinary action, sent by the account: the chain takes it only with the account's signature.
-    const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-    fs.writeFileSync(actions, JSON.stringify([{ sender: A, service: "tokens", method: "getBalance", data: { token_id: token, account: A } }]));
-    const keyFile = path.join(dir, `${A}.active.pem`);
-    fs.writeFileSync(keyFile, pem, { mode: 0o600 });
-    const wifFile = path.join(dir, `${A}.active.wif`);
-    fs.writeFileSync(wifFile, wif + "\n", { mode: 0o600 });
-    const push = (key) => {
-        try {
-            return { ok: true, out: cli("push", "-s", key, actions) };
-        } catch (e) {
-            const said = String(e.stderr ?? "") + String(e.stdout ?? "") || String(e.message);
-            return { ok: false, out: said.split("\n").filter((l) => /abort|error|invalid|refus/i.test(l)).join(" | ") || said };
+    // (The four files this part writes, by their names: they and the folder are gone when the part ends, passed or failed.)
+    const files = { actions: path.join(dir, "actions.json"), key: path.join(dir, `${A}.active.pem`), wif: path.join(dir, `${A}.active.wif`), other: path.join(dir, "other.pem") };
+    try {
+        // An ordinary action, sent by the account: the chain takes it only with the account's signature. (It asks the
+        // node which token the network bills in and changes nothing: no token's number is needed for it, and none is
+        // read from a file.)
+        fs.writeFileSync(files.actions, JSON.stringify([{ sender: A, service: "genesis", method: "get_token", data: {} }]));
+        fs.writeFileSync(files.key, pem, { mode: 0o600 });
+        fs.writeFileSync(files.wif, wif + "\n", { mode: 0o600 });
+        // THE CLIENT SIGNS IN AS THE ACCOUNT WITH THE KEY FILE, `psibase login`, as packages/local/XAdmin/ui/e2e/
+        // production-handover.mjs's command line does: a node that asks its visitors to sign in answers the client's
+        // own question before a push (the schema the action is packed with) to nobody else. THE WAY TAKEN is the
+        // first on which the client is signed in AND its action, signed with the key file, is taken by the chain.
+        let way;
+        let token = "";
+        const unanswered = [];
+        for (const one of clientWays) {
+            try {
+                const printed = cli(one, undefined, "login", "--sign", files.key, A).trim().split("\n").filter(Boolean).pop() ?? "";
+                if (printed.length <= 20) throw new Error("psibase login printed no token");
+                cli(one, printed, "push", "-s", files.key, files.actions);
+                [way, token] = [one, printed];
+                break;
+            } catch (e) {
+                unanswered.push(`through ${one.name}: ${clientSaid(e).slice(-240)}`);
+            }
         }
-    };
-    const withPem = push(keyFile);
-    check(withPem.ok, `the client could not sign with the key file: ${withPem.out.slice(-300)}`);
-    const withWif = push(wifFile);
-    check(withWif.ok, `the client could not sign with the key text: ${withWif.out.slice(-300)}`);
-    // And not with some other key.
-    const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
-    const otherFile = path.join(dir, "other.pem");
-    fs.writeFileSync(otherFile, other, { mode: 0o600 });
-    check(!push(otherFile).ok, "the client's action went through with a key that is not the account's");
-    fs.rmSync(keyFile);
-    fs.rmSync(wifFile);
-    fs.rmSync(otherFile);
-    fs.rmSync(actions);
-    fs.rmdirSync(dir);
-    return "shown, downloaded, and used by the command-line client as a key file and as text; another key is refused";
+        check(way, `the client could not sign in as ${A} and sign with the key file, ${unanswered.join("; ")}`);
+        const push = (key) => {
+            try {
+                return { ok: true, out: cli(way, token, "push", "-s", key, files.actions) };
+            } catch (e) {
+                return { ok: false, out: clientSaid(e) };
+            }
+        };
+        const withWif = push(files.wif);
+        check(withWif.ok, `the client could not sign with the key text, through ${way.name}: ${withWif.out.slice(-300)}`);
+        // And not with some other key (signed in as the account all the same: what is refused is the signature).
+        fs.writeFileSync(files.other, crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+        const withOther = push(files.other);
+        check(!withOther.ok, "the client's action went through with a key that is not the account's");
+        return `shown, downloaded, and used by the command-line client, signed in as ${A} with the key file through ${way.name}${unanswered.length ? ` (NOT ${unanswered.join("; ")})` : ""}, as a key file and as text; another key is refused: "${withOther.out.slice(-200)}"`;
+    } finally {
+        for (const file of Object.values(files)) fs.rmSync(file, { force: true });
+        try {
+            fs.rmdirSync(dir);
+        } catch (e) {
+            console.log(`     LEFT BEHIND: ${dir} (${e.code ?? e.message})`);
+        }
+    }
 });
 
 await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it after a provider sign-in: ${A} is in use again and signs`, async (page) => {
@@ -524,7 +570,19 @@ accounts({ C });
 const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];
-process.on("exit", () => children.forEach((child) => child.kill()));
+// ON ANY END OF THE WALK FROM HERE (its last step, a step that failed, LAST_STEP, a signal the browser library ends
+// the run on): the terminal clients it started are ended, and ITS WORK FOLDER GOES: the one file that is ever written
+// in it, by its name, and then the folder itself, which is removed only if it is empty. Nothing is removed by a
+// pattern. (An end nothing can act at, a kill that cannot be caught, leaves the folder.)
+process.on("exit", () => {
+    children.forEach((child) => child.kill());
+    try {
+        fs.rmSync(path.join(work, "onetime.pem"), { force: true });
+        fs.rmdirSync(work);
+    } catch (e) {
+        console.log(`LEFT BEHIND: the walk's work folder ${work} (${e.code ?? e.message})`);
+    }
+});
 const text = async (page) => (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
 const chainKey = async (p, name) => {
     const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
@@ -636,27 +694,35 @@ const sendOne = async (p) => {
 };
 
 /**
- * What a sign-up is sent WAITS, held by `genesis`, until the person accepts
- * the network's token: until then their own balance is 0 and the wallet has
- * no transfer for them to make. The person presses, in the wallet (the
- * token's row says what waits; its screen has the acceptance and the claim,
- * one transaction). Returns what was claimed of which token.
+ * WHAT A SIGN-UP THROUGH THE PAGES LEAVES IN THE WALLET (gofractally/psibase#2532): the account's first transaction,
+ * signed in the vault's window, accepted the network's token and took the invite's gift. NOTHING WAITS, and the
+ * person has nothing to press before they can send. What they see: the wallet's list has ONE row of the network's
+ * token, named as the wallet names it, with the gift as the amount that is theirs and no line of something waiting;
+ * and that token's own screen shows the gift as the account's own, with no acceptance asked and nothing held for it
+ * by `genesis` (Tokens e2e welcome.mjs `giftIsOwn`). The token's number is read from the row. Returns what was
+ * seen, of which token.
  */
-const acceptWaiting = async (p) => {
+const giftArrived = async (p) => {
     await p.page.goto(`${S}://${wallet}.${root}/`);
-    const row = p.page.locator('a[href^="/token/"]').filter({ has: p.page.locator('[data-testid="token-waiting"]') });
-    await row.first().waitFor({ timeout: T });
-    check((await row.count()) === 1, `${await row.count()} tokens wait for a new account`);
-    const psi = (await row.getAttribute("href")).slice("/token/".length);
-    return `${await claimWelcome(p.page, { root, psi })} (token ${psi})`;
+    const row = p.page.locator('a[data-testid="token-row"]').filter({ has: p.page.locator('[data-testid="token-name"]', { hasText: new RegExp(`^\\s*${NETWORK_TOKEN}\\s*$`) }) });
+    await row.first().waitFor({ timeout: 60000 });
+    check((await row.count()) === 1, `the wallet's list has ${await row.count()} rows of ${NETWORK_TOKEN}`);
+    // (The amount that is the person's own, as Tokens e2e dock.mjs reads it from the same row.)
+    await row.locator('[data-testid="token-amount"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
+    const waits = row.locator('[data-testid="token-waiting"]');
+    check((await waits.count()) === 0, `the wallet's list says of ${NETWORK_TOKEN}: "${(await waits.first().innerText().catch(() => "")).replace(/\s+/g, " ").trim()}"`);
+    const psi = (await row.getAttribute("data-token")) ?? "";
+    check(/^\d+$/.test(psi), `the row of ${NETWORK_TOKEN} names its token as ${JSON.stringify(psi)}`);
+    return `${await giftIsOwn(p.page, { root, psi })} (token ${psi})`;
 };
 
 let c;
 let d;
 let stale;
 await step(a, `${C} is made in a first browser and signed in to in a second with the same passkey; in the SECOND, "Sign out other devices" replaces ${C}'s signing key`, async () => {
-    // The first browser signs up at the wallet.
-    c = await person("C", false);
+    // The first browser signs up at the wallet. (The step is in ITS window from here: what a failure records is of
+    // the window the step stands in, signin-lib.mjs `goesOnIn`.)
+    c = goesOnIn(await person("C", false));
     await c.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
     await welcome(c.page);
     await signUp(c, C, { host: `${wallet}.${root}` });
@@ -665,11 +731,11 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const kept = await vaultKeys(c);
     check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
     stale = kept[0].id;
-    // While its key is the chain's: the person accepts the network's token
-    // and claims what the sign-up sent, so that there is something to send.
-    const claimed = await acceptWaiting(c);
-    // The second browser: the same passkey, and its password typed.
-    d = await person("D", false);
+    // While its key is the chain's: what the sign-up gave is the account's own, in the wallet, with nothing for the
+    // person to press: there is something to send.
+    const gift = await giftArrived(c);
+    // The second browser: the same passkey, and its password typed. (The step is in its window from here.)
+    d = goesOnIn(await person("D", false));
     for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
         await d.cdp.send("WebAuthn.addCredential", { authenticatorId: d.authenticatorId, credential });
     await d.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
@@ -684,7 +750,7 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const now = await chainKey(d, C);
     check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
     check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `${claimed}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
+    return `${gift}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
 });
 
 await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
@@ -701,6 +767,8 @@ await step(c, `the terminal sign-in page, in the first browser, which still keep
 });
 
 await step(c, `the signing key is replaced on the other device again, so that the first browser keeps an old key once more`, async () => {
+    // (Done in the second browser's window: the step stands there.)
+    goesOnIn(d);
     await manage(d.page, C);
     await act(d.page, "Sign out other devices");
     await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
@@ -765,12 +833,15 @@ await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signin
 });
 
 await step(c, `the signing key is replaced on the other device once more, and the first browser, which again keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
+    // (First in the second browser's window, then in the first's again: the step stands where it acts.)
+    goesOnIn(d);
     await manage(d.page, C);
     await act(d.page, "Sign out other devices");
     await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
     const now = await chainKey(d, C);
     const before = await vaultKeys(c);
     check(before.length === 1 && xOf(before[0].id) !== xOf(now.key), `the first browser's vault keeps ${JSON.stringify(before)}`);
+    goesOnIn(c);
     await page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/`);
     await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
     await page.click("#btn-forget");

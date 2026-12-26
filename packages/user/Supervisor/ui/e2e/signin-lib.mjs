@@ -177,24 +177,42 @@ export const snap = async (p, name, { fullPage = true } = {}) => {
     await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
+// THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
+// browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
+// RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the
+// step was started with: a record of a window nothing was waited for in says nothing of the failure.
+let hand;
+/** The step goes on in `p`'s window from here. Gives `p`. */
+export const goesOnIn = (p) => (hand = p);
+/** What a window is called in a failure's lines. */
+const windowOf = (p) => (p.label ? `${p.label}'s window` : "the step's window");
 export const step = async (p, label, fn) => {
     p.log.length = 0;
     p.visited.length = 0;
+    hand = p;
     try {
         const out = await fn(p.page);
         results.push(true);
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        // First, before anything that waits on the page: what it had asked for and not been answered.
+        // (The window the step stood in when it failed.)
+        const w = hand;
+        // First, before anything that waits on a page: what EVERY window had asked for and not been answered, each
+        // line with its window and whether the step stood there (a request another window waits for is not what this
+        // step waited for).
         const now = Date.now();
-        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
-        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
-        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
-        console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
-        const text = await p.page.locator("body").innerText().catch(() => "");
+        for (const one of new Set([w, ...people])) {
+            const waited = [...(one.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
+            for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms in ${windowOf(one)}, ${one === w ? "where the step stood" : "NOT where the step stood"}: ${o.what}`);
+        }
+        for (const one of people) if (one !== w) console.log(`     ${windowOf(one)}, not recorded below, is at ${one.page.url().slice(0, 140)}`);
+        console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
+        for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
+        console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
+        const text = await w.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-25)) console.log("     " + l);
+        for (const l of w.log.slice(-25)) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);
