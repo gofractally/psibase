@@ -6,6 +6,12 @@
 // packs them, the bytes each is hashed as, its id, and bytes that are NOT a header.
 //
 // The files are read from the repository, not copied here: one that is missing fails this whole file.
+//
+// THE PROOFS' FILE WAS WRITTEN WITH HEADERS THAT HAVE NO `deploymentRoot`, which the header of every block has: as
+// the file has them, each of its proofs is refused at "header", and one test below holds exactly that (`filed`).
+// Every other test tries the file's records WITH A ROOT GIVEN TO EACH HEADER BY THE TEST (./inclusion-proof-rooted.ts
+// says how, and what of a case moves: its header, its packed record and its block's id, and nothing else). When
+// the file's own headers carry roots, `rooted` changes nothing and `filed` proves: that one test then turns over.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
@@ -14,6 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, TREE_LEAF_BYTES, TREE_NODE_BYTES, checkInclusionProof, pathOf, readHashedHeader } from "./inclusion-proof";
+import { TEST_DEPLOYMENT_ROOT, blockIdByHand, headerWithRoot, rooted } from "./inclusion-proof-rooted";
 
 type Fold = { level: number; index: number; side: "left" | "right"; other: string; value: string };
 type Proves = {
@@ -42,7 +49,10 @@ type HeaderCase = { name: string; blockNum: number; members: { previous: string;
 type HeaderRefused = { name: string; of: string; bytes: string };
 
 const folder = resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors");
-const vectors = JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] };
+/** The proofs' file AS IT IS: headers with no root. */
+const file = JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] };
+/** Its cases with a root in each header (./inclusion-proof-rooted.ts): what the tests try, but for `filed`. */
+const vectors = rooted(file);
 const headers = JSON.parse(readFileSync(resolve(folder, "block-header-v2.json"), "utf8")) as { cases: HeaderCase[]; refused: HeaderRefused[] };
 
 /** A case by its name; a file that has no such case fails the test that asks. */
@@ -52,6 +62,8 @@ const named = <T extends { name: string }>(cases: T[], name: string): T => {
     return found;
 };
 const proves = (name: string) => named(vectors.proves, name);
+/** A proof as the file has it: its header has no root. */
+const filed = (name: string) => named(file.proves, name);
 
 const PROVES = [
     "the only transaction of its block",
@@ -140,12 +152,40 @@ const changed = (name: string, change: Partial<psio.Infer<typeof InclusionProofR
 const idOf = (name: string) => unhex(proves(name).transactionId);
 
 const AUTH_CODE = "the proof's header has authCode, which the bytes a block's id is the hash of never have";
+const NO_ROOT = "the proof's header has no deploymentRoot, which the header of every block has";
 const NOT_EXACT = "the proof's header is not exactly the packing of the header it holds";
 const NOT_A_HEADER = "the proof's header is not a packed block header";
 
 describe("a proof that a block holds a transaction: the worked examples", () => {
     it("the file has the cases this was written for, and a step is written down for each that must be refused", () => {
         expect({ proves: vectors.proves.map((one) => one.name), refused: vectors.refused.map((one) => one.name) }).toEqual({ proves: PROVES, refused: Object.keys(REFUSED_AT) });
+    });
+
+    it("AS THE FILE HAS THEM, each is refused at header for the root it has not: its header is an exact packing, with the id the file gives, of no block a node takes", () => {
+        // (THIS TEST TURNS OVER when the file's headers carry roots: each then proves as the file has it.)
+        const got = PROVES.map((name) => {
+            const one = filed(name);
+            const header = unhex(one.header);
+            return {
+                name,
+                // (The record reads the header and packs it back the same, and its id by hand is the file's: nothing is wrong with the bytes.)
+                packedAgain: hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(header))) === one.header,
+                idByHand: blockIdByHand(header, one.headerBlockNum) === one.blockId,
+                answer: checkInclusionProof(unhex(one.packed), unhex(one.transactionId), one.blockId),
+            };
+        });
+        expect(got).toEqual(PROVES.map((name) => ({ name, packedAgain: true, idByHand: true, answer: { proven: false, step: "header", why: NO_ROOT } })));
+    });
+
+    it("the root the tests give moves a case's header, its packed record and its block's id, and nothing else of it", () => {
+        for (const name of PROVES) {
+            const { header, packed, blockId, ...kept } = proves(name);
+            const { header: filedHeader, packed: filedPacked, blockId: filedId, ...was } = filed(name);
+            expect(kept, name).toEqual(was);
+            expect({ header: header === filedHeader, packed: packed === filedPacked, blockId: blockId === filedId }, name).toEqual({ header: false, packed: false, blockId: false });
+            expect(hex(BlockHeaderRecord.decode(unhex(header)).deploymentRoot ?? new Uint8Array(0)), name).toBe(hex(TEST_DEPLOYMENT_ROOT));
+            expect(blockId, name).toBe(blockIdByHand(unhex(header), kept.headerBlockNum));
+        }
     });
 
     for (const name of PROVES) {
@@ -293,8 +333,13 @@ describe("a proof that a block holds a transaction: what is refused, and where",
     it("a header a reader that skips would take: two places more at the end of its fixed part, which hold nothing", () => {
         // (The node side's own test makes this form the same way. A reader that skips reads the same header from
         // it, so the path folds to its trxHash: without this refusal it would prove a block of another id.)
+        // (The two places are `deltaSet`'s and `deploymentRoot`'s, both known to the record: a known place at the
+        // end that holds nothing is no packed header at all. Before the record had `deploymentRoot` the fifth was a
+        // place it did not know, and the form was refused as a header packed another way; that refusal is now held
+        // by the SIXTH place, below.)
         const first = "the first of nine (the longest path)";
-        const plain = unhex(proves(first).header);
+        // (The header as the file has it: three places, the last `previousDelta`'s.)
+        const plain = unhex(filed(first).header);
         const fixed = new DataView(plain.buffer).getUint32(0, true);
         if (fixed !== 152 + 12) throw new Error("the case's header has not the three places this form is made from");
         const header = new Uint8Array(plain.length + 8);
@@ -303,7 +348,7 @@ describe("a proof that a block holds a transaction: what is refused, and where",
         const view = new DataView(header.buffer);
         for (const at of [0, 4 + 152, 4 + 156, 4 + 160]) view.setUint32(at, view.getUint32(at, true) + 8, true);
         for (const at of [4 + fixed, 4 + fixed + 4]) view.setUint32(at, header.length - 4, true);
-        expect(checkInclusionProof(changed(first, { header }), idOf(first))).toEqual({ proven: false, step: "header", why: NOT_EXACT });
+        expect(checkInclusionProof(changed(first, { header }), idOf(first))).toEqual({ proven: false, step: "header", why: NOT_A_HEADER });
     });
 
     it("an input that fails when it is touched is refused, not thrown", () => {
@@ -320,13 +365,25 @@ describe("a proof that a block holds a transaction: what is refused, and where",
 describe("a block's header as it is hashed to the block's id (block-header-v2.json)", () => {
     const CASES = ["neither", "authCode", "previousDelta", "both", "newConsensus", "newConsensusAndPreviousDelta", "all"];
 
-    it("of every shape a node packs: its number, its id, the block before it and trxHash", () => {
+    it("of every shape the file has, none with a root: the record's exact packing, with the id the file gives; and refused by the rule for the root it has not", () => {
         for (const name of CASES) {
             const one = named(headers.cases, name);
-            const read = readHashedHeader(unhex(one.hashed));
+            const hashed = unhex(one.hashed);
+            // THE RECORD: the bytes are exactly its packing, and their id by hand is the file's.
+            expect({ packedAgain: hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(hashed))), id: blockIdByHand(hashed, one.blockNum) }, name).toEqual({ packedAgain: one.hashed, id: one.id });
+            // THE RULE: the header of every block has a root, and this one has none.
+            expect(readHashedHeader(hashed), name).toEqual({ proven: false, step: "header", why: NO_ROOT });
+        }
+    });
+
+    it("the same shapes with a root: its number, its id, the block before it and trxHash", () => {
+        for (const name of CASES) {
+            const one = named(headers.cases, name);
+            const header = headerWithRoot(unhex(one.hashed));
+            const read = readHashedHeader(header);
             expect("proven" in read ? read : { ...read, trxHash: hex(read.trxHash) }, name).toEqual({
                 blockNum: one.blockNum,
-                blockId: one.id,
+                blockId: blockIdByHand(header, one.blockNum),
                 previous: one.members.previous,
                 trxHash: one.members.trxHash,
             });
@@ -340,7 +397,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         }
     });
 
-    it("bytes that are not exactly the packing of the header they hold are not a header; the header each was made from is", () => {
+    it("bytes that are not exactly the packing of the header they hold are not a header; the header each was made from is one, once it has a root", () => {
         const REFUSED = [
             "fivePlacesFourthAndFifthEmpty",
             "fourPlacesFourthEmpty",
@@ -355,9 +412,132 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         ];
         for (const name of REFUSED) {
             const one = named(headers.refused, name);
-            expect(readHashedHeader(unhex(one.bytes)), name).toMatchObject({ proven: false, step: "header" });
-            expect(readHashedHeader(unhex(one.of)), `${name}: the header it was made from`).toMatchObject({ blockId: expect.stringMatching(/^[0-9a-f]{64}$/) });
+            // (Refused for its bytes, before the rule is asked: each is no packed header at all to a record that
+            // knows five places.)
+            expect(readHashedHeader(unhex(one.bytes)), name).toEqual({ proven: false, step: "header", why: NOT_A_HEADER });
+            expect(readHashedHeader(unhex(one.of)), `${name}: the header it was made from, as the file has it`).toEqual({ proven: false, step: "header", why: NO_ROOT });
+            expect(readHashedHeader(headerWithRoot(unhex(one.of))), `${name}: the header it was made from, with a root`).toMatchObject({ blockId: expect.stringMatching(/^[0-9a-f]{64}$/) });
         }
+    });
+});
+
+describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`, which holds a hash", () => {
+    // The header of every block carries the root of the chain's deployment: a fifth optional member after `deltaSet`,
+    // a SHA-256, in line. A reader whose record ends at `deltaSet` reads such a header, packs what it read back with
+    // four places, and refuses every proof over it at "header".
+    //
+    // THE HEADERS HERE ARE MADE BY HAND from the file's own headers (which have no root: `filed`), as the packing's
+    // rule says and with nothing of `BlockHeaderRecord` (`onePlaceMore`): what is held does not hang on what this
+    // reader's record declares. The record's own packing is held to the same bytes, and so is the root the other
+    // tests give the file's headers (./inclusion-proof-rooted.ts).
+    const FIXED = 152;
+    const NOTHING = new Uint8Array(0);
+    const places = (header: Uint8Array) => (new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, true) - FIXED) / 4;
+    /**
+     * `plain` with ONE PLACE MORE at the end of its fixed part, which holds `held`. A place says where what it holds
+     * begins, counted from after the four bytes that say how long the fixed part is, and it holds what lies from
+     * there to where the next place's begins (the last: to the end). So the fixed part is four bytes longer, every
+     * place it had says four more, the new place says where the old bytes ended, and `held` follows them.
+     */
+    const onePlaceMore = (plain: Uint8Array, held: Uint8Array): Uint8Array => {
+        const fixed = FIXED + 4 * places(plain);
+        const out = new Uint8Array(plain.length + 4 + held.length);
+        out.set(plain.subarray(0, 4 + fixed), 0);
+        out.set(plain.subarray(4 + fixed), 4 + fixed + 4);
+        out.set(held, plain.length + 4);
+        const view = new DataView(out.buffer);
+        view.setUint32(0, fixed + 4, true);
+        for (let at = 4 + FIXED; at < 4 + fixed; at += 4) view.setUint32(at, view.getUint32(at, true) + 4, true);
+        view.setUint32(4 + fixed, plain.length, true);
+        return out;
+    };
+    const ROOT = TEST_DEPLOYMENT_ROOT;
+    /** The file's proofs whose header has four places: `deltaSet` is there, with and without what lies before it. */
+    const FOUR = ["header with deltaSet alone", "header with previousDelta and deltaSet", "header with newConsensus, previousDelta and deltaSet"];
+    /** One whose header has three: `previousDelta` is its last. */
+    const THREE = "the first of nine (the longest path)";
+    /** The header of a proof AS THE FILE HAS IT, which must have so many places. */
+    const headerOf = (name: string, has: number): Uint8Array => {
+        const plain = unhex(filed(name).header);
+        if (places(plain) !== has) throw new Error(`the header of "${name}" has ${places(plain)} places, and this form is made from one of ${has}`);
+        return plain;
+    };
+    /** The proof `name` over `header` in place of its own, with no block to compare with. */
+    const over = (name: string, header: Uint8Array) => checkInclusionProof(changed(name, { header }), idOf(name));
+
+    it("the form made by hand is the node side's own: each of the file's headers with places more is made so from the header it names", () => {
+        // (The file's refused bytes have one place more than the header each was made from, or two with the first of
+        // them holding nothing; what the last place holds is what follows the old bytes.)
+        let made = 0;
+        for (const one of headers.refused) {
+            const [of, bytes] = [unhex(one.of), unhex(one.bytes)];
+            const more = places(bytes) - places(of);
+            if (more !== 1 && more !== 2) continue;
+            const held = bytes.subarray(of.length + 4 * more);
+            expect(hex(more === 1 ? onePlaceMore(of, held) : onePlaceMore(onePlaceMore(of, NOTHING), held)), one.name).toBe(one.bytes);
+            ++made;
+        }
+        expect(made).toBe(headers.refused.length);
+    });
+
+    it("is read, its id is the hash of exactly those bytes, and the proof over it is proven", () => {
+        for (const name of FOUR) {
+            const one = filed(name);
+            const header = onePlaceMore(headerOf(name, 4), ROOT);
+            const blockId = blockIdByHand(header, one.headerBlockNum);
+            const read = readHashedHeader(header);
+            expect("proven" in read ? read : { ...read, trxHash: hex(read.trxHash) }, name).toEqual({ blockNum: one.headerBlockNum, blockId, previous: one.headerPrevious, trxHash: one.headerTrxHash });
+            const answer = checkInclusionProof(changed(name, { header }), idOf(name), blockId);
+            expect(answer.proven ? { blockId: answer.blockId, header: hex(answer.header), leaf: hex(answer.leaf), root: hex(answer.root) } : answer, name).toEqual({ blockId, header: hex(header), leaf: one.leaf, root: one.root });
+        }
+    });
+
+    it("the record's own packing of that header is those bytes, the member it reads is the 32 bytes, and the root the other tests give the file's header is the same", () => {
+        for (const name of FOUR) {
+            const plain = headerOf(name, 4);
+            const header = onePlaceMore(plain, ROOT);
+            expect(hex(BlockHeaderRecord.encodeChecked({ ...BlockHeaderRecord.decode(plain), deploymentRoot: ROOT })), name).toBe(hex(header));
+            expect(hex(BlockHeaderRecord.decode(header).deploymentRoot ?? NOTHING), name).toBe(hex(ROOT));
+            expect(proves(name).header, name).toBe(hex(header));
+        }
+    });
+
+    it("with `deltaSet` absent before it: the fourth place holds nothing, the fifth the hash, and the proof over it is proven", () => {
+        const one = filed(THREE);
+        const plain = headerOf(THREE, 3);
+        const header = onePlaceMore(onePlaceMore(plain, NOTHING), ROOT);
+        const blockId = blockIdByHand(header, one.headerBlockNum);
+        const answer = checkInclusionProof(changed(THREE, { header }), idOf(THREE), blockId);
+        expect(answer.proven ? { blockId: answer.blockId, header: hex(answer.header), root: hex(answer.root) } : answer).toEqual({ blockId, header: hex(header), root: one.root });
+        expect(hex(BlockHeaderRecord.encodeChecked({ ...BlockHeaderRecord.decode(plain), deploymentRoot: ROOT }))).toBe(hex(header));
+        expect(proves(THREE).header).toBe(hex(header));
+    });
+
+    /** What the check answers for each of `forms` (a name of FOUR and the header to try): every one in one comparison, so that a run shows all that differ. */
+    const answers = (forms: [string, string, Uint8Array][]) => Object.fromEntries(forms.map(([name, what, header]) => [`${name}: ${what}`, over(name, header)]));
+    const allRefused = (forms: [string, string, Uint8Array][], why: string) => Object.fromEntries(forms.map(([name, what]) => [`${name}: ${what}`, { proven: false, step: "header", why }]));
+
+    it("a fifth place that is there and holds nothing is refused: the header without the member would have a second byte string", () => {
+        // (A place the record knows, at the end, that holds nothing: psio's own check refuses the bytes, and the
+        // comparison with the record's own packing stands behind it.)
+        const forms = FOUR.map((name): [string, string, Uint8Array] => [name, "a fifth place that holds nothing", onePlaceMore(headerOf(name, 4), NOTHING)]);
+        expect(answers(forms)).toEqual(allRefused(forms, NOT_A_HEADER));
+    });
+
+    it("a fifth place that holds another number of bytes than a hash's is refused: 1, 4, 5, 31 and 33", () => {
+        const forms = FOUR.flatMap((name) =>
+            [1, 4, 5, 31, 33].map((length): [string, string, Uint8Array] => [name, `a fifth place of ${length} bytes`, onePlaceMore(headerOf(name, 4), Uint8Array.from({ length }, (_, i) => i + 1))]),
+        );
+        expect(answers(forms)).toEqual(allRefused(forms, NOT_A_HEADER));
+    });
+
+    it("a sixth place is refused, whether it holds nothing, a byte or a hash", () => {
+        // (A place the record does not know: psio reads the header and skips it, and what refuses it is that the
+        // record's own packing of what was read has five places.)
+        const forms = FOUR.flatMap((name) =>
+            [NOTHING, Uint8Array.of(0x2a), ROOT].map((held): [string, string, Uint8Array] => [name, `a sixth place of ${held.length} bytes`, onePlaceMore(onePlaceMore(headerOf(name, 4), ROOT), held)]),
+        );
+        expect(answers(forms)).toEqual(allRefused(forms, NOT_EXACT));
     });
 });
 
