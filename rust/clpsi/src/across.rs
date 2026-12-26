@@ -63,6 +63,11 @@ pub struct Setup {
     pub home: Home,
     pub dev: HashMap<String, PathBuf>,
     pub local: bool,
+    /// THE HOLDER OF THE HOME'S OWN SESSION, where a living session of the
+    /// home opens the sides (a carry: [`home_side`]): the side on the
+    /// home's own network is reached with it ([`Side::args`]). None: a
+    /// run of its own, which has only what the sessions' files say.
+    pub own: Option<crate::node::Held>,
 }
 
 /// One network in this run: the session there, its driver, the bridge's
@@ -88,13 +93,7 @@ impl Side {
         details: bool,
     ) -> Result<Side> {
         let session = &place.session;
-        let args = NodeArgs {
-            api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
-            proxy: session.proxy.clone(),
-            ca: session.ca.clone(),
-            local: setup.local,
-            token: session.token.clone(),
-        };
+        let args = Side::args(setup, place)?;
         let node = args.node()?;
         let chain = match &session.chain {
             Some(chain) => chain.clone(),
@@ -122,6 +121,29 @@ impl Side {
             place: place.clone(),
             driver,
             bridge,
+        })
+    }
+
+    /// What the node of `place` is reached with. THE HOME'S OWN NETWORK IS
+    /// REACHED WITH THE HOME'S OWN HOLDER where the sides are opened by a
+    /// living session of the home ([`Setup::own`]): what the side sends
+    /// there is the token that session holds when it sends, and a renewal
+    /// made while the sides are open, by either driver, is what both send
+    /// from then on. No copy of the token is made for the side. Every
+    /// other place has a holder of its own, with the token its session's
+    /// file says.
+    pub(crate) fn args(setup: &Setup, place: &Place) -> Result<NodeArgs> {
+        let session = &place.session;
+        let token = match (place.home, &setup.own) {
+            (true, Some(own)) => own.clone(),
+            _ => crate::node::Held::of(session.token.clone()),
+        };
+        Ok(NodeArgs {
+            api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
+            proxy: session.proxy.clone(),
+            ca: session.ca.clone(),
+            local: setup.local,
+            token,
         })
     }
 
@@ -265,7 +287,7 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
         proxy: place.session.proxy.clone(),
         ca: place.session.ca.clone(),
         local: setup.local,
-        token: None,
+        token: crate::node::Held::default(),
     };
     let Ok(node) = args.node() else {
         return place.clone();
@@ -841,6 +863,39 @@ fn answer(
     }
 }
 
+/// THE HOME'S OWN NETWORK AS A CARRY'S SIDE: the session `driver` runs
+/// (its node, account and key), and what the drivers of the carry are made
+/// with. The side there is reached WITH THIS SESSION'S OWN HOLDER
+/// ([`Setup::own`]), which is read when something is sent: the token the
+/// place's record names is only what the session held when the carry was
+/// asked for, and nothing sends that.
+pub(crate) fn home_side(driver: &Driver) -> (Place, Setup) {
+    let node = driver.apps.node.clone();
+    let session = Session {
+        api: Some(node.api.clone()),
+        proxy: node.proxy.clone(),
+        ca: node.ca.clone(),
+        chain: Some(driver.chain.clone()),
+        user: Some(driver.user.clone()),
+        token: node.token.get(),
+        key: driver.key.clone(),
+        // (Which sign-in of the home's it is plays no part in a transfer.)
+        sign_in: None,
+    };
+    let here = Place {
+        address: networks::address_of(&node.api),
+        session,
+        home: true,
+    };
+    let setup = Setup {
+        home: driver.apps.home.clone(),
+        dev: driver.apps.dev.clone(),
+        local: node.local,
+        own: Some(node.token),
+    };
+    (here, setup)
+}
+
 /// The bridge's view on `seat` asks to have a transfer finished on the
 /// network it was sent to. Answered later ([`event`]).
 pub fn asked(
@@ -882,28 +937,7 @@ pub fn asked(
             }),
         );
     }
-    let node = driver.apps.node.clone();
-    let session = Session {
-        api: Some(node.api.clone()),
-        proxy: node.proxy.clone(),
-        ca: node.ca.clone(),
-        chain: Some(driver.chain.clone()),
-        user: Some(driver.user.clone()),
-        token: node.token.clone(),
-        key: driver.key.clone(),
-        // (Which sign-in of the home's it is plays no part in a transfer.)
-        sign_in: None,
-    };
-    let here = Place {
-        address: networks::address_of(&node.api),
-        session,
-        home: true,
-    };
-    let setup = Setup {
-        home: driver.apps.home.clone(),
-        dev: driver.apps.dev.clone(),
-        local: node.local,
-    };
+    let (here, setup) = home_side(driver);
     // What THIS terminal gave or lends for the key there, as for a transaction of its own.
     let key_there = networks::on(&setup.home, &network)
         .and_then(|there| there.session.key)

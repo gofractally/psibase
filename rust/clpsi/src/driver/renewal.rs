@@ -74,6 +74,14 @@
 //! ([`Driver::look_at_session`]), and a broker process goes on taking the
 //! terminals that come to it (its settings name which sign-in it is, never
 //! the token).
+//!
+//! THE TOKEN HAS ONE HOLDER ([`crate::node::Held`]). A renewal, and a look
+//! that takes another terminal's, WRITE it there, and whatever sends the
+//! token reads it there when it sends: an app's file fetched after, the
+//! event socket's next connection, the home's side of a carry. None of
+//! them keeps a copy. (A read's own client holds the token it went with,
+//! alone: the node's refusal is of that token. A sign-in is made as
+//! nobody.)
 
 use super::{told_the_plugin, Driver, Msg};
 use crate::config::{Home, Session, WhichSignIn};
@@ -229,17 +237,17 @@ impl Driver {
         if self.look_at_session() {
             return self.done(call.id, Err(not_taken()));
         }
+        let held = self.node.token.get();
         if self.stop_stands() {
-            let held = &self.node.token;
-            let untried = held.is_some() && *held != carried && *held != self.renewal.given;
+            let untried = held.is_some() && held != carried && held != self.renewal.given;
             if untried && !with_the_files {
                 return self.send_again(call);
             }
             self.lead_once();
             return self.done(call.id, Err(not_taken()));
         }
-        let another = self.node.token.is_some() && self.node.token != carried;
-        let own = self.node.token == self.renewal.given;
+        let another = held.is_some() && held != carried;
+        let own = held == self.renewal.given;
         if another && (own || !with_the_files) {
             return self.send_again(call);
         }
@@ -260,16 +268,17 @@ impl Driver {
         }
         self.renewal.waiting = Some(vec![call]);
         let which = self.own_sign_in();
-        let (mut node, vault, tx, account, chain, home) = (
-            self.node.clone(),
+        // (The sign-in is made as nobody: the token the node no longer
+        // takes is not sent with it, and the session's holder is as it is
+        // until the node gives another.)
+        let (node, vault, tx, account, chain, home) = (
+            self.node.as_nobody(),
             self.vault.clone(),
             self.tx.clone(),
             self.user.clone(),
             self.chain.clone(),
             self.home.clone(),
         );
-        // (The sign-in is made as nobody: the token the node no longer takes is not sent with it.)
-        node.token = None;
         // (On a thread of its own: a broker is not sent between threads.
         // And the token is written from there, not from the loop: whoever
         // writes the home's session tells the home's broker processes, this
@@ -298,7 +307,7 @@ impl Driver {
         match outcome {
             Renewed::Token(token) => {
                 self.renewal.given = Some(token.clone());
-                self.node.token = Some(token);
+                self.node.token.set(Some(token));
                 for call in waiting {
                     self.send_again(call);
                 }
@@ -326,7 +335,8 @@ impl Driver {
     /// number ([`Again`]): what becomes of a refusal of this send goes by
     /// it ([`Driver::read_answered`]).
     fn send_again(&mut self, call: HostCall) {
-        let own = self.node.token.is_some() && self.node.token == self.renewal.given;
+        let held = self.node.token.get();
+        let own = held.is_some() && held == self.renewal.given;
         let how = match own {
             true => Again::OurOwn,
             false => Again::TheFiles,
@@ -352,7 +362,7 @@ impl Driver {
             let which = self.own_sign_in();
             self.renewal.stop = Some(Stop { which, led: false });
         }
-        if carried == self.node.token {
+        if carried == self.node.token.get() {
             self.lead_once();
         }
     }
@@ -510,7 +520,9 @@ mod tests {
         a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
         OwnHome,
     };
-    use crate::node::tests::{a_signing_head, head_answer, node_playing, HEAD_LINE};
+    use crate::node::tests::{
+        a_signing_head, head_answer, node_playing_with_sockets, FarEnd, HEAD_LINE,
+    };
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::ERROR;
     use psibase_client_plugin::host;
@@ -612,14 +624,17 @@ mod tests {
     /// carries a token the node takes (`takes`: the test says which, and
     /// may say otherwise later): then [`ANSWER`]. A sign-in it answers as
     /// `sign_in` says. A signer is given the head, alice's record
-    /// (`record`) and the network's key checkers. Anything else: 404.
+    /// (`record`) and the network's key checkers. Anything else: 404 (an
+    /// app's file among it: the node has none). It has an event socket:
+    /// the test has the node's end of each one opened ([`Played`]).
     async fn a_node_that_no_longer_takes_the_token(
         record: Vec<u8>,
         sign_in: SignIn,
         takes: Takes,
-    ) -> (Node, Lines) {
+    ) -> (Node, Played) {
         let given = AtomicUsize::new(0);
-        let (node, lines, _) = node_playing(move |line, request| {
+        let (sockets, came) = tokio::sync::mpsc::unbounded_channel();
+        let play = move |line: &str, request: &[u8]| {
             if line == HEAD_LINE {
                 head_answer(&a_signing_head())
             } else if line == CHECKERS_LINE {
@@ -661,9 +676,24 @@ mod tests {
             } else {
                 ("404 Not Found", String::new(), Vec::new())
             }
-        })
-        .await;
-        (node, lines)
+        };
+        let (node, lines, requests) = node_playing_with_sockets(play, Some(sockets)).await;
+        let played = Played {
+            lines,
+            requests,
+            sockets: came,
+        };
+        (node, played)
+    }
+
+    /// What a test has of its node, beside the client its driver holds:
+    /// every request line the node got; every request whole, in the order
+    /// they came; and the node's end of each event socket a client opened
+    /// there, as they come.
+    struct Played {
+        lines: Lines,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        sockets: tokio::sync::mpsc::UnboundedReceiver<FarEnd>,
     }
 
     /// THE HOME'S SESSION FILE SAYS ALICE, signed in on the tests' network
@@ -715,6 +745,24 @@ mod tests {
         takes: &Takes,
         noted: bool,
     ) -> (Driver, Fake, OwnHome, Lines) {
+        let (driver, plugin, home, played) =
+            a_session_at_its_node(name, locked, sign_in, takes, noted).await;
+        (driver, plugin, home, played.lines)
+    }
+
+    /// As [`a_session`], with all the test has of the node ([`Played`]).
+    /// The driver's client is turned to the test's node AND KEEPS THE
+    /// HOLDER OF THE TOKEN the driver was made with: whatever was given
+    /// that holder when the driver was made goes on reading it. (The apps'
+    /// own way to the node still names no node that is there: a test that
+    /// has an app's file asked for says where: [`apps_reach_the_node`].)
+    async fn a_session_at_its_node(
+        name: &str,
+        locked: bool,
+        sign_in: SignIn,
+        takes: &Takes,
+        noted: bool,
+    ) -> (Driver, Fake, OwnHome, Played) {
         // (A home of this test's own, named apart from every other test's.)
         let (mut driver, plugin, home) = a_driver(&format!("renewal-{name}"), false);
         match locked {
@@ -722,15 +770,106 @@ mod tests {
             false => alice_can_sign(&mut driver, &home),
         }
         let record = the_users_record(&driver);
-        let (mut node, lines) =
+        let (mut node, played) =
             a_node_that_no_longer_takes_the_token(record, sign_in, takes.clone()).await;
-        node.token = Some(OLD.to_string());
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
         driver.node = node;
         the_home_says(&home, OLD, 4);
         if noted {
             driver.note_session();
         }
-        (driver, plugin, home, lines)
+        (driver, plugin, home, played)
+    }
+
+    /// THE APPS' OWN WAY TO THE NODE names the test's node: the address,
+    /// and nothing else of it is touched. Which token goes that way is what
+    /// the driver was made to give it.
+    fn apps_reach_the_node(driver: &mut Driver) {
+        driver.apps.node.api = driver.node.api.to_string();
+    }
+
+    /// The token a request carried, as the node got it. None: it carried none.
+    fn the_token_sent(request: &[u8]) -> Option<String> {
+        const NAMED: &str = "authorization: bearer ";
+        String::from_utf8_lossy(request).lines().find_map(|line| {
+            line.to_ascii_lowercase()
+                .starts_with(NAMED)
+                .then(|| line[NAMED.len()..].to_string())
+        })
+    }
+
+    /// The request line of a request, as the node got it.
+    fn the_line_of(request: &[u8]) -> String {
+        String::from_utf8_lossy(request)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// How an app's plugin file is asked of its site.
+    const FILE_LINE: &str = "GET /client/client-plugin.wasm HTTP/1.1";
+
+    /// The tokens the requests for an app's plugin file carried, in the
+    /// order the node got them.
+    fn the_tokens_files_were_asked_with(played: &Played) -> Vec<Option<String>> {
+        let requests = played.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| the_line_of(request) == FILE_LINE)
+            .map(|request| the_token_sent(request))
+            .collect()
+    }
+
+    /// THE DRIVER'S OWN LOOK AT WHAT RUNS asks shop's site for its plugin
+    /// file once more (shop's plugin runs, as far as the look knows: it was
+    /// started from the site): the driver runs until the node got that
+    /// request and the look has ended, and no further look is made after.
+    /// The token the request carried; Err: none came.
+    async fn an_apps_file_is_asked_for(
+        driver: &mut Driver,
+        played: &Played,
+    ) -> std::result::Result<Option<String>, String> {
+        let running = crate::apps::Running {
+            hash: [0; 32],
+            etag: None,
+        };
+        let shops = ("shop".to_string(), crate::apps::PLUGIN_FILE.to_string());
+        driver.apps.running.lock().unwrap().insert(shops, running);
+        let before = the_tokens_files_were_asked_with(played).len();
+        let end = Instant::now() + Duration::from_secs(60);
+        driver.module_check = Duration::ZERO;
+        while the_tokens_files_were_asked_with(played).len() == before && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.module_check = Duration::from_secs(3600);
+        while driver.checking_modules && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        the_tokens_files_were_asked_with(played)
+            .get(before)
+            .cloned()
+            .ok_or("no file was asked for".to_string())
+    }
+
+    /// THE NEXT EVENT SOCKET A CLIENT OPENS AT THE NODE, and the token its
+    /// first message names (the hello: who is asking). The node's end is
+    /// handed back: the connection lives until the test drops it. Err: no
+    /// socket came, or no such message on it.
+    async fn the_next_hello(
+        played: &mut Played,
+    ) -> (std::result::Result<Option<String>, String>, Option<FarEnd>) {
+        use futures_util::StreamExt;
+        let within = Duration::from_secs(60);
+        let Ok(Some(mut socket)) = tokio::time::timeout(within, played.sockets.recv()).await else {
+            return (Err("no event socket was opened".to_string()), None);
+        };
+        let hello = match tokio::time::timeout(within, socket.next()).await {
+            Ok(Some(Ok(message))) => crate::events::tests::the_token_of(&message.into_data()),
+            _ => Err("no hello came on the event socket".to_string()),
+        };
+        (hello, Some(socket))
     }
 
     /// A query in GraphQL text, as a plugin gives the host one.
@@ -845,7 +984,7 @@ mod tests {
                 answers,
                 count(&lines, LOGIN_LINE),
                 count(&lines, READ_LINE),
-                driver.node.token.clone(),
+                driver.node.token.get(),
                 file.token,
                 file.sign_in,
                 led_to(&driver)
@@ -1025,7 +1164,7 @@ mod tests {
                 count(&lines, LOGIN_LINE),
                 count(&lines, READ_LINE),
                 led_to(&driver),
-                driver.node.token.as_deref()
+                driver.node.token.get().as_deref()
             ),
             (
                 Ok(psio::to_pssz(&ANSWER.to_vec())),
@@ -1086,7 +1225,7 @@ mod tests {
                 led_to(&driver),
                 count(&lines, LOGIN_LINE),
                 count(&lines, READ_LINE),
-                driver.node.token.clone(),
+                driver.node.token.get(),
                 Session::load(&Home(home.0.clone())).token
             ),
             (
@@ -1156,7 +1295,7 @@ mod tests {
                 told,
                 led_to(&driver),
                 count(&lines, LOGIN_LINE),
-                driver.node.token.as_deref()
+                driver.node.token.get().as_deref()
             ),
             (
                 vec![Err(NOT_TAKEN.to_string()), Err(NOT_TAKEN.to_string())],
@@ -1199,7 +1338,7 @@ mod tests {
     fn a_noted_session(name: &str) -> (Driver, OwnHome) {
         let (mut driver, _plugin, home) = a_driver(&format!("renewal-{name}"), false);
         driver.key = Some("alice".to_string());
-        driver.node.token = Some(OLD.to_string());
+        driver.node.token.set(Some(OLD.to_string()));
         the_home_says(&home, OLD, 4);
         driver.note_session();
         (driver, home)
@@ -1218,7 +1357,11 @@ mod tests {
         the_home_says(&home, "another-terminals", 4);
         let over = driver.look_at_session();
         assert_eq!(
-            (over, driver.session_moved(), driver.node.token.as_deref()),
+            (
+                over,
+                driver.session_moved(),
+                driver.node.token.get().as_deref()
+            ),
             (false, None, Some("another-terminals"))
         );
     }
@@ -1241,7 +1384,7 @@ mod tests {
             found.push((
                 driver.look_at_session(),
                 driver.session_moved(),
-                driver.node.token.clone(),
+                driver.node.token.get(),
             ));
         }
         let said = Some((
@@ -1275,12 +1418,12 @@ mod tests {
         // Until this process's sign-in was given its token: the read is
         // sent again with it, and that send has no answer yet.
         let end = Instant::now() + Duration::from_secs(60);
-        while driver.node.token.as_deref() == Some(OLD) && Instant::now() < end {
+        while driver.node.token.get().as_deref() == Some(OLD) && Instant::now() < end {
             driver.step(Duration::from_millis(50)).await;
         }
         the_home_says(&home, "another-terminals", 4);
         let over = driver.look_at_session();
-        let held = driver.node.token.clone();
+        let held = driver.node.token.get();
         let first = (
             answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await,
             led_to(&driver),
@@ -1375,10 +1518,11 @@ mod tests {
         let (mut one, plugin_one, home, lines) =
             a_session("two-terminals", false, SignIn::Gives, &takes, true).await;
         // The home's other terminal: a process of its own on the same
-        // home, at the same node, with the same key in the same vault.
+        // home, at the same node, with the same key in the same vault,
+        // AND WITH A HOLDER OF THE TOKEN OF ITS OWN, as a process has.
         let (mut two, plugin_two, _the_same_home) =
             a_driver_at(home.0.clone(), false, "alice", "shop");
-        (two.vault, two.key, two.node) = (one.vault.clone(), one.key.clone(), one.node.clone());
+        (two.vault, two.key, two.node) = (one.vault.clone(), one.key.clone(), one.node.fixed());
         two.note_session();
         let (mut told, mut most) = (Vec::new(), 0);
         for number in 1..=3 {
@@ -1441,6 +1585,255 @@ mod tests {
                 (Ok(psio::to_pssz(&ANSWER.to_vec())), 3),
                 (told, 1, 4)
             )
+        );
+    }
+
+    /// A request that went with `token`, as the helpers of these tests
+    /// tell what a request carried.
+    fn with(token: &str) -> std::result::Result<Option<String>, String> {
+        Ok(Some(token.to_string()))
+    }
+
+    /// AN APP'S FILE IS ASKED FOR WITH THE TOKEN THE SESSION HOLDS THEN.
+    /// The apps' own way to the node (which fetches an app's files on
+    /// threads of its own) keeps no copy of the token. Shop's plugin file
+    /// is asked for with the token the session began with; after this
+    /// process's renewal (a refused read), with the token the node gave;
+    /// after another terminal's renewal taken at a look, with that one.
+    /// THE FAULT: a copy of the token made when the driver was made; the
+    /// holder replaced, not written, at a renewal or at a look: an app's
+    /// file asked for with a token the node no longer takes, for as long
+    /// as the process lives.
+    #[tokio::test]
+    async fn an_apps_file_is_asked_for_with_the_token_the_session_holds_then() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, home, played) =
+            a_session_at_its_node("apps-file", false, SignIn::Gives, &takes, true).await;
+        apps_reach_the_node(&mut driver);
+        let mut asked_with = vec![an_apps_file_is_asked_for(&mut driver, &played).await];
+        reads(&mut driver, &plugin, 1, "query");
+        let renewed = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        asked_with.push(an_apps_file_is_asked_for(&mut driver, &played).await);
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        asked_with.push(an_apps_file_is_asked_for(&mut driver, &played).await);
+        assert_eq!(
+            (asked_with, renewed, over),
+            (
+                vec![
+                    with(OLD),
+                    with("alices-renewed-1"),
+                    with("another-terminals")
+                ],
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                false
+            )
+        );
+    }
+
+    /// THE EVENT SOCKET SAYS WHO IS ASKING WITH THE TOKEN THE SESSION HOLDS
+    /// WHEN IT CONNECTS. The socket's first connection names the token the
+    /// session began with. The sign-in is renewed (a refused read), and
+    /// the connection is lost: the next connection names THE TOKEN THE
+    /// NODE GAVE AT THE RENEWAL. THE FAULT: the socket's task with a copy
+    /// of the token of its own, made when the socket was first opened, so
+    /// that every later connection of a terminal that lives long names a
+    /// token the node no longer takes.
+    #[tokio::test]
+    async fn after_a_renewal_the_event_sockets_next_connection_names_the_new_token() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, mut played) =
+            a_session_at_its_node("the-socket", false, SignIn::Gives, &takes, true).await;
+        driver.events_socket();
+        let (first, connection) = the_next_hello(&mut played).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let renewed = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        // The connection is lost: the client connects again of itself.
+        drop(connection);
+        let (second, _connection) = the_next_hello(&mut played).await;
+        assert_eq!(
+            (first, renewed, second),
+            (
+                with(OLD),
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                with("alices-renewed-1")
+            )
+        );
+    }
+
+    /// `node` asks shop's site for its plugin file: the token that request
+    /// carried, as the test's node got it. Err: the node got no such
+    /// request.
+    async fn a_file_is_asked_by(
+        node: &Node,
+        played: &Played,
+    ) -> std::result::Result<Option<String>, String> {
+        let before = the_tokens_files_were_asked_with(played).len();
+        // (The test's node has no such file: only the request counts.)
+        let path = format!("/{}", crate::apps::PLUGIN_FILE);
+        let _ = node.fetch_if_changed("shop", &path, None).await;
+        the_tokens_files_were_asked_with(played)
+            .get(before)
+            .cloned()
+            .ok_or("no file was asked for".to_string())
+    }
+
+    /// THE HOME'S SIDE OF A CARRY SENDS THE TOKEN THE SESSION HOLDS WHEN
+    /// IT SENDS. A carry is asked of a living session: the side on the
+    /// home's own network is made from what that session is
+    /// ([`crate::across::home_side`], [`crate::across::Side::args`]), and
+    /// its client sends the session's token AS IT IS THEN: the one the
+    /// session began with; after the session's renewal while the side is
+    /// open, the one the node gave; after another terminal's renewal taken
+    /// at a look, that one. THE FAULT: the side made with a copy of the
+    /// token the session held when the carry was asked for (or held when
+    /// the driver was made).
+    #[tokio::test]
+    async fn the_home_side_of_a_carry_sends_the_token_the_session_holds_then() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, home, played) =
+            a_session_at_its_node("carry", false, SignIn::Gives, &takes, true).await;
+        apps_reach_the_node(&mut driver);
+        let (here, setup) = crate::across::home_side(&driver);
+        let side = crate::across::Side::args(&setup, &here)
+            .and_then(|args| args.node())
+            .unwrap();
+        let mut sent = vec![a_file_is_asked_by(&side, &played).await];
+        reads(&mut driver, &plugin, 1, "query");
+        let renewed = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        sent.push(a_file_is_asked_by(&side, &played).await);
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        sent.push(a_file_is_asked_by(&side, &played).await);
+        assert_eq!(
+            (sent, renewed, over),
+            (
+                vec![
+                    with(OLD),
+                    with("alices-renewed-1"),
+                    with("another-terminals")
+                ],
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                false
+            )
+        );
+    }
+
+    /// A READ IS REFUSED FOR THE TOKEN IT WENT WITH, whatever the session
+    /// holds when the refusal comes. While a read is at the node with the
+    /// token the session began with, another terminal's renewal is taken
+    /// (the holder has its token, which the node takes). The read is
+    /// refused: for the token it carried, not for the one held now. So it
+    /// is sent again with the one held now, and answered, and NOTHING IS
+    /// SIGNED; by each of the three calls a plugin reads its own service
+    /// with. THE FAULT: the refusal taken as one of the token held when it
+    /// comes, so that a token never tried is taken for refused, and this
+    /// process signs in for nothing (and, on such a node, ends told
+    /// `not-signed-in`).
+    #[tokio::test]
+    async fn a_read_is_refused_for_the_token_it_went_with_not_for_the_one_held_by_then() {
+        let mut found = Vec::new();
+        for method in ["query", "read", "read_at"] {
+            let takes = Takes::of(&["another-terminals"]);
+            let name = format!("went-with-{method}");
+            let (mut driver, plugin, home, lines) =
+                a_session(&name, false, SignIn::Gives, &takes, true).await;
+            // While a read is at the node: another terminal renewed the
+            // sign-in, and this session took its token (as a look takes
+            // it: into the holder).
+            let (dir, holder) = (home.0.clone(), driver.node.token.clone());
+            takes.at_each_read(move || {
+                the_home_at_says(&dir, "another-terminals", 4);
+                holder.set(Some("another-terminals".to_string()));
+            });
+            reads(&mut driver, &plugin, 1, method);
+            found.push((
+                answered_within(&mut driver, &plugin, 1, &lines, (0, 2)).await,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+            ));
+        }
+        let stamped = psio::to_pssz(&Stamped {
+            body: ANSWER.to_vec(),
+            block: None,
+        });
+        assert_eq!(
+            found,
+            [
+                (Ok(psio::to_pssz(&ANSWER.to_vec())), 0, 2),
+                (Ok(stamped.clone()), 0, 2),
+                (Ok(stamped), 0, 2)
+            ]
+        );
+    }
+
+    /// THE RENEWAL'S SIGN-IN ASKS THE NODE AS NOBODY. What the sign-in
+    /// asks of the node (the head, the account's record, the key checkers,
+    /// the login itself) goes WITHOUT A TOKEN: the one the node has just
+    /// refused is not presented once more. (The account's record is what
+    /// a client with a token asks as that account: it was asked for, once,
+    /// and without one.) THE FAULT: the sign-in made with the session's
+    /// own client, token and all.
+    #[tokio::test]
+    async fn the_renewals_sign_in_asks_the_node_as_nobody() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("as-nobody", false, SignIn::Gives, &takes, true).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let renewed = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let (records, with_a_token) = what_sign_ins_asked(&played);
+        assert_eq!(
+            (renewed, records, with_a_token),
+            (Ok(psio::to_pssz(&ANSWER.to_vec())), 1, vec![])
+        );
+    }
+
+    /// WHAT THE SIGN-INS ASKED OF THE NODE (the head, the account's record,
+    /// the key checkers, the login itself): how often the account's record
+    /// was asked for, and every such request that carried a token, with
+    /// the token.
+    fn what_sign_ins_asked(played: &Played) -> (usize, Vec<(String, String)>) {
+        let (mut records, mut with_a_token) = (0, Vec::new());
+        for request in played.requests.lock().unwrap().iter() {
+            let line = the_line_of(request);
+            let record = is_record_asked(&line, request);
+            records += usize::from(record);
+            let of_a_sign_in =
+                record || [HEAD_LINE, CHECKERS_LINE, LOGIN_LINE].contains(&line.as_str());
+            if let (true, Some(token)) = (of_a_sign_in, the_token_sent(request)) {
+                with_a_token.push((line, token));
+            }
+        }
+        (records, with_a_token)
+    }
+
+    /// THE HOST'S OTHER TWO SIGN-INS ASK THE NODE AS NOBODY TOO, while the
+    /// session holds a token: the sign-in screen's trial of a key
+    /// ([`Driver::try_sign_in`]), and the trial of the session's own key
+    /// when a session opens ([`Driver::check_key`]). Each asks for the
+    /// account's record once, and nothing either asks carries the
+    /// session's token. THE FAULT: either made with the session's own
+    /// client, token and all.
+    #[tokio::test]
+    async fn the_sign_in_screen_and_the_trial_of_the_key_ask_the_node_as_nobody() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, _plugin, _home, played) =
+            a_session_at_its_node("trials-as-nobody", false, SignIn::Gives, &takes, true).await;
+        let screen = driver.try_sign_in("alice", "alice").await;
+        driver.check_key();
+        let end = Instant::now() + Duration::from_secs(60);
+        while count(&played.lines, LOGIN_LINE) < 2 && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let (records, with_a_token) = what_sign_ins_asked(&played);
+        assert_eq!(
+            (
+                screen.map_err(|error| format!("{error:#}")),
+                count(&played.lines, LOGIN_LINE),
+                records,
+                with_a_token
+            ),
+            (Ok(()), 2, 2, vec![])
         );
     }
 }

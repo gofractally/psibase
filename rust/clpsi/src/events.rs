@@ -331,9 +331,11 @@ async fn serve(
             false,
         )
     };
-    // Who is asking, then the node's own "a block became the head".
+    // Who is asking (the token the session holds NOW: each connection's
+    // hello reads the holder), then the node's own "a block became the
+    // head".
     let hello = EventSocketRequest {
-        token: node.token.clone(),
+        token: node.token.get(),
         subscribe: Some(vec![EventFilterRequest {
             service: psibase::services::transact::SERVICE,
             mask: Some(BLOCK_EVENT_BIT),
@@ -448,8 +450,17 @@ async fn serve(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The token a message names that a client sent on the event socket,
+    /// read as the node reads the message: for a test that plays the
+    /// node's end. Err: what came is no such message.
+    pub(crate) fn the_token_of(message: &[u8]) -> Result<Option<String>, String> {
+        psio::from_pssz::<EventSocketRequest>(message)
+            .map(|request| request.token)
+            .map_err(|error| format!("no message of the event socket's: {error}"))
+    }
 
     #[test]
     fn the_head_is_read_from_a_block_event() {

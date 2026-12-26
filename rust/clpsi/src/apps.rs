@@ -39,10 +39,14 @@ pub struct NodeArgs {
     pub proxy: Option<String>,
     pub ca: Option<String>,
     pub local: bool,
-    pub token: Option<String>,
+    /// The session's token: the holder itself, not a copy of what it held
+    /// when these were made ([`crate::node::Held`]).
+    pub token: crate::node::Held,
 }
 
 impl NodeArgs {
+    /// A client of its own for that node, WITH THE SAME HOLDER: what it
+    /// sends is the token the session holds when it sends.
     pub fn node(&self) -> Result<Node> {
         let mut node = Node::new(
             &self.api,

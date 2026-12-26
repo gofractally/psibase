@@ -1749,7 +1749,7 @@ mod tests {
                 proxy: None,
                 ca: None,
                 local: false,
-                token: Some(token.to_string()),
+                token: crate::node::Held::of(Some(token.to_string())),
             },
             dev: std::collections::HashMap::new(),
             at_least: 0,

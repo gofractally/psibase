@@ -2221,7 +2221,7 @@ impl Driver {
                 *token = session.token.clone();
                 let seen = seen.clone();
                 if session.token.is_some() && self.is_sign_in_of(&seen) {
-                    self.node.token = session.token;
+                    self.node.token.set(session.token);
                 }
             }
             return false;
@@ -2267,14 +2267,22 @@ impl Driver {
         }
     }
 
+    /// THE SESSION'S TOKEN HAS ONE HOLDER, AND IT IS `node`'s
+    /// ([`crate::node::Held`]): the apps' own way to the node (`apps`,
+    /// which fetches an app's files on threads of its own, and is what a
+    /// carry's side is made from) is given THAT holder here, whatever it
+    /// came with. So a token this driver comes to hold (a quiet renewal,
+    /// another terminal's taken at a look) is what each of them sends
+    /// next; none keeps a copy.
     pub fn new(
-        apps: Apps,
+        mut apps: Apps,
         node: Node,
         home: Home,
         user: &str,
         chain: &str,
         key: Option<String>,
     ) -> Driver {
+        apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
         let loader = apps.clone();
@@ -2593,8 +2601,7 @@ impl Driver {
             .parse::<psibase::AccountName>()
             .map(|name| name.number())
             .map_err(|_| anyhow!("`{account}` is not an account name"))?;
-        let mut node = self.node.clone();
-        node.token = None;
+        let node = self.node.as_nobody();
         // The signature is released by the broker of the user who signs in.
         let mut broker = Broker::new(account, &self.chain);
         let vault = &self.vault;
@@ -2631,14 +2638,13 @@ impl Driver {
         let Ok(user) = AccountNumber::from_exact(&self.user) else {
             return;
         };
-        let (mut node, vault, tx, account, chain) = (
-            self.node.clone(),
+        let (node, vault, tx, account, chain) = (
+            self.node.as_nobody(),
             self.vault.clone(),
             self.tx.clone(),
             self.user.clone(),
             self.chain.clone(),
         );
-        node.token = None;
         // (On a thread of its own: a broker is not sent between threads.)
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -3249,11 +3255,15 @@ impl Driver {
             // `read_at`). Their answer comes to the loop WITH THE CALL and
             // the token the request went with ([`Msg::Read`]): a read the
             // node refused because of the sign-in is made again after a
-            // quiet renewal ([`Driver::read_answered`]).
+            // quiet renewal ([`Driver::read_answered`]). (Each read's
+            // client holds the token as it is when the read is handed on,
+            // alone: what the session comes to hold while the read is at
+            // the node is not the token the node refused:
+            // [`Node::fixed`].)
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.clone(),
+                    self.node.fixed(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3270,7 +3280,7 @@ impl Driver {
                     .map(|answer| psio::to_pssz(&answer.body));
                     let _ = tx.send(Msg::Read {
                         call,
-                        carried: node.token,
+                        carried: node.token.get(),
                         result,
                     });
                 });
@@ -3279,7 +3289,7 @@ impl Driver {
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.clone(),
+                    self.node.fixed(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3296,7 +3306,7 @@ impl Driver {
                     .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Read {
                         call,
-                        carried: node.token,
+                        carried: node.token.get(),
                         result,
                     });
                 });
@@ -3307,7 +3317,7 @@ impl Driver {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
                 let floor = self.floor(self.whose(call.root));
                 let (node, tx, service, at_least) = (
-                    self.node.clone(),
+                    self.node.fixed(),
                     self.tx.clone(),
                     call.app.clone(),
                     a.at_least.max(floor),
@@ -3325,7 +3335,7 @@ impl Driver {
                         .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Read {
                         call,
-                        carried: node.token,
+                        carried: node.token.get(),
                         result,
                     });
                 });
@@ -6173,7 +6183,7 @@ pub(crate) mod tests {
                 proxy: None,
                 ca: None,
                 local: false,
-                token: None,
+                token: Default::default(),
             },
             home: home.clone(),
             running: Default::default(),
@@ -12161,7 +12171,7 @@ pub(crate) mod tests {
     ) -> (Driver, Fake, OwnHome, Lines, Requests) {
         let (mut driver, plugin, home) = a_driver(name, false);
         let (mut node, lines, requests) = crate::node::tests::node_playing(play).await;
-        node.token = Some("alices-session".into());
+        node.token = crate::node::Held::of(Some("alices-session".into()));
         driver.node = node;
         (driver, plugin, home, lines, requests)
     }
@@ -12590,7 +12600,7 @@ pub(crate) mod tests {
                 .count();
             let not_signed_in = "not-signed-in: the network no longer takes this sign-in";
             assert_eq!(
-                (told, driver.node.token.as_deref(), sign_ins),
+                (told, driver.node.token.get().as_deref(), sign_ins),
                 (
                     [(); 3].map(|_| not_signed_in.to_string()),
                     Some("alices-session"),

@@ -613,7 +613,7 @@ fn context_in(home: Home, options: &NodeOptions) -> Result<Context_> {
         proxy: session.proxy.clone(),
         ca: session.ca.clone(),
         local: options.local,
-        token: session.token.clone(),
+        token: node::Held::of(session.token.clone()),
     };
     // The first network this home is used with is remembered (with how it
     // is reached), so that `clpsi` alone works afterwards. A home that has
@@ -649,7 +649,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     // one that does not needs none, and its refusal is no failure).
     if context.session.user.is_none() && context.args.token.is_none() {
         match context.args.node()?.guest_login().await {
-            Ok(token) => context.args.token = Some(token),
+            Ok(token) => context.args.token = node::Held::of(Some(token)),
             Err(error) => dev_log(&format!("no guest token: {error:#}")),
         }
     }
@@ -859,6 +859,7 @@ async fn run(cli: Cli) -> Result<()> {
                 home,
                 dev,
                 local: cli.node.local,
+                own: None,
             };
             if !across::send(
                 &setup,
@@ -1392,7 +1393,10 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             &format!("The passphrase of the key `{key}`: "),
         )?;
     }
-    context.args.token = None;
+    // (A person's sign-in is another session: a holder of its own, made
+    // as nobody. What still holds the holder of the session before is
+    // not touched by it.)
+    context.args.token = node::Held::default();
     let node = context.args.node()?;
     let chain = node
         .chain_id()
@@ -1429,7 +1433,7 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
     context
         .session
         .signed_in(&context.home, &chain, account, &token, key);
-    context.args.token = Some(token);
+    context.args.token = node::Held::of(Some(token));
     Ok(context.session.clone())
 }
 
@@ -1463,7 +1467,7 @@ async fn sign_in_beside(
         proxy: None,
         ca: session.ca.clone(),
         local: options.local,
-        token: None,
+        token: node::Held::default(),
     };
     // (A context of its own: `sign_in` saves the HOME's session, so what
     // it did is taken from it and saved beside, and the home's own put back.)
@@ -1785,7 +1789,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 context.session.token = None;
                 context.session.key = None;
                 context.session.save(&context.home)?;
-                context.args.token = None;
+                context.args.token = node::Held::default();
                 eprintln!("signed out");
             }
         }
@@ -2254,7 +2258,7 @@ mod tests {
                 proxy: None,
                 ca: None,
                 local: false,
-                token: None,
+                token: node::Held::default(),
             },
             dev: HashMap::new(),
             at_least: 0,
