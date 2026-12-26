@@ -168,8 +168,8 @@ pub mod claim_gas {
     /// No block a transaction may name is this far behind the head.
     pub const REACH: u32 = 1 << 20;
 
-    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE
-    /// (doc/consensus/claims-build.md, 4.1, "Measured"): the pair of a
+    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS
+    /// (doc/consensus/claims-build.md, 4.1, "The numbers"): the pair of a
     /// chain that has not written one of its own. A chain changes it by
     /// writing native table 32 ([`crate::ClaimGasRow`]). A signer does not
     /// use these: it reads the pair in force from the node

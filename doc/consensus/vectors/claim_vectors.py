@@ -235,7 +235,7 @@ def changed(record, block, new_limit, new_setup):
 
 
 CLAIM_GAS_TABLE = 32
-# PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (claims-build.md, 4.1, "The numbers"), as
+# PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS (claims-build.md, 4.1, "The numbers"), as
 # in the Rust library: the pair of a chain that never set one, which a chain changes by
 # writing table 32. The record of a chain with no row in table 32 is this pair as both pairs
 # and the change block 0.
@@ -765,13 +765,13 @@ def claim_gas_file():
                 "byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes "
                 "each) and changeBlock (4), least significant byte first: 36 bytes. A chain "
                 "with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE "
-                "PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below "
+                "PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON TWO HOSTS; the cases below "
                 "that have no row before are made with it). `puts` is what a service's put is "
                 "held to, with `before` the row there "
                 "(null: none) and `block` the number of the block the put is in, in the order "
                 "form, key, the record. `changedBy` is what a put that CHANGES the pair is held "
-                "to besides, by the transaction that makes it (written, and not built in any "
-                "node): the transaction has a claim, and its own proofs are accepted under the "
+                "to besides, by the transaction that makes it (BUILT in the Rust node): the "
+                "transaction has a claim, and its own proofs are accepted under the "
                 "pair it writes, `written`, as they were under the pair in force, `inForce`. "
                 "For each of its claims `counted` is what the claim's run used but for what "
                 "hangs on the pair, `called` how many codes it called (each drew one setup) "
