@@ -713,8 +713,8 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
     // session alone): the file's refusal.
     host.answers(&waiting, refusal_of(List::Waiting));
     let waits = list_query("waiting");
-    let page = host.watch(&waits, "{}");
-    let item = host.item(page);
+    let first = host.watch(&waits, "{}");
+    let item = host.item(first);
     assert_eq!(host.read_since(), [now(&waiting)]);
     assert_eq!(waits.data(&item.answer), json!({ "waiting": null }));
     assert_eq!(
@@ -725,7 +725,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
     assert_eq!(host.checkers, 0);
     // Blocks pass: it is not asked again.
     host.next_block(vec![]);
-    assert!(host.read_since().is_empty() && host.items(page).is_empty());
+    assert!(host.read_since().is_empty() && host.items(first).is_empty());
 
     // The node's list of checkers cannot be read: 15 bytes are no list.
     host.answers(&waiting, page(List::Waiting, WAITING));
@@ -742,7 +742,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
         )
     );
     assert_eq!(host.checkers, 1);
-    assert_eq!(host.item(page).answer, item.answer);
+    assert_eq!(host.item(first).answer, item.answer);
 
     // The node's list is one in which no account holds the keys' code:
     // the accounts are told, and each key's checker has no name.
@@ -759,7 +759,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
             status("frank", Sets::Whole, &Value::Null),
         ] })
     );
-    for open in [page, second] {
+    for open in [first, second] {
         assert_eq!(host.item(open).answer, item.answer);
     }
 }
