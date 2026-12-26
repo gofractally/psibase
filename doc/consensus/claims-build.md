@@ -4900,14 +4900,17 @@ pages of an instance not drawn, made with and grown by).
     block of a transaction with no claim and a budget, applied; with G6 not asked at the
     put: a block applied with nothing said of its proofs; and with the pages an instance
     is made with not drawn: the block of a transaction over its budget, applied.)
-26. `transact_hands_the_billing_service_the_gas_a_transaction_states` and
-    `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` (4.7): an accepted
-    transaction's whole stated gas reaches `useCpuSys` FROM THE RUST BUILD OF `Transact`, on
-    a chain with resource monitoring on and a module at `vserver` that takes every call and
-    does nothing. (Seen failing with the service handing two arguments; with the header's
-    16 bits handed as they are; with 0 handed; and, the second test alone, with the gas
-    worked out under the record's current pair whatever block is named.) NOT BUILT: the
-    same from the C++ build of `Transact`, the one in the packages, which hands 0.
+26. `transact_hands_the_billing_service_the_gas_a_transaction_states`,
+    `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
+    `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
+    (4.7): an accepted transaction's whole stated gas reaches `useCpuSys` FROM THE RUST
+    BUILD OF `Transact`, on a chain with resource monitoring on and a module at `vserver`
+    that takes every call and does nothing; the third holds the pair it is stated under in
+    the block that changes the pair. (Seen failing with the service handing two arguments;
+    with the header's 16 bits handed as they are; with 0 handed; and, the second test and
+    the third, with the gas worked out under the record's current pair whatever block is
+    named.) NOT BUILT: the same from the C++ build of `Transact`, the one in the packages,
+    which hands 0.
 
 BUILT, G6 in the node (4.2):
 

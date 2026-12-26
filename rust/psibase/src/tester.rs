@@ -684,7 +684,9 @@ impl Chain {
     /// being built (`kv_put` after `finish_block`): it becomes the head's
     /// state, and the chain's next block starts on it. What is written and
     /// not kept is gone when the next block starts, which starts from the
-    /// head.
+    /// head. THE ROWS ARE WRITTEN RAW: no rule of the node holds them and
+    /// nothing is counted for them, so a test can see a state no block
+    /// makes.
     pub fn commit_state(&self) {
         unsafe { tester_raw::commitState(self.chain_handle) }
     }

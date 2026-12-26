@@ -11,8 +11,8 @@
 //! 4.5): it is given one more than the larger limit of the two pairs of
 //! the chain's claim gas record. No other run mode is counted.
 //!
-//! The chain is made by the test module from three modules written here as
-//! text: no package is needed.
+//! The chain of each test is made by its test module from modules written
+//! here as text, each test its own set: no package is needed.
 
 #[path = "../../psinode-native/tests/common/index_services.rs"]
 mod index_services;
@@ -321,7 +321,10 @@ fn a_check_run_by_itself_is_counted_as_a_nodes_own_pre_check_is() {
 ///
 /// THE FAULT THIS CATCHES: a tester that counts every run it makes, or
 /// that tells the mode by anything but "code by its id" (each of the six
-/// other runs would end as the first two do).
+/// other runs would end as the first two do). SEEN FAILING BY THAT FAULT,
+/// planted in the host's `runAction` (`let counted = true`): the first
+/// of the six, in mode 1 on the head, was answered "a run is over the
+/// budget", and the test stops there.
 #[test]
 fn a_run_in_any_other_mode_is_not_counted() {
     let accepts = checker(ACCEPTS);
