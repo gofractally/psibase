@@ -4111,6 +4111,7 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
 // account gave its consent to (`authEntry`), for exactly one write.
 
 const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
+const ENTRY_ACCOUNT_ZERO: &str = "account 0 is no account: it has no code entries";
 const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
 const ENTRY_AUTH_BY: &str =
     "only the account itself, or the primary account of a sub-account, may authorise its code entries";
@@ -4533,6 +4534,57 @@ fn setcode_another_account_sets_no_entry_of_an_account() {
     }
     assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
     assert_eq!(entries_of(&chain, "alice+1"), Some(vec![(site, h2)]));
+}
+
+/// ACCOUNT 0 IS NO ACCOUNT AND HAS NO ENTRIES: `setEntry` for it is refused
+/// before anything else is looked at. Whoever sends it: account 0 is the
+/// sender of what the node runs by itself, so "the sender is the account"
+/// would let such an action through. Whatever the kind and the hash, also
+/// kind 0, and also a write that would change nothing.
+#[test]
+fn setcode_sets_no_entry_of_account_0() {
+    let mut chain = Chain::new("setcode-entries-account-0");
+    let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
+    let site = psibase::SITE_KIND;
+    // (the empty name is the name of the number 0)
+    assert_eq!(account("").value, 0);
+    for sender in ["", "alice", "setcode"] {
+        for (kind, hash) in [(site, h1), (site, zero), (0, h1), (200, zero)] {
+            let did = set_entry(&mut chain, sender, "", kind, hash);
+            refused_by("setcode", did.answer, ENTRY_ACCOUNT_ZERO);
+            assert_eq!(did.changed, Vec::new());
+        }
+    }
+    let key = psio::to_key(&psibase::code_entries_key(account("")));
+    let row = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
+    assert!(row.is_none(), "account 0 has no row");
+    // (the account's own write of its entry is done on this chain)
+    let did = set_entry(&mut chain, "alice", "alice", site, h1);
+    assert_eq!(did.answer, Ok(Vec::new()));
+}
+
+/// NO CONSENT IS TAKEN FOR ACCOUNT 0, from whoever sends it (account 0
+/// would be "the account itself"), whatever the kind and the hash: refused
+/// before anything else is looked at.
+#[test]
+fn setcode_takes_no_consent_for_account_0() {
+    let mut chain = Chain::new("setcode-entries-consent-account-0");
+    let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
+    let site = psibase::SITE_KIND;
+    for sender in ["", "alice", "setcode"] {
+        for (kind, hash) in [(site, h1), (site, zero), (0, h1)] {
+            refused_by(
+                "setcode",
+                sc(&mut chain, sender, "authEntry", entry("", kind, hash)),
+                ENTRY_ACCOUNT_ZERO,
+            );
+        }
+    }
+    // (the account's own consent is taken on this chain)
+    assert_eq!(
+        sc(&mut chain, "alice", "authEntry", entry("alice", site, h1)),
+        Ok(Vec::new())
+    );
 }
 
 /// THE NUMBERS OF THE TWO ACTIONS, as an action of a transaction carries
@@ -5193,11 +5245,14 @@ fn setcode_builds_on_no_row_of_entries_that_is_not_in_canonical_form() {
     // (that the file's rows were tried: rows of every rule, and rows in
     // the form)
     assert!(built_on >= 7, "{built_on} rows in the form");
+    // (but the rule of account 0: such a row stands under no account's
+    // key, and the service refuses that account before it reads a row)
     let rules: Vec<&str> = file["refusals"]
         .as_object()
         .unwrap()
-        .values()
-        .map(|words| words.as_str().unwrap())
+        .iter()
+        .filter(|(name, _)| *name != "accountZero")
+        .map(|(_, words)| words.as_str().unwrap())
         .collect();
     assert_eq!(rules.len(), 6);
     for rule in rules {

@@ -3038,17 +3038,19 @@ mod code_entries_tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(
             met.len(),
-            7,
+            8,
             "every refusal and a row that is taken: {met:?}"
         );
-        assert!(met["accepted"] >= 7 && skipped >= 4, "{met:?}, {skipped}");
+        assert!(met["accepted"] >= 9 && skipped >= 4, "{met:?}, {skipped}");
     }
 
     /// EVERY NEAR NEIGHBOUR OF A ROW (the vector file's `sweep`): the row,
     /// each byte of it changed four ways, each beginning of it and the row
     /// with four tails, and the row under each neighbour of its key. What
     /// the check says of each is the letter the file has for it, and
-    /// whatever the check takes is exactly its own packing.
+    /// whatever the check takes is exactly its own packing. The last of
+    /// the file's rows is one the check refuses, of account 0: no near
+    /// neighbour of an account's row is such a row under its own key.
     #[test]
     fn every_near_neighbour_of_a_row_is_judged_as_the_vectors_say() {
         let file = vectors();
@@ -3064,7 +3066,7 @@ mod code_entries_tests {
         };
         // The letters are the file's.
         let letters = sweep["letters"].as_object().unwrap();
-        assert_eq!(letters.len(), 7);
+        assert_eq!(letters.len(), 8);
         assert_eq!(letters["a"].as_str(), Some("accepted"));
         for (_, refusal) in ALL_REFUSALS {
             let one = letter(&Err(refusal)).to_string();
@@ -3097,7 +3099,7 @@ mod code_entries_tests {
         };
         let mut met = std::collections::BTreeSet::new();
         let cases = sweep["of"].as_array().unwrap();
-        assert!(cases.len() >= 3);
+        assert!(cases.len() >= 4);
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let key = unhex(case["key"].as_str().unwrap());
@@ -3136,7 +3138,7 @@ mod code_entries_tests {
             assert_eq!(keys, case["keys"].as_str().unwrap(), "{name}: the keys");
             met.extend(verdicts.chars());
         }
-        assert_eq!(met.len(), 7, "every answer the check has is met: {met:?}");
+        assert_eq!(met.len(), 8, "every answer the check has is met: {met:?}");
     }
 
     #[test]
@@ -3399,6 +3401,57 @@ mod code_entries_tests {
         longer.push(0);
         assert_eq!(CodeEntriesRow::canonical(&longer, &packed), wrong);
         assert_eq!(CodeEntriesRow::canonical(&[], &packed), wrong);
+    }
+
+    /// ACCOUNT 0 IS NO ACCOUNT: a row of account 0 is refused under
+    /// account 0's own key, the one key it could stand under, whatever
+    /// its entries. Only 0: the accounts numbered 1 and 2^64 - 1 have rows
+    /// as any. WHERE THE ACCOUNT IS LOOKED AT: after the format and the
+    /// key (a row of account 0 under another key is refused for the key),
+    /// before anything of the entries (with no entry, with an entry of
+    /// kind 0, with a hash of zeros, with a kind twice, the answer is the
+    /// account).
+    #[test]
+    fn a_row_of_account_0_is_refused_after_its_key_and_before_its_entries() {
+        const WORDS: &str = "CodeEntriesRow is of account 0, which is no account";
+        let said = |row: &CodeEntriesRow| checked(row).map_err(|why| why.to_string());
+        let no_account = AccountNumber::new(0);
+        assert_eq!(key_of(no_account), [0, 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for entries in [&[(1u8, 0xabu8)][..], &[(1, 0xab), (2, 0xcd)], &[(255, 1)]] {
+            assert_eq!(said(&row(no_account, entries)), Err(WORDS.to_string()));
+        }
+        for number in [1, u64::MAX] {
+            let one = row(AccountNumber::new(number), &[(1, 0xab)]);
+            assert_eq!(said(&one), Ok(one.clone()), "account {number}");
+        }
+        // after the format: bytes that are no row, under account 0's key
+        let refused = |key: &[u8], value: &[u8]| {
+            CodeEntriesRow::canonical(key, value).map_err(|why| why.to_string())
+        };
+        assert_eq!(
+            refused(&key_of(no_account), &[1, 2, 3]),
+            Err("CodeEntriesRow has invalid format".to_string())
+        );
+        // after the key: a row of account 0 under alice's key
+        let packed = psio::to_pssz(&row(no_account, &[(1, 0xab)]));
+        assert_eq!(
+            refused(&key_of(alice()), &packed),
+            Err("CodeEntriesRow has incorrect key".to_string())
+        );
+        // before "no entry", and before every rule of an entry
+        for entries in [
+            &[][..],
+            &[(0u8, 0xabu8)],
+            &[(0, 0)],
+            &[(1, 0)],
+            &[(1, 0xab), (1, 0xab)],
+        ] {
+            assert_eq!(
+                said(&row(no_account, entries)),
+                Err(WORDS.to_string()),
+                "{entries:?}"
+            );
+        }
     }
 
     #[test]

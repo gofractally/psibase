@@ -3520,6 +3520,7 @@ fn a_privileged_service_writes_an_accounts_code_entries() {
 fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
     const FORMAT: &str = "CodeEntriesRow has invalid format";
     const KEY: &str = "CodeEntriesRow has incorrect key";
+    const ACCOUNT_ZERO: &str = "CodeEntriesRow is of account 0, which is no account";
     const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
     const KIND_ZERO: &str =
         "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
@@ -3548,6 +3549,19 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
             KEY,
         ),
         ("a key that goes on", longer_key, good.clone(), KEY),
+        // (account 0, whose name is the empty one, is no account)
+        (
+            "account 0",
+            entries_key(""),
+            entries_row("", &[(1, 0xab), (2, 0xcd)]),
+            ACCOUNT_ZERO,
+        ),
+        (
+            "account 0 with no entry",
+            entries_key(""),
+            entries_row("", &[]),
+            ACCOUNT_ZERO,
+        ),
         ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
         (
             "kind 0",
@@ -3575,7 +3589,7 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         ),
     ];
     let texts: std::collections::BTreeSet<&str> = cases.iter().map(|case| case.3).collect();
-    assert_eq!(texts.len(), 6, "a text for each rule");
+    assert_eq!(texts.len(), 7, "a text for each rule");
 
     // THE CAUSE of each refusal is the node's cause for an argument (8,
     // `causes` of host-api.json; the vector file states it), never the
@@ -3650,8 +3664,8 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         }
         assert_eq!(native_stored(&chain, &at), None, "{name}");
     }
-    assert_eq!(texts.len(), 6, "a case for each rule: {texts:?}");
-    assert!(taken >= 7 && refused >= 25 && elsewhere >= 3);
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && refused >= 30 && elsewhere >= 3);
 }
 
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what

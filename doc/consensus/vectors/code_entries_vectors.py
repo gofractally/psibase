@@ -4,7 +4,7 @@ table 34) and the generator of the vector file beside it:
 
     code-entries.json   the key; the packed row; what a row is held to, in which order and in
                         which words; and what the check says of every near neighbour of
-                        three rows
+                        four rows
 
     code_entries_vectors.py OUTPUT_DIRECTORY
 
@@ -33,6 +33,7 @@ MAX_PACKED = 16 + 38 * MAX_ENTRIES
 
 FORMAT = "CodeEntriesRow has invalid format"
 KEY = "CodeEntriesRow has incorrect key"
+ACCOUNT_ZERO = "CodeEntriesRow is of account 0, which is no account"
 NO_ENTRY = "CodeEntriesRow has no entry: an account with no entry has no row"
 KIND_ZERO = "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row"
 ZERO_HASH = "CodeEntriesRow has an entry whose hash is all zeros"
@@ -90,15 +91,18 @@ def read(value):
 
 def check(key, value):
     """None where `value` under `key` is a row in canonical form, else the words of the first
-    rule it breaks, in the order the rules are looked at: the format; the key; that there is
-    an entry; and then ENTRY BY ENTRY, in the row's order, of each entry its kind 0, its hash
-    of zeros, and its kind against the kind of the entry before it."""
+    rule it breaks, in the order the rules are looked at: the format; the key; the account
+    (0 is no account); that there is an entry; and then ENTRY BY ENTRY, in the row's order, of
+    each entry its kind 0, its hash of zeros, and its kind against the kind of the entry before
+    it."""
     row = read(value)
     if row is None:
         return FORMAT
     account, entries = row
     if key != key_of(account):
         return KEY
+    if account == 0:
+        return ACCOUNT_ZERO
     if not entries:
         return NO_ENTRY
     before = 0
@@ -262,6 +266,17 @@ def cases():
     row("a key that goes on after the account", alice + b"\x00", one, KEY, ALICE, ONE)
     row("no key", b"", one, KEY, ALICE, ONE)
 
+    # -- the account: 0 is no account, and only 0
+    zero = key_of(0)
+    assert hx(zero) == "0022" "00" "0000000000000000"
+    packed("account 0 under its own key", 0, zero, ONE, ACCOUNT_ZERO)
+    packed("account 0 with two entries", 0, zero, TWO, ACCOUNT_ZERO)
+    packed("the account numbered 1 under its own key: only 0 is refused", 1, key_of(1), ONE,
+           None)
+    most = 2 ** 64 - 1
+    packed("the account of the greatest number under its own key", most, key_of(most), ONE,
+           None)
+
     # -- the entries
     packed("no entry", ALICE, alice, [], NO_ENTRY)
     assert len(pack(ALICE, [])) == 16
@@ -282,6 +297,13 @@ def cases():
         FORMAT)
     row("two rules: a row with no entry under another account's key: the key", bob,
         pack(ALICE, []), KEY, ALICE, [])
+    row("two rules: a row of account 0 under another account's key: the key", alice,
+        pack(0, ONE), KEY, 0, ONE)
+    packed("two rules: account 0 with no entry: the account", 0, zero, [], ACCOUNT_ZERO)
+    packed("two rules: account 0 with one entry of kind 0 and a hash of zeros: the account", 0,
+           zero, [(0, h(0))], ACCOUNT_ZERO)
+    packed("two rules: account 0 with a kind twice: the account", 0, zero,
+           [(1, h(0xAB)), (1, h(0xAB))], ACCOUNT_ZERO)
     packed("two rules: kind 0 with a hash of zeros, in one entry: kind 0", ALICE, alice,
            [(0, h(0))], KIND_ZERO)
     packed("two rules: a hash of zeros and a kind that falls, in one entry: the hash", ALICE,
@@ -304,8 +326,8 @@ def cases():
 
 CHANGES = (0x01, 0x04, 0x80, 0xFF)
 TAILS = (b"\x00", b"\x01", b"\x00\x00\x00\x00", b"\x04\x00\x00\x00")
-LETTERS = (("a", None), ("f", FORMAT), ("k", KEY), ("n", NO_ENTRY), ("z", KIND_ZERO),
-           ("h", ZERO_HASH), ("r", NOT_RISING))
+LETTERS = (("a", None), ("f", FORMAT), ("k", KEY), ("o", ACCOUNT_ZERO), ("n", NO_ENTRY),
+           ("z", KIND_ZERO), ("h", ZERO_HASH), ("r", NOT_RISING))
 
 
 def neighbours(value):
@@ -329,11 +351,12 @@ def sweep():
     out = []
     for name, account, entries in (("one entry", ALICE, ONE), ("two entries", ALICE, TWO),
                                    ("a hash with one byte that is not zero", ALICE,
-                                    ALMOST_ZERO)):
+                                    ALMOST_ZERO),
+                                   ("a row that is refused: one entry, of account 0", 0, ONE)):
         key, value = key_of(account), pack(account, entries)
         verdicts = "".join(letter[check(key, other)] for other in neighbours(value))
         assert len(verdicts) == 1 + 4 * len(value) + len(value) + len(TAILS)
-        assert verdicts[0] == "a"
+        assert verdicts[0] == ("o" if account == 0 else "a")
         # the keys beside the row's: each byte of the key changed the same way, the row as it is
         keys = ""
         for at in range(len(key)):
@@ -356,8 +379,21 @@ def sweep():
     assert by_byte[22:54] == ["aaaa"] * 32
     cuts = one[1 + 4 * 54:1 + 5 * 54]
     assert cuts == "f" * 16 + "n" + "f" * 37 and one[-4:] == "ffff"
-    # ... and that every letter is met in the three rows together.
-    assert set("".join(case["verdicts"] for case in out)) == set("afknzhr")
+    # No near neighbour of a row of an account is a row of account 0 under account 0's key
+    # (one byte of the account changed is another account's row under this key), so the fourth
+    # case is that row itself. What the rule says of it and of its neighbours shows WHERE THE
+    # ACCOUNT IS LOOKED AT: after the format and the key, before anything of the entries. The
+    # account's bytes changed are another account's row under this key; the kind changed to 0
+    # and the first 16 bytes alone (no entry) are still "account 0".
+    assert [case["verdicts"][0] for case in out] == ["a", "a", "a", "o"]
+    zero = out[3]["verdicts"]
+    by_byte = [zero[1 + 4 * at:5 + 4 * at] for at in range(54)]
+    assert by_byte[0:4] == ["ffff"] * 4 and by_byte[4:12] == ["kkkk"] * 8
+    assert by_byte[12:21] == ["ffff"] * 9 and by_byte[21:54] == ["oooo"] * 33
+    assert zero[1 + 4 * 54:1 + 5 * 54] == "f" * 16 + "o" + "f" * 37 and zero[-4:] == "ffff"
+    assert "o" not in "".join(case["verdicts"] for case in out[:3])
+    # ... and that every letter is met in the four rows together.
+    assert set("".join(case["verdicts"] for case in out)) == set("afkonzhr")
     return out
 
 
@@ -385,13 +421,14 @@ def code_entries_file():
             "and a value longer than `maxPacked` bytes is refused for its format before "
             "anything of it is read",
             "2. the key is the key of the row's account",
-            "3. the row has at least one entry: an account with no entry has no row",
-            "4. no entry has kind 0, and none a hash of 32 zero bytes",
-            "5. the kinds strictly rise: one entry a kind, in one order",
+            "3. the account is not 0: 0 is no account, and it has no row",
+            "4. the row has at least one entry: an account with no entry has no row",
+            "5. no entry has kind 0, and none a hash of 32 zero bytes",
+            "6. the kinds strictly rise: one entry a kind, in one order",
             "THE ORDER the rules are looked at decides the answer for a row that breaks more "
-            "than one: the format; the key; that there is an entry; then ENTRY BY ENTRY in "
-            "the row's order, of each entry its kind 0, its hash of zeros, its kind against "
-            "the kind of the entry before it",
+            "than one: the format; the key; the account; that there is an entry; then ENTRY "
+            "BY ENTRY in the row's order, of each entry its kind 0, its hash of zeros, its "
+            "kind against the kind of the entry before it",
             "the node gives no kind and no hash any meaning; `siteKind` is the kind the tools "
             "and the file store use for the folder of an account's pages",
         ],
@@ -400,8 +437,9 @@ def code_entries_file():
         "entryCap": ENTRY_CAP,
         "maxEntries": MAX_ENTRIES,
         "maxPacked": MAX_PACKED,
-        "refusals": {"format": FORMAT, "key": KEY, "noEntry": NO_ENTRY, "kindZero": KIND_ZERO,
-                     "zeroHash": ZERO_HASH, "kindsNotRising": NOT_RISING},
+        "refusals": {"format": FORMAT, "key": KEY, "accountZero": ACCOUNT_ZERO,
+                     "noEntry": NO_ENTRY, "kindZero": KIND_ZERO, "zeroHash": ZERO_HASH,
+                     "kindsNotRising": NOT_RISING},
         "put": {
             "note": "a service's put of a refused row ends with the refusal's words and the "
                     "node's cause for an argument (`causes` of host-api.json), and leaves "
@@ -420,7 +458,10 @@ def code_entries_file():
                     "each beginning of it, from no byte to one byte short; the row with each "
                     "of `tails` after it. All under the row's own key. `keys`: the row as it "
                     "is under each neighbour of its key, each byte of the key changed the "
-                    "same way.",
+                    "same way. The last case is a row the check refuses, of account 0: no "
+                    "near neighbour of an account's row is one, and its own neighbours show "
+                    "that the account is looked at after the format and the key and before "
+                    "anything of the entries.",
             "changes": list(CHANGES),
             "tails": [hx(tail) for tail in TAILS],
             "letters": {one: ("accepted" if outcome is None else outcome)

@@ -2183,6 +2183,7 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
     const PREFIX: &str = "state delta: native table 34: ";
     const FORMAT: &str = "CodeEntriesRow has invalid format";
     const KEY: &str = "CodeEntriesRow has incorrect key";
+    const ACCOUNT_ZERO: &str = "CodeEntriesRow is of account 0, which is no account";
     const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
     const KIND_ZERO: &str =
         "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
@@ -2254,6 +2255,19 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
             other_key.clone(),
             row(&[(1, 0xab)]),
             KEY,
+        ),
+        // (account 0 is no account: its row under its own key)
+        (
+            "account 0".into(),
+            psio::to_key(&psibase::code_entries_key(AccountNumber::new(0))),
+            psio::to_pssz(&psibase::CodeEntriesRow {
+                account: AccountNumber::new(0),
+                entries: vec![psibase::CodeEntry {
+                    kind: 1,
+                    hash: [0xab; 32],
+                }],
+            }),
+            ACCOUNT_ZERO,
         ),
         ("no entry".into(), key.clone(), row(&[]), NO_ENTRY),
         ("kind 0".into(), key.clone(), row(&[(0, 0xab)]), KIND_ZERO),
@@ -2362,8 +2376,8 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
         }
         assert_eq!(stored(&at), None, "{name}");
     }
-    assert_eq!(texts.len(), 6, "a case for each rule: {texts:?}");
-    assert!(taken >= 7 && not_taken >= 25, "{taken}, {not_taken}");
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && not_taken >= 30, "{taken}, {not_taken}");
 }
 
 /// A database that holds a join by deltas that did not finish is opened
