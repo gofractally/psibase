@@ -79,6 +79,9 @@ pub struct Rig {
     late_reads: Vec<(u64, u32, String)>,
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
+    /// THE HOST HANDS NO ANSWERS (`Applied.answers` is none), as a node whose reply does not carry them:
+    /// the plugin then says "applied" and no more, and reads itself what it must know.
+    pub unanswered: bool,
     txs: BTreeMap<u64, Vec<Step>>,
     next_tx: u64,
     sleepers: Vec<(u64, u64)>,
@@ -208,6 +211,7 @@ impl Rig {
             late_reads: Vec::new(),
             applied: Vec::new(),
             refused: Vec::new(),
+            unanswered: false,
             txs: BTreeMap::new(),
             next_tx: 1,
             sleepers: Vec::new(),
@@ -974,7 +978,13 @@ impl Rig {
     /// The plugin's transaction on the chain as ONE transaction of the
     /// person's (its own actions with the bytes it built; the wallet's
     /// payment as the real `tokens.transfer`), and in the model.
-    fn push_both(&mut self, steps: &[Step]) -> Result<(), String> {
+    ///
+    /// WHAT IT ANSWERS: what the REAL SERVICE returned of each action THE
+    /// PLUGIN ITSELF added, in the order it added them, as the node has it
+    /// in the transaction's trace (the root's packed list of every
+    /// action's result). Never an entry for the wallet's payment. It is
+    /// what a host hands the plugin as `Applied.answers`.
+    fn push_both(&mut self, steps: &[Step]) -> Result<Vec<Vec<u8>>, String> {
         let user = self.user.clone();
         let before = self.mock.clone();
         let said: Result<(), String> = match self.meant.take() {
@@ -1035,13 +1045,26 @@ impl Rig {
             proofs: Default::default(),
             subjectiveData: None,
         });
-        Rig::agreed(&(user, steps), said, refusal(&trace))
+        // (Nothing at all where no action returned anything: then each one's entry is empty.)
+        let returned: Vec<Vec<u8>> = trace
+            .action_traces
+            .last()
+            .filter(|root| !root.raw_retval.is_empty())
+            .map(|root| psio::from_pssz(&root.raw_retval).expect("the actions' results"))
+            .unwrap_or_else(|| vec![Vec::new(); steps.len()]);
+        Rig::agreed(&(user, steps), said, refusal(&trace))?;
+        Ok(steps
+            .iter()
+            .zip(returned)
+            .filter(|(step, _)| matches!(step, Step::Ex(..)))
+            .map(|(_, answer)| answer)
+            .collect())
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
         let block = self.mock.block;
         match self.push_both(&steps) {
-            Ok(()) => {
+            Ok(answers) => {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
@@ -1049,7 +1072,7 @@ impl Rig {
                         number: block,
                         id: format!("{block:08x}"),
                     }),
-                    answers: None,
+                    answers: (!self.unanswered).then_some(answers),
                 };
                 broker::reply(plugin, id, OK, psio::to_pssz(&done));
                 // The block it is in ends: its events follow.

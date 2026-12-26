@@ -918,11 +918,14 @@ fn cancel_all(host: &mut Host, market: u32) -> api::Receipt {
 
 /// `cancelAll` cancels at most 32 orders a call (rule 7b). The receipt of an
 /// applied one says whether orders of the person's are still open in THAT
-/// market: one read, made because of the person's own applied action, of
-/// one row.
+/// market. WHERE THE HOST HANDED NO ANSWER of the action (here): one read,
+/// made because of the person's own applied action, of one row. (Where the
+/// answer was handed it says so itself, and nothing is read: the tests of
+/// the answers, below.)
 #[test]
 fn a_cancel_all_says_whether_orders_of_the_persons_are_still_open_in_that_market() {
     let mut host = two_markets();
+    host.hands = Hands::Nothing;
     // 33 of alice's in market 1, one of hers in market 2, one of bob's in market 1.
     for _ in 0..33 {
         host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
@@ -1028,11 +1031,13 @@ fn no_other_intents_receipt_says_whether_orders_are_left() {
     assert!(host.reads_taken().is_empty());
 }
 
-/// The orders ARE cancelled whatever becomes of the read after: a read that
-/// fails leaves the receipt applied, with nothing said of "more".
+/// The orders ARE cancelled whatever becomes of the read after (no answer
+/// of the action was handed): a read that fails leaves the receipt applied,
+/// with nothing said of "more".
 #[test]
 fn a_cancel_all_whose_read_after_it_fails_is_still_applied_and_says_nothing_of_more() {
     let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
     for _ in 0..33 {
         host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
     }
@@ -1191,6 +1196,7 @@ fn the_interface_has_no_method_that_reads() {
         "set_expiry",
         "place_stop",
         "cancel_stop",
+        "send_stop",
         "tick",
         "enter_pool",
         "exit_pool",
@@ -1604,45 +1610,90 @@ fn a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_mark
 /// action's own answer, as the host hands it to the plugin, through ONE
 /// function (`wire::receipt`), and by nothing else: done; no answer handed
 /// (the receipt says applied and no more); or an answer that cannot be
-/// read (nothing is said of the outcome). The answers are the played
-/// host's stand-in of the host's `Applied.answers` (`Host::answer`).
+/// read (nothing is said of the outcome). The answers are the host's own
+/// (`Applied.answers`, read with the host library's `Applied::answer`).
 #[test]
 fn a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer() {
     use ex_client_plugin::api::outcome;
-    use ex_client_plugin::wire::{self, CancelledAll, Outcome, Placed};
-    let mut host = Host::with_market();
-    let placed = host.intent("place_limit", ask(1, 40_000, 230, 100));
-    // THE PLUGIN IS HANDED NO ANSWER (the host's `Applied` carries none on this base): applied, no more.
-    assert_eq!(
+    let said = |receipt: &api::Receipt| {
         (
-            placed.state.as_str(),
-            placed.outcome.as_deref(),
-            placed.collected
-        ),
-        (state::APPLIED, None, None),
+            receipt.state.clone(),
+            receipt.outcome.clone(),
+            receipt.collected,
+        )
+    };
+    let mut host = Host::with_market();
+    // THE HOST HANDS THE ACTION'S OWN ANSWER, and it says done: the receipt says so.
+    let placed = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    assert_eq!(
+        said(&placed),
+        (state::APPLIED.into(), Some(outcome::DONE.into()), None),
+        "an answer that says done: the receipt is applied, and done"
+    );
+    // THE PLUGIN IS HANDED NO ANSWER (a node whose reply carries none): applied, no more.
+    host.hands = Hands::Nothing;
+    let bare = host.intent("place_limit", ask(1, 40_000, 231, 100));
+    assert_eq!(
+        said(&bare),
+        (state::APPLIED.into(), None, None),
         "handed no answer, the receipt says applied and nothing of done"
     );
-    // The action's own answer, as the host will hand it: done, with what was placed.
-    let read = host.answer::<Outcome<Placed>>(0);
-    let done = api::Receipt {
-        outcome: Some(outcome::DONE.into()),
-        ..placed.clone()
-    };
-    assert_eq!(
-        wire::receipt(placed.clone(), read),
-        done,
-        "an answer that says done: the receipt says so, and is applied as it was"
-    );
     // AN ANSWER THAT CANNOT BE READ: nothing is said of the outcome, neither done nor collected.
-    let unread = api::Receipt {
-        outcome: Some(outcome::UNREAD.into()),
-        ..placed.clone()
-    };
-    let another_actions = host.answer::<Outcome<CancelledAll>>(0);
+    host.hands = Hands::Unreadable;
+    let unread = host.intent("place_limit", ask(1, 40_000, 232, 100));
     assert_eq!(
-        wire::receipt(placed.clone(), another_actions),
-        unread,
+        said(&unread),
+        (state::APPLIED.into(), Some(outcome::UNREAD.into()), None),
         "bytes that are not what the action answers"
+    );
+}
+
+/// Alice with 33 orders open in market 1: one more than a `cancelAll`
+/// cancels.
+fn thirty_three_orders() -> Host {
+    let mut host = Host::with_market();
+    for _ in 0..33 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.block();
+    host
+}
+
+/// AFTER A `cancel_all`, WHETHER ORDERS ARE LEFT OPEN IS THE ACTION'S OWN
+/// WORD (`more` of its answer) wherever the host handed the answer. Here
+/// the plugin's own read of what is left cannot be had at all (the node
+/// answers no read), and `more` is said all the same, both ways.
+#[test]
+fn after_a_cancel_all_what_is_left_open_is_said_by_the_actions_own_answer_where_one_was_handed() {
+    let mut host = thirty_three_orders();
+    host.fail_reads = true;
+    let first = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    host.block();
+    let second = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    assert_eq!(
+        (first.state.as_str(), first.more, second.more),
+        (state::APPLIED, Some(true), Some(false)),
+        "{first:?} {second:?}"
+    );
+}
+
+/// AN ANSWER OF A `cancel_all` THAT CANNOT BE READ says nothing of what is
+/// left, and nothing is read in its place: the receipt says the result
+/// could not be read, and no `more`.
+#[test]
+fn a_cancel_all_whose_answer_cannot_be_read_says_nothing_of_what_is_left() {
+    let mut host = thirty_three_orders();
+    host.hands = Hands::Unreadable;
+    host.reads_taken();
+    let unread = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    assert_eq!(
+        (
+            unread.outcome.as_deref(),
+            unread.more,
+            host.reads_taken().len()
+        ),
+        (Some(api::outcome::UNREAD), None, 0),
+        "{unread:?}"
     );
 }
 
@@ -1707,24 +1758,16 @@ fn a_collection_only_is_a_receipt_of_its_own() {
         },
         0u64,
     ));
+    // Handed the action's own answer (a collection only, for one), the plugin's receipt of it.
     let first = host.intent("take", sale);
     assert_eq!(
         (
             first.state.as_str(),
             first.outcome.as_deref(),
-            first.collected
+            first.collected,
+            first.id.is_some()
         ),
-        (state::APPLIED, None, None),
-        "handed no answer, the receipt says applied and nothing of done"
-    );
-    // Handed the action's own answer (a collection only, for one), the plugin's receipt of it.
-    assert_eq!(
-        host.handed("take", first.clone()),
-        api::Receipt {
-            state: state::COLLECTED.into(),
-            collected: Some(1),
-            ..first.clone()
-        },
+        (state::COLLECTED, None, Some(1), true),
         "a collection only: a state of its own with the count, and nothing said of done"
     );
 }

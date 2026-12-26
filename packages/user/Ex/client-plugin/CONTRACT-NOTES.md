@@ -217,7 +217,8 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   stop: sell|buy when the price is reached"). `sent` is written to the
   device BEFORE the transaction leaves, so no restart, wake-up, `tick` or
   refusal sends a second. A stop is `SENT` on the device before its ONE take
-  leaves, the same way.
+  leaves, the same way. (ONE, but where the exchange accepted it as a
+  collection only: WHAT THE ACTION ANSWERED DECIDES, below.)
 - USED BY WHAT LEFT THE DEVICE, not by what the host did not send. The
   answer is read by its kind: applied, or refused by the chain, out of fuel,
   outcome unknown, key replaced: USED (the transaction left). Any other
@@ -226,7 +227,101 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   in memory (`World::unsent`); the plugin does not ask the host again of its
   own accord, and the next view's call (`tick`) sends the ONE cancel. A stop
   the host did not send becomes `ASK` (reached, the row asks): the plugin
-  never sends a stop's take a second time by itself.
+  never sends a stop's take a second time by itself, but after a
+  collection only (next).
+- WHAT THE ACTION ANSWERED DECIDES (2026-12-26; 24). A cancel and a take
+  are actions of two shapes: in a block is not done. The plugin reads the
+  answer of what it sent by itself (`lib.rs::heard`, `auto::Heard`) and of
+  a reached stop sent by a press, and goes by ONE rule (`auto::heard` for
+  a stop, `auto::cancel_heard` for an order's timed cancel):
+  - DONE: as before. The stop is `DONE` with its transaction; the cancel
+    is done, and its record goes when the picture shows the order gone.
+  - A COLLECTION ONLY (`COLLECTED(n)`): NOT done, and never shown as
+    done. The SAME action is sent again by itself, at once, in the same
+    flow (no timer, no wake-up), AT THE MOST `auto::AUTO_SENDS_MOST` = 3
+    SENDS IN ALL for one stop or one timed cancel: one named setting in
+    one place; 1 is "sent once". THE COUNT IS ON THE RECORD
+    (`StopRec.sends`, `Expiry.sends`) AND IS WRITTEN BEFORE EACH SEND
+    LEAVES, as `sent` is: a restart, a wake-up or a `tick` never buys
+    more sends. After the last send, still a collection only: the stop is
+    REACHED AND ASKS (`ASK`, the count of borrowers on the record and in
+    the view's `Stop.collected`; the view makes the sentence, "Collected
+    from N covered borrowers. Your order was not placed: send it
+    again."); the order with the end time stays open, its permission
+    used, and its row is `DUE`: the view asks for the cancel as for any
+    overdue one.
+  - NO ANSWER HANDED, or one that cannot be read: nothing is said of
+    done. The stop stays `SENT` with its transaction (`Stop.tx`; and
+    `Stop.unread` where an answer was handed that could not be read),
+    which a view words as submitted, or as a result that could not be
+    read; it is not sent again by itself and never shown as done. A timed
+    cancel is not sent again either: the row is due while the order is
+    there.
+  - REFUSED by the chain: as before (the stop `FAILED` with the refusal;
+    the cancel's permission used).
+  - NOTHING LEFT THE DEVICE: as above, and that send is not counted.
+
+  BUILT ON THE FIRST OPTION OF A QUESTION THAT IS STILL OPEN (the ask of
+  2026-12-25, "stop sent again when collected"): sent again by itself, at
+  the most three sends in all. The other answer is the one setting:
+  `AUTO_SENDS_MOST` = 1.
+- A REACHED STOP SENT BY A PRESS IS AN INTENT OF THE PLUGIN'S,
+  `send_stop(id) -> Receipt`, on one code path with the plugin's own send.
+  Only a stop that asks (`ASK`; anything else is refused `no stop`),
+  whichever device armed it: a stop that asks is sent by nothing but a
+  press, and the press is the person's own order. The plugin does not
+  ask whether the price is at the stop's: the view offers the press only
+  then, as before. A press is ONE send (`submit`; not counted in
+  `sends`). `DONE`: the stop is done. A collection only: the stop still
+  asks, with the count, and the same press sends it again. No answer
+  handed, or one that cannot be read: `SENT` with its transaction, never
+  ended on "applied" alone. Refused by the chain: the stop STILL ASKS and
+  the person has the refusal as the receipt (only a send of the plugin's
+  own ends a stop `FAILED`). Before, the page called `take` and then
+  `cancel_stop` itself, which ended the stop on "applied" alone: that
+  bookkeeping is out of the page, and the played hooks have the intent.
+  The terminal view has no list of stops and so no key for it (24, WHAT
+  IS NOT BUILT).
+- RECORDS OF BEFORE STILL READ: `sends`, `collected` and `unread` are
+  trailing optionals of `StopRec`, `sends` of `Expiry`.
+- TESTS of the three bullets above (`tests/auto.rs`): a stop sent by the
+  plugin,
+  `a_stops_take_that_was_only_a_collection_is_not_done_and_is_sent_again_at_once_until_it_is`,
+  `a_stop_sends_its_take_three_times_in_all_at_the_most_and_then_asks_saying_what_was_collected`,
+  `a_stops_send_is_counted_on_the_device_before_it_leaves`,
+  `a_stops_take_whose_answer_was_not_handed_is_sent_and_is_neither_done_nor_sent_again`,
+  `a_stops_take_whose_answer_cannot_be_read_is_sent_and_the_view_is_told_so`;
+  a press,
+  `a_press_on_a_stop_that_asks_sends_its_take_once_and_the_stop_is_done_by_the_takes_own_answer`,
+  `a_pressed_stop_that_only_collected_still_asks_with_the_count_and_the_same_press_sends_it_again`,
+  `a_pressed_stop_whose_takes_answer_was_not_handed_is_sent_and_never_ended_on_applied_alone`,
+  `a_pressed_stop_the_chain_refuses_still_asks_and_the_person_has_the_refusal`;
+  an order's timed cancel,
+  `an_orders_timed_cancel_that_only_collected_is_sent_three_times_in_all_and_then_its_row_asks`,
+  `an_orders_timed_cancel_is_counted_on_the_device_before_it_leaves`,
+  `a_timed_cancel_that_only_collected_and_then_went_cancels_the_order`,
+  `a_timed_cancel_whose_answer_was_not_handed_is_not_sent_again`; the
+  records of before,
+  `an_expiration_written_before_the_count_was_kept_still_reads`,
+  `a_stop_written_before_the_counts_were_kept_still_reads`. The page
+  (`ui/src/app.test.tsx`): three tests named "a reached stop ..." and
+  "a stop's row says of an order sent for it only what is known ...".
+  PLANTED, each run and put back, each red at an assertion of its own.
+  In the plugin, a stop: a collection only taken for done (the plugin's
+  own send; a press; after the last send); a fourth send; the count
+  written after the send; the last result not written to the device; no
+  answer taken for done (the plugin's own send; a press); no answer sent
+  again; an unreadable answer not marked; a press that is not folded
+  into the stop, that sends a stop in any state, that refuses a stop
+  that collected, that ends the stop `FAILED` on a refusal. A timed
+  cancel: a fourth send; the count written after the send; a collection
+  only left at one send; no answer sent again; the last collection only
+  putting the permission back. The records: `sends` not at the tail, of
+  each. On the page: the press that takes and then cancels the stop on
+  "applied" alone; the row not saying the words; and each part of the
+  words (a collection only; submitted; the result not read; nothing
+  without a transaction; nothing of another state; a collection only
+  said while the button does not show).
 - GONE when used; when the order is gone (the record is dropped as soon as
   the picture shows it, before or after the time); when the person
   withdraws it: `set_expiry(order, expires, auto = false)` (the record
@@ -1025,10 +1120,26 @@ the most and answers `{ cancelled, more }`. A person with more than 32
 orders in a market must be told that some are still open and that the
 same press takes the next ones.
 
-THE HOST HANDS A PLUGIN NO ACTION'S ANSWER: a transaction that was applied
-answers its id and its block (`psibase_client_plugin::host::Applied`) and
-nothing an action returned. So the plugin does not have the service's
-`more`. What it says instead is its own reading:
+SINCE 2026-12-26 `more` IS THE ACTION'S OWN ANSWER WHERE ONE WAS HANDED
+(the host hands a plugin its actions' answers: `Applied.answers`; 24). A
+done answer: `Some(more)` as the service said it, and NO read is made. A
+collection only, or an answer that cannot be read: nothing was cancelled
+that the plugin knows of, so `more` is not said (`None`), and no read is
+made either. The plugin's own reading, below, is left ONLY for a receipt
+whose answer was not handed at all. Tests (`tests/intents.rs`):
+`after_a_cancel_all_what_is_left_open_is_said_by_the_actions_own_answer_where_one_was_handed`
+(every read fails there, and `more` is said all the same),
+`a_cancel_all_whose_answer_cannot_be_read_says_nothing_of_what_is_left`;
+the tests of the reading itself run on a host that hands no answers.
+Planted, each red and put back: `more` taken from the plugin's read
+though an answer was handed; the read made where the answer cannot be
+read.
+
+WHERE NO ANSWER IS HANDED (every host before that day): a transaction that
+was applied answers its id and its block
+(`psibase_client_plugin::host::Applied`) and nothing an action returned.
+So the plugin does not have the service's `more`. What it says instead is
+its own reading:
 
 - `Receipt.more: Option<bool>`, a trailing optional of the receipt. After
   an APPLIED `cancel_all` the plugin makes ONE read, of ONE row:
@@ -1083,8 +1194,12 @@ of the person's in another market and another person's in this one, which
 are not "more"); exactly 32; no other intent's receipt says it; a failed
 read. The join (`tests/src/join/fold.rs`,
 `every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means`)
-holds the same two answers on the tester, where the REAL query service
-answers the read. The page: `ui/src/app.test.tsx` (two tests named
+holds the same two answers on the tester twice: with the REAL service's
+answers handed to the plugin (and nothing read), and with none handed
+(the rig's `unanswered`), where the REAL query service answers the
+read. (Planted in the rig, each red and put back: no answers ever
+handed, red where nothing is to be read; `unanswered` ignored, red at
+the count of reads.) The page: `ui/src/app.test.tsx` (two tests named
 "Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. The
 terminal: `cli-view/tests/screen.rs`,
 `cancel_all_is_asked_first_and_only_enter_sends_it` and
@@ -3580,12 +3695,15 @@ WHAT THE PLUGIN SAYS OF IT (`api::Receipt`):
   `Applied::answer::<wire::Outcome<T>>(k)` gives: `Ok(Some(..))`,
   `Ok(None)`, `Err`.
 
-UNTIL THE HOST HANDS A PLUGIN ITS ACTIONS' ANSWERS THE PLUGIN IS HANDED
-NONE. `lib.rs::handed` is the one line that waits (its body becomes
-`done.answer::<wire::Outcome<T>>(k)`; nothing else changes), and the
-applied receipt of every two-shape action says "applied" and no more.
-On this base a view cannot tell a collection only from an action that
-was done: its lists show that nothing of what was asked changed.
+THE HOST HANDS A PLUGIN ITS ACTIONS' ANSWERS (since 2026-12-26: the
+runtime's `host::Applied.answers`, one entry for each action the plugin
+itself added, and `Applied::answer::<T>(k)`). `lib.rs::handed` is
+`done.answer::<wire::Outcome<T>>(k)` and nothing else reads them. WHERE
+NONE IS HANDED (`answers` is none: a node whose reply does not carry
+them, a host that does not hand them on) the applied receipt of a
+two-shape action says "applied" and no more, and a view cannot tell a
+collection only from an action that was done: its lists show that
+nothing of what was asked changed.
 
 WHAT THE VIEWS SAY, the page and the terminal in the same words. THE
 RULE: a word shown to a trader says only what the view knows.
@@ -3619,26 +3737,35 @@ WHAT IS NOT BUILT:
   plugin's preview cannot say that an order would collect only. (The
   service's read `coverLineAfter` says it; the plugin asks no read for
   a preview.)
-- The stops and the expiries the plugin sends by itself
-  (`send_permitted`), and a reached stop sent by a press, take an
-  applied transaction for done: one that only collected is counted as
-  done and is not sent again by itself. Once answers are handed they
-  are to read the outcome too.
-- `cancel_all`'s `more` is still the plugin's own read (12); it comes
-  from the action's answer once answers are handed.
+- THE TERMINAL VIEW HAS NO LIST OF STOPS, and so no key that sends a
+  reached stop (`send_stop`, 3): a stop is placed, shown and sent by a
+  press on the page only.
+
+(Taken out of this list on 2026-12-26, built: the stops and the timed
+cancels the plugin sends by itself, and a reached stop sent by a press,
+read the action's answer (3); `cancel_all`'s `more` is the action's own
+answer where one was handed (12).)
 
 TESTS. `tests/intents.rs`:
 `a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer`
 and `a_collection_only_is_a_receipt_of_its_own` (the model's own play
 `cover-collect-for-payment` on the played exchange, `Host::played`; the
 terminal view's test of the same play sends the sale again, and it is
-placed). The answers are the played host's stand-in
-for the host's `Applied.answers`, kept in one place
-(`tests/common/mod.rs`: `Host::answers`, `Host::answer`,
-`Host::handed`, `packed_answer`). ON THE REAL SERVICE the bytes every
+placed). THE PLAYED HOST HANDS WHAT A HOST HANDS: the answers of the
+plugin's own actions, as the played exchange packed them
+(`tests/common/mod.rs`: `packed_answer`), in the runtime's own
+`Applied.answers`. Its one knob is `Host::hands` (`Hands::Answers`, the
+default; `Hands::Nothing`, none handed; `Hands::Unreadable`, entries that
+are not what the actions answer). ON THE REAL SERVICE the bytes every
 served action answers are read by the plugin's wire types and passed
 through `wire::receipt`, at every such action of every chain test
-(`tests/src/bench.rs`, `plugin_reads`).
+(`tests/src/bench.rs`, `plugin_reads`); and in the join
+(`tests/src/join/rig.rs`) the plugin under test is handed the REAL
+service's answers, out of the transaction's trace, so the terminal walk
+there says "Order placed", "Order cancelled", "Entered" and "Exited" by
+the service's own word (planted: the rig hands no answers, and the
+walk's first such word is "Order submitted", red; a chain run stops at
+its first red line, so the six after it were not each shown).
 
 DONE WITH NO ANSWER READ, each in a test named `..._with_no_answer_read`:
 a claim and the leave to read the wallet (`tests/intents.rs`); a move
@@ -3647,7 +3774,8 @@ deposit into a margin account, a withdrawal from one, a withdrawal;
 `tests/margin.rs`); an expiry, a stop placed, a stop cancelled
 (`tests/auto.rs`). THE WORDS OF "NO ANSWER HANDED": the terminal view's
 five tests named `..._with_no_answer_handed_...`
-(`cli-view/tests/screen.rs`, `Open::handed` off); the page's ten tests
+(`cli-view/tests/screen.rs`, on a host that hands none:
+`Hands::Nothing`); the page's ten tests
 named "... does not say what became ..." (`ui/src/app.test.tsx`: both
 order forms, an order's Cancel, Cancel all, a transfer into margin, a
 pool entry, a pool exit, a sale of pool shares, a position's close, an
@@ -3662,7 +3790,8 @@ PLANTED, each run and put back, each red at an assertion of its own:
 - in `wire::receipt`: no answer handed is said as `DONE`; a done answer
   says nothing; a collected answer is said as done; an answer that
   cannot be read is said as `DONE` (`tests/intents.rs`, the two tests
-  above);
+  above); and in `lib.rs::handed`, the answers the host handed not
+  looked at (the receipt of a done action then says no outcome);
 - `wire::Outcome`'s two shapes in the other order (`plugin_reads`, on
   the real service: the plugin cannot read where the service said done);
 - in the terminal view (`cli-view/tests/screen.rs`, the two tests of a

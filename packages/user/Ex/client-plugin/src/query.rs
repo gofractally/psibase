@@ -1052,6 +1052,9 @@ impl Root {
                 watching: auto::watching(s, &w.device, Self::live_market(&w, s.market)),
                 tx: s.tx.clone(),
                 refused: s.refused.clone(),
+                // (Said of a stop that asks, and of no other: while its take is out again nothing is asked.)
+                collected: s.collected.filter(|_| s.state == auto::stop::ASK),
+                unread: s.state == auto::stop::SENT && s.unread == Some(true),
             })
             .collect())
     }

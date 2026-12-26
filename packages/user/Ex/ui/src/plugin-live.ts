@@ -39,6 +39,7 @@ export type Methods = {
     set_expiry: { args: { order: U64; expires: number | null; auto: boolean }; result: Receipt };
     place_stop: { args: { stop: StopArg }; result: Receipt };
     cancel_stop: { args: { id: string }; result: Receipt };
+    send_stop: { args: { id: string }; result: Receipt };
     tick: { args: Record<string, never>; result: boolean };
     enter_pool: { args: { market: number; base: U64; quote: U64; at_least: U64 }; result: Receipt };
     exit_pool: { args: { market: number; shares: U64; at_least_base: U64; at_least_quote: U64 }; result: Receipt };

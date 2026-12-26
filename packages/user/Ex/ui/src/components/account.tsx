@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopSentWords, stopWords, tokensAlike, usePage } from "../view";
 import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
@@ -175,12 +175,14 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const waits = s.state === "ARMED" || s.state === "ASK";
                         const reached = s.state === "ASK" && stopReached(m.pool, s.side, s.trigger);
                         const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? "On another device" : s.watching ? "Armed" : "Not watching";
-                        const does = stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
+                        // (an order that was sent for it and is not known to be done is said on the row, in a receipt's words)
+                        const sent = stopSentWords(s, reached);
+                        const does = sent !== null ? { says: sent, whileOpen: null } : stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
                         // (a stop of the Margin account goes by its familiar name)
                         const named = s.kind === "TAKE_PROFIT" ? "Take profit" : s.mode === "MARGIN" ? "Stop loss" : undefined;
-                        const fire = async () => {
-                            if (!(await page.act(hooks.take(s.market, s.side, s.amount, s.worst_price, s.at_least), sell ? "Sold" : "Bought", undefined, "ORDER"))) void hooks.cancel_stop(s.id);
-                        };
+                        // THE PRESS IS ONE INTENT: the plugin sends the stop's order and keeps the stop by what the exchange answered.
+                        // The page cancels nothing and keeps no book of it: "applied" alone ends no stop.
+                        const fire = () => page.act(hooks.send_stop(s.id), sell ? "Sold" : "Bought", undefined, "ORDER");
                         return (
                             <tr key={s.id} data-stop={s.id}>
                                 <td className="tk">

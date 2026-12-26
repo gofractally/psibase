@@ -564,7 +564,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }
         if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
-        if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
+        if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
     }
@@ -605,7 +605,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             borrowed.set(2, usd(marginShow === "edge" ? 5250 : marginShow === "risk" ? 5900 : 4000));
             Object.assign(record, { size: 0.1, entry: marginShow === "edge" ? 66900 : marginShow === "risk" ? 68500 : 62500 });
             if (marginShow === "stops") {
-                const stop = (id: string, kind: "STOP" | "TAKE_PROFIT", at: number, worst: number, made: Time): Stop => ({ id, market: MARGIN_MARKET, side: "SELL", trigger: ratioOf(at, SPEC[1]), amount: 9_980_000n, worst_price: ratioOf(worst, SPEC[1]), at_least: 0n, state: "ARMED", made, device: "this", here: true, watching: true, tx: null, refused: null, mode: "MARGIN", kind });
+                const stop = (id: string, kind: "STOP" | "TAKE_PROFIT", at: number, worst: number, made: Time): Stop => ({ id, market: MARGIN_MARKET, side: "SELL", trigger: ratioOf(at, SPEC[1]), amount: 9_980_000n, worst_price: ratioOf(worst, SPEC[1]), at_least: 0n, state: "ARMED", made, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false, mode: "MARGIN", kind });
                 stops = [stop("s402", "TAKE_PROFIT", 72000, 71640, NOW - 3500), stop("s401", "STOP", 58000, 57710, NOW - 3600)];
             }
         }
@@ -1384,13 +1384,25 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!markets.has(stop.market)) return "no market";
             if (stop.trigger.quote <= 0n || stop.trigger.base <= 0n || stop.worst_price.quote <= 0n || stop.worst_price.base <= 0n) return "bad price";
             if (stop.amount <= 0n) return "zero amount";
-            stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null, ...(stop.mode ? { mode: stop.mode } : null), ...(stop.kind ? { kind: stop.kind } : null) }, ...stops];
+            stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null, collected: null, unread: false, ...(stop.mode ? { mode: stop.mode } : null), ...(stop.kind ? { kind: stop.kind } : null) }, ...stops];
         }, "STOPS"), // prettier-ignore
         cancel_stop: (id) => send(0, () => {
             const s = stops.find((s) => s.id === id);
             if (!s || (s.state !== "ARMED" && s.state !== "ASK")) return "no order";
             s.state = "CANCELLED";
         }, "STOPS"), // prettier-ignore
+        // THE PRESS ON A STOP THAT ASKS, as the plugin has it: ONE take of what the stop holds, and the stop is kept by
+        // what its receipt says: done: DONE with the transaction; a collection only: it still asks, with the count; in a
+        // block and no more known: SENT with the transaction; refused: it still asks.
+        send_stop: async (id) => {
+            const s = stops.find((s) => s.id === id);
+            if (!s || s.state !== "ASK") return { state: "REFUSED", id: null, refused: "no stop" };
+            const receipt = await send(delay, () => place({ market: s.market, mode: s.mode ?? "SPOT", side: s.side, amount: s.amount, limit: s.worst_price, kind: "STANDARD", expires: null, auto: false }, s.at_least), ...ALL);
+            if (receipt.state === "COLLECTED") s.collected = receipt.collected ?? 0;
+            else if (receipt.state === "APPLIED") Object.assign(s, { state: receipt.outcome === "DONE" ? "DONE" : "SENT", tx: receipt.id, collected: null, unread: receipt.outcome === "UNREAD" });
+            changed("STOPS");
+            return receipt;
+        },
         tick: () => Promise.resolve(expireDue()),
         enter_pool: (market, base, quote, atLeast) => send(delay, () => {
             const m = markets.get(market);

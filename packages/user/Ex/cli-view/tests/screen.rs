@@ -23,10 +23,9 @@ struct Open {
     opened: Vec<Slot>,
     /// How many intents the view asked of its plugin.
     asked: usize,
-    /// THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS (the played host's stand-in, `Host::handed`): a receipt says
-    /// what the action's own answer says became of it. ON, as on the host this view is made for. Off: it is
-    /// handed none, and the receipt of an action of two shapes says applied and no more.
-    handed: bool,
+    // (THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS by the played host, as by the host this view is made for: a
+    // receipt says what the action's own answer says became of it. `host.hands`: a host that hands none, where
+    // the receipt of an action of two shapes says applied and no more.)
 }
 
 impl Open {
@@ -45,7 +44,6 @@ impl Open {
             watches: Vec::new(),
             opened: Vec::new(),
             asked: 0,
-            handed: true,
         };
         open.model.signed_in(user);
         open.sync();
@@ -96,9 +94,6 @@ impl Open {
     /// model words them.
     fn intent(&mut self, method: &str, body: Vec<u8>) -> model::Heard {
         match self.host.view(method, body) {
-            Ok(receipt) if self.handed => {
-                Ok(self.host.handed(method, psio::from_pssz(&receipt).unwrap()))
-            }
             Ok(receipt) => Ok(psio::from_pssz(&receipt).unwrap()),
             Err(failure) => {
                 let (kind, text) = failure.split_once(": ").unwrap_or(("", failure.as_str()));
@@ -4057,7 +4052,7 @@ fn a_line_given_the_name_wallet_has_no_destination() {
 /// accepted as a collection only. The model's own play of it
 /// (`cover-collect-for-payment`) as far as the sale its vector says is a
 /// collection only; dave types that sale as a market order. The plugin is
-/// handed its action's answer (`Open::handed`, the played host's stand-in).
+/// handed its action's answer by the host (`Applied.answers`).
 ///
 /// - BEFORE THE SEND the form says what it says of any sale (nothing here
 ///   holds that: its preview is the plugin's own reading of what it holds,
@@ -4172,8 +4167,8 @@ fn a_collection_only_is_said_by_what_was_asked_and_an_unread_result_as_neither()
 }
 
 // APPLIED, AND NO ANSWER HANDED. A word shown says only what the view knows: with the action's own answer,
-// what was done ("Order placed", "Order cancelled": the tests above, `Open::handed` on); with none handed
-// (`Open::handed` off: the plugin is handed no answer of its actions, as on a node whose reply carries none),
+// what was done ("Order placed", "Order cancelled": the tests above, the host handing the answers); with none
+// handed (`Hands::Nothing`: the plugin is handed no answer of its actions, as on a node whose reply carries none),
 // that the transaction went through and nothing of its effect, by what was asked. What became of it is what
 // the lists then show.
 
@@ -4181,7 +4176,7 @@ fn a_collection_only_is_said_by_what_was_asked_and_an_unread_result_as_neither()
 #[test]
 fn an_order_with_no_answer_handed_is_said_as_submitted_and_never_as_placed() {
     let mut open = Open::new();
-    open.handed = false;
+    open.host.hands = Hands::Nothing;
     open.keys("Enter b").typed("1.5").press("Tab").typed("19");
     open.press("Enter");
     assert_eq!(
@@ -4194,7 +4189,7 @@ fn an_order_with_no_answer_handed_is_said_as_submitted_and_never_as_placed() {
 #[test]
 fn a_cancel_with_no_answer_handed_is_said_as_submitted_and_never_as_cancelled() {
     let mut open = Open::new();
-    open.handed = false;
+    open.host.hands = Hands::Nothing;
     open.host
         .act("alice", limit(1, 0, 1_000, 150, 100))
         .unwrap();
@@ -4209,7 +4204,7 @@ fn a_cancel_with_no_answer_handed_is_said_as_submitted_and_never_as_cancelled() 
 /// screen, one of market 1 chosen, and "cancel all" sent with no answer handed.
 fn a_cancel_all_sent_with_no_answer_handed() -> Open {
     let mut open = two_markets();
-    open.handed = false;
+    open.host.hands = Hands::Nothing;
     open.host.act("alice", limit(2, 0, 1_000, 40, 100)).unwrap();
     for _ in 0..33 {
         open.host

@@ -28,16 +28,15 @@
 //! - the second account (the taker) has no view: its actions are pushed as
 //!   its own transactions.
 //! - what became of an action: the host of [`rig`] hands the plugin the
-//!   transaction's id and its block and NOT its actions' answers, as the
-//!   host library does on the base this stands on. So of an order, a
-//!   cancel and a pool entry or exit the plugin's receipt says "applied"
-//!   and no more, and the terminal says "Order submitted", "Cancel
-//!   submitted", "Pool entry submitted", "Pool exit submitted": never
-//!   "placed", "cancelled", "Entered" or "Exited". The walk holds exactly
-//!   those words; what the action did is held by the service's rows and by
-//!   the screen after the block. (A deposit and a collection are known to
-//!   be done with no answer read, and are said so. With the answers handed,
-//!   the others are said by their done words again.)
+//!   transaction's id, its block AND ITS OWN ACTIONS' ANSWERS, as the host
+//!   library has them (`Applied.answers`): the bytes the REAL SERVICE
+//!   returned, out of the transaction's trace. So of an order, a cancel
+//!   and a pool entry or exit the plugin's receipt says what the service's
+//!   own answer says, and the terminal says "Order placed", "Order
+//!   cancelled", "Entered", "Exited": the walk holds those words, which
+//!   are said of an answer that was read as done and of nothing else (with
+//!   none handed they are "Order submitted", "Cancel submitted", "Pool
+//!   entry submitted", "Pool exit submitted").
 
 use super::super::bench::acct;
 use super::played::{take, Step};
@@ -392,7 +391,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         open.text()
     );
     open.press("Enter");
-    assert_eq!(open.model.message, "Order submitted");
+    assert_eq!(open.model.message, "Order placed");
     assert_eq!(open.sent(), [["placeLimit"]]);
     open.press("Esc").block();
     let sellers = lines(&open.model)
@@ -531,7 +530,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     open.press("l");
     assert_eq!(open.model.message, "Collected");
     open.block().press("c");
-    assert_eq!(open.model.message, "Cancel submitted");
+    assert_eq!(open.model.message, "Order cancelled");
     assert_eq!(open.sent(), [["claim"], ["cancel"]]);
     open.block();
     assert!(open.text().contains("No open orders"), "{}", open.text());
@@ -570,7 +569,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         .clone()
         .expect("the plugin's preview");
     open.press("Enter");
-    assert_eq!(open.model.message, "Pool entry submitted");
+    assert_eq!(open.model.message, "Entered");
     open.block();
     let shares = |open: &Open| {
         open.rig
@@ -590,7 +589,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         "the token service's own row of the pool's shares"
     );
     open.press("x").typed("1000").press("Enter");
-    assert_eq!(open.model.message, "Pool exit submitted");
+    assert_eq!(open.model.message, "Exited");
     assert_eq!(open.sent(), [["enterPool"], ["exitPool"]]);
     open.block();
     assert_eq!(
@@ -606,7 +605,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // ---- a market order of her own: a trade she makes as the taker.
     open.keys("Esc s t").typed("1").press("Tab").typed("1");
     open.press("Enter");
-    assert_eq!(open.model.message, "Order submitted", "{}", open.text());
+    assert_eq!(open.model.message, "Order placed", "{}", open.text());
     assert_eq!(open.sent(), [["take"]]);
     open.block();
     quiet(
@@ -830,7 +829,7 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
         format!("cancels at {stamp} while this app is open on one of your devices")
     );
     open.press("Enter");
-    assert_eq!(open.model.message, "Order submitted");
+    assert_eq!(open.model.message, "Order placed");
     assert_eq!(open.sent(), [["placeLimit"]]);
     open.block().keys("Esc Esc 2");
     let rows = lines(&open.model);
@@ -929,7 +928,7 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
         "withdrawn: nothing was sent"
     );
     open.press("Enter");
-    assert_eq!(open.model.message, "Cancel submitted");
+    assert_eq!(open.model.message, "Order cancelled");
     assert_eq!(open.sent(), [["cancel"]]);
     open.block();
     assert!(open.text().contains("No open orders"));

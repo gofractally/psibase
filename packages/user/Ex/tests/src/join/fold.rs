@@ -432,11 +432,13 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
         vec![model::Action::Cancel { order: orders[0] }],
     );
     // `cancelAll` cancels 32 at the most. With more than that of alice's in the market its receipt says that
-    // orders of hers are still open there: the plugin's ONE read after the action, answered here by the REAL
-    // query service as of the action's block. The next one's receipt says that none is.
-    for _ in 0..32 {
-        rig.act(ALICE, &limit(market, 0, 1_000, 150, 100)).unwrap();
-    }
+    // orders of hers are still open there, and the next one's that none is: BY THE REAL SERVICE'S OWN ANSWER,
+    // which the host hands the plugin. Nothing is read for it.
+    let more_orders = |rig: &mut Rig, count: usize| {
+        for _ in 0..count {
+            rig.act(ALICE, &limit(market, 0, 1_000, 150, 100)).unwrap();
+        }
+    };
     let open = |rig: &Rig| {
         rig.mock
             .model
@@ -445,25 +447,40 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
             .filter(|o| o.owner == ALICE && o.market == market)
             .count()
     };
+    let cancel_all = |rig: &mut Rig| {
+        intent(
+            rig,
+            "cancel_all",
+            psio::to_pssz(&(market,)),
+            vec![model::Action::CancelAll { market }],
+        )
+    };
+    more_orders(rig, 32);
     let before = open(rig);
     assert!((33..=64).contains(&before), "{before}");
     rig.reads_taken();
-    let first = intent(
-        rig,
-        "cancel_all",
-        psio::to_pssz(&(market,)),
-        vec![model::Action::CancelAll { market }],
-    );
+    let first = cancel_all(rig);
     assert_eq!((first.more, open(rig)), (Some(true), before - 32));
-    let second = intent(
-        rig,
-        "cancel_all",
-        psio::to_pssz(&(market,)),
-        vec![model::Action::CancelAll { market }],
-    );
+    let second = cancel_all(rig);
     assert_eq!((second.more, open(rig)), (Some(false), 0));
+    assert_eq!(
+        rig.reads_taken(),
+        Vec::<String>::new(),
+        "the action's own answer says what is left: nothing is read for it"
+    );
+    // WHERE THE HOST HANDS NO ANSWER the plugin says it by its own reading: ONE read after the action,
+    // answered here by the REAL query service as of the action's block.
+    more_orders(rig, 33);
+    rig.reads_taken();
+    rig.unanswered = true;
+    let (first, second) = (cancel_all(rig), cancel_all(rig));
+    rig.unanswered = false;
     let asked = rig.reads_taken();
-    assert_eq!(asked.len(), 2, "one read a cancel-all: {asked:?}");
+    assert_eq!(
+        (first.more, second.more, asked.len(), open(rig)),
+        (Some(true), Some(false), 2, 0),
+        "one read a cancel-all: {asked:?}"
+    );
     // The pool: in with unequal amounts, out with a floor on the quote that the base's amount would not pass.
     intent(
         rig,
@@ -527,7 +544,7 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
         ),
         (state::REFUSED, Some("no order"), before)
     );
-    assert_eq!(rig.applied.len(), 13, "one transaction an intent");
+    assert_eq!(rig.applied.len(), 15, "one transaction an intent");
     balances_agree(&mut w);
     w.rig.b.sound();
     Ok(())

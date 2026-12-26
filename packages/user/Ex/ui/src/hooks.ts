@@ -203,9 +203,19 @@ export type Stop = {
     here: boolean;
     /** True while this device has a live picture of the market and would fire it. */
     watching: boolean;
-    /** SENT, DONE, FAILED: the transaction and, for FAILED, the service's text. */
+    /**
+     * DONE: the transaction that did it. SENT: a transaction that is in a block AND OF WHICH NO MORE IS KNOWN (the
+     * exchange's answer of it was not handed on; `unread`: one was, and could not be read): it was sent, and nothing is
+     * said of a thing sold or bought. FAILED: the service's text.
+     */
     tx: string | null;
     refused: string | null;
+    /**
+     * ASK: its order was sent and the exchange took it AS A COLLECTION ONLY, from this many covered borrowers: nothing
+     * was sold or bought, and the press (`send_stop`) sends it again. Null: otherwise.
+     */
+    collected: number | null;
+    unread: boolean;
     /** The account it trades on (absent: SPOT) and which way its trigger is read (absent: STOP). */
     mode?: Mode;
     kind?: StopKind;
@@ -486,6 +496,12 @@ export interface PluginIntents {
     /** Arms a client-side stop. No transaction; with auto, the approval sheet for the one later take. */
     place_stop(stop: StopInput): Promise<Receipt>;
     cancel_stop(id: string): Promise<Receipt>;
+    /**
+     * THE PRESS ON A STOP THAT ASKS: one transaction of exactly the order the stop holds, and its receipt. The plugin
+     * keeps the stop by what the exchange answered (done: DONE; a collection only: it still asks, with `collected`;
+     * nothing known: SENT; refused: it still asks). The page keeps no book of it and cancels nothing itself.
+     */
+    send_stop(id: string): Promise<Receipt>;
     /** Called by the page at its ONE wake-up (the earliest `expires`). Does what is due; reads nothing from the node. */
     tick(): Promise<boolean>;
     enter_pool(market: MarketId, base: Quantity, quote: Quantity, at_least: Quantity): Promise<Receipt>;

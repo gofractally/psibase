@@ -2,7 +2,7 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, Stop, StopState, TokenId, TokenInfo } from "./hooks";
 import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
 import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
 
@@ -384,3 +384,14 @@ export const SUBMITTED: Record<Asked, string> = {
     POOL_EXIT: "Pool exit submitted",
     OTHER: "Submitted",
 };
+/**
+ * WHAT A STOP'S ROW SAYS OF AN ORDER THAT WAS SENT FOR IT AND IS NOT KNOWN TO BE DONE, in the words a receipt of the
+ * same thing is said with; null: nothing (it waits, or its state says it all: done, failed, cancelled).
+ * - It ASKS and the exchange took its order AS A COLLECTION ONLY (`collected`, also after the app sent it by itself as
+ *   often as it does): from how many, and that the order was not placed. The row's button sends it again, so it is
+ *   said only while that button shows (`reached`: the price is at the stop's).
+ * - It is SENT with a transaction: in a block, and no more is known of it: submitted; or the result could not be read.
+ *   Never a word of a thing sold or bought.
+ */
+export const stopSentWords = (s: Pick<Stop, "state" | "tx" | "collected" | "unread">, reached: boolean): string | null =>
+    s.state === "ASK" && s.collected !== null && reached ? collectedOnly(s.collected, NOT_PLACED) : s.state === "SENT" && s.tx !== null ? (s.unread ? RESULT_UNREAD : SUBMITTED.ORDER) : null;

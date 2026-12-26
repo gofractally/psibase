@@ -10,7 +10,7 @@ import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { readRows } from "./lib/rows";
 import { fieldText, gridNumber, amount as written } from "./lib/num";
-import { notDoneSaid } from "./view";
+import { notDoneSaid, stopSentWords } from "./view";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
@@ -2525,6 +2525,56 @@ describe("a press that did not do its work is said in the page's own words, by w
         await press(doc, `#acct [data-cancel="${id}"]`);
         await until(() => !!doc.querySelector("#toast"));
         expect([foot(doc), !!doc.querySelector(`#acct [data-cancel="${id}"]`)]).toEqual(["Collected from 5 covered borrowers. Your request did not go through: send it again.", true]);
+    });
+
+    // A REACHED STOP'S BUTTON IS ONE INTENT OF THE PLUGIN'S (`send_stop`): the plugin sends the stop's order and keeps the
+    // stop by what the exchange answered. The page takes nothing and cancels nothing itself: "applied" alone ends no stop.
+    /** A sell stop of this device that asks, at a price the pool is already under: its row has the button. Its id. */
+    const reachedStop = async (doc: Document, mock: Dummy) => {
+        await act(async () => void (await mock.place_stop({ market: 1, side: "SELL", trigger: { quote: 10n ** 12n, base: 1n }, amount: 1_000_000n, worst_price: { quote: 1n, base: 10n ** 12n }, at_least: 0n, auto: false })));
+        await until(() => !!doc.querySelector("#acct [data-fire]"));
+        return doc.querySelector("#acct [data-fire]")!.getAttribute("data-fire")!;
+    };
+    /** The stop's row: its state's word, what it says it does, whether its two buttons show. */
+    const stopRow = (doc: Document, id: string) => [doc.querySelector(`#acct [data-stop="${id}"]`)?.children[4]?.textContent, doc.querySelector(`#acct [data-does="${id}"]`)?.textContent, !!doc.querySelector(`#acct [data-fire="${id}"]`), !!doc.querySelector(`#acct [data-cstop="${id}"]`)];
+
+    it("a reached stop's button sends the stop by the plugin's one intent, and the page takes nothing and cancels nothing itself: done, the row says Done", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(), sent = vi.spyOn(mock, "send_stop"), taken = vi.spyOn(mock, "take"), cancelled = vi.spyOn(mock, "cancel_stop"); // prettier-ignore
+        const id = await reachedStop(doc, mock);
+        await press(doc, `#acct [data-fire="${id}"]`);
+        await until(() => !!doc.querySelector("#toast") && !doc.querySelector(`#acct [data-fire="${id}"]`));
+        expect([sent.mock.calls, taken.mock.calls.length, cancelled.mock.calls.length, foot(doc), ...stopRow(doc, id)]).toEqual([[[id]], 0, 0, "Sold", "Done", "—", false, false]);
+    });
+
+    it("a reached stop whose order was taken as a collection only still asks: its row says from how many and that the order was not placed, and its button is there to send it again", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(); // prettier-ignore
+        const id = await reachedStop(doc, mock);
+        mock.collects(2);
+        await press(doc, `#acct [data-fire="${id}"]`);
+        await until(() => !!doc.querySelector("#toast"));
+        const said = "Collected from 2 covered borrowers. Your order was not placed: send it again.";
+        expect([foot(doc), ...stopRow(doc, id).slice(1)]).toEqual([said, said, true, true]);
+    });
+
+    it("a reached stop whose order is in a block with nothing said of what it did is Sent: its row says the order was submitted and never Done, and nothing of it is cancelled", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(), cancelled = vi.spyOn(mock, "cancel_stop"); // prettier-ignore
+        const id = await reachedStop(doc, mock);
+        mock.unanswered(1);
+        await press(doc, `#acct [data-fire="${id}"]`);
+        await until(() => !!doc.querySelector("#toast") && !doc.querySelector(`#acct [data-fire="${id}"]`));
+        expect([foot(doc), cancelled.mock.calls.length, ...stopRow(doc, id)]).toEqual(["Order submitted", 0, "Sent", "Order submitted", false, false]);
+    });
+
+    it("a stop's row says of an order sent for it only what is known: submitted, or that the result could not be read; a collection only where it asks and its button shows; nothing where nothing was sent or its state says all", () => {
+        const sent = { state: "SENT", tx: "tx1", collected: null, unread: false } as const, asks = { ...sent, state: "ASK", tx: null, collected: 1 } as const;
+        expect([stopSentWords(sent, false), stopSentWords({ ...sent, unread: true }, false), stopSentWords({ ...sent, tx: null }, true), stopSentWords(asks, true), stopSentWords(asks, false), stopSentWords({ ...sent, state: "DONE" }, true)]).toEqual([
+            "Order submitted",
+            "Sent. The result could not be read: check your orders and balances.",
+            null,
+            "Collected from 1 covered borrower. Your order was not placed: send it again.",
+            null,
+            null,
+        ]);
     });
 
     it("a receipt whose action's answer could not be read is said as neither placed nor collected; one that says done, or says nothing of it, has nothing against the caller's word", () => {

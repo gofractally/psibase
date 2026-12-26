@@ -13,11 +13,70 @@
 //! (`set_expiry(order, expires, auto = false)`, `cancel_stop`). A record
 //! without it sends nothing: at the time the view asks ("Expired: cancel?",
 //! "Stop reached: sell?") and the person's press sends.
+//!
+//! WHAT A SEND OF THE PLUGIN'S OWN DID IS READ FROM THE ACTION'S ANSWER
+//! ([`Heard`]). In a block is not done: at the most one action may collect
+//! from covered borrowers the service accepts it AS A COLLECTION ONLY, and
+//! only the action's own answer says so. A collection only is not the one
+//! thing the person permitted, so the SAME action is sent again by itself,
+//! at once, [`AUTO_SENDS_MOST`] sends in all at the most; then the view
+//! asks. Where no answer was handed, or one that cannot be read, nothing is
+//! said of done and nothing is sent again by itself.
 
+use crate::api::{outcome, state, Receipt};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// The permission in advance exists in this build: `autoPermission`.
 pub const PERMISSION: bool = true;
+
+/// THE MOST SENDS OF ONE STOP'S TAKE, OR OF ONE ORDER'S TIMED CANCEL, THAT
+/// THE PLUGIN MAKES BY ITSELF: the first, and one more after each that the
+/// service accepted as a collection only. 1: sent once, as before the rule
+/// of the most an action may collect. THE ONE PLACE this figure stands.
+/// (Built on the first option of the question put on it, 25 Dec: sent again
+/// by itself, a few times; then the view asks.)
+pub const AUTO_SENDS_MOST: u32 = 3;
+
+/// What became of ONE send of a stop's take or of an order's cancel, as far
+/// as the plugin knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// In a block, and the action's own answer says it was done: its
+    /// transaction.
+    Done(String),
+    /// In a block, accepted AS A COLLECTION ONLY for this many covered
+    /// borrowers: nothing of what was asked was done.
+    Collected(u32),
+    /// In a block (its transaction), and what its action did is NOT KNOWN:
+    /// no answer was handed (`unread` false), or one that cannot be read.
+    Unknown { tx: String, unread: bool },
+    /// It left this device and the chain refused it, or what became of it
+    /// is not known at all: the text.
+    Refused(String),
+    /// The person was asked after all, and said no: nothing left this
+    /// device.
+    Declined,
+    /// The host did not send it: nothing left this device.
+    NotSent,
+}
+
+impl Heard {
+    /// What the receipt of a transaction that left this device says of its
+    /// ONE action. The receipt is read and nothing else: what it learned of
+    /// the action's own answer, it learned in one place (`wire::receipt`).
+    pub fn of(receipt: &Receipt) -> Heard {
+        let id = || receipt.id.clone().unwrap_or_default();
+        match (receipt.state.as_str(), receipt.outcome.as_deref()) {
+            (state::COLLECTED, _) => Heard::Collected(receipt.collected.unwrap_or(0)),
+            (state::APPLIED, Some(outcome::DONE)) => Heard::Done(id()),
+            (state::APPLIED, said) => Heard::Unknown {
+                tx: id(),
+                unread: said.is_some(),
+            },
+            _ => Heard::Refused(receipt.refused.clone().unwrap_or_default()),
+        }
+    }
+}
 
 /// DONE, FAILED and CANCELLED stops are kept this long.
 pub const STOP_KEPT_S: u32 = 30 * 86_400;
@@ -50,12 +109,71 @@ pub struct Expiry {
     /// The cancel was sent by this device at this time (0: not): the
     /// permission is used.
     pub sent: u32,
+    /// HOW MANY TIMES THIS DEVICE SENT THE CANCEL BY ITSELF, counted here
+    /// BEFORE each leaves (none: not once, or a record of before the count
+    /// was kept). Never more than [`AUTO_SENDS_MOST`]. (A trailing optional,
+    /// added later: a record written before it reads as it did.)
+    pub sends: Option<u32>,
 }
 
 impl Expiry {
     /// The permission for the one cancel is held: given and not used.
     pub fn permitted(&self) -> bool {
-        self.auto && self.sent == 0
+        self.auto && self.sent == 0 && self.sends.unwrap_or(0) < AUTO_SENDS_MOST
+    }
+}
+
+/// What is done after ONE send of an order's cancel by the plugin itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelNext {
+    /// Nothing more by itself: the record stays as it was written before
+    /// the send. Its permission is used; if the order is still there the
+    /// row is due and the view asks.
+    Rest,
+    /// The service accepted the cancel as a collection only: the SAME
+    /// cancel is sent again, at once.
+    Again,
+    /// Nothing left this device: the record becomes this one again.
+    Back(Expiry),
+}
+
+/// ONE SEND OF THE ORDER'S CANCEL BY THE PLUGIN ITSELF IS ABOUT TO LEAVE:
+/// the record that is written to the device FIRST. It says the permission
+/// is used and counts the send: whatever becomes of the send or of the app
+/// after, no more than [`AUTO_SENDS_MOST`] ever leave for this record.
+pub fn cancel_sending(record: &Expiry, now: u32) -> Expiry {
+    Expiry {
+        sent: now,
+        sends: Some(record.sends.unwrap_or(0) + 1),
+        ..record.clone()
+    }
+}
+
+/// What became of that send. `sending`: the record as it was written
+/// before it left ([`cancel_sending`]).
+pub fn cancel_heard(sending: &Expiry, said: &Heard) -> CancelNext {
+    // (Nothing left this device: the send is not counted, the permission not used.)
+    let back = || Expiry {
+        sent: 0,
+        sends: sending
+            .sends
+            .map(|n| n.saturating_sub(1))
+            .filter(|n| *n > 0),
+        ..sending.clone()
+    };
+    match said {
+        // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.
+        // Not known: nothing is said of done, and nothing is sent again by itself.)
+        Heard::Done(_) | Heard::Unknown { .. } | Heard::Refused(_) => CancelNext::Rest,
+        Heard::Collected(_) if sending.sends.unwrap_or(0) < AUTO_SENDS_MOST => CancelNext::Again,
+        // The last one, and still a collection only: the order stays open and the row asks.
+        Heard::Collected(_) => CancelNext::Rest,
+        // The person was asked after all and said no: the permission is withdrawn, the row asks.
+        Heard::Declined => CancelNext::Back(Expiry {
+            auto: false,
+            ..back()
+        }),
+        Heard::NotSent => CancelNext::Back(back()),
     }
 }
 
@@ -92,10 +210,28 @@ pub struct StopRec {
     pub made: u32,
     /// The device that armed it and alone may fire it.
     pub device: String,
+    /// The transaction of its take that is in a block: of a DONE stop, the
+    /// one that did it; of a SENT stop, one of which NOTHING IS KNOWN but
+    /// that it is in a block.
     pub tx: Option<String>,
     pub refused: Option<String>,
     /// When it became DONE, FAILED or CANCELLED (0: it has not).
     pub ended: u32,
+    /// HOW MANY TIMES THIS DEVICE SENT ITS TAKE BY ITSELF, counted here
+    /// BEFORE each leaves (none: not once, or a record of before the count
+    /// was kept). Never more than [`AUTO_SENDS_MOST`]. A press is not
+    /// counted: it is the person's own.
+    pub sends: Option<u32>,
+    /// THE LAST SEND OF ITS TAKE THAT CAME INTO A BLOCK WAS ACCEPTED AS A
+    /// COLLECTION ONLY, for this many covered borrowers: nothing was sold
+    /// or bought, and the stop asks. The view makes the sentence; the
+    /// record holds the count.
+    pub collected: Option<u32>,
+    /// Of a SENT stop with a transaction: an answer of its take was handed
+    /// and could not be read (none: no answer was handed at all).
+    pub unread: Option<bool>,
+    // (`sends`, `collected`, `unread`: trailing optionals, added later. A record written before them reads
+    // as it did.)
 }
 
 /// What `Order.auto` says of an order with this record at `now`.
@@ -183,31 +319,79 @@ pub fn fire(stop: &mut StopRec, device: &str, live: bool, x: u64, y: u64) -> boo
     true
 }
 
-/// The take's result: DONE with its transaction, or FAILED with the text.
-pub fn sent(stop: &mut StopRec, result: Result<String, String>, now: u32) {
-    if stop.state != stop::SENT {
-        return;
+/// THE PERSON PRESSED ON A STOP THAT ASKS: true, and the stop is SENT (the
+/// caller writes it to the device BEFORE its take leaves: a take is not
+/// harmless twice). Only a stop that asks is sent by a press.
+pub fn press(stop: &mut StopRec) -> bool {
+    if stop.state != stop::ASK {
+        return false;
     }
-    match result {
-        Ok(tx) => {
-            stop.state = stop::DONE.into();
-            stop.tx = Some(tx);
-        }
-        Err(text) => {
-            stop.state = stop::FAILED.into();
-            stop.refused = Some(text);
-        }
-    }
-    stop.ended = now;
+    stop.state = stop::SENT.into();
+    true
 }
 
-/// The host did not send the take (nothing left this device): the stop is
-/// reached and the view asks ("Stop reached: sell?"); the person's press
-/// sends it.
-pub fn unsent(stop: &mut StopRec) {
-    if stop.state == stop::SENT {
-        stop.state = stop::ASK.into();
+/// ONE SEND OF A SENT STOP'S TAKE BY THE PLUGIN ITSELF IS ABOUT TO LEAVE:
+/// it is counted on the record, which the caller writes to the device
+/// BEFORE the take leaves. Whatever becomes of the send or of the app
+/// after, no more than [`AUTO_SENDS_MOST`] ever leave for this stop.
+pub fn sending(stop: &mut StopRec) {
+    stop.sends = Some(stop.sends.unwrap_or(0) + 1);
+}
+
+/// WHAT BECAME OF ONE SEND OF A SENT STOP'S TAKE. `press`: the person's
+/// own press sent it (false: the plugin by itself, counted by [`sending`]).
+/// True: the SAME take is to be sent again by itself, at once.
+///
+/// - DONE: the stop is DONE with its transaction.
+/// - A COLLECTION ONLY: not done, never said as done. By itself it is sent
+///   again until [`AUTO_SENDS_MOST`] were sent; after the last, and after
+///   a press (which is one send), the stop is reached and ASKS, and the
+///   record says for how many it collected.
+/// - NOT KNOWN (no answer handed, or one that cannot be read): nothing is
+///   said of done. The stop stays SENT with its transaction and is not
+///   sent again by itself.
+/// - REFUSED: what the plugin sent by itself FAILED with the text. A press
+///   the chain refuses leaves the stop asking: the person has the refusal
+///   as their receipt.
+/// - Nothing left this device: the send is not counted, the stop asks.
+pub fn heard(stop: &mut StopRec, said: Heard, press: bool, now: u32) -> bool {
+    if stop.state != stop::SENT {
+        return false;
     }
+    match said {
+        Heard::Done(tx) => {
+            stop.state = stop::DONE.into();
+            stop.tx = Some(tx);
+            stop.collected = None;
+            stop.ended = now;
+        }
+        Heard::Collected(count) => {
+            stop.collected = Some(count);
+            if !press && stop.sends.unwrap_or(0) < AUTO_SENDS_MOST {
+                return true;
+            }
+            stop.state = stop::ASK.into();
+        }
+        Heard::Unknown { tx, unread } => {
+            stop.tx = Some(tx);
+            stop.unread = unread.then_some(true);
+            stop.collected = None;
+        }
+        Heard::Refused(_) if press => stop.state = stop::ASK.into(),
+        Heard::Refused(text) => {
+            stop.state = stop::FAILED.into();
+            stop.refused = Some(text);
+            stop.collected = None;
+            stop.ended = now;
+        }
+        Heard::Declined | Heard::NotSent => {
+            if !press {
+                stop.sends = stop.sends.map(|n| n.saturating_sub(1)).filter(|n| *n > 0);
+            }
+            stop.state = stop::ASK.into();
+        }
+    }
+    false
 }
 
 /// Whether this device would act on the stop: it armed it, the stop waits,

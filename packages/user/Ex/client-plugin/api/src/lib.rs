@@ -269,6 +269,18 @@ interface! {
         /// Arms a stop on this device. No transaction.
         fn place_stop(stop: StopInput) -> Receipt;
         fn cancel_stop(id: String) -> Receipt;
+        /// THE PERSON'S PRESS ON A STOP THAT ASKS (state ASK; any other is
+        /// REFUSED `no stop`): ONE transaction of exactly the take the
+        /// stop's record says, and its receipt. The plugin keeps the stop's
+        /// record by what the take's own answer says, as it does for a take
+        /// it sends by itself; the view keeps no book of it. DONE: the
+        /// stop is DONE with this transaction. COLLECTED: nothing was sold
+        /// or bought; the stop still asks, `Stop.collected` says for how
+        /// many, and the same press sends it again. Applied with no word of
+        /// done (`outcome` none or UNREAD): the stop is SENT with this
+        /// transaction, never shown as done and not sent again. REFUSED:
+        /// the stop still asks.
+        fn send_stop(id: String) -> Receipt;
         /// The one wake-up: does what is due. Reads nothing from the node.
         fn tick() -> bool;
         fn enter_pool(market: u32, base: u64, quote: u64, at_least: u64) -> Receipt;

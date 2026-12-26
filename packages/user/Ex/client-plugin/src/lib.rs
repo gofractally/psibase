@@ -589,6 +589,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                                             expires: u.expires,
                                             auto: u.auto,
                                             sent: 0,
+                                            sends: None,
                                         },
                                     );
                                     w.bound.push((u.key, *order));
@@ -712,10 +713,10 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // A stop that fired: the ONE take the person permitted when they placed it.
+            // A stop that fired: the take the person permitted when they placed it.
             let fired = std::mem::take(&mut w.borrow_mut().fired);
             for id in fired {
-                send_stop(id).await?;
+                send_fired(id).await?;
             }
         }
         Part::Mine(user) => {
@@ -2286,42 +2287,43 @@ async fn due(asked: bool) -> Result<bool> {
                 if !asked && w.borrow().unsent.contains(&record.order) {
                     continue;
                 }
-                // THE ONE CANCEL the person permitted when they gave the order its time. The
-                // permission is used BEFORE the transaction leaves (written to the device first):
-                // whatever happens to it once it left, this record never sends a second.
+                // THE CANCEL the person permitted when they gave the order its time. The permission
+                // is used, AND THE SEND COUNTED, BEFORE the transaction leaves (written to the device
+                // first): whatever happens to it once it left, this record sends no more than it says.
+                // A cancel the service accepted AS A COLLECTION ONLY cancelled nothing: the same
+                // cancel is sent again here, at once and with no timer, `AUTO_SENDS_MOST` sends in
+                // all at the most; then the order stays open and its row asks, as an overdue one does.
                 let sending = Sending::of(record.order);
-                let sent = Expiry {
-                    sent: now,
-                    ..record.clone()
-                };
-                w.borrow_mut().expiries.insert(record.order, sent.clone());
-                Table::<Expiry>::new().put(&sent).await?;
                 let words = format!("cancel order {} at the time you set", record.order);
-                let again = match send_permitted(
-                    vec![("cancel", psio::to_pssz(&(record.order,)))],
-                    words,
-                    Some(record.market),
-                )
-                .await
-                {
-                    // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
-                    Permitted::Applied(_) | Permitted::Refused(_) => None,
-                    // The person was asked after all and said no: the permission is withdrawn, the row asks.
-                    Permitted::Declined(_) => Some(Expiry {
-                        auto: false,
-                        ..record.clone()
-                    }),
+                let mut record = record;
+                loop {
+                    let sent = auto::cancel_sending(&record, now);
+                    w.borrow_mut().expiries.insert(record.order, sent.clone());
+                    Table::<Expiry>::new().put(&sent).await?;
+                    let said = heard::<()>(
+                        send_permitted(
+                            vec![("cancel", psio::to_pssz(&(record.order,)))],
+                            words.clone(),
+                            Some(record.market),
+                        )
+                        .await,
+                    );
                     // Nothing left this device: the permission is not used.
-                    Permitted::NotSent(_) => {
+                    if said == auto::Heard::NotSent {
                         w.borrow_mut().unsent.insert(record.order);
-                        Some(record.clone())
                     }
-                };
-                if let Some(record) = again {
                     // (Only if it is still this record: the person may have changed it meanwhile.)
-                    if w.borrow().expiries.get(&record.order) == Some(&sent) {
-                        Table::<Expiry>::new().put(&record).await?;
-                        w.borrow_mut().expiries.insert(record.order, record);
+                    if w.borrow().expiries.get(&record.order) != Some(&sent) {
+                        break;
+                    }
+                    match auto::cancel_heard(&sent, &said) {
+                        auto::CancelNext::Rest => break,
+                        auto::CancelNext::Again => record = sent,
+                        auto::CancelNext::Back(back) => {
+                            Table::<Expiry>::new().put(&back).await?;
+                            w.borrow_mut().expiries.insert(back.order, back);
+                            break;
+                        }
                     }
                 }
                 // (Answered, and the record says what became of it: a view's call that waited looks now.)
@@ -2384,50 +2386,64 @@ fn wake() {
     });
 }
 
-/// A stop that fired sends its ONE take, and is DONE or FAILED by the
-/// result. It is SENT on the device BEFORE the take leaves: whatever
-/// happens to it, this stop never sends a second (a take is not harmless
-/// twice).
-async fn send_stop(id: String) -> Result<()> {
-    let w = world();
-    let Some(stop) = w.borrow().stops.iter().find(|s| s.id == id).cloned() else {
-        return Ok(());
-    };
-    Table::<StopRec>::new().put(&stop).await?;
-    keep_watch();
-    let words = format!(
-        "your stop: {} when the price is reached",
-        if stop.side == 1 { "sell" } else { "buy" }
-    );
-    let result = send_permitted(
-        vec![take_action(
-            stop.market,
-            0,
-            stop.side,
-            stop.amount,
-            (stop.worst_quote, stop.worst_base),
-            stop.at_least,
-        )],
-        words,
-        Some(stop.market),
+/// The take a stop sends: exactly what its record says.
+fn stop_take(stop: &StopRec) -> Act {
+    take_action(
+        stop.market,
+        0,
+        stop.side,
+        stop.amount,
+        (stop.worst_quote, stop.worst_base),
+        stop.at_least,
     )
-    .await;
-    let done = {
-        let mut w = w.borrow_mut();
-        let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
-            return Ok(());
+}
+
+/// A stop that fired sends its take by itself, under the permission the
+/// person gave when they placed it, and becomes what the take's OWN ANSWER
+/// says ([`auto::heard`]): DONE only where that says done.
+///
+/// It is SENT on the device, AND THE SEND IS COUNTED THERE, BEFORE the
+/// take leaves: whatever happens to the take or to the app after, the
+/// record says it was sent (a take is not harmless twice). A take the
+/// service accepted AS A COLLECTION ONLY did nothing of what the person
+/// permitted: the same take is sent again here, at once and with no timer,
+/// [`auto::AUTO_SENDS_MOST`] sends in all at the most; then the stop asks.
+async fn send_fired(id: String) -> Result<()> {
+    let w = world();
+    loop {
+        let stop = {
+            let mut w = w.borrow_mut();
+            let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
+                return Ok(());
+            };
+            if stop.state != auto::stop::SENT {
+                return Ok(());
+            }
+            auto::sending(stop);
+            stop.clone()
         };
-        match result {
-            Permitted::Applied(tx) => auto::sent(stop, Ok(tx), now_s()),
-            Permitted::Refused(text) => auto::sent(stop, Err(text), now_s()),
-            // Nothing left this device: the stop is reached and the view asks.
-            Permitted::Declined(_) | Permitted::NotSent(_) => auto::unsent(stop),
+        Table::<StopRec>::new().put(&stop).await?;
+        keep_watch();
+        let words = format!(
+            "your stop: {} when the price is reached",
+            if stop.side == 1 { "sell" } else { "buy" }
+        );
+        let result = send_permitted(vec![stop_take(&stop)], words, Some(stop.market)).await;
+        let (again, record) = {
+            let mut w = w.borrow_mut();
+            let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
+                return Ok(());
+            };
+            let again = auto::heard(stop, heard::<wire::Taken>(result), false, now_s());
+            (again, stop.clone())
+        };
+        if again {
+            continue;
         }
-        stop.clone()
-    };
-    Table::<StopRec>::new().put(&done).await?;
-    announce();
-    Ok(())
+        Table::<StopRec>::new().put(&record).await?;
+        announce();
+        return Ok(());
+    }
 }
 
 // ------------------------------------------------------ intents
@@ -2436,8 +2452,8 @@ type Act = (&'static str, Vec<u8>);
 
 /// What became of a transaction sent under the person's permission in advance.
 enum Permitted {
-    /// In a block: its transaction.
-    Applied(String),
+    /// In a block: its transaction, with what the host hands of it.
+    Applied(host::Applied),
     /// It left this device: the chain refused it, or what became of it is
     /// not known. The permission is used.
     Refused(String),
@@ -2466,7 +2482,7 @@ async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -
     match result {
         Ok(done) => {
             applied(done.block.as_ref().map(|b| b.number), market).await;
-            Permitted::Applied(done.id)
+            Permitted::Applied(done)
         }
         Err(error) => match error.kind() {
             kind::CHAIN | kind::OUT_OF_FUEL | kind::UNKNOWN_OUTCOME | kind::KEY_REPLACED => {
@@ -2475,6 +2491,23 @@ async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -
             kind::DECLINED => Permitted::Declined(error.text().to_string()),
             _ => Permitted::NotSent(error.text().to_string()),
         },
+    }
+}
+
+/// WHAT ONE SEND OF THE PLUGIN'S OWN BECAME, AS ITS ACTION'S OWN ANSWER
+/// SAYS IT. `T`: what the ONE action of that transaction answers where it
+/// is done. In a block is not done: the answer is read where every
+/// receipt's is ([`wire::receipt`]), and a send whose answer was not
+/// handed, or cannot be read, is of an outcome that is NOT KNOWN.
+fn heard<T: wire::Packed>(result: Permitted) -> auto::Heard {
+    match result {
+        Permitted::Applied(done) => {
+            let receipt = Receipt::applied(done.id.clone());
+            auto::Heard::of(&wire::receipt(receipt, handed::<T>(&done, 0)))
+        }
+        Permitted::Refused(text) => auto::Heard::Refused(text),
+        Permitted::Declined(_) => auto::Heard::Declined,
+        Permitted::NotSent(_) => auto::Heard::NotSent,
     }
 }
 
@@ -2587,13 +2620,13 @@ async fn applied(block: Option<u32>, market: Option<u32>) {
 /// added them): the bytes that action answered, read as what a served
 /// action answers ([`wire::Outcome`]).
 ///
-/// THE ONE LINE THAT WAITS. On the base this stands on the host's
-/// `Applied` does not carry its actions' answers: the plugin is handed
-/// NONE, and every applied receipt says "applied" and no more
-/// ([`wire::receipt`]). Where it carries them this body is
-/// `done.answer::<wire::Outcome<T>>(k)`, and nothing else changes.
-fn handed<T: wire::Packed>(_done: &host::Applied, _k: usize) -> Result<Option<wire::Outcome<T>>> {
-    Ok(None)
+///
+/// `Ok(None)`: the host handed no answers (a node whose reply does not
+/// carry them, a host that does not hand them on). An error: an answer was
+/// handed that is not what the action answers, or none under that number.
+/// Neither is ever taken for done ([`wire::receipt`]).
+fn handed<T: wire::Packed>(done: &host::Applied, k: usize) -> Result<Option<wire::Outcome<T>>> {
+    done.answer::<wire::Outcome<T>>(k)
 }
 
 /// One transaction of the plugin's own actions, in `market` (where they
@@ -2658,11 +2691,12 @@ async fn submit_plain(actions: Vec<Act>, market: Option<u32>) -> Receipt {
 /// After an applied `cancelAll`, which cancels 32 orders at the most:
 /// whether an order of the person's is still open in `market`. ONE read of
 /// one row, made because of the person's own transaction (the client asks
-/// every read for the block of the user's last transaction or later). The
-/// host hands a plugin no action's answer, so this is the plugin's own
-/// reading of what is left, not the service's `more`; where every order
-/// may leave (stage 1) the two say the same. `None`: the read could not be
-/// had.
+/// every read for the block of the user's last transaction or later).
+/// ONLY WHERE THE HOST HANDED NO ANSWER of the action: it is the plugin's
+/// own reading of what is left, not the service's `more` (where every
+/// order may leave, stage 1, the two say the same). Where the answer was
+/// handed, the answer says it and nothing is read. `None`: the read could
+/// not be had.
 async fn orders_left(market: u32) -> Option<bool> {
     let (body, _) = read(wire::order_left_query(names::me(), market), 0)
         .await
@@ -3119,12 +3153,24 @@ impl ApiHandler for Ex {
         own_view_only()?;
         signed_in()?;
         let cancelling = vec![("cancelAll", psio::to_pssz(&(market,)))];
-        let mut receipt = submit::<wire::CancelledAll>(cancelling, Some(market)).await;
-        // (Collected and not done: nothing was cancelled, and the receipt says so itself.)
-        if receipt.state == api::state::APPLIED {
-            receipt.more = orders_left(market).await;
-        }
-        Ok(receipt)
+        let (receipt, done) = match sent(cancelling, Some(market)).await {
+            Ok(applied) => applied,
+            Err(refused) => return Ok(refused),
+        };
+        let answer = handed::<wire::CancelledAll>(&done, 0);
+        // WHETHER ORDERS ARE LEFT OPEN IS THE ACTION'S OWN WORD wherever its answer was handed.
+        let more = match &answer {
+            Ok(Some(wire::Outcome::Done(said))) => Some(said.more),
+            // (Collected and not done: nothing was cancelled, and the receipt says so itself. An answer that
+            // cannot be read: nothing is said of what is left, and nothing is read in its place.)
+            Ok(Some(wire::Outcome::Collected(_))) | Err(_) => None,
+            // No answer was handed: the plugin's own read of what is left.
+            Ok(None) => orders_left(market).await,
+        };
+        Ok(Receipt {
+            more,
+            ..wire::receipt(receipt, answer)
+        })
     }
 
     async fn claim(&self, order: u64) -> Result<Receipt> {
@@ -3166,6 +3212,7 @@ impl ApiHandler for Ex {
                     expires,
                     auto,
                     sent: 0,
+                    sends: None,
                 };
                 Table::<Expiry>::new().put(&record).await?;
                 w.borrow_mut().expiries.insert(order, record);
@@ -3216,6 +3263,9 @@ impl ApiHandler for Ex {
             tx: None,
             refused: None,
             ended: 0,
+            sends: None,
+            collected: None,
+            unread: None,
         };
         Table::<StopRec>::new().put(&record).await?;
         // Stops that ended long ago leave the device.
@@ -3260,6 +3310,41 @@ impl ApiHandler for Ex {
         keep_watch();
         announce();
         Ok(Receipt::applied(id).done())
+    }
+
+    async fn send_stop(&self, id: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        restore().await?;
+        let w = world();
+        // THE PERSON'S PRESS ON A STOP THAT ASKS: ONE send of exactly the take its record says. The stop is
+        // SENT on the device BEFORE the take leaves (a take is not harmless twice), and becomes what the
+        // take's own answer says, by the one rule of what the plugin sends by itself (`auto::heard`).
+        let stop = {
+            let mut w = w.borrow_mut();
+            let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
+                return Ok(Receipt::refused("no stop"));
+            };
+            if !auto::press(stop) {
+                return Ok(Receipt::refused("no stop"));
+            }
+            stop.clone()
+        };
+        Table::<StopRec>::new().put(&stop).await?;
+        announce();
+        let receipt = submit::<wire::Taken>(vec![stop_take(&stop)], Some(stop.market)).await;
+        let record = {
+            let mut w = w.borrow_mut();
+            let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
+                return Ok(receipt);
+            };
+            auto::heard(stop, auto::Heard::of(&receipt), true, now_s());
+            stop.clone()
+        };
+        Table::<StopRec>::new().put(&record).await?;
+        keep_watch();
+        announce();
+        Ok(receipt)
     }
 
     async fn tick(&self) -> Result<bool> {

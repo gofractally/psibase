@@ -7,7 +7,7 @@
 mod common;
 use common::*;
 use ex_client_plugin::api::{state, OrderInput as Order, RatioInput, StopInput};
-use ex_client_plugin::auto::{self, auto as order, stop, Due, Expiry, StopRec};
+use ex_client_plugin::auto::{self, auto as order, stop, Due, Expiry, Heard, StopRec};
 use serde_json::{json, Value};
 
 const ORDERS: &str = "{ orders { id remaining expires auto } autoPermission }";
@@ -37,6 +37,7 @@ fn record(expires: u32, auto: bool) -> Expiry {
         expires,
         auto,
         sent: 0,
+        sends: None,
     }
 }
 
@@ -164,16 +165,16 @@ fn a_stop_fires_at_most_once_only_armed_only_on_the_arming_device_only_with_a_li
             && !auto::watching(&asking, "another", true)
             && !auto::watching(&asking, "here", false)
     );
-    // The take's result ends it, once.
-    auto::sent(&mut s, Ok("abcd".into()), 50);
+    // The take's answer that says done ends it, once.
+    auto::heard(&mut s, Heard::Done("abcd".into()), false, 50);
     assert_eq!(
         (s.state.as_str(), s.tx.as_deref(), s.ended),
         (stop::DONE, Some("abcd"), 50)
     );
-    auto::sent(&mut s, Err("late".into()), 60);
+    auto::heard(&mut s, Heard::Refused("late".into()), false, 60);
     assert_eq!(s.state, stop::DONE);
     let mut failed = a_stop(0, stop::SENT);
-    auto::sent(&mut failed, Err("slippage".into()), 70);
+    auto::heard(&mut failed, Heard::Refused("slippage".into()), false, 70);
     assert_eq!(
         (failed.state.as_str(), failed.refused.as_deref()),
         (stop::FAILED, Some("slippage"))
@@ -1117,5 +1118,550 @@ fn a_stop_cancelled_on_this_device_is_done_with_no_answer_read() {
         (receipt.state.as_str(), receipt.outcome.as_deref()),
         (state::APPLIED, Some(api::outcome::DONE)),
         "{receipt:?}"
+    );
+}
+
+// ------------------------------------------------ what a send of the plugin's own did
+//
+// IN A BLOCK IS NOT DONE. What became of a take or a cancel that the plugin sent is read from the action's
+// own answer, as the host hands it (`Applied.answers`). A COLLECTION ONLY is not done: by itself the plugin
+// sends the same action again, at once, `AUTO_SENDS_MOST` sends in all at the most; then the view asks.
+// (Built on the first option of the question put on it, 25 Dec.) NO ANSWER, or one that cannot be read:
+// nothing is said of done, and nothing is sent again.
+//
+// The plays are the model's own, on the played exchange, each as far as the step its vector says is a
+// collection only: `cover-collect-for-payment` (dave's sale of 10,000) and `collect-for-a-cancel` (cyd's
+// cancel of his ask).
+
+const SENT_STOPS: &str = "{ stops { id state tx refused collected unread } }";
+
+fn a_collection_only(step: &Value) -> bool {
+    step["expect"]["result"]["collected"].is_number()
+}
+
+/// Dave, before the sale the play says is a collection only for ONE: with one hand-over an action, EVERY
+/// send of it is one (its payment needs about fifteen).
+fn a_sale_that_collects() -> Host {
+    Host::played("cover-collect-for-payment", a_collection_only, "dave")
+}
+
+/// Dave, before the sale the play says is a collection only for TWELVE (twelve hand-overs an action): SENT
+/// AGAIN, IT GOES.
+fn a_sale_that_goes_when_sent_again() -> Host {
+    let twelve = |step: &Value| step["expect"]["result"]["collected"] == json!(12);
+    Host::played("cover-collect-for-payment", twelve, "dave")
+}
+
+/// Dave's stop for that sale (10,000 at any price), which any price of the pool reaches.
+fn sale_stop(auto: bool) -> Vec<u8> {
+    psio::to_pssz(&(StopInput {
+        market: 1,
+        side: "SELL".into(),
+        trigger: RatioInput {
+            quote: u64::MAX,
+            base: 1,
+        },
+        amount: 10_000,
+        worst_price: RatioInput {
+            quote: 1,
+            base: u64::MAX,
+        },
+        at_least: 0,
+        auto,
+    },))
+}
+
+fn sale() -> Action {
+    Action::Take {
+        market: 1,
+        mode: 0,
+        side: 1,
+        amount: 10_000,
+        worst_price: Ratio {
+            quote: 1,
+            base: u64::MAX,
+        },
+        at_least: 0,
+    }
+}
+
+/// The pool of market 1 changes (alice adds to it), in a block: every armed stop of it is looked at.
+fn the_pool_changes(host: &mut Host) {
+    let adding = Action::EnterPool {
+        market: 1,
+        base: 1_000,
+        quote: 150_000,
+        at_least: 0,
+    };
+    host.act("alice", adding).unwrap();
+    host.block();
+}
+
+/// The one stop, and the one expiration, as THE DEVICE holds it.
+fn stop_on_device(host: &Host) -> StopRec {
+    let rows = &host.store.tables["StopRec"];
+    assert_eq!(rows.len(), 1);
+    psio::from_pssz(rows.values().next().unwrap()).unwrap()
+}
+fn expiry_on_device(host: &Host) -> Expiry {
+    let rows = &host.store.tables["Expiry"];
+    assert_eq!(rows.len(), 1);
+    psio::from_pssz(rows.values().next().unwrap()).unwrap()
+}
+
+fn shown_stop(host: &mut Host) -> Value {
+    host.now(SENT_STOPS)["stops"][0].clone()
+}
+
+#[test]
+fn a_stops_take_that_was_only_a_collection_is_not_done_and_is_sent_again_at_once_until_it_is() {
+    let mut host = a_sale_that_goes_when_sent_again();
+    host.intent("place_stop", sale_stop(true));
+    the_pool_changes(&mut host);
+    // The first take was accepted as a collection only: nothing was sold. THE SAME TAKE left again in the
+    // same flow, with no press and no timer, and that one was done: the stop is DONE by it.
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            host.slept.len(),
+            shown_stop(&mut host)["state"].clone()
+        ),
+        (vec![sale(); 2], 2, 0, json!("DONE")),
+        "{:?}",
+        host.refused
+    );
+}
+
+#[test]
+fn a_stop_sends_its_take_three_times_in_all_at_the_most_and_then_asks_saying_what_was_collected() {
+    let mut host = a_sale_that_collects();
+    host.intent("place_stop", sale_stop(true));
+    the_pool_changes(&mut host);
+    assert_eq!(
+        takes(&host),
+        vec![sale(); 3],
+        "each a collection only: three sends in all, and no fourth: {:?}",
+        host.refused
+    );
+    // REACHED, AND THE VIEW ASKS: never done, no transaction to show, and for how many it last collected.
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["collected"].clone(),
+            shown["tx"].clone(),
+            shown["refused"].clone()
+        ),
+        (json!("ASK"), json!(1), Value::Null, Value::Null)
+    );
+    // It asks: nothing more leaves by itself, whatever the pool does, and the device says so when the app
+    // opens again.
+    the_pool_changes(&mut host);
+    host.sign_in("dave");
+    the_pool_changes(&mut host);
+    let again = shown_stop(&mut host);
+    assert_eq!(
+        (
+            takes(&host).len(),
+            again["state"].clone(),
+            again["collected"].clone()
+        ),
+        (3, json!("ASK"), json!(1))
+    );
+}
+
+#[test]
+fn a_stops_send_is_counted_on_the_device_before_it_leaves() {
+    let mut host = a_sale_that_collects();
+    host.intent("place_stop", sale_stop(true));
+    // The take leaves, and its answer never comes.
+    host.hold_submit = true;
+    the_pool_changes(&mut host);
+    let record = stop_on_device(&host);
+    assert_eq!(
+        (
+            host.held_submitted().len(),
+            record.state.as_str(),
+            record.sends
+        ),
+        (1, stop::SENT, Some(1)),
+        "whatever becomes of the take or of the app, the device says it was sent, once"
+    );
+}
+
+#[test]
+fn a_stops_take_whose_answer_was_not_handed_is_sent_and_is_neither_done_nor_sent_again() {
+    let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // In a block, and what its take did is not known: SENT with its transaction. Nothing is said of done.
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["tx"].is_string(),
+            shown["unread"].clone()
+        ),
+        (json!("SENT"), true, json!(false))
+    );
+    // And it is not sent again by itself, whatever the pool does.
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(takes(&host), vec![recorded()], "one take, and no second");
+}
+
+#[test]
+fn a_stops_take_whose_answer_cannot_be_read_is_sent_and_the_view_is_told_so() {
+    let mut host = Host::with_market();
+    host.hands = Hands::Unreadable;
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["tx"].is_string(),
+            shown["unread"].clone(),
+            takes(&host)
+        ),
+        (json!("SENT"), true, json!(true), vec![recorded()])
+    );
+}
+
+// ------------------------------------------------ the person's press on a stop that asks
+//
+// ONE code path with what the plugin sends by itself: the intent `send_stop` sends the take the record
+// says, once, and the record becomes what the take's own answer says. The view keeps no book of it.
+
+/// Alice's stop of [`stop_input`], WITHOUT the permission, reached: it asks. Its id.
+fn a_stop_that_asks(host: &mut Host) -> String {
+    let id = host.intent("place_stop", stop_input(false)).id.unwrap();
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    id
+}
+
+fn press(host: &mut Host, id: &str) -> api::Receipt {
+    host.intent("send_stop", psio::to_pssz(&(id.to_string(),)))
+}
+
+#[test]
+fn a_press_on_a_stop_that_asks_sends_its_take_once_and_the_stop_is_done_by_the_takes_own_answer() {
+    let mut host = Host::with_market();
+    let id = a_stop_that_asks(&mut host);
+    let receipt = press(&mut host, &id);
+    // The person's own transaction (under no permission given before): ONE take of what the record says.
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.outcome.as_deref(),
+            takes(&host),
+            host.under.len(),
+            shown["state"].clone(),
+            shown["tx"].clone()
+        ),
+        (
+            state::APPLIED,
+            Some(api::outcome::DONE),
+            vec![recorded()],
+            0,
+            json!("DONE"),
+            json!(receipt.id)
+        )
+    );
+    // A stop that does not ask is not sent by a press: a take is not harmless twice.
+    let second = press(&mut host, &id);
+    assert_eq!(
+        (second.refused.as_deref(), takes(&host).len()),
+        (Some("no stop"), 1)
+    );
+}
+
+#[test]
+fn a_pressed_stop_that_only_collected_still_asks_with_the_count_and_the_same_press_sends_it_again()
+{
+    let mut host = a_sale_that_goes_when_sent_again();
+    let id = host.intent("place_stop", sale_stop(false)).id.unwrap();
+    // COLLECTED, NOT DONE: the receipt says so, and the stop is NOT ended: it asks, with the count.
+    let first = press(&mut host, &id);
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            first.state.as_str(),
+            first.collected,
+            shown["state"].clone(),
+            shown["collected"].clone()
+        ),
+        (state::COLLECTED, Some(12), json!("ASK"), json!(12))
+    );
+    // The same press again: the take goes, and the stop is done by it.
+    let second = press(&mut host, &id);
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            second.outcome.as_deref(),
+            takes(&host),
+            shown["state"].clone(),
+            shown["collected"].clone()
+        ),
+        (
+            Some(api::outcome::DONE),
+            vec![sale(); 2],
+            json!("DONE"),
+            Value::Null
+        )
+    );
+}
+
+#[test]
+fn a_pressed_stop_whose_takes_answer_was_not_handed_is_sent_and_never_ended_on_applied_alone() {
+    let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
+    let id = a_stop_that_asks(&mut host);
+    let receipt = press(&mut host, &id);
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.outcome.as_deref(),
+            shown["state"].clone(),
+            shown["tx"].clone()
+        ),
+        (state::APPLIED, None, json!("SENT"), json!(receipt.id)),
+        "applied says nothing of done: the stop is sent, with its transaction, and not done or cancelled"
+    );
+}
+
+#[test]
+fn a_pressed_stop_the_chain_refuses_still_asks_and_the_person_has_the_refusal() {
+    let mut host = Host::with_market();
+    // (A stop whose take cannot be had: at least more than the pool holds.)
+    let input = StopInput {
+        market: 1,
+        side: "SELL".into(),
+        trigger: RatioInput {
+            quote: 195,
+            base: 100,
+        },
+        amount: 1_000,
+        worst_price: RatioInput {
+            quote: 12,
+            base: 10,
+        },
+        at_least: u64::MAX,
+        auto: false,
+    };
+    let id = host
+        .intent("place_stop", psio::to_pssz(&(input,)))
+        .id
+        .unwrap();
+    let receipt = press(&mut host, &id);
+    let shown = shown_stop(&mut host);
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.refused.is_some(),
+            shown["state"].clone(),
+            shown["refused"].clone()
+        ),
+        (state::REFUSED, true, json!("ASK"), Value::Null)
+    );
+}
+
+// ------------------------------------------------ an order's timed cancel
+
+/// Cyd, before the cancel of his ask that the play says is a collection only for ONE: with one hand-over
+/// an action EVERY send of it is one (it needs twelve).
+fn a_cancel_that_collects() -> Host {
+    Host::played_from(
+        "tests/vectors-2",
+        "collect-for-a-cancel",
+        a_collection_only,
+        "cyd",
+    )
+}
+
+/// Cyd gives his one open order a time a minute ahead, with the permission: the view of his orders (kept
+/// open), the order's id.
+fn timed(host: &mut Host) -> (Query, u64) {
+    let orders = host.open(ORDERS);
+    let open = host.latest(&orders)["orders"].clone();
+    assert_eq!(open.as_array().map(Vec::len), Some(1), "{open}");
+    let id = open[0]["id"].as_u64().unwrap();
+    let at = host.chain.time + 60;
+    assert_eq!(
+        host.intent("set_expiry", psio::to_pssz(&(id, Some(at), true)))
+            .state,
+        state::APPLIED
+    );
+    (orders, id)
+}
+
+#[test]
+fn an_orders_timed_cancel_that_only_collected_is_sent_three_times_in_all_and_then_its_row_asks() {
+    let mut host = a_cancel_that_collects();
+    let (_orders, id) = timed(&mut host);
+    host.wait(61_000);
+    assert_eq!(
+        (cancels(&host), host.under.len()),
+        (vec![id; 3], 3),
+        "each a collection only: three sends in all, and no fourth: {:?}",
+        host.refused
+    );
+    // Whatever wakes the plugin after: nothing more by itself. The order is still open and its row asks as
+    // an overdue one does. (A block ten minutes on: the device's clock goes with the chain's.)
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    host.block_after(600);
+    let record = expiry_on_device(&host);
+    assert_eq!(
+        (
+            cancels(&host).len(),
+            first(&host.now(ORDERS))["auto"].clone(),
+            record.sent != 0,
+            record.sends
+        ),
+        (3, json!("DUE"), true, Some(3))
+    );
+}
+
+#[test]
+fn an_orders_timed_cancel_is_counted_on_the_device_before_it_leaves() {
+    let mut host = a_cancel_that_collects();
+    let (_orders, id) = timed(&mut host);
+    // The cancel leaves, and its answer never comes.
+    host.hold_submit = true;
+    host.wait(61_000);
+    let record = expiry_on_device(&host);
+    assert_eq!(
+        (cancels(&host), record.sent != 0, record.sends),
+        (vec![id], true, Some(1)),
+        "whatever becomes of the cancel or of the app, the device says it was sent, once"
+    );
+}
+
+#[test]
+fn a_timed_cancel_that_only_collected_and_then_went_cancels_the_order() {
+    let mut host = a_cancel_that_collects();
+    // (Six hand-overs an action: the first send does not bring what the order is owed, the second does.)
+    let mut params = host.chain.model.s2.markets[&1].params;
+    params.cover.collect_most = 6;
+    let set = ex_model::stage2::Action2::SetParams { market: 1, params };
+    host.act("ex", Action::Two(set)).unwrap();
+    host.block();
+    let (_orders, id) = timed(&mut host);
+    host.wait(61_000);
+    host.block();
+    assert_eq!(
+        (
+            cancels(&host),
+            host.now(ORDERS)["orders"].clone(),
+            host.table_len("Expiry")
+        ),
+        (vec![id; 2], json!([]), 0),
+        "{:?}",
+        host.refused
+    );
+}
+
+#[test]
+fn a_timed_cancel_whose_answer_was_not_handed_is_not_sent_again() {
+    let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
+    let (_, id, _) = placed(&mut host, true);
+    host.wait(61_000);
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    host.wait(120_000);
+    assert_eq!(
+        (cancels(&host), host.refused.len()),
+        (vec![id], 0),
+        "one cancel left, and no second"
+    );
+}
+
+// ------------------------------------------------ the records of an older build
+
+/// The device's records AS THEY WERE WRITTEN before the counts were kept.
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct ExpiryBefore {
+    order: u64,
+    market: u32,
+    expires: u32,
+    auto: bool,
+    sent: u32,
+}
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct StopBefore {
+    id: String,
+    market: u32,
+    side: u8,
+    trigger_quote: u64,
+    trigger_base: u64,
+    amount: u64,
+    worst_quote: u64,
+    worst_base: u64,
+    at_least: u64,
+    state: String,
+    made: u32,
+    device: String,
+    tx: Option<String>,
+    refused: Option<String>,
+    ended: u32,
+}
+
+#[test]
+fn an_expiration_written_before_the_count_was_kept_still_reads() {
+    let before = ExpiryBefore {
+        order: 7,
+        market: 1,
+        expires: 200,
+        auto: true,
+        sent: 150,
+    };
+    assert_eq!(
+        psio::from_pssz::<Expiry>(&psio::to_pssz(&before)).ok(),
+        Some(Expiry {
+            sent: 150,
+            ..record(200, true)
+        }),
+        "as it was, and with no count"
+    );
+}
+
+#[test]
+fn a_stop_written_before_the_counts_were_kept_still_reads() {
+    let before = StopBefore {
+        id: "s".into(),
+        market: 1,
+        side: 1,
+        trigger_quote: 3,
+        trigger_base: 2,
+        amount: 10,
+        worst_quote: 1,
+        worst_base: 1,
+        at_least: 9,
+        state: stop::SENT.into(),
+        made: 40,
+        device: "here".into(),
+        tx: None,
+        refused: Some("late".into()),
+        ended: 50,
+    };
+    assert_eq!(
+        psio::from_pssz::<StopRec>(&psio::to_pssz(&before)).ok(),
+        Some(StopRec {
+            at_least: 9,
+            made: 40,
+            refused: Some("late".into()),
+            ended: 50,
+            ..a_stop(1, stop::SENT)
+        }),
+        "as it was, and with no count, nothing collected, nothing unread"
     );
 }

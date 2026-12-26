@@ -502,6 +502,19 @@ pub enum Gate {
     Browser,
 }
 
+/// What a host hands of the answers of the plugin's own actions (`Applied.answers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hands {
+    /// Every one, as its service packed it.
+    Answers,
+    /// NONE (`Applied.answers` is none: a node whose reply does not carry them, a host that does not hand
+    /// them on).
+    Nothing,
+    /// Entries that are NOT WHAT THE ACTIONS ANSWER (a service of another version than the plugin): one for
+    /// each action, and none can be read.
+    Unreadable,
+}
+
 pub struct Host {
     pub store: Store,
     pub chain: MockEx,
@@ -553,13 +566,11 @@ pub struct Host {
     /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
     /// node that does not say it).
     pub names_no_block: bool,
-    /// THE STAND-IN FOR THE HOST'S `Applied.answers` (ONE PLACE: this field, [`Host::answer`] and
-    /// [`Host::handed`]; it goes when the host library's `Applied` carries the answers itself). Of the
-    /// transaction applied last: one entry for each action THE PLUGIN ITSELF added, in the order it added
-    /// them: the bytes that action answered, as the service packs them ([`packed_answer`]); empty for an
-    /// action that answers nothing. Never an entry for an action the wallet's plugin added. (A host that
-    /// hands none is the plugin as it stands: its own receipts.)
-    pub answers: Vec<Vec<u8>>,
+    /// WHAT THE HOST HANDS OF THE ACTIONS' ANSWERS with an applied transaction (`Applied.answers`), as the
+    /// host library has it: one entry for each action THE PLUGIN ITSELF added, in the order it added them:
+    /// the bytes that action answered, as the service packs them ([`packed_answer`]). Never an entry for an
+    /// action the wallet's plugin added.
+    pub hands: Hands,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -906,7 +917,7 @@ impl Host {
             reform: None,
             fail_writes: false,
             names_no_block: false,
-            answers: Vec::new(),
+            hands: Hands::Answers,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -964,10 +975,18 @@ impl Host {
     /// funds, its level limit, its least take, the parts it has open. What a step is refused with is the
     /// vector's own affair.
     pub fn played(name: &str, stop: impl Fn(&serde_json::Value) -> bool, user: &str) -> Host {
-        let path = format!(
-            "{}/../vectors/stage2/{name}.vec.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        Host::played_from("vectors/stage2", name, stop, user)
+    }
+
+    /// [`Host::played`] of a vector file of another folder of the package (`tests/vectors-2`: the plays the
+    /// service's own tests add to the model's).
+    pub fn played_from(
+        folder: &str,
+        name: &str,
+        stop: impl Fn(&serde_json::Value) -> bool,
+        user: &str,
+    ) -> Host {
+        let path = format!("{}/../{folder}/{name}.vec.json", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let v: serde_json::Value = serde_json::from_str(&text).expect("a vector");
         let setup = ex_model::vector::setup(&v).expect("the vector's setup");
@@ -1162,57 +1181,18 @@ impl Host {
         Ok(answers)
     }
 
-    /// THE STAND-IN FOR THE HOST LIBRARY'S `Applied::answer::<T>(k)`, of the transaction applied last: what
-    /// the plugin's own action number `k` answered, read as a `T`. AN ERROR, never a default: the plugin
-    /// added no action under that number, or the bytes are not a `T`. (The library's `Ok(None)`, a host
-    /// that handed no answers, is not played here: it is what the plugin is handed today.)
-    pub fn answer<T: ex_client_plugin::wire::Packed>(&self, k: usize) -> Result<Option<T>, String> {
-        let bytes = self
-            .answers
-            .get(k)
-            .ok_or("the plugin added no action under that number")?;
-        psio::from_pssz::<T>(bytes)
-            .map(Some)
-            .map_err(|_| "the answer is not of that type".to_string())
-    }
-
-    /// THE RECEIPT OF AN INTENT ONCE THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS (part of the stand-in: it goes
-    /// with it). `said`: the receipt the plugin gave of the intent `method`, handed none. What the plugin's
-    /// own `submit::<T>` makes of it with the answer of its action number 0, through the plugin's ONE
-    /// function (`wire::receipt`); the plugin's own rule for `cancel_all` with it (what is left open is said
-    /// only where the action was done). A refusal, and an intent whose action the rule does not serve, stay
-    /// as they are.
-    pub fn handed(&self, method: &str, said: Receipt) -> Receipt {
-        use ex_client_plugin::wire::{self, CancelledAll, Entered, Outcome, Placed, Taken};
-        if said.state != ex_client_plugin::api::state::APPLIED {
-            return said;
-        }
-        match method {
-            "take" => wire::receipt(said, self.answer::<Outcome<Taken>>(0)),
-            "place_limit" => wire::receipt(said, self.answer::<Outcome<Placed>>(0)),
-            "enter_pool" => wire::receipt(said, self.answer::<Outcome<Entered>>(0)),
-            "cancel" | "exit_pool" => wire::receipt(said, self.answer::<Outcome<()>>(0)),
-            "cancel_all" => {
-                let made = wire::receipt(said, self.answer::<Outcome<CancelledAll>>(0));
-                let done = made.state == ex_client_plugin::api::state::APPLIED;
-                Receipt {
-                    more: made.more.filter(|_| done),
-                    ..made
-                }
-            }
-            _ => said,
-        }
-    }
-
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
         let (method, body) = match self.run(&steps) {
             Ok(answers) => {
-                self.answers = answers;
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
                     block: (!self.names_no_block).then(|| self.stamp()),
-                    answers: None,
+                    answers: match self.hands {
+                        Hands::Answers => Some(answers),
+                        Hands::Nothing => None,
+                        Hands::Unreadable => Some(answers.iter().map(|_| vec![0xff; 3]).collect()),
+                    },
                 };
                 (OK, psio::to_pssz(&done))
             }

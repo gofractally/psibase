@@ -229,6 +229,16 @@ shape! {
     /// fires. `state`: ARMED, ASK, SENT, DONE, FAILED or CANCELLED.
     /// `here`: this device armed it and alone may fire it. `watching`: this
     /// device has a live picture of the market and would act on it.
+    ///
+    /// DONE is said only where the take's own answer said done. `tx`: of
+    /// a DONE stop, the transaction that did it; of a SENT stop, a
+    /// transaction that is in a block AND OF WHICH NO MORE IS KNOWN (its
+    /// answer was not handed; `unread`: one was handed that could not be
+    /// read): a view says it was sent, never that anything was sold or
+    /// bought. `collected`: of a stop that ASKS, its take was sent and the
+    /// exchange accepted it AS A COLLECTION ONLY, for this many covered
+    /// borrowers: nothing was sold or bought, and the person's press
+    /// ([`crate::Api`]'s `send_stop`) sends it again; null otherwise.
     pub struct Stop {
         pub id: String,
         pub market: u32,
@@ -244,6 +254,8 @@ shape! {
         pub watching: bool,
         pub tx: Option<String>,
         pub refused: Option<String>,
+        pub collected: Option<u32>,
+        pub unread: bool,
     }
 }
 
