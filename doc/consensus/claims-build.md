@@ -598,6 +598,12 @@ whether the limits for proofs admit that code (3.2, V4): if the chain's authorit
 checker's account code that they refuse, keys settled with it cannot sign. The chain's
 authority answers for the code of the accounts it has flagged.
 
+What a taken name still does: a sender who makes an account under the name of a checker
+the chain lacks gets no checker, and the chain's ordinary install of that checker's
+package is then refused (the account is there, under another owner), so keys of that
+type cannot be used on that chain until its authority has the account. That is so for
+every system service's name and is not of this set (gofractally/psibase#3318).
+
 Where a settled pair is kept, and when it takes effect:
 
 - `newAccount`, `newNamed`, and `setKeys` (which is for an account that does not use
@@ -673,6 +679,18 @@ What this rule costs, said plainly:
   shown as checked by code that the checker's account does not hold any more (3.4, rule
   6). The lasting mend is that a package carries the compressed stream, so that boot and
   every install store the same bytes; not built.
+- **A checker's code cannot always be replaced at once.** A flagged account's code and
+  the flag itself are part of the consensus record, and `setcode` refuses to change
+  either (`setCode`, `setCodeStaged`, a `setFlags` that changes the flag) while a change
+  of consensus that began in an earlier block is not final yet, whatever began it, a
+  change of producers included: `Cannot update verify services while a consensus update
+  is pending`. So a release that replaces two checkers puts both into one block or waits
+  between them (otherwise the second is refused and the set is half installed), and a
+  pending change of producers holds back the replacement of a checker, also of one found
+  wrong. A reinstall is such a change too. Stored keys are not touched by any of this:
+  a hold does not pass that check, a key is settled with the code the account holds at
+  that moment, and a claim by id does not read the consensus record. Standing behaviour,
+  not of this set; said here because a release of checkers meets it.
 
 **A claim for a key that no service stored with an id** (`credentials`, `auth-recover`).
 A credential is stored as the hash of its key, and `auth-recover` stores keys without a
@@ -756,9 +774,12 @@ relay go by a checker's account:
    before it is stored; it is handed its id as `service` when it is entered (3.2) and
    compares with that;
 4. `verify-rly`'s calls to have the signatures of the SENDING chain's producers checked.
-   Today it calls the account a producer's claim names. Verify code can look up no
-   account, so by id it can call only a checker that the sending chain's record names by
-   the id of its code: that is step 5, producers' claims by id.
+   Today it calls the account a producer's claim names, in three places, and throws the
+   answer away each time: it takes "did not abort" for "accepted", which the rule above
+   for a caller by account forbids. It cannot be reached on a chain of this set (the
+   relay's proofs are refused); with step 5 each of the three takes `true` only. Verify
+   code can look up no account, so by id it can call only a checker that the sending
+   chain's record names by the id of its code: that is step 5, producers' claims by id.
 
 Not settled for 4: an id is bound to one code for good on ONE chain (3.1). Nothing binds
 it across chains. Where the receiving chain has not yet bound the id a sending chain's
@@ -820,7 +841,10 @@ services).
 6. `a_credential_is_active_only_by_a_claim_that_names_its_keys_checker`. With no claim no
    credential is active; with the key's claim naming the code its checker's account
    holds, the credential is; with the same key claimed under code that accepts
-   everything, the node takes the proof and no credential is active.
+   everything, the node takes the proof and no credential is active. And K3's flag: a
+   credential for a P-256 key, claimed under code that an account named `verify-br1`
+   holds with no flag, is not active either (seen to fail against the module as it was
+   before the flag was asked again).
 7. A transaction is taken only on the fork that has the block it was signed for
    (`named_block`), its claim naming the checker's id; and
    `a_proof_is_checked_against_the_block_the_transaction_names`,
@@ -844,8 +868,9 @@ answered with nothing. The K1 and K2 refusals are in
 Said above and shown by no test yet:
 
 - K3's other two conditions (a zero `codeHash`; a `vmType` that is not 0);
-- `credentials`' `checkAuthSys` and `auth-recover`, and the three Rust-only checkers
-  returning `true` (they run in the tester);
+- `credentials`' `checkAuthSys` and `auth-recover` (also their part of K3's flag: for
+  `credentials` the flag is shown through `get_active` only), and the three Rust-only
+  checkers returning `true` (they run in the tester);
 - a checker other than a type's default stored with a key (the only one, `verify-br1`,
   has no Rust build);
 - an id carried through a recovery request across a change of the checker's code, and

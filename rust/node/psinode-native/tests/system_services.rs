@@ -4286,6 +4286,9 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             // (what the service's `init` calls: here it answers nothing)
             ("nft", 0, answers(None)),
             ("yes-code", 0, accepts_anything()),
+            // (a name the table of verifiers allows for a P-256 key, held
+            // here by code that is nobody's checker: no flag)
+            ("verify-br1", 0, accepts_anything()),
         ],
         |bc| {
             let boot = Tapos {
@@ -4343,6 +4346,44 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
     // not the active one.
     assert_eq!(
         run_naming(&mut chain, &mut now, &mut nonce, checker(&accepts_anything()), active(), &[&key]),
+        (Ok(()), answer(None))
+    );
+
+    // AN ALLOWED CHECKER'S NAME IS NOT ENOUGH (rule K3). The table allows
+    // `verify-br1` for a P-256 key, and on this chain that name holds code
+    // that accepts everything and carries no flag: the chain's authority
+    // made it nobody's checker. A credential for a P-256 key is not the
+    // active one by a claim that names that code.
+    // FAULT (found by the second reading, in its second round): the
+    // library's rule asked only that an account of the table held the
+    // code, so this claim made the credential the active one.
+    assert_eq!(code_of(&chain, "verify-br1").map(|row| row.flags), Some(0));
+    let p256_key = Key {
+        spki: spki(
+            R1_ALGORITHM,
+            p256::ecdsa::SigningKey::from_slice(&[33u8; 32])
+                .unwrap()
+                .verifying_key()
+                .to_encoded_point(true)
+                .as_bytes(),
+        ),
+        // (the proof is this key's signature: no proof of a P-256 key,
+        // and the code named takes it all the same)
+        signing: k256::ecdsa::SigningKey::from_slice(&[34u8; 32]).unwrap(),
+    };
+    let issued = chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(psibase::sha256(&p256_key.spki), None::<u32>, Vec::<MethodNumber>::new())),
+        )
+        .unwrap();
+    let other: u32 = psio::from_pssz(&issued).unwrap();
+    assert_ne!(other, id);
+    now = seconds(status(&chain).head.unwrap().header.time);
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, checker(&accepts_anything()), active(), &[&p256_key]),
         (Ok(()), answer(None))
     );
 }
