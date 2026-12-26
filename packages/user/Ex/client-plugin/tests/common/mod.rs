@@ -591,6 +591,8 @@ pub struct Host {
     pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
+    /// The device's tables cannot be read: a table's read fails.
+    pub fail_tables: bool,
     /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
     /// node that does not say it).
     pub names_no_block: bool,
@@ -964,6 +966,7 @@ impl Host {
             fail_after: None,
             reform: None,
             fail_writes: false,
+            fail_tables: false,
             names_no_block: false,
             hands: Hands::Answers,
             no_reply: None,
@@ -1516,6 +1519,9 @@ impl Host {
                     continue;
                 }
                 let (method, body) = match envelope.method.as_str() {
+                    "table_get" | "table_range" if self.fail_tables => {
+                        (ERROR, failure("host", "the device could not be read"))
+                    }
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))

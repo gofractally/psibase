@@ -289,6 +289,83 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     pool as the live picture holds it, which is older than a block where a
     connection has gone quiet and the host library has not yet noticed.
   - There is no branch for a host without the call: the plugin imports it.
+- THE DEVICE'S RECORDS ARE READ AT THE `login` WORD, VIEW OR NO VIEW
+  (2026-12-26). What the plugin promised for later (an order's cancel at
+  its time, an armed stop's take at its price) it does from what it holds
+  in memory, read from the device's records (`lib.rs::restore`). The
+  `login` handler empties that memory where the word names another account
+  than the one held, and any caller reaches it: the host's own word of who
+  is signed in, and a `login` request of another app's plugin. THE FAULT:
+  the records were read back only by the next evaluation of a live query.
+  With a view's query open one came soon enough; with none open nothing
+  read them, and an order's time or an armed stop's price passed with
+  nothing sent. NOW the handler reads them itself, after it emptied the
+  memory and before its announce.
+  - FOR WHO IS SIGNED IN AS THE RUNTIME HAS IT (`names::me()`, which the
+    host's own word alone sets), not for whom the word names: a word of
+    another app that names somebody else, or nobody, while the person is
+    signed in has THEIR records read back. With nobody signed in nothing
+    is read: there is nothing to watch.
+  - A READ THAT FAILS DOES NOT FAIL THE WORD: it is answered, the records
+    stay unread, and the next query or intent reads them, as before.
+  - WHAT CHANGES FOR A PERSON: the switch is first asked at the sign-in
+    word instead of at the first query (both are the app's opening). And an
+    overdue cancel that the host did not send at the opening leaves at the
+    page's first call instead of its second: the picture of the person's
+    orders is asked for at the word, so the first call already finds the
+    row due (where that picture is late, the first call finds nothing yet
+    and the next one sends it, as before).
+  - WHAT A VIEW'S OPEN QUERIES ARE TOLD at another app's word that names
+    another account: the orders' view nothing; the stops' view twice, the
+    stop armed and for that moment not watched (its market's picture was
+    let go with the memory), then watched again.
+  - NOT CHANGED: any caller still reaches the handler, and a word of
+    another app still empties the memory for a moment. Nothing is lost by
+    it now. Whether another app's plugin should reach `login` at all is the
+    host library's to say.
+  - THE SWITCH TURNED OFF WHILE THE APP IS OPEN (in the host's settings,
+    of which no plugin is told): nothing is sent against it. At a stop's
+    price and at an order's time the host is asked, nothing leaves and the
+    row asks; and from the next view's call on (`tick`) every row is told
+    as asking.
+  TESTS (`client-plugin/tests/auto.rs`): the section "a `login` word, and
+  what was promised for later" (fourteen: with a view's query open and with
+  none; a word of another app naming another account, then the person
+  again, nobody; the host's own word there and back; a read that fails;
+  what the open queries are told), and the two
+  `switched_off_after_the_app_opened_...`. The tests that say "while the
+  switch is off" set the host's switch BEFORE the app opens
+  (`opens_with`): set after, it is a switch changed while the app is open.
+  The played host can fail a read of the device (`Host::fail_tables`).
+  AND IN `client-plugin/tests/live.rs`: a query that comes while the
+  opening's reading is out waits for it and says the order's time
+  (`a_query_opened_while_the_opening_reads_the_devices_records_waits_for_them`);
+  and the older test of a query let go of while IT reads the records now
+  has the opening's reading fail first, so that a query is the one that
+  reads (its lines are unchanged).
+  PLANTS, each shown red at the test's own line and put back:
+  - the handler without its read: the six tests with no view open, the
+    one of a word naming nobody, and the overdue-cancel test's line that
+    the picture of the person's orders is asked for at the opening;
+  - the handler SAYING THE RECORDS ARE READ WITHOUT READING THEM (at a
+    change of account): the four tests with a view's query open, the test
+    of what the open queries are told, and the second half of the test of
+    a read that fails. These five are NOT turned red by the handler
+    without its read alone (any later evaluation of the open query reads
+    the records back), nor by the handler without its announce;
+  - reading for whom the word names: the test of a word naming nobody;
+    failing the word with the read: the test of a read that fails;
+  - no market kept in watch for an armed stop: the test with no word and
+    no view (the plugin keeps its own watch);
+  - a reached stop sent by the switch as held, and an order's time
+    likewise: the two halves of the first `switched_off_...` test; the
+    page's call not asking the host: the second;
+  - a query going ahead while the records are being read: the new test of
+    `live.rs`; a reading that failed said as done: the older one, at its
+    first line.
+  THE HANDLER'S OWN ANNOUNCE is held by a test of `tests/purse.rs`, not by
+  a test of `auto.rs` nor of `live.rs`:
+  `another_person_or_nobody_is_not_shown_what_was_in_the_wallet_of_the_person_before`.
 - NO ORDER AND NO STOP HAS A CHOICE OF ITS OWN IN A VIEW (ruled
   2026-12-26). The record's `auto` stays in the tables (no shape changed),
   and a view writes it TRUE at every placing and every time set: whether
