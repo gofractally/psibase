@@ -16,6 +16,8 @@ use types::*;
 mod db;
 use db::*;
 
+mod read;
+
 use bindings::exports::{
     invite::{self},
     transact_hook_actions_sender::Guest as HookActionsSender,
@@ -148,21 +150,32 @@ fn prepare_new_invite_impl(
     })
 }
 
+/// A READ OF THE INVITE THAT FAILED, IN AN EXPORT THAT HAS NO WAY TO ANSWER
+/// A FAILURE (its interface gives a `bool`, an `option`, a `string` or
+/// nothing; `import-invite-token` has a `result` and answers the error).
+/// Such an export stops, with the plugin's own words for the failure. It
+/// does not go on with "no invite" or "cannot create an account": that is an
+/// answer about an invite, and none was read.
+fn or_stop<T>(read: Result<T, Error>) -> T {
+    read.unwrap_or_else(|error| panic!("{}", error.message))
+}
+
 impl Invitee for InvitePlugin {
     #[psibase_plugin::authorized(None)]
     fn import_invite_token(token: String) -> Result<u32, Error> {
-        let imported = InviteTokensTable::import(token);
-        if imported.is_none() {
-            return Err(InviteNotValid.into());
+        // (An invite that could not be read is that failure, and is not
+        // "no longer valid or expired".)
+        match InviteTokensTable::import(token)? {
+            Some(invite_id) => Ok(invite_id),
+            None => Err(InviteNotValid.into()),
         }
-        Ok(imported.unwrap())
     }
 
     /// Returns whether or not an invite from someone is active for the caller
     /// application
     #[psibase_plugin::authorized(None)]
     fn is_active_invite() -> bool {
-        InviteTokensTable::active_invite_id().is_some()
+        or_stop(InviteTokensTable::active_invite_id()).is_some()
     }
 
     /// If there is an active invite, reject it
@@ -178,33 +191,32 @@ impl Invitee for InvitePlugin {
             panic!("{}", trust::unauthorized_error("reject_active_invite"));
         }
 
-        InviteTokensTable::reject_active();
+        or_stop(InviteTokensTable::reject_active());
     }
 }
 
 fn use_active_invite() {
     hook_actions_sender();
 
-    credentials::api::use_p256_credential(&InviteTokensTable::active_credential_key().unwrap());
+    credentials::api::use_p256_credential(
+        &or_stop(InviteTokensTable::active_credential_key()).unwrap(),
+    );
 }
 
 impl Redemption for InvitePlugin {
     fn get_active_invite() -> Option<bool> {
         assert!(host::client::get_sender() == "host");
 
-        let token = InviteTokensTable::active_invite_id();
-        if token.is_none() {
-            return None;
-        }
+        or_stop(InviteTokensTable::active_invite_id())?;
 
-        Some(InviteTokensTable::active_can_create_account())
+        Some(or_stop(InviteTokensTable::active_can_create_account()))
     }
 
     fn create_new_account(account: String) -> String {
         assert!(host::client::get_sender() == "host");
 
         assert!(
-            InviteTokensTable::active_can_create_account(),
+            or_stop(InviteTokensTable::active_can_create_account()),
             "Active invite token cannot be used to create an account"
         );
 
@@ -223,7 +235,7 @@ impl Redemption for InvitePlugin {
             Invite::Wrapper::add_to_tx().createAccount(id, key);
         }
 
-        InviteTokensTable::account_created();
+        or_stop(InviteTokensTable::account_created());
 
         new_account_keys.private_key
     }
@@ -233,14 +245,14 @@ impl Redemption for InvitePlugin {
 
         use_active_invite();
 
-        let Some(inviteId) = InviteTokensTable::active_invite_id() else {
+        let Some(inviteId) = or_stop(InviteTokensTable::active_invite_id()) else {
             println!("No active invite token");
             return;
         };
 
         Invite::Wrapper::add_to_tx().accept(inviteId);
 
-        InviteTokensTable::accepted();
+        or_stop(InviteTokensTable::accepted());
     }
 }
 

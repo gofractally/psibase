@@ -91,7 +91,9 @@ fn get_staged_txid(id: u32) -> Result<Checksum256, Error> {
         id = id
     );
 
-    let details = Server::post_graphql_get_json(&query).unwrap();
+    // (A read that failed is that failure, as the host said it: an answer
+    // that is not 2xx is one. It does not stop the plugin.)
+    let details = Server::post_graphql_get_json(&query)?;
     let details = serde_json::from_str::<StagedTxDetails>(&details).unwrap();
     Ok(details.data.details.txid)
 }
