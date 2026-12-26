@@ -8665,9 +8665,11 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// * B1: no claim and no proof states the budget 0;
 /// * for every other, B0: the block it names is held; B0a: as many proofs
 ///   as claims, where the block came with its proofs section; B2: the
-///   budget covers a setup for each claim; B2a: the chain's limits for
-///   proofs hold a stack the engine allows (which only a state that came
-///   in unchecked fails: the last four blocks);
+///   budget covers a setup for each claim; B2a, B2b and B2c: the chain's
+///   limits for proofs hold a stack the engine allows, room for the code
+///   a claim names, and no more pages than a memory has (which only a
+///   state that came in unchecked fails: twelve of the last thirteen
+///   blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -8683,11 +8685,14 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// bytes with a tail call in them (stored under code version 2; code
 /// named by its id is judged by the rules of version 0), and one whose
 /// claim's code is made with more pages than its budget leaves, are
-/// executed there and refused by a node that checks. So the two kinds
-/// differ in the blocks that loading a code or running it refuses, and in
-/// the words for a block that a run refuses BEFORE the rule the other
-/// node stops at is reached (one case below: the first claim never ends
-/// and the second names no code).
+/// executed there and refused by a node that checks. So is a block with
+/// a claim on a chain whose limits for proofs give a run no stack, which
+/// a block may write: what refuses there is the first function of the
+/// claim's code (the last block). So the two kinds differ in the blocks
+/// that loading a code or running it refuses, and in the words for a
+/// block that a run refuses BEFORE the rule the other node stops at is
+/// reached (one case below: the first claim never ends and the second
+/// names no code).
 ///
 /// Each block is made by a producer that checked none of its transactions
 /// (`Chain::take_block_unchecked`), on a chain built like the ones that
@@ -8715,6 +8720,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const TAIL_CALL: &str = "code named by its id has a tail call: \
         it is run by the rules of code version 0, which have none";
     const STACK: &str = "max_stack_bytes is larger than the wasmtime engine's native stack allows";
+    const NO_ROOM: &str = "exceeded maximum number of running services";
+    const PAGES: &str = "native WASM policy exceeds memory32 page limit";
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
@@ -8729,12 +8736,10 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         tail: u64,
         wide: u64,
     }
-    let twin_with = |name: &str, proofs_stack: Option<u32>| -> Twin {
+    let twin_with = |name: &str, proofs_limits: Option<&psibase::WasmConfigRow>| -> Twin {
         let mut on = Changing::new(name);
-        if let Some(stack) = proofs_stack {
-            let mut limits = psibase::WasmConfigRow::default();
-            limits.vmOptions.max_stack_bytes = stack;
-            put_limits(&mut on.chain, psibase::PROOF_WASM_CONFIG_TABLE, &limits);
+        if let Some(limits) = proofs_limits {
+            put_limits(&mut on.chain, psibase::PROOF_WASM_CONFIG_TABLE, limits);
         }
         let endless = stored_checker(&mut on.chain, "", "(loop $again (br $again))");
         let refusing = stored(
@@ -8816,42 +8821,44 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // takes the producers' word, given the block with its proofs section;
     // the same, given it without; and a node that checks. (`None`:
     // applied.)
-    let answers =
-        |name: &str, proofs_stack: Option<u32>, transactions: Made| -> [Option<String>; 3] {
-            let twin = |name: &str| twin_with(name, proofs_stack);
-            let mut producer = twin(&format!("claim-budget-norun-{name}-made"));
-            let transactions = transactions(&producer);
-            let count = transactions.len();
+    let answers = |name: &str,
+                   proofs_limits: Option<&psibase::WasmConfigRow>,
+                   transactions: Made|
+     -> [Option<String>; 3] {
+        let twin = |name: &str| twin_with(name, proofs_limits);
+        let mut producer = twin(&format!("claim-budget-norun-{name}-made"));
+        let transactions = transactions(&producer);
+        let count = transactions.len();
+        assert_eq!(
+            producer.on.chain.take_block_unchecked(transactions),
+            Ok(()),
+            "{name}"
+        );
+        let block = producer.on.chain.last.clone().expect("the block");
+        assert_eq!(block.transactions.len(), count, "{name}");
+        let answer = |node: &str, block: &psibase::Block, trusts: bool| {
+            let mut follower = twin(&format!("claim-budget-norun-{name}-{node}")).on;
+            if trusts {
+                follower
+                    .chain
+                    .system_context
+                    .trust_producers_for_transaction_proofs();
+            }
+            let head = follower.chain.head_slot();
+            let error = follower.chain.apply(block, true).err();
             assert_eq!(
-                producer.on.chain.take_block_unchecked(transactions),
-                Ok(()),
-                "{name}"
+                follower.chain.head_slot() == head,
+                error.is_some(),
+                "{name}, {node}: a block refused is not applied"
             );
-            let block = producer.on.chain.last.clone().expect("the block");
-            assert_eq!(block.transactions.len(), count, "{name}");
-            let answer = |node: &str, block: &psibase::Block, trusts: bool| {
-                let mut follower = twin(&format!("claim-budget-norun-{name}-{node}")).on;
-                if trusts {
-                    follower
-                        .chain
-                        .system_context
-                        .trust_producers_for_transaction_proofs();
-                }
-                let head = follower.chain.head_slot();
-                let error = follower.chain.apply(block, true).err();
-                assert_eq!(
-                    follower.chain.head_slot() == head,
-                    error.is_some(),
-                    "{name}, {node}: a block refused is not applied"
-                );
-                error
-            };
-            [
-                answer("with", &block, true),
-                answer("without", &block.clone().without_proofs(), true),
-                answer("checks", &block, false),
-            ]
+            error
         };
+        [
+            answer("with", &block, true),
+            answer("without", &block.clone().without_proofs(), true),
+            answer("checks", &block, false),
+        ]
+    };
     let cases: [(&str, Made, [Option<&str>; 3]); 30] = [
         // B1
         (
@@ -9173,64 +9180,155 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             [None; 3],
         ),
     ];
-    // ON A STATE THAT CAME IN UNCHECKED (as one loaded from a snapshot: the
-    // row is written by the node's own hand, where a block's write of it
-    // is held to the ceiling), whose limits for proofs hold a stack the
-    // engine's native stack does not allow. The setting is one row of the
-    // chain and constants of the engine, no byte of a claim's code: every
-    // kind of node asks it of a transaction with claims, after B2 and
-    // before V1, and of one with no claim nobody does.
-    const OVER_THE_CEILING: u32 = (16 << 20) + 16;
-    let on_an_unchecked_state: [(&str, Made, [Option<&str>; 3]); 4] = [
+    // UNDER OTHER LIMITS FOR PROOFS. First ON A STATE THAT CAME IN
+    // UNCHECKED (as one loaded from a snapshot: the row is written by the
+    // node's own hand, where a block's write of it is held to the ceiling
+    // and the floor), whose limits for proofs hold a stack the engine's
+    // native stack does not allow (B2a), or room for no running code at
+    // all (B2b), or more pages than a memory of 32-bit addresses has
+    // (B2c), or more than one of these. Each is one row of the chain and
+    // constants of the node, no byte of a claim's code: every kind of
+    // node asks them of a transaction with claims, after B2 and before
+    // V1, and of one with no claim nobody does.
+    let mut over_the_ceiling = psibase::WasmConfigRow::default();
+    over_the_ceiling.vmOptions.max_stack_bytes = (16 << 20) + 16;
+    let mut no_room = psibase::WasmConfigRow::default();
+    no_room.numExecutionMemories = 0;
+    let mut too_many_pages = psibase::WasmConfigRow::default();
+    too_many_pages.vmOptions.max_pages = 65_537;
+    let mut all_three = over_the_ceiling.clone();
+    all_three.numExecutionMemories = 0;
+    all_three.vmOptions.max_pages = 65_537;
+    let mut the_last_two = no_room.clone();
+    the_last_two.vmOptions.max_pages = 65_537;
+    // Then limits a block MAY write, since no floor holds the stack: no
+    // stack at all. What refuses is the first function of the claim's
+    // code, which costs more than is left. That is said by the code's own
+    // entry, with the function's cost: a refusal of the run, so the two
+    // kinds of node differ, as declared.
+    let mut no_stack = psibase::WasmConfigRow::default();
+    no_stack.vmOptions.max_stack_bytes = 0;
+    let with_a_claim: Made = &|at| vec![within(at)];
+    let with_a_claim_and_the_budget_0: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            0,
+            &[burns(at.on.burner, BURNER_FIXED)],
+            None,
+        )]
+    };
+    let with_a_claim_that_names_no_code: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(0, proof())],
+            None,
+        )]
+    };
+    let with_no_claim: Made = &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)];
+    type Limited<'a> = (
+        &'a psibase::WasmConfigRow,
+        &'a str,
+        Made<'a>,
+        [Option<&'a str>; 3],
+    );
+    let under_other_limits: [Limited; 13] = [
         (
+            &over_the_ceiling,
             "a stack over the ceiling: a claim within its budget",
-            &|at| vec![within(at)],
+            with_a_claim,
             [Some(STACK); 3],
         ),
         (
+            &over_the_ceiling,
             "a stack over the ceiling: a claim and the budget 0",
-            &|at| {
-                vec![claims_trx(
-                    at.on.chain.head_slot(),
-                    0,
-                    &[burns(at.on.burner, BURNER_FIXED)],
-                    None,
-                )]
-            },
+            with_a_claim_and_the_budget_0,
             [Some(UNDER_SETUP); 3],
         ),
         (
+            &over_the_ceiling,
             "a stack over the ceiling: a claim that names no code",
-            &|at| {
-                vec![claims_trx(
-                    at.on.chain.head_slot(),
-                    one,
-                    &[(0, proof())],
-                    None,
-                )]
-            },
+            with_a_claim_that_names_no_code,
             [Some(STACK); 3],
         ),
         (
+            &over_the_ceiling,
             "a stack over the ceiling: no claim",
-            &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)],
+            with_no_claim,
             [None; 3],
+        ),
+        (
+            &no_room,
+            "room for no code: a claim within its budget",
+            with_a_claim,
+            [Some(NO_ROOM); 3],
+        ),
+        (
+            &no_room,
+            "room for no code: a claim and the budget 0",
+            with_a_claim_and_the_budget_0,
+            [Some(UNDER_SETUP); 3],
+        ),
+        (
+            &no_room,
+            "room for no code: a claim that names no code",
+            with_a_claim_that_names_no_code,
+            [Some(NO_ROOM); 3],
+        ),
+        (
+            &no_room,
+            "room for no code: no claim",
+            with_no_claim,
+            [None; 3],
+        ),
+        (
+            &too_many_pages,
+            "more pages than a memory has: a claim within its budget",
+            with_a_claim,
+            [Some(PAGES); 3],
+        ),
+        (
+            &too_many_pages,
+            "more pages than a memory has: a claim that names no code",
+            with_a_claim_that_names_no_code,
+            [Some(PAGES); 3],
+        ),
+        // (B2a is asked before B2b, and B2b before B2c)
+        (
+            &all_three,
+            "all three: a claim within its budget",
+            with_a_claim,
+            [Some(STACK); 3],
+        ),
+        (
+            &the_last_two,
+            "room for no code and more pages than a memory has: a claim within its budget",
+            with_a_claim,
+            [Some(NO_ROOM); 3],
+        ),
+        (
+            &no_stack,
+            "no stack: a claim within its budget",
+            with_a_claim,
+            [None, None, Some("stack overflow")],
         ),
     ];
     let rows = cases
         .iter()
-        .map(|case| (None, case))
+        .map(|(name, transactions, expected)| (None, name, transactions, expected))
         .chain(
-            on_an_unchecked_state
+            under_other_limits
                 .iter()
-                .map(|case| (Some(OVER_THE_CEILING), case)),
+                .map(|(limits, name, transactions, expected)| {
+                    (Some(*limits), name, transactions, expected)
+                }),
         )
         .enumerate();
     // Every case is asked before any is judged, so that a node that skips
     // a rule shows every block it then takes
     let mut differs = Vec::new();
-    for (number, (proofs_stack, (name, transactions, expected))) in rows {
-        let answered = answers(&number.to_string(), proofs_stack, *transactions);
+    for (number, (proofs_limits, name, transactions, expected)) in rows {
+        let answered = answers(&number.to_string(), proofs_limits, *transactions);
         let answered = answered.each_ref().map(|answer| answer.as_deref());
         if answered != *expected {
             differs.push(format!("{name}: {answered:?}, expected {expected:?}"));
@@ -9241,6 +9339,56 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         "with the proofs section, without it, a node that checks:\n{}",
         differs.join("\n")
     );
+}
+
+/// LIMITS FOR PROOFS THAT DO NOT DECODE REFUSE A TRANSACTION WITH A CLAIM
+/// ON EVERY KIND OF NODE, IN THE SAME WORDS (4.3, "What a node that checks
+/// can refuse before a claim's code runs"). Preparing the run of a claim's
+/// code reads that row before anything of a code is looked for
+/// (`TransactionContext::prepare`), so a node that checks refuses there
+/// at the latest; B2a to B2c are asked of the row as the same read gives
+/// it, before any run, and so a node that loads no code of a claim
+/// refuses too. No block writes such a row: it is put here by the node's
+/// own hand. A transaction with no claim is not asked.
+#[test]
+fn limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let mut chain = Chain::running("claim-budget-limits-undecoded");
+    let burner = stored(&mut chain, &burner());
+    let trx = claims_trx(chain.head_slot(), one, &[burns(burner, BURNER_FIXED)], None);
+    let none = claims_trx(chain.head_slot(), 0, &[], None);
+    // What the two kinds of node answer a transaction: a node that checks,
+    // and one that loads no code of a claim
+    let answers = |chain: &Chain, trx: &SignedTransaction| {
+        let checks = chain.check_proofs(trx).map(|_| ());
+        let loads_none = chain
+            .proofs_block()
+            .check_before_runs(trx.transaction.bytes(), Some(trx.proofs.len()))
+            .map_err(|e| e.what());
+        (checks, loads_none)
+    };
+    assert_eq!(answers(&chain, &trx), (Ok(()), Ok(())));
+    // The row, by the node's own hand, on the state of the head
+    let bc = chain.block();
+    let key = psibase::WasmConfigRow::key(psibase::PROOF_WASM_CONFIG_TABLE);
+    bc.db
+        .kv_put_raw(psibase::WasmConfigRow::DB, &psio::to_key(&key), &[0xff])
+        .unwrap();
+    let status: psibase::StatusRow = bc
+        .db
+        .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+        .unwrap()
+        .unwrap();
+    let head = status.head.expect("a head").blockId;
+    chain.revision = bc.write_session_revision(&head).unwrap();
+    let (checks, loads_none) = answers(&chain, &trx);
+    assert!(
+        matches!(&checks, Err(why) if why.starts_with("row does not decode")),
+        "{checks:?}"
+    );
+    assert_eq!(loads_none, checks);
+    assert_eq!(answers(&chain, &none), (Ok(()), Ok(())));
 }
 
 /// A NODE THAT RUNS NO CODE OF A CLAIM HOLDS A BUDGET TO THE PAIR IN FORCE

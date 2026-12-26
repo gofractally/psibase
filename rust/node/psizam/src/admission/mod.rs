@@ -225,6 +225,31 @@ fn limit_of(detail: &str) -> &'static str {
     }
 }
 
+/// THE FIRST STAGE OF ADMISSION, WHICH READS NO BYTE OF ANY MODULE
+/// (`NativeVMOptions`' constructor): whether code can be admitted under
+/// this configuration and code version at all. What it refuses it refuses
+/// for every module. [`admit_with`] begins with it; a caller that must
+/// know before it has a module asks it by itself (a node, of the limits a
+/// claim's code is loaded under: doc/consensus/claims-build.md, 4.3, B2c).
+pub fn check_configuration(options: &VmOptions, vm_version: u8) -> Result<FloatProfile, Refusal> {
+    let refuse = |reason: &str| Refusal {
+        stage: Stage::Configuration,
+        reason: reason.into(),
+    };
+    let Some(float_profile) = FloatProfile::of_vm_version(vm_version) else {
+        return Err(refuse("vmVersion is not supported"));
+    };
+    if options.max_pages > 65536 {
+        return Err(refuse("native WASM policy exceeds memory32 page limit"));
+    }
+    if options.max_stack_bytes > i32::MAX as u32 {
+        return Err(refuse(
+            "native WASM stack policy exceeds signed code-offset limit",
+        ));
+    }
+    Ok(float_profile)
+}
+
 fn run(
     wasm: &[u8],
     options: &VmOptions,
@@ -234,25 +259,7 @@ fn run(
 ) -> Result<Admitted, Refusal> {
     let refuse = |stage, reason: String| Refusal { stage, reason };
 
-    // `NativeVMOptions`' constructor.
-    let Some(float_profile) = FloatProfile::of_vm_version(vm_version) else {
-        return Err(refuse(
-            Stage::Configuration,
-            "vmVersion is not supported".into(),
-        ));
-    };
-    if options.max_pages > 65536 {
-        return Err(refuse(
-            Stage::Configuration,
-            "native WASM policy exceeds memory32 page limit".into(),
-        ));
-    }
-    if options.max_stack_bytes > i32::MAX as u32 {
-        return Err(refuse(
-            Stage::Configuration,
-            "native WASM stack policy exceeds signed code-offset limit".into(),
-        ));
-    }
+    let float_profile = check_configuration(options, vm_version)?;
 
     prepass::validate(wasm, options).map_err(|reason| refuse(Stage::Declarations, reason))?;
 

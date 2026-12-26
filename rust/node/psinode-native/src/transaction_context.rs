@@ -99,6 +99,51 @@ pub fn run_over() -> Error {
     Error::caused(Cause::Gas, psibase::claim_gas::Refusal::RunOver.to_string())
 }
 
+/// What an execution is refused with that has no room for one more code,
+/// where the limit is not the chain's limit of services in a transaction
+/// (`TransactionContext::count_call`, and the node's pool of instances).
+pub const NO_ROOM_FOR_CODE: &str = "exceeded maximum number of running services";
+
+/// How many codes one execution under `limits` may enter where the limit
+/// is these limits' own (`ServiceCount::Verify`, `ServiceCount::Node`, a
+/// service's call in the run mode `verify`, the other run modes inside a
+/// transaction): the row's number, and at most what a node has room for.
+fn code_limit_of(limits: &WasmConfigRow) -> u32 {
+    limits
+        .numExecutionMemories
+        .min(WasmConfigRow::MAX_EXECUTION_MEMORIES)
+}
+
+/// Whether an execution that has counted `counted` codes and may enter
+/// `limit` has room for one it has not counted.
+fn has_room(counted: usize, limit: u32) -> bool {
+    counted < limit as usize
+}
+
+/// ROOM FOR THE CODE A CLAIM NAMES, UNDER THE LIMITS FOR PROOFS
+/// (doc/consensus/claims-build.md, 4.3, B2b). The check of a claim is an
+/// execution of its own whose count starts at nothing
+/// (`TransactionContext::start_service_count`), and the code the claim
+/// names is the first it counts (`TransactionContext::count_call`): this
+/// is that count's question, of that first code, by the same two
+/// functions. Limits with room for no code refuse it, whatever the code
+/// is. A block's write of the limits is held to a floor of 1, so this
+/// refuses only limits that came into the state without that check, as
+/// with a state loaded from a snapshot.
+///
+/// It reads the limits and a constant of the node, and no byte of any
+/// code. It is asked once for a transaction with claims before any code
+/// of a claim is looked for (`BlockContext::before_runs`), by every kind
+/// of node; where a claim's code is then run its count cannot fail for
+/// the code the claim names, and fails only for a code that code calls.
+pub fn check_room_for_claimed_code(limits: &WasmConfigRow) -> Result<()> {
+    check_as(
+        has_room(0, code_limit_of(limits)),
+        Cause::Node,
+        NO_ROOM_FOR_CODE,
+    )
+}
+
 /// WHAT THE NODE KNOWS OF THE PROOFS OF THE TRANSACTION A CONTEXT RUNS,
 /// for the one rule that asks (doc/consensus/claims-build.md, 4.2, G6: a
 /// put that changes the claim gas pair is held to the proofs of the
@@ -539,7 +584,7 @@ impl TransactionContext {
                     format!("service limit exceeded: at most {limit} services in one transaction"),
                 )
             } else {
-                Error::caused(Cause::Node, "exceeded maximum number of running services")
+                Error::caused(Cause::Node, NO_ROOM_FOR_CODE)
             }
         };
         match &mut *open {
@@ -547,7 +592,7 @@ impl TransactionContext {
                 if called.contains(&service) {
                     return Ok(());
                 }
-                if called.len() + asked.len() >= limit as usize {
+                if !has_room(called.len() + asked.len(), limit) {
                     return Err(no_room());
                 }
                 called.insert(service);
@@ -557,14 +602,11 @@ impl TransactionContext {
                     return Ok(());
                 }
                 // The call's own count is asked first, with 3.2's words
-                if call.codes.len() >= call.limit as usize {
-                    return Err(Error::caused(
-                        Cause::Node,
-                        "exceeded maximum number of running services",
-                    ));
+                if !has_room(call.codes.len(), call.limit) {
+                    return Err(Error::caused(Cause::Node, NO_ROOM_FOR_CODE));
                 }
                 if !asked.contains(&service) {
-                    if called.len() + asked.len() >= limit as usize {
+                    if !has_room(called.len() + asked.len(), limit) {
                         return Err(no_room());
                     }
                     asked.insert(service);
@@ -608,12 +650,7 @@ impl TransactionContext {
         // `WasmConfigRow::EXECUTION_MEMORY_SLOTS` slots, which is room for
         // the execution's own services and those of the other run modes
         // whatever the rows say.
-        let node_bound = self
-            .imp
-            .wasm_config
-            .borrow()
-            .numExecutionMemories
-            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
+        let node_bound = code_limit_of(&self.imp.wasm_config.borrow());
         self.imp.alt_service_limit.set(node_bound);
         match kind {
             ServiceCount::Transaction => {
@@ -1154,9 +1191,7 @@ impl TransactionContext {
         let stack = self.remaining_stack.get();
         self.remaining_stack
             .set(stack.min(limits.vmOptions.max_stack_bytes));
-        let count = limits
-            .numExecutionMemories
-            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
+        let count = code_limit_of(&limits);
         // (with a thread budget the watchdog's list is empty and its
         // mutex is not taken)
         let interrupters = match &imp.budget {
@@ -1396,7 +1431,7 @@ impl TransactionContext {
         check_as(
             self.imp.execution_contexts.borrow().len() < memories,
             Cause::Node,
-            "exceeded maximum number of running services",
+            NO_ROOM_FOR_CODE,
         )?;
         if self.imp.execution_contexts.borrow().len()
             + self.imp.alt_exec_contexts.borrow().len()
@@ -1417,10 +1452,7 @@ impl TransactionContext {
             {
                 self.clear_alt_execution_contexts();
             } else {
-                return Err(Error::caused(
-                    Cause::Node,
-                    "exceeded maximum number of running services",
-                ));
+                return Err(Error::caused(Cause::Node, NO_ROOM_FOR_CODE));
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();

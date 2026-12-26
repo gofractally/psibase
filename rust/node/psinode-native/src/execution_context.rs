@@ -184,7 +184,7 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
 /// code. It is asked where a code is about to be loaded
 /// ([`ExecutionContext::new`]), and of the limits for proofs once for a
 /// transaction with claims before any code of a claim is looked for
-/// (`BlockContext::before_runs`), by every kind of node.
+/// (`BlockContext::before_runs`, B2a), by every kind of node.
 pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
     check_as(
         u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
@@ -192,6 +192,27 @@ pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
         Cause::Node,
         "max_stack_bytes is larger than the wasmtime engine's native stack allows",
     )
+}
+
+/// WHETHER CODE NAMED BY ITS ID CAN BE ADMITTED UNDER A SET OF LIMITS AT
+/// ALL: the first stage of admission, which reads the limits and no byte
+/// of any module (`psizam::admission::check_configuration`), by the rules
+/// of code version 0, which every code named by its id is judged by. It
+/// says that `max_pages` is at most the 65,536 pages a memory of 32-bit
+/// addresses has, and that `max_stack_bytes` fits a signed 32-bit number
+/// (which [`check_stack_setting`] says already, and more). A block's write
+/// of a chain's limits is held to both, so this refuses only limits that
+/// came into the state without that check, as with a state loaded from a
+/// snapshot.
+///
+/// Admission asks it of whatever limits a code is admitted under, where
+/// the code is loaded, in these words. Of the limits for proofs it is
+/// asked once for a transaction with claims before any code of a claim is
+/// looked for (`BlockContext::before_runs`, B2c), by every kind of node.
+pub fn check_limits_admit_code_by_id(options: &VMOptions) -> Result<()> {
+    psizam::admission::check_configuration(&vm_options(options), 0)
+        .map(|_| ())
+        .map_err(|refusal| Error::caused(Cause::Code, refusal.to_string()))
 }
 
 impl ExecutionContext {

@@ -1872,9 +1872,9 @@ impl BlockContext {
     /// (doc/consensus/claims-build.md, 4.3), in its order: that this
     /// context is one a check is made on and the transaction decodes; B1
     /// of a transaction with no claim and no proof; of every other B0,
-    /// B0a, B2 and B2a. They read the transaction and the chain's state
-    /// and no proof, so EVERY node asks them of every transaction of a block
-    /// it executes, a node that runs no code of a claim too
+    /// B0a, B2 and B2a to B2c. They read the transaction and the chain's
+    /// state and no proof, so EVERY node asks them of every transaction of
+    /// a block it executes, a node that runs no code of a claim too
     /// ([`check_before_runs`](Self::check_before_runs)). (For a block
     /// that came with its proofs section, the count asked by B0a was
     /// asked at the door before this is entered:
@@ -1885,6 +1885,16 @@ impl BlockContext {
     /// asked for such blocks takes: it has nothing to count, so a
     /// transaction with no claim is one with no proof, and B0a is not
     /// asked.
+    ///
+    /// B2a to B2c are of the chain's limits for proofs: what the path
+    /// that loads and runs a claim's code refuses for those limits alone,
+    /// whatever the code is, asked here by the functions that path asks
+    /// with. 4.3 lists every refusal of that path up to the first
+    /// instruction of a claim's code ("What a node that checks can refuse
+    /// before a claim's code runs"): one that reads only the transaction
+    /// and the chain's rows and is not asked here or by V1 to V3 is a
+    /// fault, since a node that loads no code of a claim then takes a
+    /// block that a node that checks refuses.
     fn before_runs(
         &self,
         transaction: &[u8],
@@ -1927,6 +1937,18 @@ impl BlockContext {
             &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
         )?;
         crate::execution_context::check_stack_setting(&limits.vmOptions)?;
+        // B2b: room for the code a claim names under those limits, which
+        // is what the run of a claim asks where it counts that code,
+        // before it loads anything (`TransactionContext::count_call`).
+        // The same row and a constant of the node: asked here for the
+        // same reason.
+        crate::transaction_context::check_room_for_claimed_code(&limits)?;
+        // B2c: that code can be admitted under those limits at all, which
+        // is the first thing admission asks where a claim's code is
+        // loaded, before it reads a byte of the module
+        // (`psizam::admission::check_configuration`). The same row and
+        // constants of the engine: asked here for the same reason.
+        crate::execution_context::check_limits_admit_code_by_id(&limits.vmOptions)?;
         Ok(BeforeRuns::Claims {
             signed,
             pair,
@@ -1965,10 +1987,12 @@ impl BlockContext {
     /// pages the code is made with, by which a code made with more pages
     /// than its budget leaves is over it), and what a run of it says. A
     /// node that checks refuses a block for each of these, and this one
-    /// executes it: the declared difference between the two. (The stack
-    /// setting of the limits for proofs is no such thing, though the
-    /// loading path asks it too: it reads a row and no code, and is B2a,
-    /// asked in `before_runs`.)
+    /// executes it: the declared difference between the two. (What the
+    /// loading path refuses for the limits for proofs alone is no such
+    /// thing, though it is that path which asks: the stack setting, the
+    /// room for the code a claim names and the first stage of admission
+    /// read a row and no code, and are B2a to B2c, asked in
+    /// `before_runs`. 4.3 has the whole list, each with what it reads.)
     ///
     /// It is made on a context at the state of the start of the block.
     /// `proofs` as for [`before_runs`](Self::before_runs).
@@ -2001,8 +2025,10 @@ impl BlockContext {
     /// * B0a: it has as many proofs as claims;
     /// * B2: the gas it states, under the pair in force at the block it
     ///   names, covers one `setup` for each claim;
-    /// * B2a: the chain's limits for proofs hold a stack the engine allows
-    ///   (it fails only on a state that came in unchecked);
+    /// * B2a to B2c: the chain's limits for proofs hold a stack the engine
+    ///   allows, room for the code a claim names, and a configuration code
+    ///   can be admitted under (they fail only on a state that came in
+    ///   unchecked);
     /// * B3 and B4: each claim's run uses at most what the budget leaves
     ///   after the setups, `R`, and the runs together use at most `R`.
     ///
@@ -2053,7 +2079,7 @@ impl BlockContext {
         let result = (|| -> Result<ProofsChecked> {
             let refused =
                 |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
-            // B1, or B0, B0a, B2 and B2a
+            // B1, or B0, B0a, B2 and B2a to B2c
             let BeforeRuns::Claims {
                 signed,
                 pair,
