@@ -649,7 +649,7 @@ another id). FOUND by the second reading: nothing kept the code, so such an inst
 have left every key unable to sign, also to move itself. (When it was found a boot
 compressed the first block's code with one setting and an install with another, so any
 later install of a checker's package was such an install. A boot now stores what an
-install stores: "A reinstall can change ids for nothing", below.) The rule:
+install stores: "An id names the stored bytes, not the program", below.) The rule:
 
 - `setcode` has two more actions and one more table (index 4).
   `holdCode(codeHash, vmType, vmVersion)`: the sender holds code that is stored, as one
@@ -689,41 +689,34 @@ What this rule costs, said plainly:
 - **A signer cannot say which code it means when a key is settled.** It names an account
   (or the default), and the id is whatever that account holds when the action runs. A
   signer that must know reads the record afterwards.
-- **A reinstall can change ids for nothing.** The same module compressed by another
-  encoder, another version or another build of it, or another setting is other code. A
-  boot from packages stores in the first block the bytes an install of the same package
-  stores WHERE ONE BUILD OF THE TOOLS MAKES BOTH: both compress a module with the
-  published setting, and a package compresses each of its modules once for all of its
-  steps (`PackagedService::get_genesis` for the first block; `CodeOfModules` and
-  `set_code_of` for the boot's later packages and for an install; all in
-  `rust/psibase/src/package.rs`. Tests
+- **An id names the stored bytes, not the program.** The stored bytes are the compressed
+  ones, and the same program compressed in another place (another encoder, another
+  version or another build of one: the tools' library runs natively in the `psibase` tool
+  and as wasm in a browser) or at another setting can have other bytes and another id.
+  That is accepted (claims.md, section 5, "The compressed form": what must hold is that
+  two different codes never answer to one id). To compare deployed code with a build,
+  inflate both and compare the programs, never the ids. For a checker it means that its
+  account, given the same program compressed elsewhere, holds code of another id, as
+  after any other change of its code: keys settled before go on working by the held code,
+  and are shown as checked by code that the checker's account does not hold any more
+  (3.4, rule 6).
+
+  A boot from packages makes the first block's code as an install makes it: both compress
+  a module with the published setting, and a package compresses each of its modules once
+  for all of its steps (`PackagedService::get_genesis` for the first block;
+  `CodeOfModules` and `set_code_of` for the boot's later packages and for an install; all
+  in `rust/psibase/src/package.rs`. `set_code_action` in `rust/psibase/src/actions.rs` is
+  the tool's deploy of one module, with the same setting). What that is good for: the
+  same package installed again by the same tool stores nothing twice (tests
   `the_first_block_and_an_install_store_the_same_code_for_a_module` and
-  `a_package_compresses_each_of_its_modules_once` in `rust/psibase/src/boot.rs`; they run
-  inside one build on one machine and show no more than that. `set_code_action` in
-  `rust/psibase/src/actions.rs` is the tool's deploy of one module, with the same
-  setting.)
+  `a_package_compresses_each_of_its_modules_once` in `rust/psibase/src/boot.rs`). A test's
+  own service and the code a node keeps for itself are compressed quickly: their ids are
+  read, never worked out.
 
-  NOT HELD: ONE ID FOR A MODULE FROM EVERY TOOL. The tools are one library in several
-  builds: native in the `psibase` tool, wasm in a browser (a chain booted from a node's
-  admin pages makes its first block with this library as wasm:
-  `packages/local/XAdmin/ui/wasm/src/lib.rs`). At the published quality the encoder weighs
-  its choices in floating point, and takes its logarithm and its power from the platform
-  in a native build and from Rust's own arithmetic in a wasm (`brotli` 7.0.0 with its
-  default `std` feature: `FastLog2` and `FastPow2` in its `src/enc/util.rs`). The tree
-  records one input that the same encoder at the same quality made 834,714 bytes of as
-  wasm and 833,980 natively (`packages/user/Ipfs/FORMAT.md`, "Measured"). So a chain
-  booted in a browser, and then a native `psibase install` of one of its first-block
-  packages, can give that package's accounts other bytes and another id for nothing. No
-  test shows that it does not. What would hold it, neither built: an encoder whose
-  arithmetic is the same in every build (built without that feature and pinned to one
-  version, with a file of code hashes that a native test and a wasm build both
-  reproduce); or a package that carries its code already compressed, so that a boot and
-  every install store the same bytes whatever makes them.
-
-  Where the bytes are the same, installing the same package again changes nothing ONLY
-  WHILE THE CHAIN'S DEFAULT VM VERSION IS THE FIRST BLOCK'S (1, which is also the
-  default while `setcode` has been given no other). The first block states version 1; an
-  install states 0, "the chain's default". `setCode` of the code an account already runs,
+  "Nothing twice" holds ONLY WHILE THE CHAIN'S DEFAULT VM VERSION IS THE FIRST BLOCK'S (1,
+  which is also the default while `setcode` has been given no other). The first block
+  states version 1; an install states 0, "the chain's default". `setCode` of the code an
+  account already runs,
   under the same type and version, checks the version, the sender's right to set that
   account's code (a consent given for it is used up) and the stated size, and then
   returns: no row is written, no holder is counted and the verify sequence does not move.
@@ -734,12 +727,6 @@ What this rule costs, said plainly:
   when its last holder lets go), the account's row changes, and for a checker's account
   the verify sequence moves (or the install is refused while a change of consensus is
   pending: the next point). The id, which is of the bytes, stays.
-
-  A reinstall made with another encoder or another version of it gives the account other
-  bytes and another id for the same module. Keys settled before go on working by the held
-  code, and are shown as checked by code that the checker's account does not hold any more
-  (3.4, rule 6). (A test's own service and the code a node keeps for itself are still
-  compressed quickly: their ids are read, never worked out.)
 - **A checker's code cannot always be replaced at once.** A flagged account's code and
   the flag itself are part of the consensus record, and `setcode` refuses to change
   either (`setCode`, `setCodeStaged`, a `setFlags` that changes the flag) while a change

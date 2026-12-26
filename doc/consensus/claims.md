@@ -481,24 +481,17 @@ counted.
 **Who compresses.** Whoever forms the upload. A package holds each service's module as it
 was built, not compressed: the tool that installs a package compresses each module (the
 encoder's highest quality) and states its length; whoever boots a chain from packages
-does the same for the first block, with the same setting, so that the same module booted
-and installed later BY THE SAME BUILD OF THE TOOLS is one code with one id. (Another
-encoder, or another version of it, may give other bytes for the same module: two codes
-with two ids.)
+does the same for the first block, with the same setting, so that the same package
+installed again by the same tool stores nothing twice. A package that holds its code
+already compressed would be a change of tooling, not of these rules, and is not part of
+this set.
 
-ONE ID FOR A MODULE FROM EVERY TOOL IS NOT HELD. It is shown only inside one build of one
-tool on one machine. The tools are one library, built natively (the `psibase` tool) and as
-wasm (a boot from a browser), and at its highest quality the encoder weighs its choices in
-floating point, with the platform's logarithm and power in a native build and Rust's own
-in a wasm. The tree records one input that came out as 834,714 bytes as wasm and as
-833,980 natively (`packages/user/Ipfs/FORMAT.md`). So a chain booted in a browser, and a
-native install of one of its first-block packages afterwards, can store other bytes for
-the same module: another id for nothing (`claims-build.md`, 3.3, "A reinstall can change
-ids for nothing"). No rule here depends on it: a node takes any stream within its bounds,
-and a key goes on being checked by the code it was settled with. What would hold it is
-tooling, not these rules, and is not built: an encoder whose arithmetic is the same in
-every build, with a file of code hashes that a native build and a wasm build both
-reproduce; or a package that holds its code already compressed.
+An id names the stored bytes, which are the compressed ones. The same program compressed
+in another place (another encoder, another version or another build of one: the tools'
+library runs natively and, in a browser, as wasm) or at another setting can have other
+bytes and so another id, and that is accepted (above, "The compressed form": what must
+hold is that two different codes never answer to one id). To compare deployed code with a
+build, inflate both and compare the programs, never the ids.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
