@@ -199,7 +199,8 @@ instance's current action. Database reads never set or clear it.
 - INVARIANT: an execution that is aborting never succeeds, whatever its callers do or return
   (transaction, callback, verify run, index event alike). So none of this is consensus. On a
   node that applies a block the execution meant for a call in the callback mode is that call's
-  run alone: the run never succeeds, and the transaction that made the call goes on (below).
+  run alone: a run that is aborting never succeeds, and the transaction that made the call
+  goes on whatever the run did (below).
 - For index services and callbacks the abort bytes go nowhere.
 - A CALL IN THE CALLBACK MODE, ON A NODE THAT APPLIES A BLOCK, LEAVES NO MARK OF AN ABORT ON
   THE TRANSACTION (gofractally/psibase#3326). `call` with the flag value 2 is answered there
