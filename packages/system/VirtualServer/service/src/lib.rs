@@ -221,9 +221,10 @@ mod tx_cache;
 ///   the node counts, and where a transaction has no payer nobody pays
 ///   (billing.rs `settle_storage`: a transaction of the boot, which stores
 ///   every service but the first block's by `setCode`, or billing not
-///   enabled). Where an account is billed, the count is what it paid, and it
-///   gets nothing back for the code: what a payer gets back is what the node
-///   counted as removed (`Disk::settle_root_action`).
+///   enabled). Where an account is billed, it pays for the count less what
+///   the same root action removed of its own (`Disk::settle_root_action`),
+///   and it gets nothing back for the code: what a payer gets back is what
+///   the node counted as removed.
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled

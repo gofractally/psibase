@@ -528,8 +528,10 @@ pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<
 /// where it was not bound, stays as it is where it is bound to this hash,
 /// and the code is refused where the id is zero or is bound to other code.
 /// The rule is the library's (`psibase::bind_code_id`); the row is the
-/// node's own, written here and nowhere else, never changed, never
-/// removed and not counted by storage billing. A refusal has the library's
+/// node's own and not counted by storage billing. Where blocks are run it
+/// is written here and nowhere else, and no run changes or removes it; a
+/// node that joins takes the rows from a state delta, each held to its
+/// form ([`verify_native_row_of_delta`]). A refusal has the library's
 /// text and fails what stores the code: the write and its transaction, or
 /// the first block (C++ `bindCode`).
 pub fn bind_code(database: &Database, code_hash: &psibase::Checksum256) -> Result<()> {
