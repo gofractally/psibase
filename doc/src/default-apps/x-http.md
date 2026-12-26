@@ -48,6 +48,8 @@ and `404`). The fact goes with the request while its reply is kept back.
 - A `Bearer` challenge with an `error` parameter that a reply already carries is taken off first,
   whoever wrote it: a node-local service, or a server behind `x-proxy`. The challenge alone:
   what else the header's value holds stays, and a header that held nothing else is not sent.
+  The value is read member by member (commas outside quoted strings part the members): only the
+  first word of a member names a scheme, and a parameter's value names nothing.
 - Any other challenge stays. A client is sent one `WWW-Authenticate` header, so where the reply
   carries one the sign joins its value, as one more challenge of the list:
   `Basic realm="up", Bearer error="invalid_token"`. Of several `WWW-Authenticate` headers it

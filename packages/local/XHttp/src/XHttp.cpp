@@ -227,6 +227,17 @@ namespace
              std::string_view{"!#$%&'*+-.^_`|~"}.find(ch) != std::string_view::npos;
    }
 
+   // Where the quoted string that begins at `text[i]` ends: past its
+   // closing quote, its escapes stepped over, or the end of the text
+   // where it is not closed
+   std::size_t pastQuoted(std::string_view text, std::size_t i)
+   {
+      for (++i; i < text.size() && text[i] != '"'; ++i)
+         if (text[i] == '\\' && i + 1 < text.size())
+            ++i;
+      return i < text.size() ? i + 1 : i;
+   }
+
    // Takes off a `WWW-Authenticate` value every challenge of the scheme
    // Bearer that carries the parameter `error`: the form of the sign.
    // True if there was one. ONLY THAT CHALLENGE GOES: the value is a list
@@ -235,11 +246,22 @@ namespace
    // the sign another node of this kind joined to it). A value that held
    // nothing else is left empty.
    //
-   // The value is read word by word: `Bearer` standing alone, then
-   // `error` before an equals sign, with no other scheme named between
-   // them. A parameter's value is no word, quoted or bare: `realm=up`
-   // names no scheme. A challenge reaches from its scheme's name to where
-   // the next scheme is named.
+   // The value is read as a client reads it that takes the list member
+   // by member, the members parted by commas that stand outside quoted
+   // strings:
+   // - ONLY THE FIRST WORD OF A MEMBER NAMES A SCHEME, and only where no
+   //   equals sign follows it. A challenge reaches from there to where
+   //   the next scheme is named.
+   // - A word before an equals sign, wherever it stands outside a quoted
+   //   string and a value, is a parameter of the scheme named last:
+   //   `error` there, under Bearer, is the sign's form.
+   // - A parameter's value is stepped over whole: a quoted string, or a
+   //   bare one as far as the next space or comma. Nothing in it names a
+   //   scheme or a parameter (`realm=bearer`, `realm=a/b`,
+   //   `realm="error=x"`).
+   // - Any other word is what a scheme carries in place of parameters
+   //   (`Bearer x`) and changes nothing: the `error` of the next member
+   //   is still that scheme's.
    bool takeOffBearerError(std::string& value)
    {
       struct Challenge
@@ -249,54 +271,61 @@ namespace
          bool        sign;    // ... and it carries `error`
       };
       std::vector<Challenge> challenges;
-      bool                   found = false;
-      const std::string_view text  = value;
-      std::size_t            i     = 0;
+      bool                   found   = false;
+      bool                   atStart = true;  // nothing of this member has been read
+      const std::string_view text    = value;
+      std::size_t            i       = 0;
       while (i < text.size())
       {
          if (text[i] == '"')
          {
-            // A quoted string, with its escapes
-            for (++i; i < text.size() && text[i] != '"'; ++i)
-               if (text[i] == '\\' && i + 1 < text.size())
-                  ++i;
-            if (i < text.size())
-               ++i;
+            i       = pastQuoted(text, i);
+            atStart = false;
+            continue;
+         }
+         if (text[i] == ',')
+         {
+            // The next member of the list
+            ++i;
+            atStart = true;
             continue;
          }
          if (!isTokenChar(text[i]))
          {
+            if (text[i] != ' ' && text[i] != '\t')
+               atStart = false;
             ++i;
             continue;
          }
          auto start = i;
          while (i < text.size() && isTokenChar(text[i]))
             ++i;
-         auto word = text.substr(start, i - start);
-         auto next = i;
+         auto       word  = text.substr(start, i - start);
+         const bool first = atStart;
+         atStart          = false;
+         auto next        = i;
          while (next < text.size() && (text[next] == ' ' || text[next] == '\t'))
             ++next;
-         // A word before an equals sign is a parameter of the scheme
-         // named last; any other word names a scheme (or is what a scheme
-         // carries in place of parameters).
-         bool parameter = next < text.size() && text[next] == '=';
-         if (!parameter)
+         if (next < text.size() && text[next] == '=')
          {
-            challenges.push_back({start, iequal(word, "bearer"), false});
+            // A parameter of the scheme named last
+            if (!challenges.empty() && challenges.back().bearer && iequal(word, "error"))
+            {
+               challenges.back().sign = true;
+               found                  = true;
+            }
+            // Its value is stepped over: a bare one here, a quoted one
+            // where the loop begins again.
+            i = next + 1;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t'))
+               ++i;
+            while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != ',' &&
+                   text[i] != '"')
+               ++i;
             continue;
          }
-         if (!challenges.empty() && challenges.back().bearer && iequal(word, "error"))
-         {
-            challenges.back().sign = true;
-            found                  = true;
-         }
-         // The parameter's value is stepped over: a bare one here, a
-         // quoted one where the loop begins again.
-         i = next + 1;
-         while (i < text.size() && (text[i] == ' ' || text[i] == '\t'))
-            ++i;
-         while (i < text.size() && isTokenChar(text[i]))
-            ++i;
+         if (first)
+            challenges.push_back({start, iequal(word, "bearer"), false});
       }
       if (!found)
          return false;
