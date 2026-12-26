@@ -11,9 +11,12 @@
 //! question a check asks of it, and the counts of what was run and what
 //! was taken.
 //!
-//! NOTHING IN THE NODE ASKS THIS FILE YET. `block_context` keeps the memory
-//! it has, of runs that called nothing, until the two are swapped. So
-//! nothing here is on the path of any block today.
+//! WHO ASKS THIS FILE. A pre-check that accepted remembers its run here
+//! (`run_queue::run_action`). The check of a transaction's proofs asks
+//! for the run a token may stand for (`BlockContext::remembered_run`),
+//! makes the token again from the state it checks on, and takes the run
+//! only where that is the token it was handed. Each of the two counts what
+//! it does.
 //!
 //! IT IS THE NODE'S OWN MATTER, AND IT DECIDES NO BLOCK. A check takes a
 //! remembered run only where the token it was handed is the token the
