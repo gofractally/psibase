@@ -849,12 +849,15 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
             })
             .collect();
         // What each run used under either pair: what it counted, the
-        // setup of each code it called, and a quarter of the setup,
-        // rounded down, for each page its instances held. By hand here,
-        // and the library's `Run::used` has to give the same.
+        // setup of each code it called, and for each page its instances
+        // held the setup divided by the divisor of a page
+        // (`claim_gas::PAGES_A_SETUP`), rounded down. By hand here, and
+        // the library's `Run::used` has to give the same; so have the
+        // file's numbers, which the generator made with its own divisor.
+        let page = |pair: Pair| pair.setup / claim_gas::PAGES_A_SETUP;
         let used = |pair: Pair| -> Vec<u64> {
             runs.iter()
-                .map(|run| run.counted + run.called * pair.setup + run.pages * (pair.setup / 4))
+                .map(|run| run.counted + run.called * pair.setup + run.pages * page(pair))
                 .collect()
         };
         for pair in [in_force, written] {
@@ -965,14 +968,19 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
     assert_eq!(claim_gas::page(claim_gas::DEFAULT_SETUP), 250_000);
 }
 
-/// THE DIVISOR OF A PAGE IS ONE NUMBER KEPT IN TWO PLACES: the library's
-/// `claim_gas::PAGES_A_SETUP`, which is what a node charges a page by
-/// (`claim_gas::page`), and the engine's, which it writes into its cost
-/// file (`claim-gas-costs.json`, `node.pagesASetup`; the engine's own
-/// test holds that file to its constant). The library's is held to the
-/// file's here, so neither moves alone. (The fault: the engine and its
-/// file say another divisor than the one a page is charged by, and
-/// nothing fails.)
+/// THE DIVISOR OF A PAGE IS ONE NUMBER KEPT IN THREE PLACES: the
+/// library's `claim_gas::PAGES_A_SETUP`, which is what a node charges a
+/// page by (`claim_gas::page`); the engine's, which it writes into its
+/// cost file (`claim-gas-costs.json`, `node.pagesASetup`; the engine's
+/// own test holds that file to its constant); and the generator's of the
+/// vector files (`claim_vectors.py`, `PAGES_A_SETUP`). The library's is
+/// held to the cost file's here, so neither moves alone; the generator's
+/// is held to the library's by the cases it wrote with it, which the
+/// tests above read (`page` of `claim-gas.json`, and what each run used
+/// in its `table.changedBy`). This file has no copy of its own: where it
+/// counts a page by hand it asks the library's constant. (The fault: the
+/// engine and its file say another divisor than the one a page is
+/// charged by, and nothing fails.)
 #[test]
 fn a_page_is_charged_by_the_divisor_the_cost_file_states() {
     let file = vectors("claim-gas-costs.json");
