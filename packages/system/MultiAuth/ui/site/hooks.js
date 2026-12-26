@@ -183,7 +183,9 @@ export const hooks = {
     },
     proposeSetRecord: async (account, next, reason) => {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
-        // (A key that stays goes back with the 8 bytes it was read with: auth-multi:plugin/api `member`.)
+        // (A key that stays goes back with the 8 bytes it was read with: auth-multi:plugin/api `member`. A NEW key
+        // goes in with none: the plugin takes a key with no checker for a new one and gives it the id of the code
+        // the chain holds now. No id is worked out or put in its place here.)
         const members = next.members.map((m) => ({ account: m.account, checker: m.key?.checker, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
         const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));

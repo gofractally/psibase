@@ -100,8 +100,9 @@
  */
 /**
  * @typedef {object} NewRecord  The arguments of the action `setRecord` after the account. A key that stays goes back
- *   with the 8 bytes of `checker` it was read with (`MemberView`).
- * @property {{ account?: Account, key?: { checker: Uint8Array, rawData: Uint8Array }, level: Level, label: string }[]} members
+ *   with the 8 bytes of `checker` it was read with (`MemberView`). A NEW key goes in with no `checker`: the service's
+ *   plugin gives it the id of the code the chain holds now. A page works no id out.
+ * @property {{ account?: Account, key?: { checker?: Uint8Array, rawData: Uint8Array }, level: Level, label: string }[]} members
  * @property {number} needed
  * @property {number} control
  * @property {boolean} public

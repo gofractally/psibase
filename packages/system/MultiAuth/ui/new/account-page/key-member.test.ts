@@ -6,6 +6,8 @@
 // showing only, the name of the account that holds that code now (`checker_account`). Held here:
 // - A KEY THAT STAYS IS HANDED BACK WITH THE 8 BYTES IT WAS READ WITH: the record as it would be (`setRecord`) reaches
 //   the service's plugin with the key's `checker` and `key` as bytes, and with no name anywhere in it;
+// - A NEW KEY GOES IN WITHOUT A CHECKER: the plugin takes a key handed in with none for a new one and gives it the
+//   id of the code the chain holds now. No page works an id out, and none is put in its place here;
 // - the name is not carried into the page at all, and the People tab says nothing of what checks a key.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +21,8 @@ const ACCOUNT = "acme-treasury";
 /** The key's checker and the key, as the client plugin writes bytes to a page: hex text. */
 const CHECKER = "98a79e4eef215b72";
 const KEY = "3059301306072a8648ce3d0201";
+/** A key that is not in the record yet. */
+const NEW_KEY = "3059301306072a8648ce3d0202";
 const bytes = (hex: string) => Uint8Array.from((hex.match(/../g) ?? []).map((b) => parseInt(b, 16)));
 const settle = async () => {
     for (let i = 0; i < 8; i++) await new Promise((done) => setTimeout(done, 0));
@@ -116,6 +120,18 @@ describe("a key among the people of a shared account", () => {
             { account: ME, level: "approve", label: "" },
             { account: "carol", level: "view", label: "" },
             { checker: bytes(CHECKER), key: bytes(KEY), level: "approve", label: "laptop key" },
+        ]);
+    });
+
+    // (No page hands in a new key yet: the People tab adds accounts only. What the hook does with one is held at the hook.)
+    it("A NEW KEY GOES IN WITHOUT A CHECKER: the plugin is handed the key alone, beside the key that stays with its 8 bytes", async () => {
+        const stays = { key: { checker: bytes(CHECKER), rawData: bytes(KEY) }, level: "approve", label: "laptop key" };
+        const added = { key: { rawData: bytes(NEW_KEY) }, level: "approve", label: "phone key" };
+        await hooks.proposeSetRecord(ACCOUNT, { members: [{ account: ME, level: "approve", label: "" }, stays, added], needed: 2, control: 2, public: false, lifetime: 604800 }, "");
+        expect(calls[0].params[1].map(said)).toStrictEqual([
+            { account: ME, level: "approve", label: "" },
+            { checker: bytes(CHECKER), key: bytes(KEY), level: "approve", label: "laptop key" },
+            { key: bytes(NEW_KEY), level: "approve", label: "phone key" },
         ]);
     });
 });
