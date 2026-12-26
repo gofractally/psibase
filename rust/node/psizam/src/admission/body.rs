@@ -17,6 +17,7 @@ use crate::admission::options::{policy, VmOptions};
 use crate::admission::reader::{check, Fail, Ptr, R};
 use crate::admission::tables::{self, Scalar, Vector};
 use crate::admission::writer::Writer;
+use crate::admission::TAIL_CALLS_NOT_ENABLED;
 
 /// `operand_stack_type_tracker::any_type`: an operand of unreachable code.
 const ANY_TYPE: u8 = 0x82;
@@ -673,7 +674,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 // leaves them, so they stay counted (NOTES.md 5.1);
                 // doc/consensus/tail-calls.md, section 3.
                 0x12 => {
-                    check(self.tail_calls, "tail calls not enabled")?;
+                    check(self.tail_calls, TAIL_CALLS_NOT_ENABLED)?;
                     let funcnum = self.code.varuint32()?;
                     check(
                         u64::from(funcnum)
@@ -696,7 +697,7 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 }
                 // return_call_indirect (parser.hpp:2060)
                 0x13 => {
-                    check(self.tail_calls, "tail calls not enabled")?;
+                    check(self.tail_calls, TAIL_CALLS_NOT_ENABLED)?;
                     let functypeidx = self.code.varuint32()?;
                     // (psizam reads the type with `types.at()`, whose failure
                     // is not one of the parser's: the rule gives it the

@@ -157,6 +157,28 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// psizam's words for a tail-call instruction in code of a version that
+/// has none. The reason of that refusal is these words twice, as every
+/// refusal of the parser is.
+pub(crate) const TAIL_CALLS_NOT_ENABLED: &str = "tail calls not enabled";
+
+impl Refusal {
+    /// Whether the module was refused for a tail-call instruction
+    /// (`return_call`, `return_call_indirect`) under a version that has
+    /// none: the first thing in it that admission refused. A node asks
+    /// where code is named by its id, which is judged by the rules of
+    /// version 0 whatever version it is stored under
+    /// (`doc/consensus/tail-calls.md`, section 1).
+    pub fn is_for_a_tail_call(&self) -> bool {
+        self.stage == Stage::Parser
+            && self
+                .reason
+                .strip_prefix(TAIL_CALLS_NOT_ENABLED)
+                .and_then(|rest| rest.strip_prefix(": "))
+                == Some(TAIL_CALLS_NOT_ENABLED)
+    }
+}
+
 /// The chain's admission rule for service code under `options`, for code
 /// version 0: [`admit_with`] with [`Scope::Chain`].
 pub fn admit(wasm: &[u8], options: &VmOptions) -> Result<Admitted, Refusal> {
