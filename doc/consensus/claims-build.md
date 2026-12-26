@@ -936,42 +936,72 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     at once; the same person in two capacities only by a proposal, each capacity its own
     act.) Two services act for an account on the word of others, with no proposal of
     the account: `transact::runAs`, for whoever asks it, and the staged-transaction
-    service, for the accounts that accepted. (`transact::isAuth` and `auth-delg` put the
-    same question, and neither acts on a walk's count: the first only answers whoever
-    asked it, the second puts it to the service of its account's one owner, with the
-    owner alone.) Each of the two finds who stands behind the account by a walk
+    service, for the accounts that accepted. (WHO ELSE PUTS THE SAME QUESTION, none of
+    them acting on a walk's count: `transact::isAuth`, by the same walk as `runAs`
+    (`check_auth`, in both builds of transact), which only answers whoever asked it, and
+    its answers change with this rule too; `auth-delg`, which puts it to the service of
+    its account's one owner, with the owner alone; and the library's
+    `psibase::auth::is_auth`, by which two query services ask about the one account
+    that is signed in: their answers do not change. The staged-transaction service asks
+    through its policy, `does_auth` and `does_reject`, at four call places: where a
+    staged transaction is proposed, accepted, rejected and executed.) Each of the two
+    finds who stands behind the account by a walk
     (`getDlgsSys`: this service answers the members that may approve, `auth-delg` an
     account's owner, and so on down) and puts those it found to the account's auth
     service (`isAuthSys`). A walk says who is REACHED from one requester or one
     accepter, not who acted: an account that a member owns is found behind that member's
     one signature. So `isAuthSys` answers yes only where
-    - the account itself is among them, for what `needed` may do (as it was:
-      gofractally/psibase#2666); or
+    - the account itself is among them, for what `needed` may do: a method that is
+      named and changes no control (gofractally/psibase#2666); or
     - the number asked (`needed`; `control` for a change of control) is 1, and one
       member that may approve is among them.
 
-    `isRejectSys` takes the rejecters a walk found for ONE seat, and only where a member
-    that is an account and may approve is among them (nobody rejecting closes nothing):
-    yes where that one seat taken away leaves fewer approving seats than the number
-    asked. The seats are EVERY approving seat of the record, ITS KEYS INCLUDED, the ones
-    `validate` counts toward `needed`: a key rejects nothing through a walk, which finds
-    accounts, and is a seat that may still approve. (Settled by the session that
-    coordinates this work, after the second reading of this rule FOUND that the
-    rejecters were weighed against the approvers that are accounts. RUN, test 29 on the
+    THE ACCOUNT'S OWN WORD REJECTS: `isRejectSys` answers yes where the account itself
+    is among the rejecters, whatever the method. A refusal needs no control rule; the
+    account rejects by a transaction of its own with enough keys or by a proposal of its
+    own. (Settled by the session that coordinates this work, after the reading of this
+    rule on the main line FOUND that there was no answer for the account itself: where
+    not every approving seat is needed NOTHING closed what was asked for the account,
+    not its members, whose rejections are one seat, and not the account. RUN, test 30 on
+    the module before this, log 132: no, for an ordinary action, for a change of control
+    and with no method named.)
+
+    Otherwise `isRejectSys` takes the rejecters a walk found for ONE seat, and only
+    where a member that is an account and may approve is among them (nobody rejecting
+    closes nothing): yes where that one seat taken away leaves fewer approving seats
+    than the number asked. The seats are EVERY approving seat of the record, ITS KEYS
+    INCLUDED: a key rejects nothing through a walk, which finds accounts, and is a seat
+    that may still approve. (For a STORED record they are the seats `validate` counts
+    toward `needed`. A DEFINER'S ANSWER is never seen by `validate`: an account or a key
+    it names twice is one seat here, while the direct path, `claims_meet`, takes every
+    entry of the answer that may approve, and pairs a key that is there twice once.)
+    (Settled by the session that coordinates this work, after the second reading of this
+    rule FOUND that the rejecters were weighed against the approvers that are accounts.
+    RUN, test 29 on the
     module of this rule as first built, log 126: for an account of one account and one
     key that needs two the answer was yes with NOBODY rejecting, with which the
     staged-transaction service stages nothing for it, `sender ... rejects the action`,
     by reading; and one account's rejection closed what another account and a key could
-    still approve.) Where no method is named (`method: None`) both answers go by
-    `needed`, and `isAuthSys` takes the account's own word: only `transact::isAuth` asks
-    so, and nothing in the tree but tests calls that.
+    still approve.)
 
-    So ON THE WORD OF ITS MEMBERS AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED FOR ONLY BY
-    ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN PROPOSAL, BY SEAT (S2), AND
-    NOT BY A WALK. Two of the routes that ask no auth service (below, said there for a
-    member) hold for the account itself, and are the chain's rules, not this service's:
-    `transact::runAs` runs an action as a shared account that is a SUB-ACCOUNT where its
-    base account asks (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
+    A QUESTION WITH NO METHOD NAMED (`method: None`) ASKS ABOUT EVERY ACTION
+    (`rust/psibase/src/auth.rs`, `is_auth`, says so), the control actions among them. In
+    both answers the number asked is then the LARGER of `needed` and `control`, and
+    `isAuthSys` does not take the account's own word, as it does not for a control
+    action. (Settled by the same session after the same reading, which FOUND it answered
+    at `needed` with the own word taken: one member of an account that needs one, and
+    two for a change of control, stood behind "all actions". RUN, test 30, log 132: yes
+    for one member behind such an account, and for the account behind itself.) Only
+    `transact::isAuth` asks so, for a target with no action, and nothing in the tree but
+    tests calls that.
+
+    So, BY THIS SERVICE'S ANSWERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED FOR ONLY
+    BY ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN PROPOSAL, BY SEAT (S2),
+    AND NOT BY A WALK. Not every road asks this service, and those that do not are the
+    chain's rules, for the account itself as for a member (below, said there for a
+    member): transact puts no question to an auth service where the requester of a
+    `runAs` is the account itself, or the base account of a shared account that is a
+    SUB-ACCOUNT (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
     service with the PRIVILEGE calls as any sender.
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
@@ -1001,13 +1031,26 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     one seat. A staged CHANGE OF CONTROL of an account whose control rule is two or more
     is run by no acceptances at all: the account's own is not enough for it
     (gofractally/psibase#2666), and its members' are one seat. It is made by the
-    account's own proposal or its own transaction. A rejection found by a walk closes a
-    staged transaction only where a member rejected and every approving seat is needed.
+    account's own proposal or its own transaction. (Where the control rule is one, one
+    member's acceptance still runs it.) A rejection found by a walk closes a staged
+    transaction only where a member rejected and every approving seat is needed; THE
+    ACCOUNT'S OWN REJECTION closes it always.
     And where a walk is refused
     the words are transact's in every case (`runAs: caller is not authorized`): they do
     not tell "this account needs a proposal" from "you are no member". Where the walk is
     enough and the service's own control rule refuses, the words are the service's
     (`changing who controls the account needs its control rule`).
+
+    WHAT IS LOST WITH IT, AND NOBODY IS TOLD (by reading; the staged-transaction service
+    is not run here, and is not changed):
+    - a member who accepts gets no word. `accept` returns clean and nothing runs;
+      `execute` aborts with `Authorization for <account> failed`, which does not say
+      that the account needs a proposal of its own.
+    - an account owned through `auth-delg` by an account that needs two or more, and an
+      account that has one for a member, lose the same: what that account's members
+      accept does not add up to its word there either.
+    - the staged-transaction service's own description still promises "the combined
+      authorization of multiple other accounts" (gofractally/psibase#3339).
 
   WHAT SOMEBODY CAN DO WHO HOLDS ONE KEY THAT STANDS BEHIND TWO MEMBER ACCOUNTS (it is
   the key of both; or of one and of the owner of the other; or of one and of whoever
@@ -1467,8 +1510,19 @@ definer whose code acts while it is asked (24), and a service that sends on to
     yes with its one account (both seats are needed). For the second: no with one of
     its accounts (the other account and the key are the two that are needed). For the
     third: no with one of the three.
+30. `auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_is_named`.
+    Three teams of plain accounts: one of two for a send and both for a change of
+    control; one of two for both; one of three for a send and all three for control. The
+    service is asked as a walk asks it, thirteen questions. `isRejectSys` with the team
+    itself among the rejecters: yes for an ordinary action, for a change of control and
+    with no method named; no with somebody who is no member, and with one member where
+    one of two is needed. `isAuthSys` with one member behind the first team: yes for an
+    ordinary action, no with no method named; yes with no method named for the second
+    team, whose control needs one too. The team behind itself: yes for an ordinary
+    action, no with no method named, in both teams. One of three rejecting where control
+    needs all three: no for an ordinary action, yes with no method named.
 
-THE RUNS BEHIND "SEEN TO FAIL" AND "RUN", for 8 to 29 and for the two scratch runs. Each
+THE RUNS BEHIND "SEEN TO FAIL" AND "RUN", for 8 to 30 and for the two scratch runs. Each
 is `cargo test --locked --offline -p psinode-native --test system_services -- auth_multi_`
 in `rust/node` (or one test's name), against the stored module that is said. A module of
 an earlier state is that state's file put in place for the run. A fault is one change of
@@ -1476,7 +1530,7 @@ the service's source made by hand, the module built from it
 (`packages/system/MultiAuth/service/build.sh`), the run, and both restored. THE LOGS ARE
 THE BUILDER'S OWN AND NOT IN THE REPOSITORY: they are in its scratch folder beside the
 worktrees (`tmp/step3i`), and "log 04" below is the file there whose name begins with
-`04-`. Of 8 to 29, a claim that names no log has none: not kept. (The runs of 1 to 7,
+`04-`. Of 8 to 30, a claim that names no log has none: not kept. (The runs of 1 to 7,
 further down, are of the parts built before `auth-multi`'s; this part names no log for
 them.)
 
@@ -1593,6 +1647,17 @@ whole list and so never failed by themselves, were put before it; 23 passed ther
 22 tests pass on the module built from the mend (log 128). No fault was put in by hand
 for 29: the module before the mend is the fault.
 
+30 came with the reading of the same rule on the main line. It was run against the
+module as it stood then (log 132: 22 of the 23 passed): seven of its thirteen answers
+were the other way. The account's own rejection was no, for an ordinary action, for a
+change of control and with no method named. With no method named, one member stood
+behind the team that needs both for control, and each of the two teams behind itself.
+And one of three rejecting, with no method named, where control needs all three, was no.
+The 23 tests pass on the module built from the mend (log 135). No fault was put in by
+hand for 30: the module before the mend is the fault. The same questions, and the same
+two rules through the staged-transaction service, are tests of the service's own on the
+main line's branch of this mend: compiled there, not run.
+
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
 stored with an account's number where an id was expected). 2 and 3 fail with a fault
@@ -1703,7 +1768,8 @@ same bytes.) With a proposal's approvals counted by seat, and nothing of keys ke
 them: 306,356. With at most one seat counted from a walk, and rows read again after
 code that is not the chain's own ran: 306,922. With a rejection found by a walk taken
 only where a member rejected, and weighed against every approving seat, keys included:
-307,259.
+307,259. With the account's own rejection taken, and a question that names no method
+answered for every action: 307,335.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 

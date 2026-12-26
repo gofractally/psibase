@@ -111,7 +111,7 @@
 //! it. (The rule and whose words it is: doc/consensus/claims-build.md,
 //! 3.3.)
 //!
-//! ON THE WORD OF ITS MEMBERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED
+//! BY THIS SERVICE'S ANSWERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED
 //! FOR IN THOSE TWO WAYS, BY ITS OWN PROPOSAL OR BY ITS OWN TRANSACTION
 //! WITH ENOUGH KEYS, AND NOT BY A WALK. `transact::runAs` and the
 //! staged-transaction service act for an account on the word of its
@@ -123,11 +123,13 @@
 //! members: an account that one member owns is found behind that member's
 //! one signature. `isRejectSys` by the same rule: one seat, only where a
 //! member rejected, weighed against every approving seat of the record,
-//! its keys included.
-//! (Two routes ask this service nothing, for the account as for a member,
-//! above: `transact::runAs` runs an action as a shared account that is a
-//! SUB-ACCOUNT when its base account asks, and a service with the
-//! PRIVILEGE calls as any sender. Those are the chain's rules.)
+//! its keys included; and THE ACCOUNT'S OWN WORD REJECTS, whatever the
+//! method. A question with NO METHOD NAMED asks about every action: the
+//! larger of the two numbers, and the account's own word is not taken.
+//! (Transact asks this service nothing where the account itself asks it
+//! to run an action, or the base account of a shared account that is a
+//! SUB-ACCOUNT, and a service with the PRIVILEGE calls as any sender:
+//! those are the chain's rules, for the account as for a member, above.)
 //!
 //! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 //! (doc/consensus/claims-build.md, 3.3), in the action and in the record
@@ -2260,19 +2262,28 @@ pub mod service {
         read::record(sender).map_or(Vec::new(), |record| read::set_of(&record).approvers())
     }
 
+    /// The number asked: `control` for a method that changes control (or
+    /// a pattern that can), `needed` for any other method. WITH NO METHOD
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::auth::is_auth`),
+    /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
             Some(method) if is_control_pattern(method.service, method.method) => {
                 set.control as usize
             }
-            _ => set.needed as usize,
+            Some(_) => set.needed as usize,
+            None => set.needed.max(set.control) as usize,
         }
     }
 
     /// Every approving seat of a set: its Approve members that are
     /// accounts, each once, and its keys (a key is always an approver),
-    /// each key once (a definer may answer one twice: it counts once,
-    /// `compressed_key`). The seats `validate` counts toward `needed`.
+    /// each key once (`compressed_key`). For a STORED record these are the
+    /// seats `validate` counts toward `needed`. A DEFINER'S ANSWER is
+    /// never seen by `validate` (`read::set_of`): an account or a key it
+    /// names twice is one seat here, while the direct path (`claims_meet`)
+    /// takes every Approve entry of the answer, and pairs a key that is
+    /// there twice once.
     fn approving_seats(set: &MemberSet) -> usize {
         let mut keys: Vec<Vec<u8>> = Vec::new();
         for member in &set.members {
@@ -2287,32 +2298,45 @@ pub mod service {
     }
 
     /// Whether the accounts a walk found may act for `sender`:
-    /// `authorizers` are those transact's walk of who stands behind whom
-    /// found behind the requester of a `runAs`, or the staged-transaction
-    /// service's walk behind the accounts that accepted.
+    /// `authorizers` are those a caller found by a walk of who stands
+    /// behind whom. THE CALLERS: transact's `check_auth`, for the requester
+    /// of a `runAs` and for `transact::isAuth` (whose answers change with
+    /// this rule too), in both builds of transact (`service-rs/src/auth.rs`
+    /// and `src/Transact.cpp` of `packages/system/Transact`); the
+    /// staged-transaction service's policy, `does_auth` and `does_reject`,
+    /// at its four call places; auth-delg, with this account alone, for an
+    /// account it owns that stands behind the question itself; and the
+    /// library's `psibase::auth::is_auth` (two query services, each about
+    /// the one account that is signed in: their answers do not change).
     ///
     /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
     /// where
-    /// - the account itself is among them, for what `needed` may do (as it
-    ///   was: gofractally/psibase#2666); or
+    /// - the account itself is among them, for what `needed` may do: a
+    ///   method that is named and changes no control
+    ///   (gofractally/psibase#2666); or
     /// - the number asked (`needed`, or `control` for a change of control)
     ///   is at most 1, and at least one Approve member is among them.
+    ///
+    /// WITH NO METHOD NAMED the question is about every action, the control
+    /// actions among them: the number asked is the larger of the two, and
+    /// the account's own word is not taken, as it is not for a control
+    /// action. (Answered at `needed` with the own word taken, one member
+    /// of an account that needs one, and two for a change of control,
+    /// stood behind "all actions". Only `transact::isAuth` asks so, and
+    /// nothing in the tree but tests calls that.)
     ///
     /// The reason: a walk cannot tell two acts of two people from one act
     /// of one person who stands behind two members (an account one member
     /// owns is found behind that member's one signature).
     ///
-    /// So ON THE WORD OF ITS MEMBERS an account that needs two or more is
+    /// So BY THIS SERVICE'S ANSWERS an account that needs two or more is
     /// acted for only (i) by its own transaction with enough keys
     /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
-    /// by seat, and not by a walk. (Two routes put no question here at
-    /// all, and are the chain's rules: `transact::runAs` runs an action as
-    /// an account that is a sub-account when its base account asks, and a
-    /// service with the privilege calls as any sender.)
-    ///
-    /// With no method named (`method: None`) the number asked is `needed`
-    /// and the account's own word is taken. (Only `transact::isAuth` asks
-    /// so, and nothing in the tree but tests calls that.)
+    /// by seat, and not by a walk. (Transact asks the auth service nothing
+    /// where the account itself asks it to run an action, or the base
+    /// account of an account that is a sub-account
+    /// (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
+    /// service with the privilege calls as any sender: the chain's rules.)
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2323,10 +2347,12 @@ pub mod service {
             // The account itself stands behind the question (it accepted a
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
-            // for nothing else (gofractally/psibase#2666). For anything
-            // else its members are looked at as if it had not.
+            // for nothing else (gofractally/psibase#2666): not for a
+            // control action, and not where no method is named, which asks
+            // about every action. For anything else its members are looked
+            // at as if it had not.
             if authorizers.contains(&sender)
-                && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
+                && matches!(&method, Some(m) if !is_control_pattern(m.service, m.method))
             {
                 return true;
             }
@@ -2336,16 +2362,24 @@ pub mod service {
     }
 
     /// Whether the rejecters a walk found close the question for `sender`.
-    /// By the rule of `isAuthSys` A WALK GIVES ONE SEAT, however many
-    /// members it found behind whoever rejected. The answer is yes only
-    /// where
+    ///
+    /// THE ACCOUNT'S OWN WORD REJECTS: yes where the account itself is
+    /// among `rejecters`, whatever the method. A refusal needs no control
+    /// rule; the account rejects by a transaction of its own with enough
+    /// keys or by a proposal of its own. (Without this, where not every
+    /// seat is needed nothing closed what was asked for the account.)
+    ///
+    /// Otherwise, by the rule of `isAuthSys`, A WALK GIVES ONE SEAT,
+    /// however many members it found behind whoever rejected. The answer
+    /// is yes only where
     /// - an Approve member that is an account is among `rejecters`
     ///   (nobody rejecting closes nothing); and
     /// - with that one seat taken away, fewer approving seats are left
-    ///   than the number asked. The seats are EVERY approving seat of the
-    ///   record, its keys included (`approving_seats`): the ones
-    ///   `validate` counts toward `needed`. A key rejects nothing through
-    ///   a walk, which finds accounts; it is a seat that may still approve.
+    ///   than the number asked (`needed_for_method`: the larger of the two
+    ///   where no method is named). The seats are EVERY approving seat of
+    ///   the record, its keys included (`approving_seats`). A key rejects
+    ///   nothing through a walk, which finds accounts; it is a seat that
+    ///   may still approve.
     ///
     /// (Weighed against the accounts alone, an account of one account and
     /// one key that needs two "rejected" whatever was staged for it with
@@ -2358,6 +2392,9 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            if rejecters.contains(&sender) {
+                return true;
+            }
             let set = read::set_of(&record);
             set.count_among(&rejecters) >= 1
                 && 1 + needed_for_method(&set, &method) > approving_seats(&set)
