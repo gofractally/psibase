@@ -13,8 +13,14 @@ its twin. If this page and the code differ, the page is wrong: open an issue.
 
 ## On this branch now
 
-Nothing is listed: every rule of consensus on this branch is in both node programs. The
-table keeps each piece that was listed, with where its twin landed.
+ON THE BRANCH `bytemaster/next` THIS PAGE IS NOT THE LIST. It came here with the main
+branch, where nothing is listed. On this branch the node program written in C++ lacks whole
+pieces (claims by code id in its native rows, tail calls, the deployment root with native
+table 34 and `setcode`'s entries, the snapshot tools' validator that still names a claim's
+checker by account), and the list is in `NEXT.md` at the top of the tree, under "What the
+node program written in C++ lacks on this branch". The whole list moves into this page
+before the main branch takes this one. The table keeps each piece that was listed on the
+main branch, with where its twin landed.
 
 | Piece | Rust side landed | What the C++ side lacks | Tests that fail there meanwhile | Issue | Twin landed |
 |---|---|---|---|---|---|
