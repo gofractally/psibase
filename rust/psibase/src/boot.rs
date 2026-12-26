@@ -1277,4 +1277,260 @@ mod tests {
         assert!(has(&all, &made_with(auth_any::SERVICE)));
         assert!(!has(&all, &made_with(auth_sig::SERVICE)));
     }
+
+    /// A package that carries code: each account with the module built for
+    /// it.
+    fn package_of_services(
+        name: &str,
+        services: &[(&str, &[u8])],
+    ) -> PackagedService<Cursor<Vec<u8>>> {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        let accounts = services
+            .iter()
+            .map(|(account, _)| format!("\"{account}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        write!(
+            out,
+            r#"{{"name":"{name}","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[{accounts}],"services":[{accounts}],"exports":[]}}"#
+        )
+        .unwrap();
+        for (account, module) in services {
+            out.start_file(
+                format!("service/{account}.wasm"),
+                SimpleFileOptions::DEFAULT,
+            )
+            .unwrap();
+            out.write_all(module).unwrap();
+        }
+        PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    /// A BOOT STORES ONE CODE FOR A MODULE. A code's id is the hash of its
+    /// compressed bytes, and a key is stored with the id of its checker's
+    /// code (doc/consensus/claims-build.md, 3.3). So the code a chain's
+    /// first block stores for an account is, byte for byte, the code an
+    /// install of the same package stores for it: with the upload staged
+    /// first, without, and in the boot's own step for the packages after
+    /// the first block.
+    /// (The fault: the first block's code made by the quick compressor and
+    /// an install's by the one for published code. The first install of a
+    /// checker's package then gave its account code of another id for
+    /// nothing.)
+    #[test]
+    fn the_first_block_and_an_install_store_the_same_code_for_a_module() {
+        use crate::services::setcode;
+        type Stored = (AccountNumber, [u8; 32], u32);
+
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let names = ["transact", "producers", "setcode", "verify-k1", "app"];
+        // Bytes that stand for modules, each its own.
+        let modules: Vec<Vec<u8>> = (0..names.len())
+            .map(|n| {
+                (0..8_000usize)
+                    .map(|i| ((i * (n + 3)) ^ (i / 251) ^ (i >> 9)) as u8)
+                    .collect()
+            })
+            .collect();
+        // Only where the two compressors give other bytes can this test
+        // fail from the fault it names.
+        for module in &modules {
+            assert_ne!(
+                crate::compress_code(module),
+                crate::compress_code_quick(module)
+            );
+        }
+        let account = |name: &str| name.parse::<AccountNumber>().unwrap();
+        let packages = || {
+            [
+                package_of_services(
+                    "Core",
+                    &[
+                        (names[0], &modules[0][..]),
+                        (names[1], &modules[1][..]),
+                        (names[2], &modules[2][..]),
+                    ],
+                ),
+                package_of_services("KeyType", &[(names[3], &modules[3][..])]),
+                package_of_services("App", &[(names[4], &modules[4][..])]),
+            ]
+        };
+        let boot = |essential: &EssentialServices,
+                    packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
+            create_boot_transactions(
+                &None,
+                &None,
+                producer,
+                false,
+                TimePointSec::default(),
+                packages,
+                essential,
+                0,
+            )
+            .unwrap()
+        };
+        // What the first block stores: each service's account, the hash
+        // of its code and the size stated for it.
+        let first_block = |boot: &[SignedTransaction]| -> Vec<Stored> {
+            let genesis = psio::from_pssz::<Transaction>(boot[0].transaction.bytes()).unwrap();
+            let data = psio::from_pssz::<GenesisActionData>(&genesis.actions[0].rawData).unwrap();
+            data.services
+                .iter()
+                .map(|service| {
+                    // (it is code as a chain stores it, and holds the module)
+                    let module = &modules[names
+                        .iter()
+                        .position(|name| account(name) == service.service)
+                        .unwrap()];
+                    assert_eq!(
+                        crate::stored_module(&service.code, service.inflatedSize).as_ref(),
+                        Ok(module)
+                    );
+                    (
+                        service.service,
+                        Sha256::digest(&service.code[..]).into(),
+                        service.inflatedSize,
+                    )
+                })
+                .collect()
+        };
+        // What `setCode` actions store, and what `stageCode` actions do.
+        let set = |actions: &[Action]| -> Vec<Stored> {
+            actions
+                .iter()
+                .filter(|a| a.service == setcode::SERVICE && a.method == method!("setCode"))
+                .map(|a| {
+                    let args =
+                        psio::from_pssz::<setcode::action_structs::setCode>(&a.rawData).unwrap();
+                    assert_eq!(a.sender, args.service);
+                    (
+                        args.service,
+                        Sha256::digest(&args.code[..]).into(),
+                        args.inflatedSize,
+                    )
+                })
+                .collect()
+        };
+        let staged = |actions: &[Action]| -> Vec<Stored> {
+            actions
+                .iter()
+                .filter(|a| a.service == setcode::SERVICE && a.method == method!("stageCode"))
+                .map(|a| {
+                    let args =
+                        psio::from_pssz::<setcode::action_structs::stageCode>(&a.rawData).unwrap();
+                    (
+                        args.service,
+                        Sha256::digest(&args.code[..]).into(),
+                        args.inflatedSize,
+                    )
+                })
+                .collect()
+        };
+        let later = |groups: &[(String, Vec<SignedTransaction>, bool)]| -> Vec<Action> {
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .flat_map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .collect()
+        };
+        let accounts_of =
+            |stored: &[Stored]| -> Vec<AccountNumber> { stored.iter().map(|s| s.0).collect() };
+
+        // A boot as a chain is started: the required services and every
+        // verifier are in the first block, the other packages' code is set
+        // after it.
+        let mut set_of_packages = packages();
+        let (first, groups) = boot(&EssentialServices::with_key(&None), &mut set_of_packages);
+        let first = first_block(&first);
+        assert_eq!(
+            accounts_of(&first),
+            names[..4]
+                .iter()
+                .map(|name| account(name))
+                .collect::<Vec<_>>()
+        );
+        let after = set(&later(&groups));
+        assert_eq!(accounts_of(&after), vec![account("app")]);
+
+        // AN INSTALL OF THE SAME PACKAGES, each of the three ways code is
+        // set from a package.
+        let mut installs: Vec<(&str, Vec<Stored>)> = Vec::new();
+        let (mut by_upload, mut named, mut by_action, mut by_boot_step) =
+            (vec![], vec![], vec![], vec![]);
+        for package in &mut set_of_packages {
+            // with the code staged first, as `psibase install` sends it:
+            // the code that is staged, and the hash the account then names
+            let mut upload = crate::StagedUpload::new(7, producers::ROOT);
+            let mut account_groups = vec![];
+            package
+                .install_accounts(&mut account_groups, Some(&mut upload), producers::ROOT)
+                .unwrap();
+            by_upload.extend(staged(&upload.actions));
+            for action in account_groups.iter().flatten() {
+                if action.service == setcode::SERVICE && action.method == method!("setCodeStaged") {
+                    let args =
+                        psio::from_pssz::<setcode::action_structs::setCodeStaged>(&action.rawData)
+                            .unwrap();
+                    assert_eq!((args.from, args.id), (producers::ROOT, 7));
+                    named.push((action.sender, args.codeHash));
+                }
+            }
+            // with the code in the transaction that installs
+            let mut account_groups = vec![];
+            package
+                .install_accounts(&mut account_groups, None, producers::ROOT)
+                .unwrap();
+            by_action.extend(set(&account_groups.concat()));
+            // and by the boot's own step
+            let mut actions = vec![];
+            package.install_code(&mut actions).unwrap();
+            by_boot_step.extend(set(&actions));
+        }
+        assert_eq!(
+            named,
+            by_upload
+                .iter()
+                .map(|(account, hash, _)| (*account, *hash))
+                .collect::<Vec<_>>()
+        );
+        installs.push(("staged, then set by its hash", by_upload));
+        installs.push(("set in the installing transaction", by_action));
+        installs.push(("set by the boot's step for later packages", by_boot_step));
+        for (how, install) in &installs {
+            assert_eq!(accounts_of(install).len(), names.len(), "{how}");
+            for stored in &first {
+                let again = install.iter().find(|s| s.0 == stored.0).unwrap();
+                assert_eq!(
+                    stored, again,
+                    "{}: the first block's code is not the code an install stores ({how})",
+                    stored.0
+                );
+            }
+            // (and a package after the first block is stored alike by all)
+            assert_eq!(
+                install.iter().find(|s| s.0 == account("app")),
+                after.first(),
+                "{how}"
+            );
+        }
+
+        // A boot whose first block is its first package alone sets that
+        // package's code again in the same boot: the same code, so the
+        // second is no change.
+        let mut set_of_packages = packages();
+        let (first, groups) = boot(&EssentialServices::empty(), &mut set_of_packages);
+        let first = first_block(&first);
+        assert_eq!(first.len(), 3);
+        let after = set(&later(&groups));
+        assert_eq!(accounts_of(&after).len(), names.len());
+        for stored in &first {
+            assert_eq!(after.iter().find(|s| s.0 == stored.0), Some(stored));
+        }
+    }
 }

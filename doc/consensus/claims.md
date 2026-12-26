@@ -480,10 +480,12 @@ counted.
 
 **Who compresses.** Whoever forms the upload. A package holds each service's module as it
 was built, not compressed: the tool that installs a package compresses each module (the
-encoder's highest quality) and states its length; whoever boots a chain does the same for
-the first block (quickly, at a low quality, so the same module booted and installed later
-is two codes with two ids). A package that holds its code already compressed would be a
-change of tooling, not of these rules, and is not part of this set.
+encoder's highest quality) and states its length; whoever boots a chain from packages
+does the same for the first block, with the same setting, so that the same module booted
+and installed later with the same tools is one code with one id. (Another encoder, or
+another version of it, may give other bytes for the same module: two codes with two
+ids.) A package that holds its code already compressed would be a change of tooling, not
+of these rules, and is not part of this set.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3

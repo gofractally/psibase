@@ -640,10 +640,12 @@ the id. The service's queries are C++ (`RAuthSig`) and have not moved.
 **The key service keeps the code.** A stored key can be used only while the code of its
 id is stored, and `setcode` removes a code's row when its last holder lets go. A
 checker's account lets go whenever it is given other code: a new version, or the same
-module compressed again (the first block compresses with one setting and an install with
-another, so the first install of a checker's package gives its account other bytes and
-another id). FOUND by the second reading: nothing kept the code, so that install would
-have left every key unable to sign, also to move itself. The rule:
+module compressed by another encoder or with another setting (which is other bytes and
+another id). FOUND by the second reading: nothing kept the code, so such an install would
+have left every key unable to sign, also to move itself. (When it was found a boot
+compressed the first block's code with one setting and an install with another, so any
+later install of a checker's package was such an install. A boot now stores what an
+install stores: "A reinstall can change ids for nothing", below.) The rule:
 
 - `setcode` has two more actions and one more table (index 4).
   `holdCode(codeHash, vmType, vmVersion)`: the sender holds code that is stored, as one
@@ -683,11 +685,22 @@ What this rule costs, said plainly:
 - **A signer cannot say which code it means when a key is settled.** It names an account
   (or the default), and the id is whatever that account holds when the action runs. A
   signer that must know reads the record afterwards.
-- **A reinstall changes ids for nothing.** The same module compressed with another
-  setting is other code. Keys settled before go on working by the held code, and are
-  shown as checked by code that the checker's account does not hold any more (3.4, rule
-  6). The lasting mend is that a package carries the compressed stream, so that boot and
-  every install store the same bytes; not built.
+- **A reinstall can change ids for nothing.** The same module compressed by another
+  encoder, another version of it or another setting is other code. A boot from packages
+  stores in the first block the bytes an install of the same package stores: both
+  compress a module with the published setting (`PackagedService::get_genesis` in
+  `rust/psibase/src/package.rs`, `set_code_action` in `rust/psibase/src/actions.rs`;
+  test `the_first_block_and_an_install_store_the_same_code_for_a_module` in
+  `rust/psibase/src/boot.rs`). So on a fresh chain a checker has one id: the code of the
+  first block is the code its package installs, and installing the same package again
+  with the same tools changes nothing (`setCode` and `setCodeStaged` of code the account
+  already runs leave its row as it is). A reinstall made with another encoder or another
+  version of it still gives the account other bytes and another id for the same module.
+  Keys settled before go on working by the held code, and are shown as checked by code
+  that the checker's account does not hold any more (3.4, rule 6). The lasting mend is
+  that a package carries the compressed stream, so that boot and every install store the
+  same bytes whatever makes them; not built. (A test's own service and the code a node
+  keeps for itself are still compressed quickly: their ids are read, never worked out.)
 - **A checker's code cannot always be replaced at once.** A flagged account's code and
   the flag itself are part of the consensus record, and `setcode` refuses to change
   either (`setCode`, `setCodeStaged`, a `setFlags` that changes the flag) while a change

@@ -772,16 +772,26 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn handle(&self) -> &PackageHandle {
         &self.handle
     }
+    /// The package's services as services of a chain's first block.
+    ///
+    /// A package holds each module as it was built: it is compressed here
+    /// and its length stated. THE CODE IS THE CODE AN INSTALL OF THE
+    /// PACKAGE STORES, byte for byte ([`crate::compress_code`], as
+    /// `install_code` and `install_accounts` make it): a code's id is the
+    /// hash of those bytes, and a key is stored with the id of its
+    /// checker's code (doc/consensus/claims-build.md, 3.3), so other bytes
+    /// for the same module would give a checker's account another id at
+    /// the first install of its package, for nothing.
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
-            // A package holds the module as it was built: whoever boots
-            // a chain from it compresses it and states its length.
             let module = read(&mut self.archive.by_index(*index)?)?;
-            services.push(GenesisService::of_module(
+            let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+            services.push(GenesisService::of_code(
                 *account,
                 translate_flags(&info.flags)?,
                 crate::native_tables::DEFAULT_VM_VERSION,
-                &module,
+                crate::compress_code(&module),
+                inflated_size,
             ))
         }
         Ok(())
