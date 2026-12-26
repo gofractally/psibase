@@ -1135,10 +1135,22 @@ fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
 /// The times are of this build and this machine, and nothing is pinned.
 /// What the engine does to make an instance is in no count (4.4); what a
 /// module runs is counted, and `gas` is what the run used here.
+///
+/// THE LAST COLUMN IS WHAT THE CHARGE FOR A PAGE IS HELD TO (4.1, "The
+/// numbers", 2): the time a charged unit buys, in nanoseconds, where the
+/// node charges a check a `setup`, a page for each 64 KiB page its
+/// instance holds and its count, under the default pair. For a run that
+/// writes every page it holds it is to be at most what a unit buys in the
+/// costliest standard checker (`what_the_stored_checkers_use` prints
+/// those, `ns/gas`). Run by hand on a host that is to be measured; not in
+/// the set.
 #[test]
 #[ignore]
 fn measure_the_largest_instance_the_proof_limits_allow() {
     const ROUNDS: usize = 201;
+    // The default pair's `setup` and its page (a quarter of it).
+    const SETUP: u64 = 1_000_000;
+    const PAGE: u64 = SETUP / 4;
     let limit = VmOptions::default();
     let (pages, elements) = (limit.max_pages, limit.max_table_elements);
     assert_eq!((pages, elements), (512, 8192));
@@ -1156,6 +1168,22 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
             pages * 65536
         )
     };
+    // Each host page read before it is written: a host that gives a
+    // page of zeros to a read gives another to the write that follows.
+    let read_then_touch = format!(
+        r#"(func (export "touch")
+             (local $at i32) (local $sum i32)
+             (loop $read
+               (local.set $sum (i32.add (local.get $sum) (i32.load8_u (local.get $at))))
+               (local.set $at (i32.add (local.get $at) (i32.const 4096)))
+               (br_if $read (i32.lt_u (local.get $at) (i32.const {end}))))
+             (local.set $at (i32.const 0))
+             (loop $next
+               (i32.store8 (local.get $at) (i32.const 1))
+               (local.set $at (i32.add (local.get $at) (i32.const 4096)))
+               (br_if $next (i32.lt_u (local.get $at) (i32.const {end})))))"#,
+        end = pages * 65536
+    );
     let modules: Vec<(&str, String, bool)> = vec![
         (
             "one page, nothing in it",
@@ -1215,6 +1243,11 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
             ),
             true,
         ),
+        (
+            "512 pages, every 4 KiB read and then written",
+            format!(r#"(module (memory (export "memory") {pages}) {read_then_touch})"#),
+            true,
+        ),
     ];
     let runtime = Runtime::<()>::with_engine(
         EngineHandle::new(
@@ -1225,7 +1258,7 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
     )
     .unwrap();
     println!(
-        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth at 0.045 and at 0.02 ns a unit",
+        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth at 0.045 and at 0.02 ns a unit   charged, and ns a charged unit",
         "instance", "make us", "start us", "run us", "end us", "whole us", "gas"
     );
     for (name, text, touches) in &modules {
@@ -1236,6 +1269,7 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
             .unwrap();
         let mut times: Vec<[Duration; 4]> = Vec::new();
         let mut gas = 0;
+        let mut held = 0;
         for _ in 0..ROUNDS {
             let began = Instant::now();
             let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
@@ -1250,6 +1284,7 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
             }
             let ran = began.elapsed();
             gas = (1 << 40) - instance.fuel().unwrap();
+            held = instance.memory().len() as u64 / 65536;
             let began = Instant::now();
             drop(instance);
             times.push([made, started, ran, began.elapsed()]);
@@ -1262,14 +1297,18 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
         let mut whole: Vec<Duration> = times.iter().map(|time| time.iter().sum()).collect();
         whole.sort();
         let whole = whole[whole.len() / 2].as_secs_f64() * 1e6;
+        // What the node charges a check that holds this: a setup, a page
+        // for each page held, and the count.
+        let charged = SETUP + PAGE * held + gas;
         println!(
-            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}",
+            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}   {charged:>11} {:>7.4}",
             median(0),
             median(1),
             median(2),
             median(3),
             whole * 1e3 / 0.045,
             whole * 1e3 / 0.02,
+            whole * 1e3 / charged as f64,
         );
     }
 }

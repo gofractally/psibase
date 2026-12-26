@@ -811,7 +811,7 @@ each point with its exact refusal texts and says what of it is built):
   put, with the pair that was in force as its previous pair and that block as the block
   of the change. A chain that never wrote the row has the default pair as both pairs,
   changed at block 0: an `L` of 4,294,967,296 and a `setup` of 1,000,000, PROVISIONAL
-  DEFAULTS FROM MEASUREMENT ON ONE MACHINE. The row is not removed. (`table` of
+  DEFAULTS FROM MEASUREMENT ON TWO HOSTS. The row is not removed. (`table` of
   `vectors/claim-gas.json`.)
 - A transaction that changes the pair is held to the pair in force and to the pair it
   writes: it has a claim, and its own claims are accepted under both, or it fails and the
