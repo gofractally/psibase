@@ -2748,6 +2748,23 @@ namespace
    // How far ahead a signed login may expire (see /login).
    constexpr std::int64_t maxLoginSeconds = 600;
 
+   // THE MOST CLAIMS ONE SIGN-IN HOLDS (see /login). A sign-in is one
+   // request that nobody paid for, and the code each of its claims names is
+   // run for it. An account's key and the id of its checker's code are
+   // public: anybody can form a request that the account's auth service
+   // passes and that carries more claims beside, each naming stored code
+   // of their choice. This is how many such runs one request can have. A
+   // person signs in with one key; an account of several holders with a
+   // few.
+   constexpr std::size_t maxSignInClaims = 16;
+   std::string tooManySignInClaims()
+   {
+      return "a sign-in holds at most " + std::to_string(maxSignInClaims) + " claims";
+   }
+   // A chain whose `transact` answers no pair for proofs (no head yet, or
+   // a setup of 0, under which the budget's rule would hold nothing)
+   constexpr std::string_view noLimitForProofs = "this chain has no limit for proofs yet";
+
    bool checkExp(TimePointSec exp)
    {
       auto now =
@@ -3457,6 +3474,15 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
           .headers = allowCors(request, AccountNumber{"supervisor"}),
       };
    };
+   auto make503 = [&](std::string_view message)
+   {
+      return HttpReply{
+          .status      = HttpStatus::serviceUnavailable,
+          .contentType = "text/html",
+          .body{message.begin(), message.end()},
+          .headers = allowCors(request, AccountNumber{"supervisor"}),
+      };
+   };
 
    check(getSender() == HttpServer::service, "Wrong sender");
    // A request may come with no socket: HttpServer's virtual /graphql
@@ -3713,37 +3739,58 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          auto claims = trx.transaction->claims();
          if (claims.size() != trx.proofs.size())
             return make400("Proofs and claims must have the same size");
-         // WHAT ONE REQUEST MAY HAVE THE NODE RUN IS BOUNDED as a
-         // transaction's proofs are (doc/consensus/claims.md, section 7):
-         // the setups of all its claims are within the gas its header
-         // states, under the pair in force now (a sign-in names no block,
-         // and is held to the current pair). So a sign-in carries no more
-         // claims than a transaction may: at most limit / setup of them,
-         // whatever it states. What each run then uses is the request's own
-         // time, as for any call.
+         // WHAT ONE REQUEST MAY HAVE THE NODE RUN IS BOUNDED, before the
+         // auth service or any code is asked: it holds at most
+         // `maxSignInClaims` claims (the constant says why).
+         if (claims.size() > maxSignInClaims)
+            return make400(tooManySignInClaims());
+         // Beneath that cap the claims are held to the header's budget by
+         // the rule for a transaction's proofs (doc/consensus/claims.md,
+         // section 7): the setups of all the claims are within the gas the
+         // header states, under the pair in force now (a sign-in names no
+         // block, and is held to the current pair). A chain that answers no
+         // pair has no limit for proofs, and the request is refused: under
+         // a setup of 0 the rule would hold nothing. What each run then
+         // uses is not counted against the budget: nothing meters a run in
+         // the mode verify yet, so no limit for a run is worked out here
+         // (the comparison below is the one `claim_gas::runLimit` makes
+         // before it works that limit out). A run is in the request's own
+         // time, as any call is. (A sign-in with no claim is not held to
+         // the rule: its budget is not read.)
          if (claims.size() != 0)
          {
-            const auto pair = to<Transact>().signingHead().pair();
-            const auto held = claim_gas::runLimit(pair, trx.transaction->tapos().claimBudget(),
-                                                  claims.size());
-            if (!held)
-               return make400(claim_gas::to_string(*held.refusal));
+            const auto naming = to<Transact>().signingHead();
+            const auto pair   = naming.pair();
+            if (naming.headNum == 0 || pair.setup == 0)
+               return make503(noLimitForProofs);
+            const std::uint64_t stated =
+                claim_gas::gas(pair.limit, trx.transaction->tapos().claimBudget());
+            if (static_cast<unsigned __int128>(claims.size()) * pair.setup > stated)
+               return make400(claim_gas::to_string(claim_gas::Refusal::underSetup));
          }
-         // THE ACCOUNT'S AUTH SERVICE FIRST, with the claims as they are. It
-         // says, from its record read now, whether these claims are the
-         // account's: for a stored key that is the id of its checker's code
-         // AND the key (auth-sig). So the id that is asked below comes from
-         // the chain's record of the key and not from whoever asks to be let
-         // in, which is the one condition of `checkerAccepts`; and a request
-         // that nobody paid for has no stored code run for an account whose
-         // auth service refuses its claims.
+         // THE ACCOUNT'S AUTH SERVICE FIRST, with all the claims as they
+         // are. It says, from its record read now, whether these claims
+         // are the account's: for a stored key that takes a claim of the id
+         // of its checker's code AND the key (auth-sig). THAT answer is
+         // what lets a request in as the account. It is given for the
+         // claims together and says nothing of each one. For the claim the
+         // auth service went by, the id asked below is the one in the
+         // chain's record of the account. For every claim it did not need,
+         // and for every claim of an account whose auth service takes them
+         // all (auth-any), the id comes from the REQUEST and from nowhere
+         // else: a `true` from such code proves nothing about anybody, and
+         // nothing here takes it for proof. Below, a claim's code can only
+         // refuse the request.
          //
-         // An account whose auth service takes every claim (auth-any) has
-         // none of that: a request for it has whatever stored code its
-         // claims name run, within the bound above and the limits of a run
-         // in the mode verify (doc/consensus/claims-build.md, 3.5), and is
-         // signed in where that code says yes. Such an account asks for no
-         // key.
+         // What the order gives: a request that nobody paid for has no
+         // stored code run for an account whose auth service refuses its
+         // claims. A request the auth service passes has the code of every
+         // claim it carries run, up to the cap above, within the limits of
+         // a run in the mode verify (doc/consensus/claims-build.md, 3.5).
+         //
+         // An account on auth-any asks for no key: a request is signed in
+         // as it with no claim at all, and with claims unless code that
+         // one of them names says no.
          auto account = to<Accounts>().getAccount(sender);
          if (!account)
             return make404("Account not found");

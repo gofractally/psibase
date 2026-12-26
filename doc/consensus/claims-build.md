@@ -1770,7 +1770,13 @@ chain's record gives for the key at the time of asking:
 - for a key no service stored: an id that `is_current_checker` accepts for the key's type
   (3.3, K3), which reads the chain's state as it is then.
 
-Never an id handed in by whoever makes the request, on that requester's word. A node-local
+Never an id handed in by whoever makes the request, on that requester's word. Said as
+what is required: a caller that takes `true` as proof of an ACCOUNT's key must first have
+had that id and that key matched against the chain's record of the account (its auth
+service's answer for the claim); a `true` from code that only the request names proves
+nothing about anybody. A caller may still ASK such code and be refused by its no, as the
+sign-in does for every claim a request carries ("The sign-in's order"); it lets nobody
+in on its yes. A node-local
 service reads the id from the chain's state each time it asks; it does not keep an id in
 its node-local data, where nothing replaces it when the chain's record changes.
 
@@ -1940,7 +1946,7 @@ node program written in C++ has the flag's value). NOT BUILT: the last two.
 
 | Who | What it has checked | Where its id comes from |
 |---|---|---|
-| sign-in (`RTransact`, `POST /login`) | that the request is signed by keys of the account | each claim's own 8 bytes, AFTER the account's auth service has taken the claims as they are: for a stored key that service holds the id and the key to its record, read then (`auth-sig`) |
+| sign-in (`RTransact`, `POST /login`) | that the request is signed by keys of the account | each claim's own 8 bytes, which are the REQUEST's, asked AFTER the account's auth service has taken the claims together: for a stored key that service holds one claim's id and key to its record, read then (`auth-sig`). A claim it did not need, and every claim of an account on `auth-any`, names code on the request's word alone |
 | guest sign-in (`RTransact`, `POST /guest-login`) | that the request is signed by the key it brings, which no service has stored | the id of the code that an account the table allows for the key's type holds then (`checkerId`): the account the request names, or the type's default. No code there: refused in words |
 | sign-up (`XSignup`'s list write) | that the write is signed by the key it brings, which no service has stored | the same, of the default account for the key's type |
 | the node's own keys (`XKeys::askAs`) | a signature by a key the node holds | the claim's 8 bytes, where `isCurrentChecker` accepts them for the key (K3; otherwise `Claim must name a verifier allowed for its key`, before any code is asked); then the account's auth service is asked with the claim as it is. The caller forms the claim with the id of the code the key type's default checker account holds when it asks (`VaultSign::claim`): not an id kept with the key in the node's own data |
@@ -1949,38 +1955,56 @@ node program written in C++ has the flag's value). NOT BUILT: the last two.
 
 **The sign-in's order.** The account's auth service is asked FIRST (no account: 404; the
 claims refused: `Login failed`), and only then is each claim's proof put to the code its
-8 bytes name; that the sign-in is spent is recorded after all of it, as before. Why this
-order: the function's one condition is that the id comes from the chain's record of the
-key and never from whoever asks to be let in ("Where the id comes from"). The auth
-service has then just said, from its record read at that moment, that these claims (the
-id AND the key) are the account's, before any code runs; and a request that nobody paid
-for has no stored code run for an account whose auth service refuses its claims. Before,
-the sign-in called the ACCOUNT whose number a claim's 8 bytes are and asked the auth
-service afterwards, while `auth-sig` held the same bytes to an id: the mixed state of 3.3
+8 bytes name; that the sign-in is spent is recorded after all of it, as before. THE AUTH
+SERVICE'S ANSWER IS WHAT LETS A REQUEST IN AS THE ACCOUNT: it says, from its record read
+at that moment, that these claims are the account's, which for a stored key takes a
+claim of the id AND the key (`auth-sig`). The code of a claim can only refuse the
+request afterwards. What the order gives is that a request which nobody paid for has no
+stored code run for an account whose auth service refuses its claims. Before, the
+sign-in called the ACCOUNT whose number a claim's 8 bytes are and asked the auth service
+afterwards, while `auth-sig` held the same bytes to an id: the mixed state of 3.3
 ("Before it joins").
 
-What the order does not give. The auth service is handed all the claims together and
-says nothing of each one. A request that carries a claim the account's record has (the
-id and the key are public) passes it, whatever else the request carries, and the code of
-every claim is then asked in the request's order until one says no. So for an account
-with a stored key a request can still have stored code run by adding claims, with no
-signature of anybody's. That costs the node time and signs nobody in (every claim's code
-must say yes), and it is held to the bound below.
+Where the id that is asked comes from, claim by claim. The auth service is handed all
+the claims together and says nothing of each one. For the claim it went by, the id is
+the one in the chain's record of the account. For a claim it did not need, and for every
+claim of an account whose auth service takes them all (`auth-any`), the id is the
+request's and nothing else's: the code it names is asked all the same, in the request's
+order until one says no, and its `true` proves nothing about anybody. That is the
+library's rule ("Where the id comes from", and `checkerAccepts` in psibase/checker.hpp):
+a caller that takes `true` as proof of an account's key must first have had that id and
+key matched against the chain's record of the account; a `true` from code that only the
+request names lets nobody in. So a request that carries a claim the account's record has
+(the id and the key are public) passes the auth service whatever else it carries, and
+can have stored code run by adding claims, with no signature of anybody's. That costs
+the node time and signs nobody in (every claim's code must say yes), and it is held to
+the bound below.
 
-**The bound on one request.** A sign-in's claims are held to its header's budget as a
-transaction's are (claims.md, section 7, which holds a sign-in to the current pair): the
-setups of all its claims are within the gas the header states under the pair in force
-now, or the request is refused before anything is asked (`the budget is under the setup
-of its claims`). So one request carries at most `L / setup` claims, 42,949 under the
-provisional pair, and each run is in the request's own time. `RTransact` reads the pair
-from `transact` (`signingHead`), which answers the default pair until the chain keeps one
-of its own. (The node holds a TRANSACTION to no number of claims in this tree: that is
-step 4.)
+**The bound on one request.** A sign-in holds AT MOST 16 CLAIMS (`maxSignInClaims`, a
+constant beside the door): one more is refused with 400, `a sign-in holds at most 16
+claims`, before the auth service or any code is asked. The reason: a sign-in is one
+request that nobody paid for, and anybody can form one that an account's auth service
+passes. A person signs in with one key, an account of several holders with a few.
 
-An account whose auth service takes every claim (`auth-any`) lets a request have
-whatever stored code its claims name run, within that bound and the limits of the verify
-run itself (above), and is signed in where that code says yes. Such an account asks for
-no key.
+Beneath that cap, a sign-in that has claims is held to its header's budget by the
+library's rule for a transaction's proofs (claims.md, section 7, which holds a sign-in to
+the current pair): the setups of all its claims are within the gas the header states
+under the pair in force now, or the request is refused before anything is asked (`the
+budget is under the setup of its claims`). `RTransact` reads the pair from `transact`
+(`signingHead`), which answers the default pair until the chain keeps one of its own;
+where it answers no head, or a pair whose setup is 0 (under which the rule would hold
+nothing), the door refuses with 503, `this chain has no limit for proofs yet`, and never
+takes that for "no bound". Two things the door does NOT do. It reads the budget of a
+sign-in with no claim not at all (the library's rule refuses a transaction with no claim
+that states a budget other than 0; no node applies the library's rule to a transaction
+in this tree, that is step 4, so there is nothing here to be the same as). And it works
+out no limit for a run: nothing meters a run in the mode `verify` yet, so each run is in
+the request's own time.
+
+An account whose auth service takes every claim (`auth-any`) asks for no key: a request
+is signed in as it with no claim at all, and with claims unless code that one of them
+names says no. Such a request has whatever stored code its claims name run, within the
+cap and the limits of the verify run itself (above).
 
 **A claim of 8 zero bytes** in a sign-in is the node's to refuse, as it refuses a
 transaction's (V1 of 3.2, `a transaction's claim names no code`): the request ends. (The
@@ -1999,7 +2023,11 @@ and no id (`NodeVault`, a call of the node; everything else of this is C++ servi
 alike. It takes the id of the code the default checker account holds at that moment, not
 the id in the auth service's record (3.4 has a signer read the record): the two are the
 same until the checker's account is given other code, and from then on the account's
-auth service refuses the node's claim until the key is set again there.
+auth service refuses the node's claim until the key is set again there. What a person
+meets: after a checker's code is replaced, everything the node does for an account with
+its own key is refused (`askAs`, and the transactions the node signs, such as an invite
+or a hand-over) until that account's key is set again at its auth service, and nothing
+says so before the first refusal.
 
 **The other C++ signers of a transaction** (WRITTEN, NOT BUILT OR RUN). The hand-over of
 x-admin (`XAdmin/src/Handover.cpp`) forms the claim of the transaction it has the vault
@@ -2015,25 +2043,53 @@ still name a verify service's account: they move with step 5.
 
 Tests (C++; WRITTEN, NOT BUILT OR RUN, the first whole build runs them, on the Rust
 tester). `Transact-test.cpp`, two cases that a sign-in is had with the key and is not had
-without it, committed before the door's change (5b98150e97) so that the test program is
-run on the tree as it was: "A sign-in by key: the claim names the checker's code by its
-id, and the key's signature signs in" (on that tree, by reading: refused, since the door
-called the account of the id's number and no account has it); and "No sign-in without the
-key: an account whose number is the id of the checker's code answers for no claim" (the
-test puts an account of that number into the chain's state, holding code that answers
-`true`; then a sign-in as an account whose key is stored, under that account's own claim,
-with a proof that is no signature; on that tree, by reading: signed in). Then: "A
-sign-in's claims are the account's by its auth service,
-then accepted by the code each names by id" (a claim by id with the stored key's
-signature; the old form, the number of the checker's account; stored code that says yes
-to whoever asks, refused by the auth service whatever the code would answer; a changed
-signature; every claim's code asked; an id no code has and the zero id; an account on
-`auth-any`, taken only for the one byte `01`; a header without the budget) and "A guest
-sign-in is taken only where the code its key's checker holds accepts the signature".
-`XSignup-test.cpp`: "x-signup: a list is written only where the code the key's checker
-holds accepts the signature". `XKeys-test.cpp`: "x-keys asks the code the key's checker
-holds now, and goes on only where it answers true" and "x-keys asks only under a claim
-that names the code a checker of the key's type holds now".
+without it. They were WRITTEN AFTER the door's change, and committed (5b98150e97) on the
+tree as it was before it: their commit's parent holds no change of the door, so that the
+test program can be run there. "A sign-in by key: the claim names the checker's code by
+its id, and the key's signature signs in" (on that tree, by reading: refused, since the
+door called the account of the id's number and no account has it); and "No sign-in
+without the key: an account whose number is the id of the checker's code answers for no
+claim" (the test puts an account of that number into the chain's state, holding code that
+answers `true`; then a sign-in as an account whose key is stored, under that account's
+own claim, with a proof that is no signature; on that tree, by reading: signed in).
+
+Then: "A sign-in's claims are the account's by its auth service, then accepted by the
+code each names by id". What it holds, and whose rule each part is:
+
+- a claim by id with the stored key's signature: signed in;
+- the old form, the number of the checker's account, for a stored key: `Login failed`.
+  That is `auth-sig`'s rule, and the door as it was refused it the same way; the DOOR's
+  part is the same form sent as an account on `auth-any`, where no auth service stands
+  before the code: refused by the node (`the claim names code this chain does not hold`),
+  where the door as it was called the account and signed the request in;
+- stored code that says yes to whoever asks, under another account's claim: refused by
+  the auth service. With code that answers `true` this shows nothing of the ORDER (the
+  request is refused under either); the order is held by the variant whose code aborts
+  in its own words, which are not what the request is answered with;
+- a changed signature; every claim's code asked; an id no code has and the zero id; an
+  account on `auth-any`, taken only for the one byte `01`;
+- the cap: 16 claims taken, 17 refused in the cap's words, for an account on `auth-any`
+  and for one with a stored key alike (so before the auth service is asked);
+- a header without the budget.
+
+"Test login" holds what the door refuses of a proof: a signature of the transaction's id
+alone, and one made for a block's id where a sign-in is signed for 32 zero bytes, each
+passes the auth service (the claim is the account's) and is refused by the claim's code,
+in the door's words; and that the tester's own claim names the id and not the account.
+
+The flag. "A guest sign-in is taken only where the code its key's checker holds accepts
+the signature", and "A guest sign-in is refused where the key's checker account holds
+code without the verify flag": the account keeps its code and loses the flag, and the
+same request is refused in words. `XSignup-test.cpp`: "x-signup: a list is written only
+where the code the key's checker holds accepts the signature", and "x-signup: a list is
+not written where the key's checker account holds code without the verify flag". Either
+would be taken if the check were "holds code" alone (`checkerCode`).
+
+`XKeys-test.cpp`: "x-keys asks the code the key's checker holds now, and goes on only
+where it answers true" and "x-keys asks only under a claim that names the code a checker
+of the key's type holds now".
+
+Not held by a test: the 503 (a tester's chain has a head and the default pair always).
 
 `XRun::verify` posts a run in the mode `verify` already: its action's `service` becomes
 the id, as the node's pre-check has it (3.2).

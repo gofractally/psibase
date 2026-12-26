@@ -25,7 +25,11 @@ namespace LocalService::VaultSign
    ///
    /// An account's auth service takes the claim only where it stored the
    /// key with this same id: a key that was settled before the checker's
-   /// account was given other code is set again at the auth service.
+   /// account was given other code is set again at the auth service. What
+   /// a person meets: after a checker's code is replaced, the node's own
+   /// key is refused for `askAs` and for the transactions the node signs,
+   /// until the account's key is set again; nothing says so before the
+   /// first refusal.
    inline std::optional<psibase::Claim> claim(std::string_view name, std::string& why)
    {
       auto spki = NodeVault::spki(name, why);
