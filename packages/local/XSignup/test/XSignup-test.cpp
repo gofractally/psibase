@@ -270,10 +270,19 @@ namespace
       TimePointSec expires;
       PSIO_REFLECT(PriorExpiry, expires)
    };
+   // (a key's bytes and its number: all these tests read of a key. The
+   // query has no `verifier` to ask: a key is stored with the id of its
+   // checker's code, which nothing here looks at.)
+   struct KeyView
+   {
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      PSIO_REFLECT(KeyView, key, seq)
+   };
    struct AccountView
    {
-      AuthSig::AuthKey             owner;
-      AuthSig::AuthKey             active;
+      KeyView                      owner;
+      KeyView                      active;
       std::optional<AccountNumber> partner;
       AccountState                 state;
       std::vector<PriorExpiry>     priorOwners;
@@ -443,7 +452,7 @@ namespace
       AccountView record(AccountNumber account)
       {
          auto query = std::format(
-             R"(query {{ account(name: "{}") {{ owner {{ verifier key seq }} active {{ verifier key seq }} partner state priorOwners {{ expires }} }} }})",
+             R"(query {{ account(name: "{}") {{ owner {{ key seq }} active {{ key seq }} partner state priorOwners {{ expires }} }} }})",
              account.str());
          auto res  = t.post(AuthSig::AuthSig::service, "/graphql", GraphQLBody{query});
          auto body = std::string(res.body.begin(), res.body.end());
