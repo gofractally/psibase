@@ -468,8 +468,9 @@ pub fn hosted(
                         "Reopen the verified network before changing your app settings.",
                     ),
                 },
-                "reload" | "show-home"
+                "reload" | "show-home" | GITHUB_SETUP
                     if outdated
+                        || paused
                         || attached.is_err()
                         || verified.as_ref().is_ok_and(|v| v.pins.deferred()) =>
                 {
@@ -478,11 +479,16 @@ pub fn hosted(
                 "reload" if !loading => {
                     let _ = view.evaluate_script("location.reload()");
                 }
-                "reload" | "show-home" => {
+                "reload" | "show-home" | GITHUB_SETUP => {
                     window.set_title(&format!("Connecting to {authority}…"));
                     loading = true;
                     attempt += 1;
-                    connect(attempt, &view, &proxy, &home);
+                    let destination = if cmd == GITHUB_SETUP {
+                        home_destination(&home, GITHUB_SETUP).expect("built-in GitHub account")
+                    } else {
+                        home.clone()
+                    };
+                    connect(attempt, &view, &proxy, &destination);
                 }
                 _ => (),
             },

@@ -4,7 +4,11 @@
 
 The opt-in `pside` binary runs in two configurations. Hosted starts a dedicated WebKit profile for one network. Local development starts the packaged workspace, node and local Home. The native picker runs before either configuration. The regular `psibrowser` target stays independent.
 
-This directory contains the application shell and an overlay for the desktop distribution. The three host modules replace their peers in the base app. The base app supplies the remaining workspace, SDK, node runtime, host modules and packages. Avoid running `host/main.mjs` directly from an incomplete overlay.
+This directory contains the application shell and an overlay for the desktop distribution. The four host modules replace their peers in the base app. The base app supplies the remaining workspace, SDK, node runtime, host modules and packages. Avoid running `host/main.mjs` directly from an incomplete overlay.
+
+## GitHub
+
+Choose **GitHub → Configure GitHub…** to open the GitHub app in Home on the selected network. The local chain queues the request while it starts. Hosted networks must provide the GitHub app. **GitHub → Open from GitHub…** on the development desktop opens the editor’s repository picker. Public repositories can be opened without configuring a credential.
 
 ## Development
 

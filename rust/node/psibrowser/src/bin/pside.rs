@@ -109,14 +109,20 @@ const OPEN_LOCAL: &str = r#"
 // Accept a canonical app name, never a URL or a path supplied by the editor.
 // App origins also require a leading letter (shared-ui/lib/account-form.ts).
 fn home_target(command: &str) -> Option<String> {
+    home_destination(HOME, command)
+}
+// The selected network supplies the Home origin. Menu actions can only
+// contribute an account name, never an origin or user-controlled URL.
+const GITHUB_SETUP: &str = "app:github";
+fn home_destination(home: &str, command: &str) -> Option<String> {
     if command == "home" {
-        return Some(HOME.to_owned());
+        return Some(home.to_owned());
     }
     let account = command.strip_prefix("app:")?;
     (psibase::is_account_name(account)
         && account.starts_with(|c: char| c.is_ascii_lowercase())
         && !account.starts_with("x-"))
-    .then(|| format!("{HOME}@{account}/"))
+    .then(|| format!("{home}@{account}/"))
 }
 // Supervisor carries its path through Vault approval and /common/enter.
 // Only a validated Home route reaches here. Its optional @name/ suffix
@@ -223,13 +229,32 @@ fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
         )
     }
     .ok()?;
+    let github = Submenu::new("GitHub", true);
+    github
+        .append(&MenuItem::with_id(
+            GITHUB_SETUP,
+            "Configure GitHub…",
+            true,
+            None,
+        ))
+        .ok()?;
+    if !hosted {
+        github
+            .append(&MenuItem::with_id(
+                "open-github",
+                "Open from GitHub…",
+                true,
+                None,
+            ))
+            .ok()?;
+    }
     let win = Submenu::with_items(
         "Window",
         true,
         &[&Std::minimize(None), &Std::fullscreen(None)],
     )
     .ok()?;
-    let m = Menu::with_items(&[&app, &edit, &view, &win]).ok()?;
+    let m = Menu::with_items(&[&app, &edit, &view, &github, &win]).ok()?;
     m.init_for_nsapp();
     let proxy = std::sync::Mutex::new(proxy);
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
@@ -660,6 +685,11 @@ fn development(
                 }
             }
             "editor" => show(&window),
+            "open-github" => {
+                show(&window);
+                let _ = editor
+                    .evaluate_script(r#"document.querySelector('[data-start="github"]')?.click()"#);
+            }
             "reload" | "inspector" => {
                 let current = local
                     .as_ref()
@@ -827,6 +857,13 @@ mod desktop_tests {
     #[test]
     fn app_destinations() {
         assert_eq!(home_target("home").as_deref(), Some(HOME));
+        let github = home_target(GITHUB_SETUP).unwrap();
+        assert_eq!(github, "https://home.pside.test/@github/");
+        assert_eq!(sign_in_url(&github), format!("{SIGNIN}@github/"));
+        assert_eq!(
+            home_destination("https://home.verified.pside.test:8731/", GITHUB_SETUP).as_deref(),
+            Some("https://home.verified.pside.test:8731/@github/")
+        );
         for name in ["a", "tickets", "team-4", "abcdefghijklmnopqrstuvwx"] {
             let url = home_target(&format!("app:{name}")).unwrap();
             assert_eq!(url, format!("{HOME}@{name}/"));
