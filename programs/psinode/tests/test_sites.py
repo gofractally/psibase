@@ -6,6 +6,7 @@ import testutil
 from services import Transact, Accounts
 import json
 import tempfile
+import types
 import unittest
 
 NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
@@ -771,6 +772,158 @@ class TestSites(unittest.TestCase):
         with a.post('/common/accept-session', 'foo', data=form, headers={'Origin': origin('supervisor')}) as reply:
             self.assertEqual(reply.status_code, 200)
             self.assertIn('__Host-SESSION=abc.def.ghi', reply.headers['Set-Cookie'])
+
+    # NO SESSION AT A HOST OF THE NODE'S OWN SERVICES (gofractally/psibase#3386).
+    # Three doors set a host's session cookie, each for the supervisor's
+    # sign-in page alone: POST /common/enter, /common/accept-session and
+    # /common/set-host-cookie. They answer at every host that has a server,
+    # the hosts of the node's own services among them (x-events, x-peers,
+    # x-usage, ...). No page there says who its visitor is by that cookie,
+    # and a browser would send it with every request that a page of any app
+    # makes of such a host. So no door sets one there. x-admin's host is
+    # left as it was: an account listed as an administrator acts by that
+    # cookie there. Three cases share what follows.
+    def session_doors(self, cluster):
+        '''A node, a live session of alice's, and the three doors asked as the supervisor's
+        sign-in page asks them: each gives (status, the cookies it set, the text).'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TestUsers'])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        supervisor = {'Origin': 'https://supervisor.%s' % a.hostname}
+        def answer(reply):
+            with reply:
+                return reply.status_code, reply.headers.get('Set-Cookie', ''), reply.text
+        def form(more):
+            return dict({'token': token, 'path': '/', 'maxAge': '600'}, **more)
+        def enter(host, **more):
+            return answer(a.post('/common/enter', host, data=form(more), headers=supervisor))
+        def accept(host, **more):
+            return answer(a.post('/common/accept-session', host, data=form(more), headers=supervisor))
+        def set_cookie(host, maxAge=600):
+            body = {'name': 'SESSION', 'value': token if maxAge else '', 'maxAge': maxAge, 'httpOnly': True}
+            return answer(a.post('/common/set-host-cookie', host, json=body, headers=supervisor))
+        return types.SimpleNamespace(a=a, token=token, supervisor=supervisor,
+                                     enter=enter, accept=accept, set_cookie=set_cookie)
+
+    @testutil.psinode_test
+    def test_no_session_at_a_node_service_host(self, cluster):
+        # Fails if a door sets the session at a host of the node's own
+        # services: each of the three did. The words tell this refusal from
+        # the doors' other refusals.
+        #
+        # What is asked first is to stay as it is, and fails if the refusal
+        # reaches too far: x-admin's host; and an app's host that an operator
+        # routes through x-proxy, which the same copy of this code answers as
+        # answers the node's own hosts (x-common), and which is an app's host
+        # all the same.
+        t = self.session_doors(cluster)
+        a, doors = t.a, (t.enter, t.accept, t.set_cookie)
+        a.install_local(['XProxy'])
+        with a.post('/register_server', service='x-http', json={"service": "explorer", "server": "x-proxy"}) as reply:
+            reply.raise_for_status()
+        for host in ['x-admin', 'explorer']:
+            for door in doors:
+                status, cookies, text = door(host)
+                self.assertEqual(status, 200, (host, door.__name__, text))
+                self.assertIn('__Host-SESSION=' + t.token, cookies, (host, door.__name__))
+        for host in ['x-events', 'x-peers', 'x-usage']:
+            # (The doors are there: this one says so, in its own words, to a
+            # request that names no origin.)
+            body = {'name': 'SESSION', 'value': t.token, 'maxAge': 600, 'httpOnly': True}
+            with a.post('/common/set-host-cookie', host, json=body) as reply:
+                self.assertEqual((reply.status_code, reply.text), (403, "Only the supervisor sets a host's cookies"), host)
+            for door in doors:
+                status, cookies, text = door(host)
+                self.assertEqual(status, 403, (host, door.__name__))
+                self.assertEqual(text, "No session is set at a host of the node's own services", (host, door.__name__))
+                self.assertEqual(cookies, '', (host, door.__name__))
+
+    @testutil.psinode_test
+    def test_visitor_cookie_at_a_node_service_host(self, cluster):
+        # What stays answered at every host: the identity that usage is
+        # counted under for the whole network's hosts. The form asks for
+        # that cookie alone (`visitorOnly`), and no session is set.
+        #
+        # Fails if the two forms are refused at a host of the node's own
+        # services whatever they ask for.
+        t = self.session_doors(cluster)
+        for host in ['x-events', 'x-admin']:
+            for door in (t.enter, t.accept):
+                status, cookies, text = door(host, visitorOnly='1')
+                self.assertEqual(status, 200, (host, door.__name__, text))
+                self.assertIn('__Secure-VISITOR=' + t.token, cookies, (host, door.__name__))
+                self.assertNotIn('__Host-SESSION', cookies, (host, door.__name__))
+
+    @testutil.psinode_test
+    def test_session_taken_away_at_a_node_service_host(self, cluster):
+        # What stays answered at every host: taking a session's cookie away,
+        # so that a browser that holds one from before can be rid of it. By
+        # the older route with a max age of 0, by signing out, and by either
+        # form with a max age of 0 (the cookie is then sent to be dropped).
+        #
+        # Fails if a door refuses at a host of the node's own services
+        # without looking at the max age, or if signing out is refused there.
+        t = self.session_doors(cluster)
+        host = 'x-events'
+        status, cookies, text = t.set_cookie(host, 0)
+        self.assertEqual(status, 200, text)
+        self.assertIn('__Host-SESSION=;', cookies)
+        self.assertIn('Max-Age=0', cookies)
+        held = dict(t.supervisor, Cookie='__Host-SESSION=' + t.token)
+        with t.a.post('/common/end-session', host, headers=held) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('__Host-SESSION=;', reply.headers['Set-Cookie'])
+            self.assertIn('__Secure-VISITOR=;', reply.headers['Set-Cookie'])
+        for door in (t.enter, t.accept):
+            status, cookies, text = door(host, maxAge='0')
+            self.assertEqual(status, 200, (door.__name__, text))
+            self.assertIn('__Host-SESSION=' + t.token, cookies, door.__name__)
+            # (both cookies of the form: the session's and the visitor's)
+            self.assertEqual(cookies.count('Max-Age=0'), 2, (door.__name__, cookies))
+
+    @testutil.psinode_test
+    def test_no_session_by_a_redirect_to_a_node_service_host(self, cluster):
+        # Another road to the same doors. Any account may have the chain's
+        # HTTP service redirect its own host to another name, the name of
+        # one of the node's services among them (`setRedirect`). That
+        # redirect (307) keeps the method, the body, the path and the query,
+        # and is given before /common/ is routed: the sign-in page's form,
+        # posted to such an account's host, is sent on to the door of the
+        # same path at the node service's host. The door refuses there by
+        # whatever road the form came.
+        #
+        # Fails if a door sets the session at x-events' host for a form that
+        # was sent on to it: both did. The redirect is as it was, and is not
+        # what is mended.
+        t = self.session_doors(cluster)
+        a = t.a
+        a.push_action('alice', 'http', 'setRedirect', {'destination': 'x-events'})
+        a.wait(new_block())
+        form = {'token': t.token, 'path': '/', 'maxAge': '600'}
+        refused = "No session is set at a host of the node's own services"
+        for path in ['/common/enter', '/common/accept-session']:
+            with a.post(path, 'alice', data=form, headers=t.supervisor, allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 307, (path, reply.text))
+                self.assertNotIn('Set-Cookie', reply.headers, path)
+                sent_on = reply.headers['Location']
+            self.assertEqual(sent_on.split('://', 1)[1], 'x-events.%s%s' % (a.hostname, path))
+            # A browser that is sent on to another host sends the form again
+            # naming no origin ("null", by the Fetch standard; no browser is
+            # run here). The door refused that before, as it refuses every
+            # form that is not the sign-in page's, and still does.
+            with a.post(path, 'x-events', data=form, headers={'Origin': 'null'}) as reply:
+                self.assertEqual(reply.status_code, 403, path)
+                self.assertNotIn('Set-Cookie', reply.headers, path)
+            # The sign-in page does not leave it to the browser: it follows
+            # a redirect of the app's name first, and posts the form itself
+            # to the host it landed at (resolveAppOrigin, Supervisor/ui/src/
+            # sign-in/destination.ts). So: the same form with the same
+            # headers, at the address given.
+            with a.post(path, 'x-events', data=form, headers=t.supervisor) as reply:
+                self.assertEqual(reply.status_code, 403, path)
+                self.assertEqual(reply.text, refused, path)
+                self.assertNotIn('Set-Cookie', reply.headers, path)
 
     # What a site's configuration row does to a file as served: single-page
     # routing, the site-wide policy, the caching switch and the proxy, alone
