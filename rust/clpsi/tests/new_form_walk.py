@@ -755,7 +755,7 @@ class Walk:
         self.hold('the count of waiting transfers in the title of the wallet\'s view', waiting.group(1) if waiting else '0', '1', '0')
         self.hold('the token the wallet\'s view names for bob', screen, name, name + 'x', lists)
         tokens, head = re.search(r'·\s+(\d+) tokens?\b', screen), re.search(re.escape(LIVE) + r' (\d+)', screen)
-        say('   TOLD: the title counts %s tokens for bob (he holds a balance of nothing), and the head block it names is %s.'
+        say('   TOLD: the title\'s count of tokens is %s, and the head block it names is %s.'
             % (tokens.group(1) if tokens else '?', head.group(1) if head else '?'))
         say('   HELD, by the screen: `%s`, and 1 transfer waits. THE COUNT SHOWS THE ROAD: the wallet\'s plugin makes its view, and' % LIVE)
         say('   so both counts of its title, `Live` and the head block, only of what its one subscription brings (the Tokens')
