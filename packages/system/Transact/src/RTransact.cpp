@@ -3168,6 +3168,11 @@ namespace
       bool                          bearer = false;
       std::optional<LoginTokenData> visitor;
       std::string                   anon;
+      // A value carried as a session that has the form of this service's
+      // token and was not taken (SessionLookup, RTransact.hpp): in an
+      // `Authorization: Bearer` header, in the cookie `__Host-SESSION`
+      bool bearerPassedOver = false;
+      bool cookiePassedOver = false;
    };
 
    // What a retired token is known by: whom it was for, and its own id.
@@ -3270,6 +3275,30 @@ namespace
          }
       }
 
+      // A value that is carried AS A SESSION (a bearer, the session
+      // cookie): the session it is, or nothing. Where it is nothing and
+      // yet has the form of this service's token, `passedOver` is set:
+      // that is a token its holder should be told is not taken.
+      //
+      // The form is read apart from the signature (parseJWT). The payload
+      // of a value this node's key did not sign is anybody's text: it is
+      // asked one question, whether it reads as this service's token
+      // data, and nothing in it is looked at or believed. In particular
+      // no account's row is read for it.
+      auto asSession = [&](std::string_view text, bool& passedOver) -> std::optional<LoginTokenData>
+      {
+         auto           parsed = parseJWT(key, text);
+         LoginTokenData decoded;
+         if (!parsed || !psio::decode_json_checked(psio::ijson{},
+                                                   std::span<const char>{parsed->payload}, decoded)
+                             .ok())
+            return std::nullopt;
+         if (parsed->signedByKey && isValidJwt(decoded))
+            return decoded;
+         passedOver = true;
+         return std::nullopt;
+      };
+
       for (const auto& header : request.headers)
       {
          if (iequal(header.name, "authorization"))
@@ -3280,15 +3309,16 @@ namespace
                            std::string_view prefix = "Bearer ";
                            if (value.starts_with(prefix))
                            {
-                              auto token   = value.substr(prefix.size());
-                              auto decoded = decodeJWT<LoginTokenData>(key, token);
-                              if (decoded && isValidJwt(*decoded))
+                              auto token = value.substr(prefix.size());
+                              if (auto session = asSession(token, result.bearerPassedOver))
                               {
-                                 result.session = std::move(*decoded);
+                                 result.session = std::move(*session);
                                  result.bearer  = true;
                               }
                            }
                         });
+            // (the cookie is not looked at behind a bearer that was taken,
+            // and so is never said to have been passed over there)
             if (result.session)
                return result;
          }
@@ -3296,10 +3326,9 @@ namespace
 
       for (const auto& token : request.getCookie("__Host-SESSION"))
       {
-         auto decoded = decodeJWT<LoginTokenData>(key, token);
-         if (decoded && isValidJwt(*decoded))
+         if (auto session = asSession(token, result.cookiePassedOver))
          {
-            result.session = std::move(decoded);
+            result.session = std::move(session);
             break;
          }
       }
@@ -3317,24 +3346,42 @@ namespace
    }
 }  // namespace
 
+namespace
+{
+   // What the lookup found, as the two actions below answer it
+   SessionInfo sessionInfoOf(FoundSession&& found)
+   {
+      SessionInfo result;
+      if (auto& token = found.session)
+      {
+         result.bearer = found.bearer;
+         if (!token->gst.empty())
+            result.guest = token->gst;
+         else if (token->sub != AccountNumber{})
+            result.user = token->sub;
+      }
+      if (found.visitor)
+         result.visitor = subjectOf(*found.visitor);
+      // Only for a browser nobody is signed in on
+      if (!result.identified())
+         result.anon = std::move(found.anon);
+      return result;
+   }
+}  // namespace
+
 SessionInfo RTransact::getSession(HttpRequest request)
 {
-   SessionInfo result;
-   auto        found = findSessionToken(request);
-   if (auto& token = found.session)
-   {
-      result.bearer = found.bearer;
-      if (!token->gst.empty())
-         result.guest = token->gst;
-      else if (token->sub != AccountNumber{})
-         result.user = token->sub;
-   }
-   if (found.visitor)
-      result.visitor = subjectOf(*found.visitor);
-   // Only for a browser nobody is signed in on
-   if (!result.identified())
-      result.anon = std::move(found.anon);
-   return result;
+   return sessionInfoOf(findSessionToken(request));
+}
+
+SessionLookup RTransact::lookupSession(HttpRequest request)
+{
+   auto       found            = findSessionToken(request);
+   const bool bearerPassedOver = found.bearerPassedOver;
+   const bool cookiePassedOver = found.cookiePassedOver;
+   return SessionLookup{.session          = sessionInfoOf(std::move(found)),
+                        .bearerPassedOver = bearerPassedOver,
+                        .cookiePassedOver = cookiePassedOver};
 }
 
 std::string RTransact::newAnonToken(std::string rootHost)

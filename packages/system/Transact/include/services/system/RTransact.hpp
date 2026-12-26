@@ -623,6 +623,44 @@ namespace SystemService
    };
    PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), attr(anon, utf8), bearer)
 
+   /// What `lookupSession` answers: the session, as `getSession` says it,
+   /// and whether a sign-in token the request carried was PASSED OVER
+   /// (gofractally/psibase#2817).
+   ///
+   /// A token that is no session is passed over, and the request is
+   /// served as one that came without it. Whoever holds such a token is
+   /// told so by the node's HTTP service, on the answer it gives anyway;
+   /// this is where that service learns it.
+   ///
+   /// WHAT COUNTS: a value the request carried as a session, which has
+   /// the form of this service's token (three parts, the header of a
+   /// token, a payload that reads as this service's token data) and was
+   /// not taken: ended with the account's authority, expired, given up,
+   /// made for another host name, or signed by another key than this
+   /// node's (each node signs with its own, so a token made by another
+   /// node that answers for the same name is one of these).
+   ///
+   /// WHAT DOES NOT: a value that is no token of this service at all
+   /// (other services take bearers of their own on the same header); the
+   /// visitor cookie and the id of a browser nobody is signed in on,
+   /// which are not sign-ins; a cookie that was not looked at because the
+   /// request's bearer was taken.
+   ///
+   /// The two are told apart because they are not carried alike. A bearer
+   /// was attached by the caller. A cookie is sent by a browser with what
+   /// a page of another origin asks, and is then not the visitor speaking
+   /// (`http_detail::sessionUser`): the caller of this action decides,
+   /// from the request, whether a cookie is spoken of.
+   struct SessionLookup
+   {
+      SessionInfo session;
+      /// A value of an `Authorization: Bearer` header
+      bool bearerPassedOver = false;
+      /// A value of the cookie `__Host-SESSION`
+      bool cookiePassedOver = false;
+   };
+   PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver)
+
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification
    // are dispatched asynchronously. When they complete, the transaction
@@ -768,6 +806,10 @@ namespace SystemService
       /// Like getUser, but also reports guest sessions. Apps are never told
       /// about guests; this is for the request gate and usage accounting.
       SessionInfo getSession(psibase::HttpRequest request);
+      /// The same lookup, which says besides whether a sign-in token the
+      /// request carried was passed over (SessionLookup). For the node's
+      /// HTTP service, which says so on the answer.
+      SessionLookup lookupSession(psibase::HttpRequest request);
       /// Retires the login token `request` carries as its bearer token:
       /// from now on it names nobody. Called by the http service, which
       /// alone sees the token, for `POST /logout` on this service's host.
@@ -797,6 +839,7 @@ namespace SystemService
                 method(retireLogin, id, exp),
                 method(getUser, request),
                 method(getSession, request),
+                method(lookupSession, request),
                 method(retireToken, request),
                 method(newAnonToken, rootHost),
                 method(submit, transaction))
