@@ -4,8 +4,9 @@
 //! code entries of each account a block wrote, what it does when a row of
 //! its own tree is damaged, what the end of a block looks at and costs, the
 //! order it takes the accounts in, what a node has that was brought to a
-//! state by state deltas, that the numbers whose primary is 0 are no
-//! account, and that a block whose header has no root is not taken.
+//! state by state deltas and what a node has that left a fork, that the
+//! numbers whose primary is 0 are no account, and that a block whose header
+//! has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -2441,7 +2442,7 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
     }
 }
 
-// ── A tree that came by state deltas ────────────────────────────────────────
+// ── A tree that came by state deltas, and a fork that is left ───────────────
 
 /// The two accounts that part at the lowest bit: their fork is the node
 /// `(63, LOW)`.
@@ -2753,6 +2754,126 @@ fn a_node_joined_by_a_delta_set_has_the_tree_and_ends_the_next_block_with_its_ro
         state_deltas::finish_join(&system_context, &writer, &joined.head).unwrap();
     }
     runs_the_blocks_after(open_joined(scratch), &served, CHECKPOINT, "joined by a set");
+}
+
+/// A NODE THAT LEAVES A FORK FOR A LONGER ONE HAS THE TREE OF THE FORK IT
+/// IS ON. Two producers have the same blocks 2 and 3 and each makes a
+/// block 4 of its own, with other code rows for the same accounts: on one
+/// fork alice's code row is one thing, bob gets a code row and dave's
+/// entries change; on the other alice's code row is another thing, carol
+/// gets a code row and dave loses both his rows, and its block 5 puts two
+/// accounts that part at the lowest bit. A third node takes the first
+/// fork's block 4 and has that fork's tree. It is then sent the other
+/// fork's blocks 4 and 5 and goes over to it: the block's end starts from
+/// the root of block 3, not from the root of the fork that is left; its
+/// state is the other producer's row for row; bob and dave, whose leaves
+/// were the left fork's, have none. A block more on that fork, which gives
+/// bob a code row after all, is taken with the root of its header.
+#[test]
+fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
+    let (alice, bob, carol, dave) = (named("alice"), named("bob"), named("carol"), named("dave"));
+    let mut a = Node::new("fork-left");
+    let first = a.produce(Vec::new());
+    let third = a.produce(vec![script(
+        1,
+        &[
+            put_code(alice, [0x11; 32], 0, 1),
+            put_code(dave, [0x41; 32], 0, 1),
+            put_entries(dave, &[(1, [0x42; 32])]),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    let mut b = Node::new("fork-taken");
+    let mut c = Node::new("fork-follower");
+    for node in [&mut b, &mut c] {
+        for block in [&first, &third] {
+            assert_eq!(node.receive(block), Ok(Some(id_of(block))));
+        }
+    }
+
+    let left = a.produce(vec![script(
+        2,
+        &[
+            put_code(alice, [0xa1; 32], 0, 1),
+            put_code(bob, [0xa2; 32], 0, 1),
+            put_entries(dave, &[(1, [0xa3; 32]), (2, [0xa4; 32])]),
+        ],
+    )]);
+    let fourth = b.produce(vec![script(
+        3,
+        &[
+            put_code(alice, [0xb1; 32], 0, 1),
+            put_code(carol, [0xb2; 32], 0, 1),
+            remove_code(dave),
+            put_entries(dave, &[]),
+        ],
+    )]);
+    let fifth = b.produce(vec![script(
+        4,
+        &[
+            put_code(LOW, [0xb3; 32], 0, 1),
+            put_code(HIGH, [0xb4; 32], 0, 1),
+            put_entries(alice, &[(2, [0xb5; 32])]),
+        ],
+    )]);
+    for block in [&left, &fourth, &fifth] {
+        assert_eq!(scripts(block), 1);
+    }
+    assert_eq!(left.block.header.blockNum, fourth.block.header.blockNum);
+    assert_eq!(left.block.header.previous, fourth.block.header.previous);
+    assert_ne!(
+        left.block.header.deploymentRoot,
+        fourth.block.header.deploymentRoot
+    );
+
+    // The first fork.
+    assert_eq!(c.receive(&left), Ok(Some(id_of(&left))));
+    check(&c, &left, "on the first fork");
+    assert!(c.native() == a.native());
+    assert!(leaves(&c.native()).contains_key(&bob));
+
+    // The other, which is longer. (Which block 4 is the head between the
+    // two is the fork database's choice and is not held here.)
+    let between = c.receive(&fourth);
+    assert!(
+        matches!(between, Ok(None)) || between == Ok(Some(id_of(&fourth))),
+        "the other fork's block 4: {between:?}; the store failed: {:?}",
+        c.db.store_failed()
+    );
+    let result = c.receive(&fifth);
+    assert_eq!(
+        result,
+        Ok(Some(id_of(&fifth))),
+        "the other fork's block 5; rejected: {:?}; the store failed: {:?}",
+        c.db.last_rejected.as_ref().map(|(_, why)| why),
+        c.db.store_failed()
+    );
+    check(&c, &fifth, "on the longer fork");
+    assert!(
+        c.native() == b.native(),
+        "the rows of native are not the other producer's"
+    );
+    let on = leaves(&c.native());
+    assert!(
+        !on.contains_key(&bob) && !on.contains_key(&dave),
+        "a leaf of the fork that was left is there"
+    );
+    assert!(on.contains_key(&carol) && on.contains_key(&HIGH));
+
+    // A block on it.
+    let sixth = b.produce(vec![script(
+        5,
+        &[
+            put_code(bob, [0xb6; 32], 0, 1),
+            remove_code(HIGH),
+            put_code(alice, [0xb7; 32], 0, 1),
+        ],
+    )]);
+    assert_eq!(scripts(&sixth), 1);
+    assert_eq!(c.receive(&sixth), Ok(Some(id_of(&sixth))));
+    check(&c, &sixth, "a block on the longer fork");
+    assert!(c.native() == b.native());
+    assert_eq!(c.db.store_failed(), None);
 }
 
 // ── The numbers that are no account ─────────────────────────────────────────
