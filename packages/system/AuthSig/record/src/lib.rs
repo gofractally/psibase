@@ -22,6 +22,12 @@
 //! frozen (`recoveryRequests`) are not in it, so a record read here says
 //! nothing of them.
 //!
+//! A RECOVERY PARTNER'S TWO LISTS are asked and read here too, page after
+//! page ([`first_page`], [`Page`]): every account of a partner, and those
+//! of them that wait for it, each with its record and its sets of new keys.
+//! That is `lists.rs`; a record in a list is read by the same text that
+//! reads one account's record (`record_of!`).
+//!
 //! NO CHAIN CRATE. The client plugin is built for wasm32-unknown-unknown
 //! with `psi` its only imports, so this crate depends on psio alone (which
 //! that plugin has anyway) and on the macro that prepares the query at
@@ -47,6 +53,8 @@
 //! nothing here will ask both ways.
 
 use core::fmt::Display;
+
+pub use lists::{first_page, List, Listed, Listing, Page, RecoveryRequest, PAGE};
 
 psio_pql_macros::pql_query! {
     mod whole,
@@ -315,7 +323,8 @@ pub enum NotRecord {
     AnotherAccount { asked: u64, answered: u64 },
     /// The id stored with a key is 8 zero bytes, which name no code.
     /// `key`: which key of the record (`owner`, `active`, `pending.owner`,
-    /// `pending.active`, `priorOwners`).
+    /// `pending.active`, `priorOwners`) or of a set of new keys listed
+    /// with it (`recoveryRequests.owner`, `recoveryRequests.active`).
     NoCode { key: &'static str },
     /// A state that is none of [`State::ALL`], by its number.
     NoSuchState(u8),
@@ -393,6 +402,104 @@ fn time(member: &'static str, seconds: i64) -> Result<Time, NotRecord> {
     Time::of_seconds(seconds).ok_or(NotRecord::NoSuchTime { member, seconds })
 }
 
+/// WHAT AN ANSWER'S BYTES GIVE of `T`, the type a prepared query selects
+/// (`fields`: that query's own `FIELDS`): the one reading of what is around
+/// the data, for every query of this crate. A request the service refused,
+/// a field it could not answer, other definitions and bytes that are no
+/// answer are each a refusal, and so is an answer with neither data nor a
+/// field that failed: none of them is ever read as "nothing there".
+fn data_of<T>(answer: &[u8], fields: &[(u32, &str)]) -> Result<T, NotRecord>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
+    use psio::graphql::prepared::{path, read, Answer};
+    match read::<T>(answer).map_err(NotRecord::NotAnAnswer)? {
+        Answer::Data { errors, .. } if !errors.is_empty() => Err(NotRecord::Failed {
+            at: path(fields, &errors[0]),
+            why: errors[0].message.clone(),
+        }),
+        Answer::Data { data, .. } => data.ok_or(NotRecord::NotAnAnswer(
+            "it has no data and names no field that failed",
+        )),
+        Answer::Refused(why) => Err(NotRecord::Refused(why)),
+        Answer::OtherDefinitions => Err(NotRecord::OtherDefinitions),
+    }
+}
+
+/// THE ONE TEXT THAT READS A RECORD'S MEMBERS, whichever prepared query
+/// selected them. Every prepared query has types of its own for what it
+/// selects (the same members, under other type names), so no function
+/// takes them all: the reading is written once, here, and stands in each
+/// place a record is read, for one account ([`read`]) and for the accounts
+/// of a partner's lists (`lists.rs`).
+///
+/// `$record` names the value the query's reader gave. The record is taken
+/// whole or refused whole: a refusal leaves the function this stands in.
+macro_rules! record_of {
+    ($record:ident) => {{
+        let pending = match $record.pending {
+            None => None,
+            Some(pending) => Some($crate::Pending {
+                kind: $crate::ChangeKind::of_number(pending.kind)
+                    .ok_or($crate::NotRecord::NoSuchKind(pending.kind))?,
+                owner: pending
+                    .owner
+                    .map(|k| $crate::key("pending.owner", k.checker, k.key, k.seq))
+                    .transpose()?,
+                active: pending
+                    .active
+                    .map(|k| $crate::key("pending.active", k.checker, k.key, k.seq))
+                    .transpose()?,
+                partner: pending.partner,
+                pause_seconds: pending.pause_seconds,
+                freeze_seconds: pending.freeze_seconds,
+                requested: $crate::time("pending.requested", pending.requested)?,
+            }),
+        };
+        let mut prior_owners = Vec::with_capacity($record.prior_owners.len());
+        for prior in $record.prior_owners {
+            prior_owners.push($crate::PriorOwner {
+                key: $crate::key("priorOwners", prior.checker, prior.key, prior.seq)?,
+                expires: $crate::time("priorOwners.expires", prior.expires)?,
+                paused: prior.paused,
+            });
+        }
+        $crate::Record {
+            account: $record.account,
+            owner: $crate::key(
+                "owner",
+                $record.owner.checker,
+                $record.owner.key,
+                $record.owner.seq,
+            )?,
+            active: $crate::key(
+                "active",
+                $record.active.checker,
+                $record.active.key,
+                $record.active.seq,
+            )?,
+            partner: $record.partner,
+            pause_seconds: $record.pause_seconds,
+            freeze_seconds: $record.freeze_seconds,
+            state: $crate::State::of_number($record.state)
+                .ok_or($crate::NotRecord::NoSuchState($record.state))?,
+            state_since: $record
+                .state_since
+                .map(|at| $crate::time("stateSince", at))
+                .transpose()?,
+            state_until: $record
+                .state_until
+                .map(|at| $crate::time("stateUntil", at))
+                .transpose()?,
+            pending,
+            prior_owners,
+            next_request_id: $record.next_request_id,
+        }
+    }};
+}
+
+mod lists;
+
 /// THE ONE READER OF THE ANSWER: the record the service's answer to
 /// [`request`]`(account)` gives. `Ok(None)`: the service holds no record
 /// of the account (it is not one that signs with a key).
@@ -403,21 +510,7 @@ fn time(member: &'static str, seconds: i64) -> Result<Time, NotRecord> {
 /// refused, a field it could not answer and other definitions are each a
 /// refusal, never "no record".
 pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
-    let data = match whole::read(answer).map_err(NotRecord::NotAnAnswer)? {
-        whole::Answer::Data { errors, .. } if !errors.is_empty() => {
-            return Err(NotRecord::Failed {
-                at: whole::path(&errors[0]),
-                why: errors[0].message.clone(),
-            })
-        }
-        whole::Answer::Data { data, .. } => data,
-        whole::Answer::Refused(why) => return Err(NotRecord::Refused(why)),
-        whole::Answer::OtherDefinitions => return Err(NotRecord::OtherDefinitions),
-    };
-    // Neither data nor a field that failed: not what this query is answered.
-    let data = data.ok_or(NotRecord::NotAnAnswer(
-        "it has no data and names no field that failed",
-    ))?;
+    let data: whole::Data = data_of(answer, whole::FIELDS)?;
     let Some(record) = data.account else {
         return Ok(None);
     };
@@ -427,60 +520,5 @@ pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
             answered: record.account,
         });
     }
-    let pending = match record.pending {
-        None => None,
-        Some(pending) => Some(Pending {
-            kind: ChangeKind::of_number(pending.kind).ok_or(NotRecord::NoSuchKind(pending.kind))?,
-            owner: pending
-                .owner
-                .map(|k| key("pending.owner", k.checker, k.key, k.seq))
-                .transpose()?,
-            active: pending
-                .active
-                .map(|k| key("pending.active", k.checker, k.key, k.seq))
-                .transpose()?,
-            partner: pending.partner,
-            pause_seconds: pending.pause_seconds,
-            freeze_seconds: pending.freeze_seconds,
-            requested: time("pending.requested", pending.requested)?,
-        }),
-    };
-    let mut prior_owners = Vec::with_capacity(record.prior_owners.len());
-    for prior in record.prior_owners {
-        prior_owners.push(PriorOwner {
-            key: key("priorOwners", prior.checker, prior.key, prior.seq)?,
-            expires: time("priorOwners.expires", prior.expires)?,
-            paused: prior.paused,
-        });
-    }
-    Ok(Some(Record {
-        account: record.account,
-        owner: key(
-            "owner",
-            record.owner.checker,
-            record.owner.key,
-            record.owner.seq,
-        )?,
-        active: key(
-            "active",
-            record.active.checker,
-            record.active.key,
-            record.active.seq,
-        )?,
-        partner: record.partner,
-        pause_seconds: record.pause_seconds,
-        freeze_seconds: record.freeze_seconds,
-        state: State::of_number(record.state).ok_or(NotRecord::NoSuchState(record.state))?,
-        state_since: record
-            .state_since
-            .map(|at| time("stateSince", at))
-            .transpose()?,
-        state_until: record
-            .state_until
-            .map(|at| time("stateUntil", at))
-            .transpose()?,
-        pending,
-        prior_owners,
-        next_request_id: record.next_request_id,
-    }))
+    Ok(Some(record_of!(record)))
 }
