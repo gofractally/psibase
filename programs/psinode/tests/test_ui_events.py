@@ -4,9 +4,13 @@
 # delivers to the WebSockets that subscribed and may see the event.
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import socket
 import struct
+import time
 from dataclasses import dataclass
 from typing import Optional
 import psio
@@ -41,6 +45,40 @@ def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
     host = service + '.' + url.host if service is not None else url.host
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
+
+def token_key(node):
+    '''The node's key for sign-in tokens. An admin may read it, and a test's
+    own connection to its node is an admin's.'''
+    with node.get('/jwt_key', 'transact') as reply:
+        reply.raise_for_status()
+        return reply.content
+
+def token_like(real, key, **changes):
+    '''A sign-in token as r-transact writes one, made from `real`, a token the
+    node gave out: its header, its payload with these members changed (None:
+    the member is left out), signed with `key` as the node signs (HS256).
+    Under the node's own key it is a token of the node's.'''
+    def decoded(text):
+        return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+    def encoded(data):
+        return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+    head, payload, _ = real.split('.')
+    claims = json.loads(decoded(payload))
+    for name, value in changes.items():
+        if value is None:
+            claims.pop(name, None)
+        else:
+            # (a number stays in the form the node wrote it in)
+            claims[name] = type(claims[name])(value) if name == 'exp' else value
+    body = encoded(json.dumps(claims, separators=(',', ':')).encode())
+    mac = hmac.new(key, (head + '.' + body).encode(), hashlib.sha256).digest()
+    return head + '.' + body + '.' + encoded(mac)
+
+def guests_token(real, key, id_, seconds=600):
+    '''A guest's token, as r-transact writes one: no account, the guest's id,
+    no number of an account's row. It expires `seconds` from now.'''
+    return token_like(real, key, sub='', gst='guest-1', jti=id_, authSeq=None,
+                      exp=int(time.time()) + seconds)
 
 # What a client sends: binary messages, the packed (pssz) EventSocketRequest
 # of services/local/XEvents.hpp. Nothing on this socket is JSON.
@@ -1081,6 +1119,94 @@ class TestUiEvents(unittest.TestCase):
         async with connect() as ws:
             await ws.send(request(token=''))
             await Listener(ws).subscribe([{'service': EMITTER}])
+
+    @testutil.psinode_test
+    async def test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts(
+            self, cluster):
+        # A guest's token names no account. Where the node does not take
+        # one, its socket is told as an account's is: a `token` message
+        # with a guest's token that has expired, or that another key than
+        # this node's signed, closes the socket with 4401 "invalid_token",
+        # and nothing is said first. And a socket signed in with a guest's
+        # token that was a session and no longer is, is closed in the same
+        # way at its next query.
+        #
+        # The guest's tokens are written here, under the node's own key, in
+        # the form r-transact writes them (the first step holds that the
+        # node takes one). The token that ENDS while its socket is open is
+        # given up by its holder (`POST /logout`). An expiry while the
+        # socket is open is not played: a token expires by the node's
+        # clock, in whole seconds, and a test would have to wait for it.
+        # The look at a query is the same call whatever ended the token.
+        #
+        # It fails where a guest's token is taken without being looked at,
+        # at the `token` message or at a query.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def head_query(sub):
+            return request(query=Query(sub, emitter, target='/common/tapos/head', method='GET'))
+        async def answered(ws, sub):
+            # The query is answered: a packed QueryResult under its number, 200
+            await ws.send(head_query(sub))
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, got, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+        async def ended(ws, message):
+            # How the socket ended after this message, and the kinds of the
+            # messages that came first
+            await ws.send(message)
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        key = token_key(a)
+        real = transact.login('bob')
+        good = guests_token(real, key, 'g1')
+        given_up = guests_token(real, key, 'g2')
+        expired = guests_token(real, key, 'g3', seconds=-600)
+        another_keys = guests_token(real, bytes(len(key)), 'g4')
+        subscribe = filters([{'service': EMITTER}])
+
+        async with connect() as ws_good, connect() as ws_given_up:
+            # While a guest's token is a session its socket is served
+            for ws, token in ((ws_good, good), (ws_given_up, given_up)):
+                await ws.send(request(token=token))
+                await answered(ws, 1)
+
+            # A `token` message with a guest's token the node does not take:
+            # closed and told why, alone and with a subscription asked in
+            # the same message, of which nothing is said
+            for token in (expired, another_keys):
+                async with connect() as ws:
+                    self.assertEqual(await ended(ws, request(token=token)), (INVALID_TOKEN, []))
+                async with connect() as ws:
+                    self.assertEqual(
+                        await ended(ws, request(token=token, subscribe=subscribe)),
+                        (INVALID_TOKEN, []))
+
+            # The guest gives one token up. The next query on its socket
+            # closes the socket and is not answered first
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + given_up}) as reply:
+                reply.raise_for_status()
+            closed, before = await ended(ws_given_up, head_query(2))
+            self.assertEqual(closed, INVALID_TOKEN)
+            self.assertNotIn(RESULT, before)
+            # The other guest's token is what it was
+            await answered(ws_good, 2)
 
     @testutil.psinode_test
     async def test_limits(self, cluster):

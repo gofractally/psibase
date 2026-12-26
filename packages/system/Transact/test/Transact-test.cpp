@@ -2543,6 +2543,63 @@ TEST_CASE("A guest's token made before an account's key is replaced is taken at 
    }
 }
 
+// (p) A GUEST'S TOKEN THAT IS NOT TAKEN IS SAID LIKE AN ACCOUNT'S. The
+// sign is for any value of the form of this service's token that is no
+// session, whomever it names. A guest's token whose time has run out, and
+// a guest's token that another key than this node's signed, each carried
+// as the bearer on a read anybody may make: the lookup names no guest, the
+// request is answered as one with no token is, and the answer says that a
+// token was passed over.
+//
+// A good guest's token is the guest and nothing is said: case (b) holds
+// that, and the first lines here say it of this guest, so that what ends
+// each token below is the one thing that differs.
+//
+// Before the sign: nothing was said. It fails where only a token that
+// names an account is said to have been passed over.
+TEST_CASE("A guest's token that is not taken is said to have been passed over, like an account's")
+{
+   SignIns                 f;
+   auto&                   t   = f.t;
+   const auto              key = tokenKey(t);
+   const auto              exp = tenMinutesOn();
+   const std::vector<char> another(key.size(), 'k');
+   REQUIRE(another != key);
+   // A guest's token, as r-transact writes one: no account, the guest's id
+   auto guests = [&](std::int64_t until, std::string id)
+   {
+      return TokenWithNumber{
+          .aud = "psibase.io", .exp = until, .gst = "guest-1", .jti = std::move(id)};
+   };
+
+   // What a request with no token is answered
+   const auto nobodys = fetch(t, whoHost, "/");
+   REQUIRE(statusAndText(nobodys) == "200 null");
+   REQUIRE(signOf(nobodys) == "");
+
+   // In time and under this node's key it is the guest, and nothing is said
+   const auto good = encodeJWT(key, guests(exp, "1"));
+   REQUIRE(lookup(t, {bearer(good)}).guest == "guest-1");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(good)})) == "");
+
+   const std::pair<const char*, std::string> ended[] = {
+       {"expired", encodeJWT(key, guests(exp - 1200, "2"))},
+       {"signed by another key than this node's", encodeJWT(another, guests(exp, "3"))},
+   };
+   for (const auto& [why, token] : ended)
+   {
+      INFO(why);
+      // No guest any more
+      CHECK(lookup(t, {bearer(token)}).guest == "");
+      const auto reply = fetch(t, whoHost, "/", {bearer(token)});
+      // Answered as a request with no token is
+      CHECK(statusAndText(reply) == statusAndText(nobodys));
+      // ... and told, as the holder of an account's token is
+      CHECK(signOf(reply) == passedOver);
+      CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
+   }
+}
+
 // What a signer reads before it signs (doc/consensus/claims.md, section
 // 8): GET /common/tapos/head, one packed record of 67 bytes. The block it
 // names is the newest final block, with the id the chain's record of
