@@ -64,6 +64,20 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
   of each slot the new head writes (`recentBlockSlots`: the number's low 7 bits; for a multiple
   of 8,192 the old slot; for the chain's first block slot 128).
 - A service neither puts nor removes there (it is not in `serviceWrittenNativeTable`).
+- **Not counted.** Storage billing counts nothing for these rows: they are the node's own
+  write at a block's end, as the status row is (`storage-billing.md`). A slot's row is new
+  once and the same size ever after, so the table holds at most 256 rows for a chain's life
+  (128 slots of recent blocks, 128 of old ones), 54 each as a row is counted: 13,824.
+  Table 31 (3.1) is not counted either, and has no such bound; its reason is another. After
+  the first block a binding is put only with a counted code row, in the one write
+  (`rust/node/psinode-native/src/native_functions.rs:1663-1669`), and the code's count is
+  never given back: a code row is never counted as removed, and what a payer gets back is
+  what the node counted as removed. So the 73 a binding would count, left for good, stand
+  behind at least 337 paid and never returned (the smallest service, 41 bytes, is counted
+  with 37 + 4 * 41 = 201, which costs 201 + 136; by the node's rule alone the least is 123,
+  a row of another vmType with an empty stream, which `setcode` does not store: 37 + 47 = 84,
+  which costs 84 + 12 + 27). The billing service leaves both tables out of what it measures
+  as stored (`NODE_OWN_NATIVE_TABLES`, `packages/system/VirtualServer/service/src/lib.rs`).
 - In a state delta a put of such a row is accepted when the row unpacks, its key is its
   slot's key and the first 4 bytes of `blockId`, most significant first, are a block number
   that writes that slot. A removal is refused. (`verifyNativeRowOfDelta`.)
