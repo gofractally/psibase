@@ -110,14 +110,15 @@ impl Guest for Plugin {
                 ))
             }
         };
-        bindings::transact::plugin::api::add_evidence(
-            &bindings::transact::plugin::types::Claim {
-                verify_service: "verify-eth".into(),
-                raw_data: commitment,
-            },
-            &proof,
-        )?;
-        bindings::transact::plugin::api::add_action_to_transaction(method, &args)
+        // THIS OLD PATH ATTACHES NO EVIDENCE ANY MORE, AND SAYS SO. A claim names the code
+        // that checks its proof by the id of that code (host:types/types.claim, `checker`:
+        // 8 bytes). This plugin only ever had the NAME of a checker account (`verify-eth`),
+        // and nothing gives this path a code id: a name's number is not an id and is not
+        // handed in as one. So nothing is attached and nothing is sent.
+        let _ = (commitment, proof, method, args);
+        Err(error(
+            "This plugin cannot attach Ethereum evidence: a proof's checker is named by the id of its code, and this old path has only the account name verify-eth. Nothing was sent.",
+        ))
     }
 
     fn submit(actions: String) -> Result<(), Error> {
