@@ -222,6 +222,13 @@ namespace SystemService
          // account's authSequence is what it was. Accounts acts on this only
          // for an account whose auth service this is; for any other it does
          // nothing, and the change of the keys goes on.
+         //
+         // A SIGN-IN IS KEPT THE SAME WAY (gofractally/psibase#2817): a
+         // sign-in token is the account only while the account's
+         // authSequence is what it was when the token was made. So this is
+         // also called where no key is replaced and the account stops
+         // signing anybody in: at a freeze. What makes a new sign-in
+         // refused ends the ones made before.
          void keysChanged(AccountNumber account)
          {
             to<Accounts>().incAuthSeq(account);
@@ -503,6 +510,9 @@ namespace SystemService
          r.stateSince = own.now;
          r.stateUntil.reset();
          own.table.put(r);
+         // A frozen account signs nobody in: the sign-ins made before the
+         // freeze end with it, as what was approved before does.
+         keysChanged(r.account);
       }
 
       std::uint32_t AuthSig::proposeRecovery(KeySpec owner, KeySpec active)

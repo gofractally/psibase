@@ -405,6 +405,12 @@ pub mod service {
     // is what it was. Accounts acts on this only for an account whose auth
     // service this is; for any other it does nothing, and the change of the
     // keys goes on.
+    //
+    // A SIGN-IN IS KEPT THE SAME WAY (gofractally/psibase#2817): a sign-in
+    // token is the account only while the account's authSequence is what
+    // it was when the token was made. So this is also called where no key
+    // is replaced and the account stops signing anybody in: at a freeze.
+    // What makes a new sign-in refused ends the ones made before.
     fn keys_changed(account: AccountNumber) {
         accounts::Wrapper::call().incAuthSeq(account);
     }
@@ -712,6 +718,9 @@ pub mod service {
         r.stateSince = Some(own.now);
         r.stateUntil = None;
         own.table.put(r).unwrap();
+        // A frozen account signs nobody in: the sign-ins made before the
+        // freeze end with it, as what was approved before does.
+        keys_changed(own.record.account);
     }
 
     #[action]

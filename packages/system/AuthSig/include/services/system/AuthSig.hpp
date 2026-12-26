@@ -389,6 +389,11 @@ namespace SystemService
          ///
          /// With the owner key or a replaced owner key still in its freeze window, while the
          /// account is normal or paused. A pending change is dropped.
+         ///
+         /// What was given under the account's keys before the freeze ends with it: the
+         /// account's `authSequence` moves (`accounts::incAuthSeq`). A sign-in made before
+         /// the freeze is no sign-in during it or after it, and an acceptance of a staged
+         /// transaction given before it no longer counts.
          void freeze();
 
          /// Propose new keys for the sender, which must be frozen. With the owner key or a
