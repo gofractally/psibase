@@ -29,7 +29,7 @@
 // of the record: every word of it is set as text.
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { type After, INVITE_KEY_CHECKER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, earlyCheck, failedReply, failureOf, formOf, pushReader, refusalOf, sendFresh, standingOf } from "./create";
+import { type After, INVITE_KEY_CHECKER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, failureOf, formOf, pushReader, refusalOf, sendFresh, standingNow } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -358,12 +358,11 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "standing": {
                 // Is this invite still one that can be used, can this network check the invite's key at all, and is
                 // the name still free? Asked BEFORE the vault's window makes a passkey: it goes on only for
-                // `not-confirmed` (create.ts `standingOf`). The list is read as a check only (`earlyCheck`): the
-                // creating transaction reads it again when it is signed.
-                const [state, list, standing] = await Promise.all([stateNow(), earlyCheck(askCheckers, INVITE_KEY_CHECKER), nameCheck(name)]);
-                // (Its words, if the list could not be had: shown behind "Details" when the window tells the code back.)
-                last = list;
-                return standingOf(state, list, standing);
+                // `not-confirmed`, and a reading that could not be made is never that (create.ts `standingNow`). The
+                // list is read as a check only: the creating transaction reads it again when it is signed.
+                // (The answer's words, if it has any: shown behind "Details" when the window tells the code back.)
+                last = await standingNow({ state: stateNow, checkers: askCheckers, name: () => nameCheck(name) }, INVITE_KEY_CHECKER);
+                return last;
             }
             case "create":
                 if (said.name !== name) return { created: false, code: "refused" };

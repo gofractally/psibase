@@ -493,3 +493,22 @@ export const standingOf = (state: string, list: ReturnType<typeof failedReply> |
     if (list) return list;
     return { created: false, code: name.ok ? "not-confirmed" : name.taken ? "name-taken" : "name-invalid" };
 };
+
+/**
+ * THE THREE READINGS, made together, and what the vault's window is told of them (`standingOf`). `read.state`: the
+ * invite's state now; `read.checkers`: this host's list, for `earlyCheck` of `account`; `read.name`: what the chain
+ * says of the name. NO PASSKEY IS MADE WHERE NOTHING COULD BE READ: a reading that throws is `no-answer` (pressing
+ * again may be answered), with what it said for "Details", and never `not-confirmed`, on which the window goes on.
+ */
+export const standingNow = async (
+    read: { state: () => Promise<string>; checkers: Node["checkers"]; name: () => Promise<{ ok: boolean; taken: boolean }> },
+    account: string,
+): Promise<ReturnType<typeof failedReply>> => {
+    try {
+        const [state, list, name] = await Promise.all([read.state(), earlyCheck(read.checkers, account), read.name()]);
+        return standingOf(state, list, name);
+    } catch (e) {
+        const detail = refusalDetail(e instanceof Error ? e.message : String(e), undefined);
+        return failedReply({ why: NO_ANSWER, ...(detail === undefined ? {} : { detail }) });
+    }
+};

@@ -85,3 +85,15 @@ export const cannotSignHere = async (checkers: AskCheckers): Promise<"network-ca
         return cannotCheckHere(e) ? "network-cannot" : "no-answer";
     }
 };
+
+/**
+ * THE SIGN-IN PAGE'S ROAD (`do=create`): what the visitor is sent back with INSTEAD of a passkey being made, or
+ * nothing. Only a NEW account's passkey (`isNew`) is held to the early check: no passkey and no vault is made for an
+ * account whose key this network could never check. The code goes back as `pk_error`, as it is, with no words of
+ * this page's: the sign-in page has the sentence (Supervisor ui sign-in/passkey.ts `takeReturn`).
+ */
+export const noNewPasskey = async (isNew: boolean, checkers: AskCheckers): Promise<{ pk_error: "network-cannot" | "no-answer" } | undefined> => {
+    if (!isNew) return undefined;
+    const cannot = await cannotSignHere(checkers);
+    return cannot && { pk_error: cannot };
+};

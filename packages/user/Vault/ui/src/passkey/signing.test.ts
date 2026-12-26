@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./account-keys";
 import { FILE_HEADS, HOST_CHECKERS, fromHex, headOfCase, idOfCode, packCheckers, toHex } from "./new-form.testkit";
-import { askCheckers, askHead, cannotSignHere, claimChecker } from "./signing";
+import { askCheckers, askHead, cannotSignHere, claimChecker, noNewPasskey } from "./signing";
 
 // THE SIGNING HEAD AS THE PAGE ASKS FOR IT (doc/consensus/claims.md, section 8): `GET /common/tapos/head` answers
 // 67 packed bytes; the cases are those of doc/consensus/vectors/signed-transaction.json, read from the file.
@@ -128,5 +128,31 @@ describe("before a passkey is made: can this network check an account's key at a
         });
         said.push(await cannotSignHere(askCheckers));
         expect(said).toEqual(["no-answer", "no-answer", "no-answer"]);
+    });
+});
+
+// THE SIGN-IN PAGE'S ROAD (`do=create`): a NEW account's passkey is held to the same early check, and what stands in
+// its way goes back to the sign-in page as `pk_error`, the code as it is (that page has its sentence:
+// Supervisor ui sign-in/passkey.ts `takeReturn`).
+describe("the sign-in page's road: what the visitor is sent back with instead of a new account's passkey (`noNewPasskey`)", () => {
+    /** A list that is `answered` (or thrown) at each asking; `times`: how often it was asked. */
+    const lists = (answered: () => ReturnType<typeof askCheckers>) => {
+        const asked = { times: 0 };
+        return { asked, ask: () => (asked.times++, answered()) };
+    };
+    it("a new account, a list that can check its key: nothing, and the passkey is made", async () => {
+        const { ask, asked } = lists(async () => HOST_CHECKERS);
+        expect([await noNewPasskey(true, ask), asked.times]).toEqual([undefined, 1]);
+    });
+    it("a new account where the key cannot be checked: the code, as `pk_error` and nothing beside it", async () => {
+        expect(await noNewPasskey(true, lists(async () => []).ask)).toEqual({ pk_error: "network-cannot" });
+        const unanswered = lists(async () => {
+            throw new TypeError("Failed to fetch");
+        });
+        expect(await noNewPasskey(true, unanswered.ask)).toEqual({ pk_error: "no-answer" });
+    });
+    it("a passkey for an account that exists is not held to it: the list is not even asked", async () => {
+        const { ask, asked } = lists(async () => []);
+        expect([await noNewPasskey(false, ask), asked.times]).toEqual([undefined, 0]);
     });
 });

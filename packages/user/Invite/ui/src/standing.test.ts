@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { INVITE_KEY_CHECKER, askCheckers, earlyCheck, standingOf } from "./create";
+import { INVITE_KEY_CHECKER, askCheckers, earlyCheck, standingNow, standingOf } from "./create";
 import { HOST_CHECKERS, packCheckers } from "./new-form.testkit";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -41,6 +41,32 @@ describe("the early check of this host's list (`earlyCheck`)", () => {
             throw new TypeError("Failed to fetch");
         });
         expect(await earlyCheck(askCheckers, INVITE_KEY_CHECKER)).toEqual({ created: false, code: "no-answer", detail: "Failed to fetch" });
+    });
+});
+
+describe("the three readings together (`standingNow`): NO PASSKEY IS MADE WHERE NOTHING COULD BE READ", () => {
+    const good = { state: async () => "open", checkers: async () => HOST_CHECKERS, name: async () => ({ ok: true, taken: false }) };
+    const down = async (): Promise<never> => {
+        throw new Error("the network answered 503");
+    };
+    it("all three read, and good: the window may go on", async () => {
+        expect(await standingNow(good, INVITE_KEY_CHECKER)).toEqual({ created: false, code: "not-confirmed" });
+    });
+    it("what they read is what is answered: an invite that ran out, a list with no entry, a name that is taken", async () => {
+        expect([
+            await standingNow({ ...good, state: async () => "expired" }, INVITE_KEY_CHECKER),
+            await standingNow({ ...good, checkers: async () => without(INVITE_KEY_CHECKER) }, INVITE_KEY_CHECKER),
+            await standingNow({ ...good, name: async () => ({ ok: false, taken: true }) }, INVITE_KEY_CHECKER),
+        ]).toEqual([{ created: false, code: "ticket-expired" }, { created: false, code: "network-cannot", detail: "this chain cannot check that type of key" }, { created: false, code: "name-taken" }]);
+    });
+    it("the invite's state cannot be read: `no-answer` (never `not-confirmed`, on which a passkey is made), with what happened for whoever is asked to help", async () => {
+        expect(await standingNow({ ...good, state: down }, INVITE_KEY_CHECKER)).toEqual({ created: false, code: "no-answer", detail: "the network answered 503" });
+    });
+    it("the name cannot be read: `no-answer`", async () => {
+        expect(await standingNow({ ...good, name: down }, INVITE_KEY_CHECKER)).toEqual({ created: false, code: "no-answer", detail: "the network answered 503" });
+    });
+    it("the list cannot be read: `no-answer`", async () => {
+        expect(await standingNow({ ...good, checkers: down }, INVITE_KEY_CHECKER)).toEqual({ created: false, code: "no-answer", detail: "the network answered 503" });
     });
 });
 

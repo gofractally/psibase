@@ -76,7 +76,7 @@ import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
-import { askCheckers, askHead, cannotSignHere } from "./signing";
+import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -280,8 +280,9 @@ const inviter: Channel | undefined = what === "invite" && back ? openChannel(inv
 const endInvite = (code: string) => {
     inviter?.tell("failed", { code });
     window.close();
-    // (A browser that does not close it: the visitor is told where to go on.)
-    screen("You can close this window", "Go back to the invitation to try again.");
+    // (A browser that does not close it: the visitor is told where to go on. One sentence for every code: what can
+    // be done is the invitation's page to say, by the failure's kind.)
+    screen("You can close this window", "Go back to the invitation.");
 };
 
 const leave = (extra: Record<string, string>, fragment = "") => {
@@ -450,6 +451,10 @@ const heldHere = async (): Promise<boolean> => {
 const create = async () => {
     // (Only on the sign-in page's word for this very address: `start`.)
     const isNew = query.get("new") === "1";
+    // A NEW ACCOUNT'S PASSKEY ONLY WHERE THIS NETWORK CAN CHECK ITS KEY AT ALL (signing.ts `noNewPasskey`): where it
+    // cannot, no passkey and no vault is made, and the sign-in page says why, by the code. A check only.
+    const stop = await noNewPasskey(isNew, askCheckers);
+    if (stop) return leave(stop);
     const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
     creating();
     $("who").textContent = `For ${account} on ${rootName}`;

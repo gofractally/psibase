@@ -514,8 +514,18 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
                 ? new Cancelled()
                 : error === "unsupported"
                   ? new Unsupported(message)
-                  : new Error(message || "Something went wrong. Try again."),
+                  : new Error(error !== null && Object.hasOwn(NO_PASSKEY, error) ? NO_PASSKEY[error] : message || "Something went wrong. Try again."),
     };
+};
+
+/**
+ * WHY THE VAULT'S PAGE MADE NO PASSKEY FOR A NEW ACCOUNT, by the code it comes back with (Vault ui passkey/signing.ts
+ * `noNewPasskey`): this network cannot check the account's key at all, or did not answer whether it can. The
+ * sentence is this page's own, by the code: no message the address carries stands in for it.
+ */
+const NO_PASSKEY: { [code: string]: string } = {
+    "network-cannot": "This network cannot create accounts yet. No passkey was made.",
+    "no-answer": "The network did not answer. No passkey was made: try again.",
 };
 
 // --------------------------------------------------------------- passkeys
