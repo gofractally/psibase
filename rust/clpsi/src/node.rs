@@ -285,8 +285,9 @@ fn not_found_words(error: &str) -> Option<&str> {
 pub const KEY_REFUSED: &str = "sign-in refused";
 
 /// The words of a query the node did not answer, as they are put after
-/// "query refused (<status>): " and, for a subscription, "the node refused
-/// the query (<status>): ": the plain words of the failed answer
+/// "query refused (<status>): " (clpsi's own sentence: [`QueryRefused`])
+/// and after "the node refused the query (<status>): " (what a client
+/// plugin is told: [`refused_query`]): the plain words of the failed answer
 /// ([`crate::refusal::failed_words`]), at most 200 characters of them.
 pub fn query_refused_words(status: u16, body: &[u8]) -> String {
     crate::refusal::failed_words(status, &String::from_utf8_lossy(body))
@@ -294,6 +295,68 @@ pub fn query_refused_words(status: u16, body: &[u8]) -> String {
         .take(200)
         .collect()
 }
+
+/// HOW A CLIENT PLUGIN IS TOLD OF A QUERY THE NODE DID NOT ANSWER, asked
+/// over http or as a subscription: a failure of the kind `refused`, "the
+/// node refused the query (<status>): <words>", the status as a number
+/// and the words as [`query_refused_words`] gives them. The one place that
+/// words it for both. It is word for word what the browser's host says
+/// (the Supervisor's `refusedQuery`), so a plugin reads the same kind and
+/// the same words after it on either host.
+pub fn refused_query(status: u16, words: &str) -> String {
+    psibase_client_plugin::failure(
+        psibase_client_plugin::kind::REFUSED,
+        format!("the node refused the query ({status}): {words}"),
+    )
+}
+
+/// What the browser's host says where the node answers a plugin's query
+/// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
+const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
+
+/// A QUERY THE NODE ANSWERED WITH A STATUS THAT IS NO SUCCESS: the service
+/// that was asked, the status, and the answer's plain words
+/// ([`query_refused_words`]). As an error it reads as clpsi's own sentence
+/// for its own reads, with the service's name: "forum: query refused (500
+/// Internal Server Error): no such thread: 7". What a client plugin is
+/// told of a query of its own service is [`QueryRefused::told_plugin`]:
+/// taken from what is carried here, never read back out of that sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryRefused {
+    pub service: String,
+    pub status: reqwest::StatusCode,
+    pub words: String,
+}
+
+impl QueryRefused {
+    /// What the plugin that asked this of ITS OWN service is told, as the
+    /// browser's host tells it: for 401 and 403, and for these two alone,
+    /// that the network no longer takes the sign-in (`not-signed-in`);
+    /// for every other status the refusal ([`refused_query`]). Nothing
+    /// becomes of the sign-in by this: the token is kept as it is, and no
+    /// new one is asked for.
+    pub fn told_plugin(&self) -> String {
+        match self.status.as_u16() {
+            401 | 403 => psibase_client_plugin::failure(
+                psibase_client_plugin::kind::NOT_SIGNED_IN,
+                SIGN_IN_NOT_TAKEN,
+            ),
+            status => refused_query(status, &self.words),
+        }
+    }
+}
+
+impl std::fmt::Display for QueryRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: query refused ({}): {}",
+            self.service, self.status, self.words
+        )
+    }
+}
+
+impl std::error::Error for QueryRefused {}
 
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,10 +777,12 @@ impl Node {
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
             // (The plain words: of a run that failed the refusal's, refusal.rs.)
-            bail!(
-                "{service}: query refused ({status}): {}",
-                query_refused_words(status.as_u16(), &body)
-            );
+            return Err(QueryRefused {
+                service: service.to_string(),
+                status,
+                words: query_refused_words(status.as_u16(), &body),
+            }
+            .into());
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }

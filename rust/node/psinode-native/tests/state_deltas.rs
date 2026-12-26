@@ -1804,6 +1804,26 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "slot {slot}, block {block}"
         );
     }
+    // Both kinds of node-owned row can occur in one delta.
+    let root = key_of(nt::DEPLOYMENT_TABLE);
+    assert_eq!(root, [0, 33, 0]);
+    let mut link = vec![0; 9];
+    link.extend_from_slice(&[7; 32]);
+    apply(&|delta| {
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(&row),
+        );
+        delta.put(state_delta::NATIVE, &root, &link);
+    })
+    .unwrap();
+    assert_eq!(
+        refused(root.clone(), psio::to_pssz(&row)),
+        "state delta: native table 33: invalid deployment link length"
+    );
+    apply(&|delta| delta.remove(state_delta::NATIVE, &root)).unwrap();
+
     // A row of the record is never removed.
     assert_eq!(
         apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
@@ -1983,7 +2003,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
     );
-    // A status row whose head's header has three more places, each
+    // A status row whose head's header has four more places, each
     // holding nothing: a reader that skips reads it as a status row whose
     // head has the id of its header packed again. The strict reader of
     // the row descends into the header and refuses the row, so it does
@@ -2004,22 +2024,22 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     };
     let packed = psio::to_pssz(&status);
     let plain = psio::to_pssz(&header);
-    let mut more = (152u32 + 8 + 12).to_le_bytes().to_vec();
+    let mut more = (152u32 + 8 + 16).to_le_bytes().to_vec();
     more.extend_from_slice(&plain[4..4 + 152]);
     for place in 0..2 {
         let at = 4 + 152 + 4 * place;
         more.extend_from_slice(
-            &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
+            &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 16).to_le_bytes(),
         );
     }
-    for _ in 0..3 {
-        more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+    for _ in 0..4 {
+        more.extend_from_slice(&((plain.len() - 4 + 16) as u32).to_le_bytes());
     }
     more.extend_from_slice(&plain[4 + 152 + 8..]);
     let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
     let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
     let mut other_row = packed[..4 + 40].to_vec();
-    other_row.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+    other_row.extend_from_slice(&((consensus - 4 + 16) as u32).to_le_bytes());
     other_row.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
     other_row.extend_from_slice(&more);
     other_row.extend_from_slice(&packed[consensus..]);
@@ -2167,6 +2187,97 @@ fn a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key() {
     assert_eq!(read(&database), Ok(brought.record()));
 }
 
+/// An account's row of code entries (native table 34,
+/// gofractally/psibase#3374) in a delta a joiner applies is held to the
+/// canonical form a put in a block is held to, by the same one check: no
+/// block could have left another row. A removal is taken: an account
+/// whose last entry was removed has no row.
+#[test]
+fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
+    let mut node = Node::new("code-entries-rows");
+    node.produce(Vec::new());
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    let alice: AccountNumber = "alice".parse().unwrap();
+    let key = psio::to_key(&psibase::code_entries_key(alice));
+    let row = |entries: &[(u8, u8)]| {
+        psio::to_pssz(&psibase::CodeEntriesRow {
+            account: alice,
+            entries: entries
+                .iter()
+                .map(|(kind, byte)| psibase::CodeEntry {
+                    kind: *kind,
+                    hash: [*byte; 32],
+                })
+                .collect(),
+        })
+    };
+    let put = |key: &[u8], value: Vec<u8>| {
+        let key = key.to_vec();
+        apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value))
+    };
+    assert_eq!(put(&key, row(&[(1, 0xab), (7, 0xcd)])), Ok([1, 0, 0]));
+    let mut other_key = key.clone();
+    other_key[10] ^= 1;
+    for (name, at, value, why) in [
+        (
+            "other bytes",
+            &key,
+            b"junk".to_vec(),
+            "CodeEntriesRow has invalid format",
+        ),
+        (
+            "another account's key",
+            &other_key,
+            row(&[(1, 0xab)]),
+            "CodeEntriesRow has incorrect key",
+        ),
+        (
+            "no entry",
+            &key,
+            row(&[]),
+            "CodeEntriesRow has no entry: an account with no entry has no row",
+        ),
+        (
+            "kind 0",
+            &key,
+            row(&[(0, 0xab)]),
+            "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
+        ),
+        (
+            "a hash of zeros",
+            &key,
+            row(&[(1, 0)]),
+            "CodeEntriesRow has an entry whose hash is all zeros",
+        ),
+        (
+            "a kind twice",
+            &key,
+            row(&[(1, 0xab), (1, 0xab)]),
+            "CodeEntriesRow's kinds do not strictly rise",
+        ),
+    ] {
+        assert_eq!(
+            put(at, value).err(),
+            Some(format!("state delta: native table 34: {why}")),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &key)),
+        Ok([0, 1, 0])
+    );
+}
+
 /// A database that holds a join by deltas that did not finish is opened
 /// by the join alone: everything else that opens a database, and the
 /// check of the files of the deltas, is refused with one text.
@@ -2208,4 +2319,123 @@ fn a_database_with_an_unfinished_join_is_opened_only_by_the_join() {
     assert!(!state_deltas::join_is_unfinished(&database));
     drop(SharedDatabase::open(&database, &config, OpenMode::Resize).unwrap());
     assert!(psinode_native::state_delta_prune::check(&deltas).is_ok());
+}
+
+#[test]
+fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
+    use psibase::{deployments, BlockHeader, BlockInfo, StatusRow};
+    let scratch = Scratch::new("deployment-join");
+    let (shared, system) = context(&scratch, OpenMode::CreateNew);
+    let writer = shared.create_writer();
+    // `root` is the head's, `after` the root of the header that names the
+    // delta, `row` what the state's root row says.
+    let make = |root: Option<Checksum256>, after: Option<Checksum256>, row: Option<Checksum256>| {
+        let mut delta = state_delta::Writer::new(2, 2);
+        let header = BlockHeader {
+            blockNum: 2,
+            deploymentRoot: root,
+            ..Default::default()
+        };
+        let head = BlockInfo::new(header.clone());
+        let next = BlockHeader {
+            blockNum: 3,
+            previous: head.blockId,
+            deploymentRoot: after,
+            ..Default::default()
+        };
+        let status = StatusRow {
+            chainId: head.blockId,
+            current: next.clone(),
+            head: Some(head),
+            consensus: Default::default(),
+            debug: None,
+        };
+        delta.put(
+            state_delta::NATIVE,
+            &psio::to_key(&status.key()),
+            &psio::to_pssz(&status),
+        );
+        if let Some(hash) = row {
+            let mut link = vec![0; 9];
+            link.extend_from_slice(&hash);
+            delta.put(
+                state_delta::NATIVE,
+                &[0, deployments::TABLE as u8, 0],
+                &link,
+            );
+        }
+        let bytes = delta.finish();
+        let mut next = next;
+        next.previousDelta = Some(state_delta::reference(&bytes));
+        (bytes, next)
+    };
+    const NO_ROOT: &str = "the header has no deploymentRoot";
+    // A head whose header names a root the state's tree does not have: no
+    // root row, or another root.
+    for row in [None, Some([8; 32])] {
+        let (bytes, next) = make(Some([7; 32]), Some([7; 32]), row);
+        for err in [
+            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
+            state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
+        ] {
+            let message = err.expect("invalid deployment state accepted").to_string();
+            assert!(
+                message.contains("deployment directory disagrees"),
+                "{message}"
+            );
+            assert!(state_of(&shared, &shared.get_head()).is_empty());
+        }
+    }
+    // A head whose header has no root, with a tree in the state or
+    // without: no state is taken under such a header, by a delta or a set.
+    // The header that names the delta has a root here, so that it is the
+    // head's own header that is refused.
+    for row in [None, Some([9; 32])] {
+        let (bytes, next) = make(None, Some(deployments::empty()), row);
+        // (each call is judged before the next is made)
+        let refused = |what: &str, err: Option<String>| {
+            let message =
+                err.unwrap_or_else(|| panic!("{what}: a state whose head has no root was taken"));
+            assert!(message.contains(NO_ROOT), "{what}: {message}");
+            assert!(state_of(&shared, &shared.get_head()).is_empty(), "{what}");
+        };
+        refused(
+            "a delta",
+            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
+                .err()
+                .map(|e| e.to_string()),
+        );
+        refused(
+            "a set",
+            state_deltas::apply_set(&system, &writer, &[&bytes], 2)
+                .err()
+                .map(|e| e.to_string()),
+        );
+    }
+    // The header of the block after, which names the delta: the same
+    // rule, for one delta and for a set that comes with its last delta.
+    let (bytes, mut next) = make(Some(deployments::empty()), Some(deployments::empty()), None);
+    next.deploymentRoot = None;
+    let err = state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
+        .err()
+        .expect("a delta named by a header without the root was taken");
+    assert!(err.to_string().contains(NO_ROOT), "{err}");
+    assert!(state_of(&shared, &shared.get_head()).is_empty());
+    let err = state_deltas::apply_set_with_head_delta(
+        &system,
+        &writer,
+        &[&bytes],
+        2,
+        &state_deltas::HeadDelta {
+            bytes: &bytes,
+            next_header: &next,
+            store: None,
+        },
+    )
+    .err()
+    .expect("a set named by a header without the root was taken");
+    assert!(err.to_string().contains(NO_ROOT), "{err}");
+    assert!(state_of(&shared, &shared.get_head()).is_empty());
+    next.deploymentRoot = Some([1; 32]);
+    state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).unwrap();
 }

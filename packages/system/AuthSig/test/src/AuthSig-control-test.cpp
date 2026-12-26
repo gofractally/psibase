@@ -6,6 +6,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
+#include <psio/json_value.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
@@ -1184,6 +1185,15 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
    // through another app's host, whoever is signed in there, are refused
    // and told no account: neither the partner's accounts nor those that
    // wait for it.
+   //
+   // THE REFUSAL IS AN ANSWER (gofractally/psibase#3275): the request is
+   // not aborted. It is answered with a GraphQL response whose list is
+   // null and which names that one field as failed, in the service's
+   // words. (A request that aborted would be answered with the node's
+   // refusal of a failed request, which has no `data`.)
+   const std::string refusal = "permission denied: the accounts of the recovery partner '" +
+                               f.partner.str() + "' are answered to '" + f.partner.str() +
+                               "' only, signed in to auth-sig";
    struct Asker
    {
       std::string_view                who;
@@ -1200,7 +1210,21 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
       {
          auto reply = f.graphqlAs(pageQuery(queryName, f.partner, 50, {}), asker.token, asker.through);
          INFO(queryName << ", " << asker.who << ": " << reply);
-         CHECK(reply.find("permission denied") != std::string::npos);
+         auto response = psio::from_ijson<psio::json_value>(
+             std::span<const char>{reply.data(), reply.size()});
+         auto data = response.find("data");
+         REQUIRE(data != nullptr);
+         auto field = data->find(queryName);
+         REQUIRE(field != nullptr);
+         CHECK(field->is_null());
+         auto errors = response.find("errors");
+         REQUIRE(errors != nullptr);
+         REQUIRE(errors->as_array() != nullptr);
+         REQUIRE(errors->as_array()->size() == 1);
+         auto message = (*errors->as_array())[0].find("message");
+         REQUIRE(message != nullptr);
+         REQUIRE(message->as_string() != nullptr);
+         CHECK(*message->as_string() == refusal);
          CHECK(reply.find("acct1") == std::string::npos);
          CHECK(reply.find("alicealice") == std::string::npos);
       }

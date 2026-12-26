@@ -4105,6 +4105,673 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
 }
 
 // ---------------------------------------------------------------------
+// setcode: an account's further code entries (gofractally/psibase#3374).
+// The row of native table 34 beside the account's code row, one entry a
+// kind, written with `setEntry` by the account itself or by whoever the
+// account gave its consent to (`authEntry`), for exactly one write.
+
+const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
+const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
+const ENTRY_AUTH_BY: &str =
+    "only the account itself, or the primary account of a sub-account, may authorise its code entries";
+
+type Entry = (u8, psibase::Checksum256);
+type EntryEvent = (AccountNumber, u8, psibase::Checksum256);
+
+/// The arguments of `setEntry` and of `authEntry`
+fn entry(name: &str, kind: u8, hash: psibase::Checksum256) -> Vec<u8> {
+    psio::to_pssz(&(account(name), kind, hash))
+}
+
+/// The entries of an account as the chain holds them: `None` where the
+/// account has no row. What is there is in canonical form, by the one
+/// check the node and the service make.
+fn entries_of(chain: &Chain, name: &str) -> Option<Vec<Entry>> {
+    let key = psio::to_key(&psibase::code_entries_key(account(name)));
+    let row = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap()?;
+    let row = psibase::CodeEntriesRow::canonical(&key, &row).expect("a row in canonical form");
+    assert_eq!(row.account, account(name));
+    Some(row.entries.into_iter().map(|e| (e.kind, e.hash)).collect())
+}
+
+/// setcode's public events of changed entries in the block so far, in
+/// order: the account, the kind, and the hash the entry has from there on
+/// (all zeros: the entry was removed).
+fn entry_events(bc: &BlockContext) -> Vec<EntryEvent> {
+    bc.events
+        .borrow()
+        .iter()
+        // (a UI event: kind 0)
+        .filter(|e| e.service == account("setcode") && e.kind == 0)
+        .filter_map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("an event the node takes");
+            // (the second of the service's UI events; the first is the one
+            // of a change of code)
+            if event.r#type & ((1 << 56) - 1) != 2 {
+                return None;
+            }
+            assert_eq!(event.readers, None, "the event is public");
+            let said: EntryEvent = psio::from_pssz(&event.data).unwrap();
+            // its bytes: the size of the record's fixed part, the account
+            // (least significant byte first), the kind, the hash
+            let mut bytes = vec![41u8];
+            bytes.extend_from_slice(&said.0.value.to_le_bytes());
+            bytes.push(said.1);
+            bytes.extend_from_slice(&said.2);
+            assert_eq!(event.data, bytes);
+            Some(said)
+        })
+        .collect()
+}
+
+/// What one action of setcode did, by itself in a block.
+struct EntryAct {
+    answer: Result<Vec<u8>, String>,
+    /// What its writes were counted as, for storage
+    usage: psibase::StorageUsage,
+    /// The events of changed entries it left in the block
+    changed: Vec<EntryEvent>,
+}
+
+fn entry_act(
+    chain: &mut Chain,
+    mode: DbMode,
+    sender: &str,
+    method: &str,
+    args: Vec<u8>,
+) -> EntryAct {
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let result = tc.exec_non_trx_action(0, action(sender, "setcode", method, args));
+    let usage = tc.storage_usage.get();
+    let trace = tc.take_trace();
+    let (answer, changed) = match result {
+        Ok(()) => {
+            session.commit().unwrap();
+            (
+                Ok(trace.action_traces[0].raw_retval.clone().into()),
+                entry_events(&bc),
+            )
+        }
+        Err(e) => {
+            tc.set_failed();
+            drop(session);
+            (Err(e.what()), Vec::new())
+        }
+    };
+    drop(tc);
+    chain.finish(bc);
+    EntryAct {
+        answer,
+        usage,
+        changed,
+    }
+}
+
+/// `setEntry` as a transaction's action, by itself in a block
+fn set_entry(
+    chain: &mut Chain,
+    sender: &str,
+    name: &str,
+    kind: u8,
+    hash: psibase::Checksum256,
+) -> EntryAct {
+    let args = entry(name, kind, hash);
+    entry_act(chain, DbMode::transaction(), sender, "setEntry", args)
+}
+
+const NOT_COUNTED: psibase::StorageUsage = psibase::StorageUsage {
+    objectiveAdded: 0,
+    objectiveRemoved: 0,
+    writeOnlyAdded: 0,
+    writeOnlyRemoved: 0,
+};
+
+/// What a row of code entries with `n` entries is counted as: its key is
+/// 11 bytes (the table, the index, the account) and its value 16 bytes and
+/// 38 an entry.
+fn entries_cost(n: u64) -> u64 {
+    if n == 0 {
+        0
+    } else {
+        psibase::storage_cost(11, 16 + 38 * n)
+    }
+}
+
+/// What a write is counted as that leaves `after` entries where there
+/// were `before`: the difference, added or removed.
+fn counted_from(before: u64, after: u64) -> psibase::StorageUsage {
+    let (old, new) = (entries_cost(before), entries_cost(after));
+    psibase::StorageUsage {
+        objectiveAdded: new.saturating_sub(old),
+        objectiveRemoved: old.saturating_sub(new),
+        ..NOT_COUNTED
+    }
+}
+
+/// An account sets an entry, sets more, changes one and removes them. The
+/// row holds one entry a kind, kinds rising, whatever order they were set
+/// in; the last entry removed, the account has no row. Each write that
+/// changes the row is counted for storage by what the row grew or shrank,
+/// and says so in one public event.
+#[test]
+fn setcode_an_account_sets_changes_and_removes_its_code_entries() {
+    let mut chain = Chain::new("setcode-entries");
+    let (h1, h2, h3, h4) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32], [0x44u8; 32]);
+    let alice = account("alice");
+    let site = psibase::SITE_KIND;
+    assert_eq!(site, 1);
+    assert!(entries_cost(1) < entries_cost(2) && entries_cost(2) < entries_cost(3));
+    assert_eq!(entries_of(&chain, "alice"), None, "no account has entries");
+
+    // the first entry: the row
+    let did = set_entry(&mut chain, "alice", "alice", site, h1);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    assert_eq!(did.usage, counted_from(0, 1));
+    assert_eq!(did.changed, vec![(alice, site, h1)]);
+    // a second, of a higher kind, and a third between the two
+    let did = set_entry(&mut chain, "alice", "alice", 7, h2);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1), (7, h2)]));
+    assert_eq!(did.usage, counted_from(1, 2));
+    assert_eq!(did.changed, vec![(alice, 7, h2)]);
+    let did = set_entry(&mut chain, "alice", "alice", 3, h3);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h1), (3, h3), (7, h2)])
+    );
+    assert_eq!(did.usage, counted_from(2, 3));
+    assert_eq!(did.changed, vec![(alice, 3, h3)]);
+    // an entry changed: the row is as long as it was. (Two kinds may name
+    // the same hash.)
+    let did = set_entry(&mut chain, "alice", "alice", site, h2);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h2), (3, h3), (7, h2)])
+    );
+    assert_eq!(did.usage, NOT_COUNTED);
+    assert_eq!(did.changed, vec![(alice, site, h2)]);
+    let did = set_entry(&mut chain, "alice", "alice", 255, h4);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h2), (3, h3), (7, h2), (255, h4)])
+    );
+    assert_eq!(did.usage, counted_from(3, 4));
+
+    // another account's entries are another row
+    let did = set_entry(&mut chain, "bob", "bob", 3, h1);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "bob"), Some(vec![(3, h1)]));
+    assert_eq!(did.usage, counted_from(0, 1));
+    assert_eq!(did.changed, vec![(account("bob"), 3, h1)]);
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h2), (3, h3), (7, h2), (255, h4)])
+    );
+
+    // THE HASH OF ALL ZEROS REMOVES the entry of that kind: from the
+    // middle, from the end, from the start
+    let zero = [0u8; 32];
+    let did = set_entry(&mut chain, "alice", "alice", 3, zero);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h2), (7, h2), (255, h4)])
+    );
+    assert_eq!(did.usage, counted_from(4, 3));
+    assert_eq!(did.changed, vec![(alice, 3, zero)]);
+    let did = set_entry(&mut chain, "alice", "alice", 255, zero);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h2), (7, h2)]));
+    assert_eq!(did.usage, counted_from(3, 2));
+    let did = set_entry(&mut chain, "alice", "alice", site, zero);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(7, h2)]));
+    assert_eq!(did.usage, counted_from(2, 1));
+    assert_eq!(did.changed, vec![(alice, site, zero)]);
+    // the last entry removed: no row
+    let did = set_entry(&mut chain, "alice", "alice", 7, zero);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), None);
+    assert_eq!(did.usage, counted_from(1, 0));
+    assert_eq!(did.changed, vec![(alice, 7, zero)]);
+    assert_eq!(entries_of(&chain, "bob"), Some(vec![(3, h1)]));
+    // and set again after
+    let did = set_entry(&mut chain, "alice", "alice", site, h3);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h3)]));
+    assert_eq!(did.usage, counted_from(0, 1));
+
+    // KIND 0 IS NO ENTRY'S: it is refused, to set and to remove
+    for hash in [h1, zero] {
+        let did = set_entry(&mut chain, "alice", "alice", 0, hash);
+        refused_by("setcode", did.answer, ENTRY_KIND_ZERO);
+    }
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h3)]));
+    // The entries are not the code row: the account has no code.
+    assert!(code_of(&chain, "alice").is_none());
+}
+
+/// A WRITE THAT LEAVES THE ROW AS IT IS DOES NOTHING: the same hash set
+/// again, or the removal of an entry the account does not have. Nothing
+/// is put and nothing removed, so it is done even where the chain's state
+/// cannot be written (a query), where a write that changes the row is
+/// refused; and no event says an entry changed.
+#[test]
+fn setcode_a_write_that_leaves_the_entries_as_they_are_writes_nothing() {
+    let mut chain = Chain::new("setcode-entries-same");
+    let (h1, h2) = ([0x11u8; 32], [0x22u8; 32]);
+    let zero = [0u8; 32];
+    let site = psibase::SITE_KIND;
+    let did = set_entry(&mut chain, "alice", "alice", site, h1);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    let key = psio::to_key(&psibase::code_entries_key(account("alice")));
+    let stored = |chain: &Chain| -> Option<Vec<u8>> {
+        let row = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
+        row.map(|row| row.to_vec())
+    };
+    let row = stored(&chain).expect("alice's row");
+
+    // as a transaction's action
+    for (kind, hash) in [(site, h1), (2, zero), (255, zero)] {
+        let did = set_entry(&mut chain, "alice", "alice", kind, hash);
+        assert_eq!(did.answer, Ok(Vec::new()));
+        assert_eq!(did.usage, NOT_COUNTED);
+        assert_eq!(did.changed, Vec::new(), "nothing changed, nothing is said");
+        assert_eq!(stored(&chain), Some(row.clone()));
+    }
+    // an account with no row: the removal of an entry leaves it without
+    let did = set_entry(&mut chain, "bob", "bob", site, zero);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!((did.usage, did.changed), (NOT_COUNTED, Vec::new()));
+    assert_eq!(entries_of(&chain, "bob"), None);
+
+    // WHERE THE STATE CANNOT BE WRITTEN: the same three are done, and the
+    // writes that would change the row are refused by the node.
+    let query = |chain: &mut Chain, name: &str, kind: u8, hash: psibase::Checksum256| {
+        entry_act(
+            chain,
+            DbMode::rpc(),
+            name,
+            "setEntry",
+            entry(name, kind, hash),
+        )
+    };
+    for (kind, hash) in [(site, h1), (2, zero), (255, zero)] {
+        let did = query(&mut chain, "alice", kind, hash);
+        assert_eq!(did.answer, Ok(Vec::new()), "kind {kind}");
+        assert_eq!(did.changed, Vec::new());
+    }
+    assert_eq!(query(&mut chain, "bob", site, zero).answer, Ok(Vec::new()));
+    const NOT_WRITTEN_THERE: &str = "database cannot be written in subjective context";
+    for (kind, hash) in [(site, h2), (site, zero), (2, h2)] {
+        let did = query(&mut chain, "alice", kind, hash);
+        refused_by("the node", did.answer, NOT_WRITTEN_THERE);
+    }
+    let did = query(&mut chain, "bob", site, h1);
+    refused_by("the node", did.answer, NOT_WRITTEN_THERE);
+    assert_eq!(stored(&chain), Some(row));
+    assert_eq!(entries_of(&chain, "bob"), None);
+}
+
+/// Another account sets none of an account's entries, and removes none.
+/// Who may give the consent that lets another do it is who may give it for
+/// the account's code: the account itself, or the primary account of a
+/// sub-account. A consent is of the transaction it is given in.
+#[test]
+fn setcode_another_account_sets_no_entry_of_an_account() {
+    let mut chain = Chain::new("setcode-entries-who");
+    let (h1, h2) = ([0x11u8; 32], [0x22u8; 32]);
+    let zero = [0u8; 32];
+    let site = psibase::SITE_KIND;
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("setcode", result, text);
+
+    let did = set_entry(&mut chain, "bob", "alice", site, h1);
+    no(did.answer, ENTRY_NOT_AUTHORISED);
+    assert_eq!(entries_of(&chain, "alice"), None);
+    assert_eq!(
+        set_entry(&mut chain, "alice", "alice", site, h1).answer,
+        nothing
+    );
+    // not to change it, not to remove it, not to set another kind, and
+    // not to set it to what it is
+    for (kind, hash) in [(site, h2), (site, zero), (2, h2), (site, h1), (2, zero)] {
+        let did = set_entry(&mut chain, "bob", "alice", kind, hash);
+        no(did.answer, ENTRY_NOT_AUTHORISED);
+        assert_eq!(did.changed, Vec::new());
+        assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    }
+    // (privileged services have no leave of their own either)
+    for sender in ["setcode", "transact", "root"] {
+        let did = set_entry(&mut chain, sender, "alice", site, h2);
+        no(did.answer, ENTRY_NOT_AUTHORISED);
+    }
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    // nor the primary account of a sub-account, without its consent given
+    // in the transaction; the sub-account itself does
+    let did = set_entry(&mut chain, "alice", "alice+1", site, h1);
+    no(did.answer, ENTRY_NOT_AUTHORISED);
+    assert_eq!(entries_of(&chain, "alice+1"), None);
+    assert_eq!(
+        set_entry(&mut chain, "alice+1", "alice+1", site, h2).answer,
+        nothing
+    );
+    assert_eq!(entries_of(&chain, "alice+1"), Some(vec![(site, h2)]));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+
+    // WHO MAY CONSENT
+    no(
+        sc(&mut chain, "bob", "authEntry", entry("alice", site, h2)),
+        ENTRY_AUTH_BY,
+    );
+    no(
+        sc(&mut chain, "alice+1", "authEntry", entry("alice", site, h2)),
+        ENTRY_AUTH_BY,
+    );
+    no(
+        sc(&mut chain, "bob", "authEntry", entry("alice+1", site, h2)),
+        ENTRY_AUTH_BY,
+    );
+    no(
+        sc(&mut chain, "setcode", "authEntry", entry("alice", site, h2)),
+        ENTRY_AUTH_BY,
+    );
+    assert_eq!(
+        sc(&mut chain, "alice", "authEntry", entry("alice", site, h2)),
+        nothing
+    );
+    assert_eq!(
+        sc(&mut chain, "alice", "authEntry", entry("alice+1", site, h1)),
+        nothing
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "alice+1",
+            "authEntry",
+            entry("alice+1", site, h1)
+        ),
+        nothing
+    );
+    // (to a removal too: the hash of all zeros)
+    assert_eq!(
+        sc(&mut chain, "alice", "authEntry", entry("alice", site, zero)),
+        nothing
+    );
+    // there is no consent to an entry of kind 0
+    no(
+        sc(&mut chain, "alice", "authEntry", entry("alice", 0, h2)),
+        ENTRY_KIND_ZERO,
+    );
+    // A consent writes nothing, and it is of its transaction: each action
+    // above was one, and none of them left bob a leave.
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    for (name, hash) in [("alice", h2), ("alice", zero), ("alice+1", h1)] {
+        let did = set_entry(&mut chain, "bob", name, site, hash);
+        no(did.answer, ENTRY_NOT_AUTHORISED);
+    }
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    assert_eq!(entries_of(&chain, "alice+1"), Some(vec![(site, h2)]));
+}
+
+/// THE NUMBERS OF THE TWO ACTIONS, as an action of a transaction carries
+/// them (`MethodNumber::from_name`, the one function that makes a number of
+/// a name), and that no two actions of setcode have one number: the
+/// service finds an action by its number alone.
+#[test]
+fn setcodes_actions_each_have_a_number_of_their_own() {
+    let names = [
+        "init",
+        "setCode",
+        "authCode",
+        "stageCode",
+        "unstageCode",
+        "setCodeStaged",
+        "holdCode",
+        "releaseCode",
+        "setEntry",
+        "authEntry",
+        "setFlags",
+        "verifySeq",
+        "defaultVmVersion",
+        "setDefaultVmVersion",
+    ];
+    let numbers: std::collections::BTreeSet<u64> = names
+        .iter()
+        .map(|name| MethodNumber::from_name(name).value)
+        .collect();
+    assert_eq!(numbers.len(), names.len());
+    assert_eq!(MethodNumber::from_name("setEntry").value, SET_ENTRY_NUMBER);
+    assert_eq!(
+        MethodNumber::from_name("authEntry").value,
+        AUTH_ENTRY_NUMBER
+    );
+}
+const SET_ENTRY_NUMBER: u64 = 7907879074058469376;
+const AUTH_ENTRY_NUMBER: u64 = 3163919067425800192;
+
+/// One transaction in a block of its own: what its actions answered, and
+/// the events of changed entries it left in the block.
+fn entry_trx(
+    chain: &mut Chain,
+    actions: Vec<Action>,
+) -> (Result<Vec<Vec<u8>>, String>, Vec<EntryEvent>) {
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let answer = push(&bc, tapos_of(chain, 5), actions);
+    let changed = entry_events(&bc);
+    chain.finish(bc);
+    (answer, changed)
+}
+
+/// A CONSENT LETS EXACTLY ONE WRITE THROUGH: the write of that account's
+/// entry of that kind to that hash, in the transaction the consent was
+/// given in. It is used up by it, and it is no leave for another hash,
+/// another kind or another account.
+#[test]
+fn setcode_a_consent_lets_exactly_that_one_write_of_an_entry_through() {
+    let mut chain = Chain::with_transact(
+        "setcode-entries-consent",
+        TRANSACT_WASM.to_vec(),
+        true,
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
+            for name in ["alice", "bob", "carol"] {
+                actions.push(action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account(name),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ));
+            }
+            actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+            push(bc, boot, actions).unwrap();
+        },
+    );
+    let (h1, h2, h3) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32]);
+    let zero = [0u8; 32];
+    let site = psibase::SITE_KIND;
+    let alice = account("alice");
+    let auth = |giver: &str, name: &str, kind: u8, hash: psibase::Checksum256| {
+        action(giver, "setcode", "authEntry", entry(name, kind, hash))
+    };
+    let set = |sender: &str, name: &str, kind: u8, hash: psibase::Checksum256| {
+        action(sender, "setcode", "setEntry", entry(name, kind, hash))
+    };
+    let no = |(answer, changed): (Result<Vec<Vec<u8>>, String>, Vec<EntryEvent>)| {
+        transact_refused_by("setcode", answer, ENTRY_NOT_AUTHORISED);
+        assert_eq!(changed, Vec::new(), "a transaction that fails says nothing");
+    };
+
+    // Without a consent: refused, as an action of a transaction too.
+    no(entry_trx(&mut chain, vec![set("bob", "alice", site, h1)]));
+    assert_eq!(entries_of(&chain, "alice"), None);
+
+    // THE CONSENT, AND THE WRITE IT IS FOR
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h1),
+            set("bob", "alice", site, h1),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(changed, vec![(alice, site, h1)]);
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+
+    // NO SECOND WRITE: not the same one again, and not another
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "alice", site, h2),
+            set("bob", "alice", site, h2),
+        ],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "alice", site, h2),
+            set("carol", "alice", site, h2),
+        ],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "alice", site, h2),
+            set("bob", "alice", site, h3),
+        ],
+    ));
+    // NOT FOR ANOTHER HASH, ANOTHER KIND OR ANOTHER ACCOUNT
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "alice", site, h3),
+        ],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "alice", site, zero),
+        ],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![auth("alice", "alice", site, h2), set("bob", "alice", 2, h2)],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            set("bob", "carol", site, h2),
+        ],
+    ));
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("carol", "carol", site, h2),
+            set("bob", "alice", site, h2),
+        ],
+    ));
+    // (every one of those failed whole: nothing of them is there)
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+    assert_eq!(entries_of(&chain, "carol"), None);
+
+    // NOT IN A LATER TRANSACTION
+    let (answer, changed) = entry_trx(&mut chain, vec![auth("alice", "alice", site, h2)]);
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(changed, Vec::new(), "a consent changes no entry");
+    no(entry_trx(&mut chain, vec![set("bob", "alice", site, h2)]));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h1)]));
+
+    // TWO CONSENTS, TWO WRITES, in either order; the account's own write
+    // between them needs none and uses none up
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h2),
+            auth("alice", "alice", 2, h3),
+            set("alice", "alice", 9, h1),
+            set("carol", "alice", 2, h3),
+            set("bob", "alice", site, h2),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(
+        changed,
+        vec![(alice, 9, h1), (alice, 2, h3), (alice, site, h2)]
+    );
+    assert_eq!(
+        entries_of(&chain, "alice"),
+        Some(vec![(site, h2), (2, h3), (9, h1)])
+    );
+    // the same consent given twice is two: one for each write. (The
+    // second write changes nothing, and still needs its own.)
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", site, h3),
+            auth("alice", "alice", site, h3),
+            set("bob", "alice", site, h3),
+            set("bob", "alice", site, h3),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(changed, vec![(alice, site, h3)]);
+
+    // A CONSENT TO A REMOVAL is for the removal
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice", 2, zero),
+            set("bob", "alice", 2, zero),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(changed, vec![(alice, 2, zero)]);
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h3), (9, h1)]));
+
+    // THE PRIMARY ACCOUNT CONSENTS FOR ITS SUB-ACCOUNT
+    let (answer, changed) = entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice+1", site, h1),
+            set("bob", "alice+1", site, h1),
+        ],
+    );
+    assert_eq!(answer, Ok(Vec::new()));
+    assert_eq!(changed, vec![(account("alice+1"), site, h1)]);
+    assert_eq!(entries_of(&chain, "alice+1"), Some(vec![(site, h1)]));
+    // (and that consent was for the sub-account, not for the primary)
+    no(entry_trx(
+        &mut chain,
+        vec![
+            auth("alice", "alice+1", site, h2),
+            set("bob", "alice", site, h2),
+        ],
+    ));
+    assert_eq!(entries_of(&chain, "alice"), Some(vec![(site, h3), (9, h1)]));
+}
+
+// ---------------------------------------------------------------------
 // The verify services: the claims and proofs they accept and refuse, with
 // the texts of the C++ services (packages/psibase_tests/test/
 // test_verifier_keys.cpp has the same cases).

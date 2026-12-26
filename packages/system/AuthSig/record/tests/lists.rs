@@ -11,12 +11,20 @@
 //! side is bent to the other here: a page the reader does not read as the
 //! file says is a finding about one of them.
 //!
-//! A CASE WITHOUT `pages` HAS NOT BEEN RUN YET, and the test of the pages
-//! fails on it in those words: nothing is held to bytes that are not there.
+//! A LIST ASKED BY ANYBODY BUT THE PARTNER (`refused` of a list: by the
+//! session of another account, and with no session) is not told, and the
+//! service's refusal is an answer: the list's field is null in it and is
+//! named as the field that failed, in the service's own words. This crate
+//! must read it as that (`failed` of the case: where, and the words), never
+//! as a list and never as bytes that are no answer.
+//!
+//! A CASE WITHOUT ITS BYTES (`pages`, or `answer` of a refused one) HAS NOT
+//! BEEN RUN YET, and its test fails on it in those words: nothing is held
+//! to bytes that are not there.
 
 mod common;
 
-use auth_sig_record::{first_page, List, Listed, Listing, RecoveryRequest, State};
+use auth_sig_record::{first_page, List, Listed, Listing, NotRecord, RecoveryRequest, State};
 use common::{file, hex, key_of, member, name, number, record_of, text, time_of, u32_of, unhex};
 use serde_json::Value;
 
@@ -184,4 +192,70 @@ fn a_partners_lists_are_asked_and_read_page_after_page_as_auth_sigs_own_vector_h
     assert!(normal[0].recovery_requests.is_empty());
     assert!(!waiting.contains(normal[0]));
     assert_eq!(accounts.len(), waiting.len() + 1);
+}
+
+/// THE FAULTS THIS CATCHES: a list the service refuses to who is not its
+/// partner read as a list (of no account, or of any), as bytes that are no
+/// answer, or as a refusal a caller cannot tell from the others. What the
+/// service answers anybody but the partner names the list's field as the
+/// one that failed, in words that begin `permission denied`: the reader
+/// hands on that field and those words, and says of them that who asks may
+/// not be told. And: a request that is not the one the partner's own
+/// session posts (who asks is not in a request).
+#[test]
+fn a_list_refused_to_who_is_not_its_partner_is_read_as_the_field_that_failed() {
+    for list in List::ALL {
+        let part = part(list);
+        let refused = member(&part, "refused").as_array().expect("`refused`");
+        // By the session of another account, and with no session.
+        assert_eq!(refused.len(), 2, "the refused cases of {}", list.field());
+        let mut by_nobody = 0;
+        for case in refused {
+            let said = text(case, "name");
+            let partner = text(case, "partner");
+            match member(case, "asker").as_str() {
+                Some(asker) => assert_ne!(asker, partner, "{said}"),
+                None => {
+                    assert!(member(case, "asker").is_null(), "{said}");
+                    by_nobody += 1;
+                }
+            }
+            let first = i32::try_from(member(case, "first").as_i64().expect("`first`")).unwrap();
+            let page = first_page(list, number(partner), first);
+            assert_eq!(
+                hex(page.request()),
+                text(case, "request"),
+                "the request of: {said}"
+            );
+
+            let answer = case.get("answer").unwrap_or_else(|| {
+                panic!(
+                    "{}, `{said}`: the case has no `answer`: the service's own test has not \
+                     written it yet",
+                    list.field()
+                )
+            });
+            let answer = unhex(answer.as_str().expect("`answer`"));
+            let why = match page.answered(&answer) {
+                Err(why) => why,
+                Ok(Listing::More(_)) => panic!("`{said}` was read as a page of a list"),
+                Ok(Listing::Whole(listed)) => {
+                    panic!("`{said}` was read as a list of {} accounts", listed.len())
+                }
+            };
+            let failed = member(case, "failed");
+            assert_eq!(
+                why,
+                NotRecord::Failed {
+                    at: text(failed, "at").to_string(),
+                    why: text(failed, "message").to_string(),
+                },
+                "{said}"
+            );
+            assert_eq!(text(failed, "at"), list.field(), "{said}");
+            assert_eq!(why.reason(), Some(text(failed, "message")), "{said}");
+            assert!(why.permission_denied(), "{said}");
+        }
+        assert_eq!(by_nobody, 1, "{}", list.field());
+    }
 }

@@ -702,6 +702,19 @@ fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
     )
 }
 
+/// A row of an account's further code entries (native table 34,
+/// gofractally/psibase#3374): `value` under `key` is held to the table's
+/// canonical form, whoever writes it, in a block and in a delta a joiner
+/// applies. The rule and the text of each refusal are the library's
+/// (`psibase::CodeEntriesRow::canonical`), the one check the service that
+/// writes the rows makes too. The node gives no kind and no hash any
+/// meaning.
+fn verify_code_entries_row(key: &[u8], value: &[u8]) -> Result<()> {
+    nt::CodeEntriesRow::canonical(key, value)
+        .map(|_| ())
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
 /// `verifyWriteConstrained`: a write to `native`. A table this node does not
 /// know stops it following the chain (the tripwire of common `db.hpp`).
 fn verify_write_constrained(
@@ -745,6 +758,8 @@ fn verify_write_constrained(
             return Ok(());
         }
         claim_gas_changed_by(put.current, &tc.proofs.borrow())
+    } else if table == nt::CODE_ENTRY_TABLE {
+        verify_code_entries_row(key, value)
     } else {
         debug_assert!(!service_written_native_table(table));
         Err(Error::caused(
@@ -891,6 +906,11 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     }
     let table = native_table_of(key);
     let checked = (|| {
+        // Deployment rows can be removed when a branch collapses. Recent
+        // block slots have a different format and can never be removed.
+        if table == nt::DEPLOYMENT_TABLE {
+            return crate::deployments::validate(key, value);
+        }
         let Some(value) = value else {
             return check_as(
                 (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
@@ -990,6 +1010,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
             check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
         } else if table == nt::CLAIM_GAS_TABLE {
             verify_claim_gas_row(key, value).map(|_| ())
+        } else if table == nt::CODE_ENTRY_TABLE {
+            verify_code_entries_row(key, value)
         } else {
             Err(Error::caused(
                 Cause::Argument,
@@ -1283,10 +1305,13 @@ fn verify_write_session(
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
 /// node's alone (the rows of the commits to delta sets, 25 and 26, the
-/// record of recent blocks, 30, and the binding of code ids, 31) or is not
-/// a table of this database: a service neither puts nor removes there.
+/// record of recent blocks, 30, the binding of code ids, 31, and the
+/// deployment tree, 33) or is not a table of this database: a service
+/// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
-/// removed by nobody ([`verify_remove_constrained`]).
+/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// code entries (34) is put and removed by a service: an account with no
+/// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE
@@ -1298,6 +1323,7 @@ fn service_written_native_table(table: nt::NativeTable) -> bool {
         || table == nt::SCHEDULED_SNAPSHOT_TABLE
         || table == nt::INDEX_CONFIG_TABLE
         || table == nt::CLAIM_GAS_TABLE
+        || table == nt::CODE_ENTRY_TABLE
 }
 
 /// `verifyRemoveConstrained`: the removal of a row of `native` (of a key

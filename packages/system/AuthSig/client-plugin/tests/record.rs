@@ -7,9 +7,13 @@
 //! the query service's own test wrote from the running service
 //! (packages/system/AuthSig/test/vectors/record-pql.json: the file itself,
 //! no copy of its cases), and checks that what it was asked is, byte for
-//! byte, the file's request: the one of the pair `prepared` of a case,
-//! where the account is the query's parameter. What the plugin then tells
-//! a screen is compared with the file's plain members.
+//! byte, the file's request: the one of a case of
+//! `recovery.recordWithRequests`, which asks the whole record and, with
+//! it, the ids of the sets of new keys that wait for the account's
+//! partner. ONE request: how many sets wait is told with the record, and
+//! nothing is asked a second time for it. What the plugin then tells a
+//! screen is compared with the file's plain members: the record
+//! `recovery.records` has for the account, and how many ids the case has.
 //!
 //! A PARTNER'S TWO LISTS (`partner_of`, `waiting`), with the same played
 //! host: it answers the pages the file has for a case (`recovery.lists`),
@@ -39,9 +43,13 @@ use serde_json::Value;
 
 const VECTOR: &str = include_str!("../../test/vectors/record-pql.json");
 
+/// The cases `status` is held to: an account's record asked with the ids
+/// of its sets of new keys (`recovery.recordWithRequests`).
 fn cases() -> Vec<Value> {
-    let file: Value = serde_json::from_str(VECTOR).expect("the vector file is JSON");
-    file["cases"].as_array().expect("`cases`").clone()
+    member(member(&recovery(), "recordWithRequests"), "cases")
+        .as_array()
+        .expect("`cases`")
+        .clone()
 }
 
 fn case(account: &str) -> Value {
@@ -68,6 +76,13 @@ fn unhex(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
         .collect()
+}
+
+/// WHAT A PERSON READS where the service said that whoever asks may not be
+/// told: these words and no others, with the account that was asked about.
+/// They are written out here, not taken from what is tested.
+fn not_signed_in_as(account: &str) -> String {
+    format!("You are not signed in as {account}.")
 }
 
 fn number(name: &str) -> u64 {
@@ -192,12 +207,12 @@ fn status(user: &str, account: &str, service: Service) -> (Result<Status, Error>
     )
 }
 
-/// The one query the plugin may ask for `case`: the `request` of the file's
-/// pair `prepared`, as a compiled query.
+/// The one query the plugin may ask for `case`: the case's `request`, as a
+/// compiled query.
 fn the_request(case: &Value) -> Asked {
     Asked::Query {
         content_type: host::PQL.to_string(),
-        body: unhex(text(member(case, "prepared"), "request")),
+        body: unhex(text(case, "request")),
     }
 }
 
@@ -224,23 +239,41 @@ fn key_info(key: &Value) -> KeyInfo {
     }
 }
 
-/// What a screen is told of a case, from the file's plain members.
+/// What `recovery.records` stores for `account`: its record and its sets
+/// of new keys, in plain members.
+fn stored(account: &str) -> Value {
+    member(&recovery(), "records")
+        .as_array()
+        .expect("`records`")
+        .iter()
+        .find(|held| held["record"]["account"] == account)
+        .unwrap_or_else(|| panic!("the file stores no `{account}`"))
+        .clone()
+}
+
+/// What a screen is told of a case, from the file's plain members: the
+/// record the file stores for the case's account, and HOW MANY ids the
+/// case has (a number: 0 where no set waits). A case whose `ids` are null
+/// has no record, and nothing is said of it but that.
 fn told(case: &Value) -> Status {
     let account = text(case, "account").to_string();
-    let record = member(case, "record");
-    if record.is_null() {
+    let Some(ids) = member(case, "ids").as_array() else {
         return Status {
             account,
             ..Status::default()
         };
-    }
-    // Not asked with one account's record: not read, which is not 0.
-    told_of(account, record, None)
+    };
+    let sets = u32::try_from(ids.len()).expect("32 bits");
+    told_of(
+        account.clone(),
+        member(&stored(&account), "record"),
+        Some(sets),
+    )
 }
 
 /// What a screen is told of `record`, a record of the file in its plain
 /// members, under the name `account`. `sets`: how many sets of new keys
-/// were read with it; none: they were not read.
+/// were read with it; none: no record was read (it is said of no record).
 fn told_of(account: String, record: &Value, sets: Option<u32>) -> Status {
     let name = |of: &Value, member_name: &str| {
         member(of, member_name)
@@ -274,29 +307,32 @@ fn told_of(account: String, record: &Value, sets: Option<u32>) -> Status {
 }
 
 /// THE FAULTS THIS CATCHES: the plugin asking the service anything but the
-/// request of the file (other bytes; the text door; a second question), or
-/// telling a screen something else than the file's plain members say of
-/// the answer (the owner key as the sign-in key, a key under another
-/// checker's name, a record where there is none). Where there is no record
-/// the list of checkers is not asked for.
+/// request of the file (other bytes; the text door; the record asked
+/// WITHOUT the sets that wait; a second question for them), or telling a
+/// screen something else than the file's plain members say of the answer
+/// (the owner key as the sign-in key, a key under another checker's name,
+/// a record where there is none; another number of waiting sets than the
+/// service stores, or no number where they were read). Where there is no
+/// record the list of checkers is not asked for.
 #[test]
 fn an_accounts_status_is_what_the_vectors_answer_says() {
     let cases = cases();
-    assert_eq!(cases.len(), 5);
+    assert_eq!(cases.len(), 3);
     for case in &cases {
         let account = text(case, "account");
         let answer = unhex(text(case, "answer"));
         let (status, asked) = status("zoe", account, Service::Answers(&answer));
         let said = text(case, "name");
         assert_eq!(status.as_ref().ok(), Some(&told(case)), "{said}");
+        // ONE request of the service, whatever it answers.
         let mut expected = vec![the_request(case)];
-        if !member(case, "record").is_null() {
+        if !member(case, "ids").is_null() {
             expected.push(Asked::Checkers);
         }
         assert_eq!(asked, expected, "{said}");
     }
 
-    // What the cases say, in so many words, of three of them.
+    // What the cases say, in so many words.
     let of = |account: &str| {
         status(
             "zoe",
@@ -306,39 +342,42 @@ fn an_accounts_status_is_what_the_vectors_answer_says() {
         .0
         .unwrap()
     };
+    // nobody: no record, and so no number of sets either.
     let nobody = of("nobody");
     assert!(!nobody.found && nobody.sign_in.checker.is_empty());
-    let dave = of("dave");
-    assert_eq!(
-        (dave.state.as_str(), dave.until.as_str()),
-        ("paused", "2100-01-01T00:00:00Z")
-    );
-    let pending = dave.pending.expect("what is pending");
-    assert_eq!(
-        (pending.kind.as_str(), pending.requested.as_str()),
-        ("ownerKeys", "2099-12-31T00:00:00Z")
-    );
-    // erin: the sign-in key is the ACTIVE key, under the code `verify-r1`
-    // holds; the owner key is stored with an id whose code nobody holds.
-    let erin = of("erin");
+    assert_eq!(nobody.recovery_requests, None);
+    // heidi: in use. The sign-in key is the ACTIVE key, each key with its
+    // own number and ending; no set waits, which is the number 0, read.
+    let heidi = of("heidi");
+    assert_eq!((heidi.state.as_str(), heidi.until.as_str()), ("normal", ""));
     assert_eq!(
         (
-            erin.sign_in.checker.as_slice(),
-            erin.sign_in.checker_account.as_str(),
-            erin.sign_in.sequence,
-            erin.sign_in.ending.as_str()
+            heidi.sign_in.checker.as_slice(),
+            heidi.sign_in.checker_account.as_str(),
+            heidi.sign_in.sequence,
+            heidi.sign_in.ending.as_str()
         ),
-        (&unhex("98a79e4eef215b72")[..], "verify-r1", 2, "LCwsLCwg")
+        (&unhex("98a79e4eef215b72")[..], "verify-r1", 2, "QkJCQkJA")
     );
     assert_eq!(
-        (
-            erin.owner.checker.as_slice(),
-            erin.owner.checker_account.as_str(),
-            erin.owner.sequence,
-            erin.owner.ending.as_str()
-        ),
-        (&unhex("1234567890123456")[..], "", 1, "KysrKysg")
+        (heidi.owner.sequence, heidi.owner.ending.as_str()),
+        (1, "QUFBQUFA")
     );
+    assert_eq!(heidi.recovery_requests, Some(0));
+    // frank: frozen, and two sets of new keys wait for `pat`.
+    let frank = of("frank");
+    assert_eq!(
+        (
+            frank.state.as_str(),
+            frank.partner.as_str(),
+            frank.sign_in.sequence,
+            frank.sign_in.ending.as_str(),
+            frank.owner.sequence,
+            frank.owner.ending.as_str()
+        ),
+        ("frozen", "pat", 5, "RkZGRkZA", 4, "RUVFRUVA")
+    );
+    assert_eq!(frank.recovery_requests, Some(2));
 }
 
 /// THE FAULT THIS CATCHES: the signed-in account's own status asked under
@@ -346,11 +385,11 @@ fn an_accounts_status_is_what_the_vectors_answer_says() {
 /// is the one of who is signed in.
 #[test]
 fn with_no_account_named_the_signed_in_accounts_record_is_asked() {
-    let alice = case("alice");
-    let answer = unhex(text(&alice, "answer"));
-    let (own, asked) = status("alice", "", Service::Answers(&answer));
-    assert_eq!(own.ok(), Some(told(&alice)));
-    assert_eq!(asked, [the_request(&alice), Asked::Checkers]);
+    let heidi = case("heidi");
+    let answer = unhex(text(&heidi, "answer"));
+    let (own, asked) = status("heidi", "", Service::Answers(&answer));
+    assert_eq!(own.ok(), Some(told(&heidi)));
+    assert_eq!(asked, [the_request(&heidi), Asked::Checkers]);
     // Nobody signed in, and nobody named: nothing is asked.
     let (nobodys, asked) = status("", "", Service::Answers(&answer));
     let why = nobodys.unwrap_err();
@@ -361,40 +400,67 @@ fn with_no_account_named_the_signed_in_accounts_record_is_asked() {
     assert!(asked.is_empty());
 }
 
-/// `answer` with the first place where the 8 bytes `id` stand made 8 zero
+/// `answer` with the `nth` place where the 8 bytes `id` stand made 8 zero
 /// bytes.
-fn without_id(answer: &[u8], id: &str) -> Vec<u8> {
+fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
     let id = unhex(id);
     let at = answer
         .windows(8)
-        .position(|window| window == id.as_slice())
-        .expect("the id is in the answer");
+        .enumerate()
+        .filter(|(_, window)| *window == id.as_slice())
+        .map(|(at, _)| at)
+        .nth(nth)
+        .expect("the id is in the answer that many times");
     let mut out = answer.to_vec();
     out[at..at + 8].fill(0);
     out
 }
 
+/// The answer the file has to the record asked WITHOUT the sets that wait
+/// (`cases`, the pair `prepared`), for `account`.
+fn answer_without_sets(account: &str) -> Vec<u8> {
+    let file: Value = serde_json::from_str(VECTOR).expect("the vector file is JSON");
+    let case = member(&file, "cases")
+        .as_array()
+        .expect("`cases`")
+        .iter()
+        .find(|case| case["account"] == account)
+        .unwrap_or_else(|| panic!("no case for `{account}`"))
+        .clone();
+    unhex(text(member(&case, "prepared"), "answer"))
+}
+
 /// THE FAULTS THIS CATCHES: something that is no record told as "this
-/// account has no record" or as a record; "you may not be told" not told
-/// apart from the other refusals (it is the failure `not-signed-in`, in
-/// the service's own words); a key whose stored id is 8 zero bytes shown
-/// as a key; and a failure of the host said in other words than its own.
+/// account has no record" or as a record; a record that was answered
+/// WITHOUT the sets that wait told as one of which none waits (a count
+/// that was not read is not 0); "you may not be told" not told apart from
+/// the other refusals (it is the failure `not-signed-in`), or told in the
+/// service's sentence, which is no sentence for a person (the words are
+/// the plugin's own: [`not_signed_in_as`]); a key whose stored id is 8
+/// zero bytes shown as a key; and a failure of the host said in other
+/// words than its own.
 /// After a refusal nothing more is asked: not the list of checkers, and
 /// not the same question by another door.
 #[test]
 fn what_is_no_record_fails_the_read_in_words() {
-    let erin = case("erin");
-    let answer = unhex(text(&erin, "answer"));
+    let frank = case("frank");
+    let answer = unhex(text(&frank, "answer"));
     let refused = |service: Service| {
-        let (status, asked) = status("zoe", "erin", service);
-        assert_eq!(asked, [the_request(&erin)]);
+        let (status, asked) = status("zoe", "frank", service);
+        assert_eq!(asked, [the_request(&frank)]);
         status.expect_err("no record was read")
     };
     let said = |why: &Error| (why.kind().to_string(), why.text().to_string());
     let plain = |text: &str| (kind::PLUGIN.to_string(), text.to_string());
 
-    // The sign-in key's id is 8 zero bytes.
-    let why = refused(Service::Answers(&without_id(&answer, "98a79e4eef215b72")));
+    // The sign-in key's id is 8 zero bytes (frank's keys have one id: the
+    // owner key's is its first place in the answer, the sign-in key's its
+    // second).
+    let why = refused(Service::Answers(&without_id(
+        &answer,
+        "98a79e4eef215b72",
+        1,
+    )));
     assert_eq!(
         said(&why),
         plain(
@@ -403,16 +469,15 @@ fn what_is_no_record_fails_the_read_in_words() {
         )
     );
 
-    // The service refused the request: who asks may not be told.
+    // The service refused the request: who asks may not be told. The
+    // kind says so, and the words are for a person: the account that was
+    // asked about, and nothing of the service's sentence.
     let why = refused(Service::Answers(
         b"\x01permission denied: only the partner is told",
     ));
     assert_eq!(
         said(&why),
-        (
-            kind::NOT_SIGNED_IN.to_string(),
-            "permission denied: only the partner is told".to_string()
-        )
+        (kind::NOT_SIGNED_IN.to_string(), not_signed_in_as("frank"))
     );
     // It refused for another reason; and it has other definitions.
     let why = refused(Service::Answers(b"\x01the query is too large"));
@@ -431,8 +496,12 @@ fn what_is_no_record_fails_the_read_in_words() {
              than this was built for"
         )
     );
-    // Bytes that are no answer: none at all, and the answer cut short.
-    for bytes in [&[][..], &answer[..answer.len() - 1]] {
+    // Bytes that are no answer to what was asked: none at all, the answer
+    // cut short, and the answer to the record asked without its sets (of
+    // an account that has a record: it is not told as a record of which
+    // no set waits).
+    let without_sets = answer_without_sets("alice");
+    for bytes in [&[][..], &answer[..answer.len() - 1], &without_sets[..]] {
         let why = refused(Service::Answers(bytes));
         assert_eq!(why.kind(), kind::PLUGIN);
         assert!(
@@ -444,13 +513,13 @@ fn what_is_no_record_fails_the_read_in_words() {
             why.text()
         );
     }
-    // Another account's record: alice's, where erin's was asked.
-    let why = refused(Service::Answers(&unhex(text(&case("alice"), "answer"))));
+    // Another account's record: heidi's, where frank's was asked.
+    let why = refused(Service::Answers(&unhex(text(&case("heidi"), "answer"))));
     assert_eq!(
         said(&why),
         plain(
             "the account's record cannot be read: the account service answered the record of \
-             `alice`, not of `erin`"
+             `heidi`, not of `frank`"
         )
     );
     // The host could not ask: its own words and kind.
@@ -505,20 +574,14 @@ fn accounts_of(case: &Value) -> Vec<String> {
 /// as one that waits: its record, and HOW MANY sets of new keys the file
 /// stores for it (read with it, so a number: 0 where none waits).
 fn told_waiting(account: &str) -> Status {
-    let recovery = recovery();
-    let held = member(&recovery, "records")
-        .as_array()
-        .expect("`records`")
-        .iter()
-        .find(|held| held["record"]["account"] == account)
-        .unwrap_or_else(|| panic!("the file stores no `{account}`"));
-    let sets = member(held, "recoveryRequests")
+    let held = stored(account);
+    let sets = member(&held, "recoveryRequests")
         .as_array()
         .expect("`recoveryRequests`")
         .len();
     told_of(
         account.to_string(),
-        member(held, "record"),
+        member(&held, "record"),
         Some(u32::try_from(sets).expect("32 bits")),
     )
 }
@@ -664,9 +727,10 @@ fn a_partners_lists_are_read_to_their_end_and_told_as_the_vector_has_them() {
 /// a later page could not be read (a partner would be shown some of its
 /// accounts as all of them); something that is no page told as "no
 /// account"; "you may not be told", said by the service in an answer, not
-/// told apart from the other refusals (it is the failure `not-signed-in`,
-/// in the service's own words); a failure of the host said in other words
-/// or under another kind than its own, or read for what it means; and
+/// told apart from the other refusals (it is the failure `not-signed-in`)
+/// or told in the service's sentence (the words are the plugin's own:
+/// [`not_signed_in_as`]); a failure of the host said in other words or
+/// under another kind than its own, or read for what it means; and
 /// anything asked after a refusal (the list of checkers is not).
 #[test]
 fn a_list_that_is_not_read_whole_is_not_told() {
@@ -745,7 +809,7 @@ fn a_list_that_is_not_read_whole_is_not_told() {
             )]),
             (
                 kind::NOT_SIGNED_IN.to_string(),
-                "permission denied: only the partner is told".to_string(),
+                not_signed_in_as(partner),
                 1
             ),
             "{method}"
@@ -759,8 +823,10 @@ fn a_list_that_is_not_read_whole_is_not_told() {
             "{method}"
         );
         // A host's failure is handed on as the host said it, under the
-        // host's kind, whatever its words are: nothing here reads them.
-        // (These are the words of a node that refused the request itself.)
+        // host's kind, whatever its words are: nothing here reads them,
+        // not even where they carry a service's `permission denied`. (So a
+        // host worded a list refused by ABORTING the request, which the
+        // service did once; it answers the refusal now.)
         let hosts = "the node refused the query (500): permission denied: the accounts of the \
                      recovery partner 'pat' are answered to 'pat' only, signed in to auth-sig";
         assert_eq!(
@@ -773,6 +839,89 @@ fn a_list_that_is_not_read_whole_is_not_told() {
             plain(hosts.to_string(), 1),
             "{method}"
         );
+    }
+}
+
+/// THE FAULTS THIS CATCHES: a list the service refuses told as a list, or
+/// failed under a kind a screen cannot tell from "the record cannot be
+/// read"; and THE SERVICE'S SENTENCE SHOWN TO A PERSON. The service's
+/// answer to anybody but the partner (`refused` of a list in the file: the
+/// session of another account, and no session) names the list's field as
+/// failed, in words that begin `permission denied` and name a service:
+/// words for who builds a reader. They DECIDE: the plugin fails as
+/// `not-signed-in`, and asks nothing more. They are not handed on: what a
+/// person reads is the plugin's own [`not_signed_in_as`] with the partner
+/// that was asked about, and nothing of the service's sentence. (The
+/// plugin asks for who is signed in HERE; the file's answers are what a
+/// node says whose session for that request is another's or nobody's.)
+///
+/// A case without `answer` has not been run by the service's own test yet,
+/// and this fails on it in those words.
+#[test]
+fn a_list_the_service_refuses_is_not_signed_in_in_words_for_a_person() {
+    for (method, body, list) in lists() {
+        let lists = recovery();
+        let refused = member(&lists, "lists")
+            .as_array()
+            .expect("`lists`")
+            .iter()
+            .find(|part| part["field"] == list.field())
+            .unwrap_or_else(|| panic!("the file has no list `{}`", list.field()))["refused"]
+            .as_array()
+            .expect("`refused`")
+            .clone();
+        // By the session of another account, and with no session.
+        assert_eq!(refused.len(), 2, "{method}");
+        for case in &refused {
+            let said = text(case, "name");
+            let partner = text(case, "partner");
+            let answer = case.get("answer").unwrap_or_else(|| {
+                panic!(
+                    "`{said}`: the case has no `answer`: the service's own test has not written \
+                     it yet"
+                )
+            });
+            let answer = unhex(answer.as_str().expect("`answer`"));
+            let (told, asked) = call_in_turn(
+                partner,
+                method,
+                body.clone(),
+                &[
+                    Service::Answers(&answer),
+                    Service::Fails("host: asked on after a refusal"),
+                ],
+            );
+            let why = told.expect_err("no list was read");
+            assert_eq!(
+                (why.kind(), why.text()),
+                (kind::NOT_SIGNED_IN, not_signed_in_as(partner).as_str()),
+                "{said}"
+            );
+            // The service's sentence is what the answer carried, and none
+            // of it is in what is handed on.
+            let services = text(member(case, "failed"), "message");
+            assert!(
+                services.starts_with("permission denied") && services.contains("auth-sig"),
+                "{said}: {services}"
+            );
+            for shown in [services, "permission denied", "auth-sig"] {
+                assert!(
+                    !why.text().contains(shown),
+                    "{said}: {:?} shows {shown:?}",
+                    why.text()
+                );
+            }
+            // One query: the first page's, as the maker makes it.
+            let first = auth_sig_record::first_page(list, number(partner), auth_sig_record::PAGE);
+            assert_eq!(
+                asked,
+                [Asked::Query {
+                    content_type: host::PQL.to_string(),
+                    body: first.request().to_vec(),
+                }],
+                "{said}"
+            );
+        }
     }
 }
 

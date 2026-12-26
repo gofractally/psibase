@@ -151,6 +151,9 @@ interface queries {
     }
 
     /// The record of `account`, or none if it is not a key-controlled account.
+    ///
+    /// Callable only by auth-sig's own page: any other app is refused in
+    /// words, as for the two lists below, and no trust level opens it.
     get-status: func(account: string) -> result<option<account-status>, error>;
 
     /// The accounts whose recovery partner is `partner`. The service answers
