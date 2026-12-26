@@ -1263,6 +1263,76 @@ fn a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles() {
     }
 }
 
+/// A module with one table, which a call grows by what it is given.
+fn growing_table() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (table 1 funcref)
+             (func (export "called") (param i64 i64 i64 i32 i32))
+             (func (export "grow") (param i32) (result i32)
+               (table.grow (ref.null func) (local.get 0)))
+             (func (export "size") (result i32) (table.size)))"#,
+    )
+    .unwrap()
+}
+
+/// The engine of a claim's run, without a pool and with one, as a node
+/// has both: an instance comes from the pool, or from the engine without
+/// one where no slot is free.
+fn claim_engines() -> [(&'static str, Runtime<()>); 2] {
+    let without = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
+    let with = EngineOptions::pooled(FloatProfile::Strict, false, 4).metered_every_operator();
+    [
+        ("without a pool", Runtime::<()>::new(without, &[]).unwrap()),
+        ("from the pool", Runtime::<()>::new(with, &[]).unwrap()),
+    ]
+}
+
+/// A GROW IS ANSWERED BY THE CHAIN'S LIMITS AND BY NOTHING OF THE NODE: an
+/// instance comes from the pool or, where no slot is free, from the engine
+/// without one, and which of the two a node gives is its own matter (the
+/// size of its pool, what else it is running). So a table grows alike in
+/// both. Under limits that allow one element more than a slot of the pool
+/// holds, a table made with one element is granted the grow to the limit
+/// by both, and refused one more by both.
+#[test]
+fn a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one() {
+    let slot = EngineOptions::pooled(FloatProfile::Strict, false, 4).pool_table_elements;
+    let mut options = VmOptions::default();
+    options.max_table_elements = slot + 1;
+    options.check_ceilings().unwrap();
+    let wasm = growing_table();
+    let admitted = psizam::admission::admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap();
+    let mut answers = Vec::new();
+    for (which, runtime) in claim_engines() {
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &admitted.costs, None)
+            .unwrap();
+        let mut instance = runtime
+            .instantiate(&module, (), InstanceLimits::of(&options))
+            .unwrap();
+        instance.set_fuel(1 << 30);
+        instance.init_without_start(1 << 20).unwrap();
+        let mut ask = |name: &str, by: &[Value]| match instance.call_dynamic(name, by).unwrap()[..]
+        {
+            [Value::I32(answer)] => answer,
+            ref other => panic!("{other:?}"),
+        };
+        let to_the_limit = ask("grow", &[Value::I32(slot as i32)]);
+        let one_more = ask("grow", &[Value::I32(1)]);
+        answers.push((which, to_the_limit, one_more, ask("size", &[])));
+    }
+    let granted = (1, -1, slot as i32 + 1);
+    assert_eq!(
+        answers,
+        [
+            ("without a pool", granted.0, granted.1, granted.2),
+            ("from the pool", granted.0, granted.1, granted.2),
+        ]
+    );
+}
+
 /// WHAT THE LARGEST INSTANCE THE LIMITS FOR PROOFS ALLOW TAKES TO MAKE, TO
 /// DIRTY AND TO END (doc/consensus/claims-build.md, 4.1, "The numbers":
 /// what `setup` stands for). On an engine that counts a claim's gas, with
