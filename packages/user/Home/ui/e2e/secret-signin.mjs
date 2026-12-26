@@ -109,7 +109,8 @@ const walk = async (view) => {
         await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
         const came = await signUpWithSecretKey({ page: p.page, context, root, name: A, secret, touch });
         p.page = came.page;
-        check(came.said.title === "Use a secret key instead", `the key's screen is headed "${came.said.title}"`);
+        // (The key is what the vault's page asks for first on this road, `other=1`: nothing is "instead" of anything there.)
+        check(came.said.title === "Use your secret key", `the key's screen is headed "${came.said.title}"`);
         check(/anyone who has it can use the account/.test(came.said.lede) && came.said.lede.includes(`vault.${root.replace(/:\d+$/, "")}`), `the key's screen says: "${came.said.lede}"`);
         none("signing up");
         return `${came.did.join("; ")}; the screen said "${came.said.lede}"`;

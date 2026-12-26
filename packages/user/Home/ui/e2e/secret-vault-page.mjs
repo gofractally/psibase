@@ -200,8 +200,11 @@ const walk = async (view) => {
         const at = read.search(/passkey/i);
         check(at < 0, `${where} says "passkey" to an account that has none: "…${read.slice(Math.max(0, at - 70), at + 70)}…"`);
     };
-    /** The key's screen on the vault's passkey page: its way back is the one way round to a passkey. */
-    const KEY_SCREEN = { at: "#sk-back", words: "Use a passkey instead" };
+    /**
+     * The key's screen on the vault's passkey page, where the key is what is asked for first: its way back is the one
+     * way round to a passkey, and neither it nor the screen's title says "instead".
+     */
+    const KEY_SCREEN = { at: "#sk-back", words: "Use a passkey" };
 
     /** The vault's own page says its vault is `state` ("none", "locked", "unlocked"). */
     const stateIs = async (state) => {
@@ -288,7 +291,7 @@ const walk = async (view) => {
         await keyAskedAtOnce("unlocking the vault");
         // ANOTHER KEY: it opens nothing here, the page says so of a secret key, and the key is asked for again.
         const said = await typeSecretKey(p.page, root, newSecretKey(), { touch });
-        check(said.title === "Use a secret key instead", `the key's screen is headed "${said.title}"`);
+        check(said.title === "Use your secret key", `the key's screen is headed "${said.title}"`);
         const refused = await p.page
             .waitForFunction(() => document.getElementById("title")?.textContent === "The vault was not opened" && !!document.getElementById("act")?.getClientRects().length, null, { timeout: T })
             .then(
@@ -367,7 +370,7 @@ const walk = async (view) => {
             // (Small text under the one button, as on the sign-in page: no second button.)
             check(await page.locator("#cl-other-way").evaluate((b) => b.classList.contains("link") && !b.classList.contains("primary")), "the way round under the button is drawn as a second button");
             const what = await text("#cl-what");
-            check(what.includes(`It is handed the secret your secret key makes for ${A}:`), `the page says of what the terminal is handed: "${what}"`);
+            check(what.includes(`It is handed ${A}'s vault secret:`), `the page says of what the terminal is handed: "${what}"`);
             const about = await text("#cl-about");
             check(about.startsWith("The account's owner key stays with its secret key."), `the page's list says: "${about}"`);
             const WAY_ROUND = { at: "#cl-other-way", words: "Use a passkey" };
@@ -380,7 +383,7 @@ const walk = async (view) => {
             const title = await text("#key-title");
             const detail = await text("#key-detail");
             check(title === "Confirm with your secret key", `the key's screen is headed "${title}"`);
-            check(detail.includes(`Handing the signing key of ${A}, and the secret your secret key makes for ${A} `), `the key's screen says: "${detail}"`);
+            check(detail.includes(`Handing the signing key of ${A}, and ${A}'s vault secret `), `the key's screen says: "${detail}"`);
             check((await text("#sk-back")) === "Back", `the key's screen's way back reads "${await text("#sk-back")}"`);
             await namesNoPasskey("the terminal's page, the key's screen", undefined, page);
             const form = await page.evaluate(() => {
