@@ -1942,9 +1942,10 @@ mod tests {
         let uri =
             format!("pkcs11:token=psibase-test;object=p384?module-path={module}&pin-value={PIN}");
         let signer = load_private_key(&uri).unwrap();
-        let claim = signer.get_claim();
-        assert_eq!(claim.service, crate::VERIFY_384);
-        let pubkey = claim.rawData;
+        // (a signer knows its key, not which code checks it on a chain:
+        // what is held of the key here is that it is a P-384 one)
+        let pubkey = signer.public_key();
+        assert!(crate::ec_point(&pubkey, crate::KeyType::Secp384r1).is_some());
         let mut refused = std::collections::BTreeMap::<&str, u32>::new();
         for i in 0u32..64 {
             let data = i.to_le_bytes();

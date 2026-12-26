@@ -8812,10 +8812,7 @@ mod callback_mode {
     /// for `transact` to read: `CALL`, or [`goto`] an account.
     pub fn transaction(data: &[u8]) -> Transaction {
         Transaction {
-            tapos: Tapos {
-                refBlockSuffix: 1,
-                ..Default::default()
-            },
+            tapos: Tapos::default(),
             actions: vec![Action {
                 sender: conf(),
                 service: conf(),
@@ -8831,12 +8828,8 @@ mod callback_mode {
     }
 
     fn genesis() -> SignedTransaction {
-        let service = |name: &str, flags: u64, code: Vec<u8>| GenesisService {
-            service: account(name),
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code,
+        let service = |name: &str, flags: u64, code: Vec<u8>| {
+            GenesisService::of_module(account(name), flags, 1, &code)
         };
         let then_told_and_goes_on = format!(
             "(drop (call $call (local.get $service) (i64.const {}) (i64.const 0) \
@@ -8851,13 +8844,12 @@ mod callback_mode {
                     debug: None,
                     memo: String::new(),
                     services: vec![
-                        GenesisService {
-                            service: psibase::TRANSACTION_SERVICE,
-                            flags: CodeRow::IS_PRIVILEGED,
-                            vmType: 0,
-                            vmVersion: 1,
-                            code: transact(),
-                        },
+                        GenesisService::of_module(
+                            psibase::TRANSACTION_SERVICE,
+                            CodeRow::IS_PRIVILEGED,
+                            1,
+                            &transact(),
+                        ),
                         service("cb", CodeRow::ALLOW_CALLBACK_MODE, says("setRetval", "ok")),
                         service("aborts", 0, says("abortMessage", "no")),
                         service("denies", 0, says("abortMessage", "theirs")),
@@ -8918,19 +8910,15 @@ mod callback_mode {
         /// callback mode): a node-local service that stands for a
         /// chain's, as the node's own packages are stored.
         fn runs_its_own(&self, account: AccountNumber, module: &[u8]) {
-            let hash = psibase::sha256(module);
+            // (stored as the chain stores code: known by the hash of
+            // what is kept)
+            let by_hash = psibase::CodeByHashRow::of_module(module, 0, 0);
             let row = CodeRow {
                 codeNum: account,
                 flags: CodeRow::IS_REPLACEMENT,
-                codeHash: hash,
+                codeHash: by_hash.codeHash.clone(),
                 vmType: 0,
                 vmVersion: 0,
-            };
-            let by_hash = psibase::CodeByHashRow {
-                codeHash: hash,
-                vmType: 0,
-                vmVersion: 0,
-                code: module.to_vec(),
             };
             let shared = &self.system_context.shared_database;
             shared
