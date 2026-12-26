@@ -30,14 +30,18 @@ pub mod live;
 
 pub const SERVICE: &str = "auth-multi";
 
-/// One member: an account, or a key (`checker` and `key` set).
+/// One member: an account, or a key (`key` set).
 ///
 /// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME. `checker` is the id of the
 /// code that checks the key's signatures, as the record holds it: what a
 /// claim for the key names. A page that hands a record back
-/// (`propose_set_record`) hands back, for a key that stays, the 8 bytes it
-/// read here, and for a new key the 8 bytes of the code the key type's
-/// checker holds now.
+/// (`propose_set_record`) hands back, for A KEY THAT STAYS, the 8 bytes it
+/// read here: they are taken as they were read and never replaced. A NEW
+/// KEY is handed in with `checker` EMPTY: no page works out an id. The
+/// plugin gives the key the id of the code that the checker account of the
+/// key's type holds now, from the node's list, and refuses in words where
+/// that list has no checker for the type. A checker of 8 zero bytes is
+/// refused both ways: they name no code.
 ///
 /// ONE STRUCT, BOTH WAYS, AND ONE MEMBER THAT GOES ONE WAY ONLY.
 /// `checker_account` is a name TO SHOW. `record` answers it. A page does
@@ -49,8 +53,8 @@ pub const SERVICE: &str = "auth-multi";
 pub struct Member {
     /// Empty for a key.
     pub account: String,
-    /// The id of the code that checks the key's signatures: 8 bytes;
-    /// empty for an account.
+    /// The id of the code that checks the key's signatures: 8 bytes.
+    /// Empty for an account, and for a new key that is handed in.
     pub checker: Vec<u8>,
     /// FOR SHOWING ONLY. In what `record` answers it is always there: the
     /// name of the checker account of this chain that holds the code of
@@ -259,6 +263,11 @@ pub struct Wrapped {
     /// `refused`: `reason` says why.
     pub kind: String,
     pub actions: Vec<Act>,
+    /// `refused`: why nothing is sent. `parent-actions`: empty, or WHAT
+    /// COULD NOT BE READ while the send was wrapped (the account's record,
+    /// or a member of it), in the words that read failed with: the send
+    /// goes by proposal all the same, and a failed read is not passed over
+    /// in silence.
     pub reason: String,
 }
 
@@ -302,6 +311,11 @@ pub struct WrapAsk {
     pub level: String,
     /// The record's setting, seconds.
     pub lifetime: u32,
+    /// Empty: the three numbers above are the record's, or the record is
+    /// not shown to this person (then they are 0). Otherwise the record
+    /// COULD NOT BE READ, and this says why in the words that read failed
+    /// with: the numbers are then no rule and are not shown as one.
+    pub unread: String,
 }
 
 /// A shared account of the signed-in person: the registry's row of an
