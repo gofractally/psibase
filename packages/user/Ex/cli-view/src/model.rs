@@ -12,7 +12,7 @@
 //! the word said of it; the lists change when the plugin's answers do.
 
 use crate::queries::{entry, history, list, market, mine, position, price, quote};
-use ex_client_api::{outcome, state, OrderInput, RatioInput, Receipt};
+use ex_client_api::{outcome, state, OrderInput, RatioInput, Receipt, StopInput};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::AccountNumber;
 
@@ -140,6 +140,25 @@ pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
 /// ui/src/view.ts `RESULT_UNREAD`): what became of it is not said, either way.
 pub const RESULT_UNREAD: &str =
     "Sent. The result could not be read: check your orders and balances.";
+/// An order that is in a block of which nothing says what it did; and what is said of an order that only
+/// collected (the page's words, ui/src/view.ts `SUBMITTED.ORDER`, `NOT_PLACED`): of an order the person
+/// sends, and of a stop's on its row.
+pub const ORDER_SUBMITTED: &str = "Order submitted";
+pub const NOT_PLACED: &str = "Your order was not placed";
+/// A stop's order was sent and NO ANSWER CAME (no reply to it; or the app closed while it was out): it may
+/// have gone through, or not (the page's words, ui/src/view.ts `RESULT_NOT_KNOWN`).
+pub const RESULT_NOT_KNOWN: &str = "Sent. No answer came: check your orders and balances.";
+/// A stop of another device of the person's: the state of one that waits there, and all that is said of one
+/// sent from there (the page's words).
+pub const ON_ANOTHER_DEVICE: &str = "On another device";
+/// THE ONE QUESTION's key (the page's button): the host asks the person whether the exchange may send by
+/// itself. Offered while the person's switch is off, and pressed by the person alone. And what stands under
+/// it once an ask was answered no: where the switch is changed from a terminal (the host may answer every
+/// later ask with no question, so the key alone could do nothing a person can see).
+pub const SEND_WITHOUT_ASKING: &str = "Send without asking";
+pub const CHANGE_WITH: &str = "Change with clpsi background";
+/// THE PRICE IS ALREADY PAST THE STOP BEING TYPED: what the form says in the place of "when the price reaches".
+pub const ALREADY_REACHED: &str = "Already reached";
 
 /// A PAYOUT THAT PAID THE PERSON NOTHING AND PAID A LOAN BACK (a margin order cancelled before it earned
 /// anything: what it gave back went to the loan): what was paid back, and the loan's token. Such a line is
@@ -388,6 +407,69 @@ pub struct OrderRow {
     pub auto: String,
 }
 
+/// One of the person's stops, as the plugin says it: nothing of it is on the chain until it fires.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StopRow {
+    pub id: String,
+    pub market: u32,
+    pub side: String,
+    /// The price at which it acts: quote, base (atoms).
+    pub trigger: (u64, u64),
+    /// Base atoms.
+    pub amount: u64,
+    /// ARMED (its order is sent by itself when its price is reached: said only while the person's switch is
+    /// on), ASK (the person's press sends it), SENT, DONE, FAILED, CANCELLED or DISMISSED.
+    pub state: String,
+    /// This device armed it, and alone sends its order and says what became of it.
+    pub here: bool,
+    /// This device has a live picture of its market and would act on it.
+    pub watching: bool,
+    /// Its order is in a block (of a SENT stop: and no more is known of it).
+    pub sent_in_block: bool,
+    /// It asks, and its order was taken AS A COLLECTION ONLY from this many covered borrowers.
+    pub collected: Option<u32>,
+    /// Its order is in a block and the answer could not be read.
+    pub unread: bool,
+    /// It is SENT, its order is not on its way, and what became of it is not known: the person may put it away.
+    pub unknown: bool,
+}
+
+impl StopRow {
+    fn sell(&self) -> bool {
+        self.side == "SELL"
+    }
+
+    /// It waits for its price (ARMED or ASK).
+    fn waits(&self) -> bool {
+        self.state == "ARMED" || self.state == "ASK"
+    }
+}
+
+/// A STOP'S PRICE IS REACHED by a pool (the page's `stopReached`, ui/src/lib/price.ts, and the plugin's own
+/// rule): a sell stop where the pool's price is at or under its trigger, a buy stop at or over. `pool`: base,
+/// quote (the reserves without the fee pots); `trigger`: quote, base.
+pub fn stop_reached(pool: (u64, u64), sell: bool, trigger: (u64, u64)) -> bool {
+    let (price, at) = (
+        pool.1 as u128 * trigger.1 as u128,
+        pool.0 as u128 * trigger.0 as u128,
+    );
+    if sell {
+        price <= at
+    } else {
+        price >= at
+    }
+}
+
+/// A stop of this device that asks and whose price is reached: what its row says. The key under it sends
+/// its order (the page's button, in these words).
+pub fn reached_words(sell: bool) -> &'static str {
+    if sell {
+        "Stop reached: sell?"
+    } else {
+        "Stop reached: buy?"
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BalanceRow {
     pub token: Token,
@@ -502,6 +584,8 @@ pub enum Slot {
     Mine,
     History,
     Price,
+    /// A stop's trigger price as it is typed (the query of [`Slot::Price`], with the other text).
+    Trigger,
     Quote,
     Entry,
     Position,
@@ -532,15 +616,35 @@ pub struct OrderForm {
     pub sell: bool,
     /// A market order (a worst price) and not a limit order (a price).
     pub market: bool,
+    /// A STOP (never with `market`): a trigger price and a worst price. It rests on this device; when the
+    /// pool's price reaches its trigger it becomes ONE market order of its amount, never worse than its
+    /// worst price.
+    pub stop: bool,
     pub post_only: bool,
-    /// The field typed into: 0 the amount, 1 the price.
+    /// The field typed into: 0 the amount, 1 the price. Of a stop: 0 the amount, 1 the trigger price, 2 the
+    /// worst price.
     pub field: usize,
     pub amount: String,
+    /// A limit order's price; a market order's and a stop's worst price.
     pub price: String,
     pub parsed: Option<Parsed>,
+    /// A stop's trigger price, and what the plugin read it as.
+    pub trigger: String,
+    pub trigger_parsed: Option<Parsed>,
     pub quoted: Option<Quoted>,
     /// When a limit order ends: the place in [`EXPIRES`] (0: until cancelled).
     pub expires: usize,
+}
+
+impl OrderForm {
+    /// How many fields the form has.
+    fn fields(&self) -> usize {
+        if self.stop {
+            3
+        } else {
+            2
+        }
+    }
 }
 
 /// The times a limit order may be given, as on the page (seconds from now; 0: until cancelled).
@@ -552,19 +656,45 @@ pub const EXPIRES: [(u32, &str); 5] = [
     (604_800, "1 week"),
     (2_592_000, "30 days"),
 ];
-/// What this app does later with no key pressed, in the contract's words (plugin.schema, LIMIT (i)).
-pub const WHILE_ANY_DEVICE: &str = "while this app is open on one of your devices";
+/// THE LIMIT A TRADER MUST KNOW of what this app does later with no key pressed (an order cancelled at its
+/// time, a stop's order sent at its price): it happens only while Exchange is open on the device that holds
+/// the record. Said wherever such a thing is described, and only while the person's switch is on.
+pub const WHILE_THIS_DEVICE: &str = "while Exchange is open on this device";
 
-/// An order's time on its row: the app cancels it then (the person's permission, given with
-/// the time), or asks then. And, where the app acts with no key pressed, while what (its second line).
+/// An order's time on its row: the app cancels it then, or asks then. WHICH OF THE TWO IS THE PERSON'S
+/// SWITCH'S TO SAY, for every order of the device (the plugin says ARMED only while it is on): no order has
+/// a choice of its own. And, where the app acts with no key pressed, while what (its second line).
 pub fn expiry_words(auto: &str, at: u32) -> (String, Option<&'static str>) {
     match auto {
         "DUE" => ("Expired: cancel?".to_string(), None),
         "ARMED" => (
             format!("cancels at {}", short_stamp(at)),
-            Some(WHILE_ANY_DEVICE),
+            Some(WHILE_THIS_DEVICE),
         ),
         _ => (format!("asks at {}", short_stamp(at)), None),
+    }
+}
+
+/// A waiting stop, in the page's words (ui/src/view.ts `stopWords`): the app sends its order when its price
+/// is reached, or asks then; the person's switch says which, as of an order's time. `price`: its trigger,
+/// for reading. And, where the app acts with no key pressed, while what: said of a stop of this device
+/// alone. None: the stop does not wait.
+pub fn stop_words(
+    sell: bool,
+    state: &str,
+    here: bool,
+    price: &str,
+) -> Option<(String, Option<&'static str>)> {
+    match state {
+        "ARMED" => Some((
+            format!(
+                "{} when the price reaches {price}",
+                if sell { "sells" } else { "buys" }
+            ),
+            here.then_some(WHILE_THIS_DEVICE),
+        )),
+        "ASK" => Some((format!("asks when the price reaches {price}"), None)),
+        _ => None,
     }
 }
 
@@ -601,13 +731,21 @@ pub enum Ask {
     Cancel(u64),
     /// Every order of the person's in one market (32 at the most a call).
     CancelAll(u32),
-    /// The time of a resting order, and whether the app may cancel it then with no key pressed.
-    SetExpiry {
-        order: u64,
-        expires: Option<u32>,
-        auto: bool,
-    },
     Claim(u64),
+    /// A stop is armed on this device. No transaction of the placing's own.
+    PlaceStop(StopInput),
+    /// THE PERSON'S PRESS ON A STOP THAT ASKS: one transaction of exactly the order the stop's record says.
+    /// (`sell`: for the word said of it.)
+    SendStop {
+        id: String,
+        sell: bool,
+    },
+    CancelStop(String),
+    /// A stop that was sent and whose result is not known is put away.
+    DismissStop(String),
+    /// THE ONE QUESTION: the host asks the person whether the exchange may send by itself. Its answer is no
+    /// receipt: whether it is on now ([`Model::allowed`]).
+    AllowAuto,
     Deposit {
         token: u32,
         amount: u64,
@@ -638,14 +776,17 @@ impl Ask {
             Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
             Ask::Cancel(_) => "Order cancelled",
             Ask::CancelAll(_) => CANCELLED_ALL,
-            Ask::SetExpiry { auto: true, .. } => "Cancels at that time",
-            Ask::SetExpiry { .. } => "Asks at that time",
             Ask::Claim(_) => "Collected",
+            Ask::PlaceStop(_) => "Stop placed",
+            Ask::SendStop { sell: true, .. } => "Sold",
+            Ask::SendStop { .. } => "Bought",
+            Ask::CancelStop(_) => "Stop cancelled",
+            Ask::DismissStop(_) => "Dismissed",
             Ask::Deposit { .. } => "Deposited",
             Ask::Withdraw { .. } => "Withdrawn",
             Ask::EnterPool { .. } => "Entered",
             Ask::ExitPool { .. } => "Exited",
-            Ask::Refresh | Ask::Leave => "",
+            Ask::AllowAuto | Ask::Refresh | Ask::Leave => "",
         }
     }
 
@@ -655,7 +796,8 @@ impl Ask {
     /// ("placed", "cancelled"), never a price or an amount. The page's words (ui/src/view.ts `SUBMITTED`).
     pub fn submitted(&self) -> &'static str {
         match self {
-            Ask::PlaceLimit(_) | Ask::Take { .. } => "Order submitted",
+            // (A stop's order is an order: sent, and nothing says that anything was sold or bought.)
+            Ask::PlaceLimit(_) | Ask::Take { .. } | Ask::SendStop { .. } => ORDER_SUBMITTED,
             Ask::Cancel(_) | Ask::CancelAll(_) => "Cancel submitted",
             Ask::EnterPool { .. } => "Pool entry submitted",
             Ask::ExitPool { .. } => "Pool exit submitted",
@@ -669,7 +811,7 @@ impl Ask {
     /// asked did not happen. The page's two sentences (ui/src/view.ts): an order's, and every other's.
     pub fn not_done(&self) -> &'static str {
         match self {
-            Ask::PlaceLimit(_) | Ask::Take { .. } => "Your order was not placed",
+            Ask::PlaceLimit(_) | Ask::Take { .. } | Ask::SendStop { .. } => NOT_PLACED,
             _ => "Your request did not go through",
         }
     }
@@ -723,6 +865,17 @@ pub struct Model {
     pub open: Option<u32>,
     pub market: Option<OpenMarket>,
     pub orders: Vec<OrderRow>,
+    /// The person's stops, as the plugin lists them (newest first): the Orders screen shows them under the
+    /// orders ([`Model::stops_listed`]).
+    pub stops: Vec<StopRow>,
+    /// THE PERSON'S SWITCH, as the plugin says the host last said it ("Background transactions" for the
+    /// exchange on this device): on, an order is cancelled at its time and a stop's order sent at its price
+    /// with no key pressed; off, each asks. The words of every form and row follow it. None: not said yet
+    /// (nobody is signed in, or the first answer is still out).
+    pub auto_permission: Option<bool>,
+    /// THE ONE QUESTION WAS ASKED FROM THIS VIEW AND ANSWERED NO (or closed): its key stays, and from then on
+    /// the line that says where the switch is changed stands under it ([`CHANGE_WITH`]).
+    pub asked_no: bool,
     pub balances: Vec<BalanceRow>,
     pub mine_known: bool,
     pub history: Vec<HistoryRow>,
@@ -933,6 +1086,53 @@ impl Model {
             .or_else(|| self.markets.iter().find(|m| m.id == id))
     }
 
+    /// The stops the Orders screen lists, under the orders: every one but those the person cancelled or put
+    /// away (the page's rule).
+    pub fn stops_listed(&self) -> Vec<&StopRow> {
+        self.stops
+            .iter()
+            .filter(|s| s.state != "CANCELLED" && s.state != "DISMISSED")
+            .collect()
+    }
+
+    /// The stop the cursor is on: the Orders screen's rows are the orders, then the stops listed.
+    fn stop_chosen(&self) -> Option<&StopRow> {
+        let at = self.chosen.checked_sub(self.orders.len())?;
+        self.stops_listed().get(at).copied()
+    }
+
+    /// A STOP OF THIS DEVICE ASKS AND ITS PRICE IS REACHED: its row says so and the person's press sends its
+    /// order (the page's rule: state ASK, this device, the pool at its trigger). THE POOL IS THE LIST'S, which
+    /// is open on every screen and follows the chain; the open market's own answer is as of when its screen
+    /// was left. A market that is not among those listed: nothing is said to be reached.
+    fn stop_asks_now(&self, s: &StopRow) -> bool {
+        let listed = self.markets.iter().find(|m| m.id == s.market);
+        s.state == "ASK"
+            && s.here
+            && listed.is_some_and(|m| stop_reached(m.pool, s.sell(), s.trigger))
+    }
+
+    /// THE PERSON'S SWITCH IS OFF, as the plugin says it. (Not said yet: neither on nor off, and the one
+    /// question is not offered.)
+    fn switch_off(&self) -> bool {
+        self.auto_permission == Some(false)
+    }
+
+    /// A ROW OF THE ORDERS SCREEN ASKS BECAUSE THE PERSON'S SWITCH IS OFF (an order with a time, a waiting
+    /// stop of this device): the one question is offered there. With no such row its key would do nothing a
+    /// person can see.
+    fn asks_by_switch(&self) -> bool {
+        let timed = self
+            .orders
+            .iter()
+            .any(|o| o.auto == "ASK" || o.auto == "DUE");
+        let waits = self
+            .stops_listed()
+            .iter()
+            .any(|s| s.state == "ASK" && s.here);
+        self.switch_off() && (timed || waits)
+    }
+
     /// The market shown, once its answer came.
     fn shown(&self) -> Option<&OpenMarket> {
         self.market.as_ref().filter(|m| Some(m.row.id) == self.open)
@@ -989,6 +1189,17 @@ impl Model {
         if self.screen == Screen::Order {
             let f = &self.order;
             let side = if f.sell { "SELL" } else { "BUY" }.to_string();
+            if f.stop && !f.trigger.is_empty() {
+                want(
+                    Slot::Trigger,
+                    price::Variables {
+                        market: id,
+                        side: side.clone(),
+                        text: f.trigger.clone(),
+                    }
+                    .request(),
+                );
+            }
             if !f.price.is_empty() {
                 want(
                     Slot::Price,
@@ -1001,7 +1212,8 @@ impl Model {
                 );
             }
             let amount = atoms(&f.amount, m.row.base.precision);
-            if let Some(parsed) = f.parsed.as_ref().filter(|_| amount > 0) {
+            // (A stop has no reading: its order goes when its price is reached, at the market as it is then.)
+            if let Some(parsed) = f.parsed.as_ref().filter(|_| amount > 0 && !f.stop) {
                 let kind = Some(
                     if f.post_only && !f.market {
                         "POST_ONLY"
@@ -1151,8 +1363,33 @@ impl Model {
                 });
             }),
             Slot::Mine => data!(mine, item, failed).map(|d| {
-                // (A list that failed stays as it was shown, and its screen says why.)
-                self.read(Screen::Orders, d.orders.is_some(), &failed);
+                self.auto_permission = Some(d.auto_permission);
+                // (A list that failed stays as it was shown, and its screen says why. The stops are the
+                // Orders screen's too.)
+                self.read(
+                    Screen::Orders,
+                    d.orders.is_some() && d.stops.is_some(),
+                    &failed,
+                );
+                if let Some(stops) = d.stops {
+                    self.stops = stops
+                        .into_iter()
+                        .map(|s| StopRow {
+                            id: s.id,
+                            market: s.market,
+                            side: s.side,
+                            trigger: (s.trigger.quote, s.trigger.base),
+                            amount: s.amount,
+                            state: s.state,
+                            here: s.here,
+                            watching: s.watching,
+                            sent_in_block: s.tx.is_some(),
+                            collected: s.collected,
+                            unread: s.unread,
+                            unknown: s.unknown,
+                        })
+                        .collect();
+                }
                 if let Some(orders) = d.orders {
                     self.orders = orders
                         .into_iter()
@@ -1256,6 +1493,13 @@ impl Model {
                     self.order.quoted = None;
                 }
             }),
+            Slot::Trigger => data!(price, item, failed).map(|d| {
+                self.order.trigger_parsed = d.parse_price.flatten().map(|p| Parsed {
+                    limit: (p.limit.quote, p.limit.base),
+                    rests_at: (p.rests_at.m, p.rests_at.x),
+                    shown: p.shown,
+                });
+            }),
             // (A READING THAT FAILED is held as one that could not be had, never as none: a press with no
             // reading held waits for it, and this one has come.)
             Slot::Quote => data!(quote, item, failed).map(|d| {
@@ -1356,7 +1600,7 @@ impl Model {
     fn rows(&self) -> usize {
         match self.screen {
             Screen::Markets => self.markets.len(),
-            Screen::Orders => self.orders.len(),
+            Screen::Orders => self.orders.len() + self.stops_listed().len(),
             Screen::Balances => self.balances.len(),
             _ => 0,
         }
@@ -1445,24 +1689,36 @@ impl Model {
                     self.go(Screen::Market);
                 }
             }
-            (Screen::Orders, "c" | "Enter" | "l" | "a") => {
+            (Screen::Orders, "c" | "Enter" | "l" | "d") => {
+                // (The rows are the orders, then the stops.)
+                if let Some(s) = self.stop_chosen() {
+                    let (id, sell) = (s.id.clone(), s.sell());
+                    let ask = match key {
+                        // Its price is reached and it asks: the person's own press sends its order.
+                        "Enter" if self.stop_asks_now(s) => Ask::SendStop { id, sell },
+                        "c" if s.waits() => Ask::CancelStop(id),
+                        // Sent, and what became of it is not known: nothing sends it again; it is put away.
+                        "d" if s.unknown && s.here => Ask::DismissStop(id),
+                        _ => return Vec::new(),
+                    };
+                    return self.ask(ask);
+                }
                 let Some(o) = self.orders.get(self.chosen) else {
                     return Vec::new();
                 };
+                // (Whether an order is cancelled at its time with no key pressed is the person's switch's to
+                // say, for every order: no key of an order's own gives or withdraws it.)
                 let due = o.auto == "DUE";
                 return match key {
                     "c" => self.ask(Ask::Cancel(o.id)),
                     "Enter" if due => self.ask(Ask::Cancel(o.id)),
-                    // The permission for the one cancel at its time: the person's to withdraw, and to give again.
-                    "a" if o.auto == "ARMED" || o.auto == "ASK" => self.ask(Ask::SetExpiry {
-                        order: o.id,
-                        expires: o.expires,
-                        auto: o.auto == "ASK",
-                    }),
                     "l" if o.claimable > 0 => self.ask(Ask::Claim(o.id)),
                     _ => Vec::new(),
                 };
             }
+            // THE ONE QUESTION, at the person's press alone: the host asks whether the exchange may send by
+            // itself. Offered only where a row asks because the switch is off.
+            (Screen::Orders, "b") if self.asks_by_switch() => return self.ask(Ask::AllowAuto),
             (Screen::Orders, "C") => {
                 if let Some(market) = self.all_of() {
                     self.asking_all = Some(market);
@@ -1523,19 +1779,34 @@ impl Model {
             (Screen::Market, "m") => self.go(Screen::Margin),
             (Screen::Margin, "Esc") => self.go(Screen::Market),
             (Screen::Order, "Esc") => self.go(Screen::Market),
-            (Screen::Order, "Tab" | "Down" | "Up" | "BackTab") => {
-                self.order.field = 1 - self.order.field
+            (Screen::Order, "Tab" | "Down") => {
+                self.order.field = (self.order.field + 1) % self.order.fields()
             }
+            (Screen::Order, "Up" | "BackTab") => {
+                let fields = self.order.fields();
+                self.order.field = (self.order.field + fields - 1) % fields
+            }
+            // (Round: a limit order, a market order, a stop.)
             (Screen::Order, "t") => {
-                self.order.market = !self.order.market;
-                self.order.quoted = None;
+                let f = &mut self.order;
+                (f.market, f.stop) = match (f.market, f.stop) {
+                    (false, false) => (true, false),
+                    (true, _) => (false, true),
+                    (false, true) => (false, false),
+                };
+                f.field = f.field.min(f.fields() - 1);
+                f.quoted = None;
             }
-            (Screen::Order, "k") if !self.order.market => {
+            (Screen::Order, "k") if !self.order.market && !self.order.stop => {
                 self.order.post_only = !self.order.post_only;
                 self.order.quoted = None;
             }
-            (Screen::Order, "e") if !self.order.market => {
+            (Screen::Order, "e") if !self.order.market && !self.order.stop => {
                 self.order.expires = (self.order.expires + 1) % EXPIRES.len()
+            }
+            // THE ONE QUESTION, in the stop form, at the person's press alone.
+            (Screen::Order, "b") if self.order.stop && self.switch_off() => {
+                return self.ask(Ask::AllowAuto)
             }
             (Screen::Order, "Enter") => return self.send_order(),
             (Screen::Order, _) => {
@@ -1555,6 +1826,10 @@ impl Model {
                 if f.field == 0 {
                     if Self::typed(&mut f.amount, key, bp) {
                         f.quoted = None;
+                    }
+                } else if f.stop && f.field == 1 {
+                    if Self::typed(&mut f.trigger, key, qp) {
+                        f.trigger_parsed = None;
                     }
                 } else if Self::typed(&mut f.price, key, qp) {
                     (f.parsed, f.quoted) = (None, None);
@@ -1639,6 +1914,33 @@ impl Model {
         let (id, bp) = (m.row.id, m.row.base.precision);
         let f = self.order.clone();
         let amount = atoms(&f.amount, bp);
+        let side = if f.sell { "SELL" } else { "BUY" }.to_string();
+        // A STOP IS PLACED ON WHAT IS TYPED ALONE: no reading says what it will do, since its order goes
+        // when its price is reached, at the market as it is then. It carries the person's permission, as
+        // every placing does: whether it is sent by itself then is their switch's to say.
+        if f.stop {
+            if let Some(why) = stop_refused(self.user != 0, amount, &f) {
+                self.say(Err(why.to_string()));
+                return Vec::new();
+            }
+            // (Both prices are read: a stop that lacks one is refused above.)
+            let (Some(trigger), Some(worst)) = (&f.trigger_parsed, &f.parsed) else {
+                return Vec::new();
+            };
+            let ratio = |p: &Parsed| RatioInput {
+                quote: p.limit.0,
+                base: p.limit.1,
+            };
+            return self.ask(Ask::PlaceStop(StopInput {
+                market: id,
+                side,
+                trigger: ratio(trigger),
+                amount,
+                worst_price: ratio(worst),
+                at_least: 0,
+                auto: true,
+            }));
+        }
         let refused = match (&f.parsed, &f.quoted) {
             _ if self.user == 0 => Some("Sign in".to_string()),
             _ if amount == 0 => Some("Enter an amount".to_string()),
@@ -1667,7 +1969,6 @@ impl Model {
             quote: parsed.limit.0,
             base: parsed.limit.1,
         };
-        let side = if f.sell { "SELL" } else { "BUY" }.to_string();
         self.ask(match f.market {
             true => Ask::Take {
                 market: id,
@@ -1676,7 +1977,8 @@ impl Model {
                 worst_price: limit,
                 at_least: 0,
             },
-            // A time chosen in this form carries the person's permission for the one cancel at that time.
+            // A time chosen in this form carries the person's permission for the one cancel at that time,
+            // as every placing does: whether it is sent by itself then is their switch's to say.
             false => Ask::PlaceLimit(OrderInput {
                 market: id,
                 mode: "SPOT".into(),
@@ -1777,6 +2079,7 @@ impl Model {
                         self.order = OrderForm {
                             sell: self.order.sell,
                             market: self.order.market,
+                            stop: self.order.stop,
                             post_only: self.order.post_only,
                             expires: self.order.expires,
                             ..OrderForm::default()
@@ -1799,18 +2102,31 @@ impl Model {
         }
     }
 
+    /// THE ONE QUESTION WAS ANSWERED ([`Ask::AllowAuto`]): whether the person's switch is on now, or why it
+    /// could not be asked. Nothing shown changes by a yes but what the plugin then says of the switch: the
+    /// rows and the forms follow that. NOT ON (the person said no, now or earlier, or closed the question):
+    /// the key stays, and from then on the line that says where the switch is changed stands under it.
+    pub fn allowed(&mut self, answer: Result<bool, String>) {
+        self.sending = false;
+        match answer {
+            Ok(true) => {}
+            Ok(false) => self.asked_no = true,
+            Err(why) => self.say(Err(why)),
+        }
+    }
+
     pub fn hint(&self) -> &'static str {
         if self.asking_all.is_some() {
             return "Enter cancel all · Esc keep them";
         }
         match self.screen {
             Screen::Markets => "↑↓ choose · Enter open · 1-4 tabs · q leave",
-            Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · a at its time · 1-4 tabs · q leave",
+            Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
             Screen::Market => "b buy · s sell · p pool · m margin · Esc markets",
             Screen::Margin => "Esc back",
-            Screen::Order => "type · Tab next field · t limit/market · k post only · e expires · Enter send · Esc back",
+            Screen::Order => "type · Tab next field · t limit/market/stop · k post only · e expires · Enter send · Esc back",
             Screen::Pool => "e enter · x exit · Enter send · Esc back",
             Screen::Fund => "type · Enter send · Esc back",
         }
@@ -1949,8 +2265,13 @@ fn table(cols: u16, columns: &[Column], rows: &[(&str, Vec<String>)]) -> (Vec<St
 }
 
 fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
+    field_at(label, text, unit, front, 12)
+}
+
+/// A field whose label stands in a column `wide` cells wide.
+fn field_at(label: &str, text: &str, unit: &str, front: bool, wide: usize) -> String {
     format!(
-        "{} {label:<12} {}{} {unit}",
+        "{} {label:<wide$} {}{} {unit}",
         if front { "›" } else { " " },
         text,
         if front { "_" } else { "" }
@@ -2037,9 +2358,10 @@ pub fn lines(model: &Model) -> Vec<String> {
             out.extend(table(model.cols, &columns, &rows).0);
         }
         Screen::Orders => {
+            let stops = model.stops_listed();
             if model.user == 0 {
                 out.push("  Sign in".into());
-            } else if model.orders.is_empty() && model.mine_known {
+            } else if model.orders.is_empty() && stops.is_empty() && model.mine_known {
                 out.push("  No open orders".into());
             }
             // (An order's time: the last column, and the first to give way. Its words are then said under the
@@ -2086,32 +2408,106 @@ pub fn lines(model: &Model) -> Vec<String> {
                     }
                 }
             }
+            // THE PERSON'S STOPS, under the orders, in a list of their own: the market, the side, the price
+            // at which each acts, its amount (base) and its state in the page's words; and under each row
+            // what it does or what became of its order ([`stop_says`]). The cursor goes on from the orders.
+            let (mut rows, mut says) = (Vec::new(), Vec::new());
+            for (at, s) in stops.iter().enumerate() {
+                let Some(m) = model.row(s.market) else {
+                    continue;
+                };
+                let px = Px::of(m);
+                let price = px.text(s.trigger);
+                let state = match s.state.as_str() {
+                    "DONE" => "Done",
+                    "FAILED" => "Failed",
+                    "SENT" => "Sent",
+                    _ if !s.here => ON_ANOTHER_DEVICE,
+                    _ if s.watching => "Armed",
+                    _ => "Not watching",
+                };
+                let cells = vec![
+                    model.pair(m),
+                    if s.sell() { "Stop sell" } else { "Stop buy" }.to_string(),
+                    price.clone(),
+                    format!(
+                        "{} {}",
+                        amount(s.amount, px.bp, px.bp),
+                        model.label_in(m, &m.base)
+                    ),
+                    state.to_string(),
+                ];
+                rows.push((mark(model.orders.len() + at), cells));
+                says.push((state, stop_says(s, model.stop_asks_now(s), &price)));
+            }
+            // (A stop's state: the last column, and the first to give way. It is then said under its row.)
+            let columns = [
+                Column("Market", false, 0),
+                Column("Side", false, 1),
+                Column("Price", true, 0),
+                Column("Amount", true, 0),
+                Column("State", false, 2),
+            ];
+            if !rows.is_empty() {
+                if !model.orders.is_empty() {
+                    out.push(String::new());
+                }
+                let (listed, shown) = table(model.cols, &columns, &rows);
+                let mut listed = listed.into_iter();
+                out.extend(listed.next());
+                for (row, (state, says)) in listed.zip(says) {
+                    out.push(row);
+                    if !shown[4] {
+                        out.push(format!("    {state}"));
+                    }
+                    out.extend(says.into_iter().map(|line| format!("    {line}")));
+                }
+            }
             // (The question in the place of the keys: while it is asked, Enter is its own and nothing else acts.)
             if let Some(m) = model.asking_all.and_then(|market| model.row(market)) {
                 out.push(String::new());
                 out.push(format!("  Cancel all your orders in {}?", model.pair(m)));
                 out.push("  Enter   Cancel all".into());
                 out.push("  Esc   Keep them".into());
-            } else if let Some(o) = model.orders.get(model.chosen) {
-                out.push(String::new());
-                out.push(if o.auto == "DUE" {
-                    "  Enter   Cancel".into()
-                } else {
-                    "  c   Cancel".into()
-                });
-                match o.auto.as_str() {
-                    "ARMED" => out.push("  a   Ask me at that time".into()),
-                    "ASK" => out.push("  a   Cancel at that time".into()),
-                    _ => {}
-                }
-                if o.claimable > 0 {
-                    out.push("  l   Collect".into());
-                }
-                if let Some(m) = model.all_of().and_then(|market| model.row(market)) {
-                    if model.more_in(m.id) {
-                        out.push(format!("  {MORE_OPEN}"));
+            } else {
+                // THE KEYS OF THE ROW CHOSEN. (An order's time has no key: whether the app cancels it then
+                // with no key pressed is the person's switch's to say, for every order.)
+                let mut keys: Vec<String> = Vec::new();
+                if let Some(o) = model.orders.get(model.chosen) {
+                    keys.push(if o.auto == "DUE" {
+                        "  Enter   Cancel".into()
+                    } else {
+                        "  c   Cancel".into()
+                    });
+                    if o.claimable > 0 {
+                        keys.push("  l   Collect".into());
                     }
-                    out.push(format!("  C   Cancel all {}", model.pair(m)));
+                    if let Some(m) = model.all_of().and_then(|market| model.row(market)) {
+                        if model.more_in(m.id) {
+                            keys.push(format!("  {MORE_OPEN}"));
+                        }
+                        keys.push(format!("  C   Cancel all {}", model.pair(m)));
+                    }
+                } else if let Some(s) = model.stop_chosen() {
+                    // Its price is reached and it asks: Enter is the person's own press, and sends its order.
+                    if model.stop_asks_now(s) {
+                        keys.push(format!("  Enter   {}", side_word(&s.side)));
+                    }
+                    if s.waits() {
+                        keys.push("  c   Cancel".into());
+                    }
+                    // Sent, and what became of it is not known: nothing sends it again; it is put away.
+                    if s.unknown && s.here {
+                        keys.push("  d   Dismiss".into());
+                    }
+                }
+                // THE ONE QUESTION, where a row asks because the person's switch is off.
+                if model.asks_by_switch() {
+                    question_lines(model, &mut keys);
+                }
+                if !keys.is_empty() {
+                    out.push(String::new());
+                    out.extend(keys);
                 }
             }
         }
@@ -2591,6 +2987,111 @@ fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
     })
 }
 
+/// THE ONE QUESTION's key; and under it, once an ask from this view was answered no, where the switch is
+/// changed (the host may answer every later ask with no question: the key alone would then do nothing a
+/// person can see).
+fn question_lines(model: &Model, out: &mut Vec<String>) {
+    out.push(format!("  b   {SEND_WITHOUT_ASKING}"));
+    if model.asked_no {
+        out.push(format!("      {CHANGE_WITH}"));
+    }
+}
+
+/// WHAT A STOP'S ROW SAYS UNDER IT, a line each (the page's `stopSentWords`, then `stopWords`). `asks_now`: it
+/// is this device's, it asks and its price is reached; `price`: its trigger, for reading.
+/// - It asks and its price is reached: the question, whose key stands under the list; and, where the
+///   exchange took its order AS A COLLECTION ONLY, from how many and that the order was not placed (the same
+///   key sends it again).
+/// - It is SENT: from another device, that and no more (only the device that sent it can say what became of
+///   it); in a block and no more known, submitted, or that the result could not be read; no answer came, that
+///   it may have gone through. Never a word of a thing sold or bought. Nothing while its order is still out.
+/// - It waits: what it does when its price is reached, and while what.
+/// - Done, failed: its state says it all.
+fn stop_says(s: &StopRow, asks_now: bool, price: &str) -> Vec<String> {
+    if asks_now {
+        let collected = s.collected.map(|count| collected_only(count, NOT_PLACED));
+        return [Some(reached_words(s.sell()).to_string()), collected]
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+    if s.state == "SENT" {
+        let said = match (s.here, s.sent_in_block, s.unread, s.unknown) {
+            (false, ..) => Some(ON_ANOTHER_DEVICE),
+            (true, true, true, _) => Some(RESULT_UNREAD),
+            (true, true, false, _) => Some(ORDER_SUBMITTED),
+            (true, false, _, true) => Some(RESULT_NOT_KNOWN),
+            (true, false, _, false) => None,
+        };
+        return said.map(str::to_string).into_iter().collect();
+    }
+    let does = stop_words(s.sell(), &s.state, s.here, price).map(|(says, limit)| match limit {
+        Some(limit) => format!("{says} {limit}"),
+        None => says,
+    });
+    does.into_iter().collect()
+}
+
+/// A STOP'S WORST PRICE ON THE WRONG SIDE OF ITS TRIGGER: its order goes when the price is at its trigger or
+/// past it, and would then never trade. A sell stop's worst price is at or under its trigger, a buy stop's
+/// at or over. Each: quote, base.
+fn worst_misplaced(sell: bool, trigger: (u64, u64), worst: (u64, u64)) -> Option<&'static str> {
+    let (worst, trigger) = (
+        worst.0 as u128 * trigger.1 as u128,
+        trigger.0 as u128 * worst.1 as u128,
+    );
+    match sell {
+        true if worst > trigger => Some("Worst price above the trigger price"),
+        false if worst < trigger => Some("Worst price under the trigger price"),
+        _ => None,
+    }
+}
+
+/// Why the stop in the form is not placed, in a person's words; none: it is. `amount`: base atoms.
+fn stop_refused(signed_in: bool, amount: u64, f: &OrderForm) -> Option<&'static str> {
+    match (&f.trigger_parsed, &f.parsed) {
+        _ if !signed_in => Some("Sign in"),
+        _ if amount == 0 => Some("Enter an amount"),
+        (None, _) => Some("Enter a trigger price"),
+        (_, None) => Some("Enter a worst price"),
+        (Some(trigger), Some(worst)) => worst_misplaced(f.sell, trigger.limit, worst.limit),
+    }
+}
+
+/// WHAT THE STOP IN THE FORM WILL DO, once its trigger price is read: the line its row will say (it sells, or
+/// buys, when the price reaches its trigger, while Exchange is open on this device; with the person's switch
+/// off, it asks then).
+///
+/// THE PRICE IS ALREADY PAST THE TRIGGER, in a market whose picture is live: the stop is looked at as soon as
+/// it is placed, and the form says so before the press. Switch on: its order goes at once, never worse than
+/// the worst price typed. Switch off: its row asks at once, and the form names that row's own words.
+fn stop_form_says(model: &Model, m: &OpenMarket, f: &OrderForm) -> Option<String> {
+    let trigger = f.trigger_parsed.as_ref()?;
+    let px = Px::of(&m.row);
+    let on = model.auto_permission == Some(true);
+    let does = if f.sell { "sells" } else { "buys" };
+    let live = !model.not_live.contains(&Slot::Market);
+    if live && stop_reached(m.row.pool, f.sell, trigger.limit) {
+        return Some(match (on, &f.parsed) {
+            (true, Some(worst)) => format!(
+                "{ALREADY_REACHED}: {does} at once, at {} or better",
+                px.text(worst.limit)
+            ),
+            (true, None) => format!("{ALREADY_REACHED}: {does} at once"),
+            (false, _) => format!(
+                "{ALREADY_REACHED}: {does} when you press Enter on \"{}\"",
+                reached_words(f.sell)
+            ),
+        });
+    }
+    let state = if on { "ARMED" } else { "ASK" };
+    let (says, limit) = stop_words(f.sell, state, true, &px.text(trigger.limit))?;
+    Some(match limit {
+        Some(limit) => format!("{says} {limit}"),
+        None => says,
+    })
+}
+
 fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
@@ -2601,24 +3102,43 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(format!(
         "  {} {base}   {}   {}",
         if f.sell { "Sell" } else { "Buy" },
-        if f.market {
-            " Limit  [Market]"
-        } else {
-            "[Limit]  Market "
+        match (f.market, f.stop) {
+            (false, false) => "[Limit]  Market   Stop ",
+            (true, _) => " Limit  [Market]  Stop ",
+            (false, true) => " Limit   Market  [Stop]",
         },
-        match (f.market, f.post_only) {
+        match (f.market || f.stop, f.post_only) {
             (true, _) => "",
             (false, true) => "Post only",
             (false, false) => "Standard",
         }
     ));
-    out.push(field("Amount", &f.amount, &base, f.field == 0));
-    out.push(field(
-        if f.market { "Worst price" } else { "Price" },
-        &f.price,
-        &quote,
-        f.field == 1,
-    ));
+    // (A stop's labels are a letter wider: its lines stand in one column all the same.)
+    let wide = if f.stop { 13 } else { 12 };
+    out.push(field_at("Amount", &f.amount, &base, f.field == 0, wide));
+    if f.stop {
+        out.push(field_at(
+            "Trigger price",
+            &f.trigger,
+            &quote,
+            f.field == 1,
+            wide,
+        ));
+        out.push(field_at(
+            "Worst price",
+            &f.price,
+            &quote,
+            f.field == 2,
+            wide,
+        ));
+    } else {
+        out.push(field(
+            if f.market { "Worst price" } else { "Price" },
+            &f.price,
+            &quote,
+            f.field == 1,
+        ));
+    }
     let have = if f.sell {
         model.spot(m.row.base.id)
     } else {
@@ -2631,22 +3151,47 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         (_, true) => format!("{} {base}", amount(have, px.bp, px.bp)),
         (_, false) => format!("{} {quote}", amount(have, px.qp, px.qp)),
     };
-    out.push(format!("  {:<12} {have}", "Available"));
+    out.push(format!("  {:<wide$} {have}", "Available"));
     if let Some(why) = unread {
         unread_lines(why, out);
     }
-    if let Some(p) = f.parsed.as_ref().filter(|_| !f.market) {
+    if f.stop {
+        // What the stop will do, in the words its row will say; and a worst price that could never trade
+        // when the stop is reached, said before the press (Enter says it too, and places nothing).
+        if let Some(says) = stop_form_says(model, m, f) {
+            out.push(format!("  {says}"));
+        }
+        let (trigger, worst) = (f.trigger_parsed.as_ref(), f.parsed.as_ref());
+        let misplaced = trigger
+            .zip(worst)
+            .and_then(|(trigger, worst)| worst_misplaced(f.sell, trigger.limit, worst.limit));
+        if let Some(why) = misplaced {
+            out.push(format!("  {why}"));
+        }
+    }
+    if let Some(p) = f.parsed.as_ref().filter(|_| !f.market && !f.stop) {
         out.push(format!("  {:<12} {}", "Rests at", p.shown));
     }
-    if !f.market {
+    if !f.market && !f.stop {
         let (seconds, label) = EXPIRES[f.expires];
         out.push(format!("  {:<12} {label}", "Expires"));
         if seconds != 0 {
-            let (says, limit) = expiry_words("ARMED", model.now + seconds);
-            out.push(format!("  {:<12} {says} {}", "", limit.unwrap_or_default()));
+            // What the app does at that time is the person's switch's to say: it cancels the order with no
+            // key pressed (while what), or the order's row asks then.
+            let auto = match model.auto_permission {
+                Some(true) => "ARMED",
+                _ => "ASK",
+            };
+            let (says, limit) = expiry_words(auto, model.now + seconds);
+            let says = match limit {
+                Some(limit) => format!("{says} {limit}"),
+                None => says,
+            };
+            out.push(format!("  {:<12} {says}", ""));
         }
     }
-    if let Some(q) = f.quoted.as_ref().filter(|q| q.unread.is_none()) {
+    // (A stop has no reading. One that came late for the order typed before is not a stop's.)
+    if let Some(q) = f.quoted.as_ref().filter(|q| q.unread.is_none() && !f.stop) {
         // What trades now, and what the part that waits would trade for at its price
         // (the page's sum: a buy pays it rounded up and the fee, a sell gets it rounded down).
         let waits = q.rests_at.map_or(0, |p| at_price(q.rests, p, !f.sell));
@@ -2686,12 +3231,24 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         }
     }
     out.push(String::new());
-    out.push(format!("  Enter   {}", if f.sell { "Sell" } else { "Buy" }));
+    out.push(format!(
+        "  Enter   {}",
+        match (f.stop, f.sell) {
+            (true, _) => "Place stop",
+            (false, true) => "Sell",
+            (false, false) => "Buy",
+        }
+    ));
+    // (The kind `t` goes to next: a limit order, a market order, a stop, round.)
     out.push(format!(
         "  t   {}",
-        if f.market { "Limit" } else { "Market" }
+        match (f.market, f.stop) {
+            (false, false) => "Market",
+            (true, _) => "Stop",
+            (false, true) => "Limit",
+        }
     ));
-    if !f.market {
+    if !f.market && !f.stop {
         out.push(format!(
             "  k   {}",
             if f.post_only { "Standard" } else { "Post only" }
@@ -2700,6 +3257,10 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
             "  e   Expires: {}",
             EXPIRES[(f.expires + 1) % EXPIRES.len()].1
         ));
+    }
+    // THE ONE QUESTION, beside the stop it is about, while the person's switch is off.
+    if f.stop && model.switch_off() {
+        question_lines(model, out);
     }
 }
 

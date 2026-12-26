@@ -125,14 +125,18 @@ impl Open {
                 ),
                 Ask::Cancel(order) => self.rig.intent("cancel", psio::to_pssz(&(order,))),
                 Ask::CancelAll(market) => self.rig.intent("cancel_all", psio::to_pssz(&(market,))),
-                Ask::SetExpiry {
-                    order,
-                    expires,
-                    auto,
-                } => self
-                    .rig
-                    .intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
                 Ask::Claim(order) => self.rig.intent("claim", psio::to_pssz(&(order,))),
+                Ask::PlaceStop(stop) => self.rig.intent("place_stop", psio::to_pssz(&(stop,))),
+                Ask::SendStop { id, .. } => self.rig.intent("send_stop", psio::to_pssz(&(id,))),
+                Ask::CancelStop(id) => self.rig.intent("cancel_stop", psio::to_pssz(&(id,))),
+                Ask::DismissStop(id) => self.rig.intent("dismiss_stop", psio::to_pssz(&(id,))),
+                // (The one question: its answer is no receipt.)
+                Ask::AllowAuto => {
+                    let answer = self.rig.view("allow_auto", psio::to_pssz(&()));
+                    self.model
+                        .allowed(answer.map(|on| psio::from_pssz(&on).unwrap()));
+                    continue;
+                }
                 Ask::Deposit { token, amount } => self.rig.intent(
                     "deposit",
                     psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false)),
@@ -826,7 +830,7 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
     let stamp = ex_cli_view::model::short_stamp(at);
     assert_eq!(
         open.line("cancels at").trim(),
-        format!("cancels at {stamp} while this app is open on one of your devices")
+        format!("cancels at {stamp} while Exchange is open on this device")
     );
     open.press("Enter");
     assert_eq!(open.model.message, "Order placed");
@@ -836,7 +840,7 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
     let row = rows.iter().position(|l| l.contains("Sell")).unwrap();
     assert!(
         rows[row].ends_with(&format!("cancels at {stamp}"))
-            && rows[row + 1].trim() == "while this app is open on one of your devices",
+            && rows[row + 1].trim() == "while Exchange is open on this device",
         "{}",
         open.text()
     );
@@ -900,22 +904,16 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
         &open.rig.slept[slept..]
     );
 
-    // ---- the permission withdrawn on the open order: the time passes, nothing is sent, the row asks.
+    // ---- THE PERSON'S SWITCH TURNED OFF IN THE HOST'S SETTINGS after the order was placed (no plugin is told of
+    // that): the time passes, the plugin asks the host at that moment, nothing is sent, and the row asks.
     open.keys("1 Enter s")
         .typed("4")
         .press("Tab")
         .typed("260")
         .keys("e Enter");
     assert_eq!(open.sent(), [["placeLimit"]]);
-    let at = open.model.now + 3_600;
-    open.block().keys("Esc Esc 2").press("a");
-    assert_eq!(open.model.message, "Asks at that time");
-    assert!(
-        open.line("Sell")
-            .ends_with(&format!("asks at {}", ex_cli_view::model::short_stamp(at))),
-        "{}",
-        open.text()
-    );
+    open.rig.background = Some(false);
+    open.block().keys("Esc Esc 2");
     open.block_after(3_700);
     open.block();
     assert!(
@@ -925,7 +923,7 @@ fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_
     );
     assert!(
         open.sent().is_empty() && open.rig.under.len() == 1,
-        "withdrawn: nothing was sent"
+        "off: nothing was sent"
     );
     open.press("Enter");
     assert_eq!(open.model.message, "Order cancelled");

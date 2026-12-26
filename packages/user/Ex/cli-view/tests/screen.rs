@@ -120,12 +120,24 @@ impl Open {
                 ),
                 Ask::Cancel(order) => self.intent("cancel", psio::to_pssz(&(order,))),
                 Ask::CancelAll(market) => self.intent("cancel_all", psio::to_pssz(&(market,))),
-                Ask::SetExpiry {
-                    order,
-                    expires,
-                    auto,
-                } => self.intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
                 Ask::Claim(order) => self.intent("claim", psio::to_pssz(&(order,))),
+                Ask::PlaceStop(stop) => self.intent("place_stop", psio::to_pssz(&(stop,))),
+                Ask::SendStop { id, .. } => self.intent("send_stop", psio::to_pssz(&(id,))),
+                Ask::CancelStop(id) => self.intent("cancel_stop", psio::to_pssz(&(id,))),
+                Ask::DismissStop(id) => self.intent("dismiss_stop", psio::to_pssz(&(id,))),
+                // (THE ONE QUESTION: its answer is no receipt, as `module.rs` hands it to the model.)
+                Ask::AllowAuto => {
+                    let answer = match self.host.view("allow_auto", psio::to_pssz(&())) {
+                        Ok(on) => Ok(psio::from_pssz(&on).unwrap()),
+                        Err(failure) => {
+                            let (kind, text) =
+                                failure.split_once(": ").unwrap_or(("", failure.as_str()));
+                            Err(model::failed(kind, text))
+                        }
+                    };
+                    self.model.allowed(answer);
+                    continue;
+                }
                 Ask::Deposit { token, amount } => self.intent(
                     "deposit",
                     psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false)),
@@ -190,11 +202,13 @@ impl Open {
         lines(&self.model).join("\n")
     }
 
+    /// (A line the screen lacks is said at the test's own line that asked for it.)
+    #[track_caller]
     fn line(&self, with: &str) -> String {
-        lines(&self.model)
-            .into_iter()
-            .find(|l| l.contains(with))
-            .unwrap_or_else(|| panic!("no line says {with:?}:\n{}", self.text()))
+        match lines(&self.model).into_iter().find(|l| l.contains(with)) {
+            Some(line) => line,
+            None => panic!("no line says {with:?}:\n{}", self.text()),
+        }
     }
 
     fn sent(&self) -> Vec<String> {
@@ -342,7 +356,7 @@ fn a_limit_order_at_any_price_says_where_it_rests_and_is_sent_only_on_enter() {
     assert_eq!(open.model.screen, Screen::Order);
     assert!(
         open.text()
-            .contains("Buy issuer.#1   [Limit]  Market    Standard"),
+            .contains("Buy issuer.#1   [Limit]  Market   Stop    Standard"),
         "{}",
         open.text()
     );
@@ -832,18 +846,19 @@ fn a_time_chosen_in_the_order_form_is_the_permission_and_the_order_is_cancelled_
         ["Expires", "Until", "cancelled"]
     );
     assert!(
-        open.text().contains("e   Expires: 1 hour") && !open.text().contains("while this app"),
+        open.text().contains("e   Expires: 1 hour") && !open.text().contains("while Exchange"),
         "{}",
         open.text()
     );
     open.typed("4").press("Tab").typed("260").press("e");
     let at = open.model.now + 3_600;
-    // The form says what the app will do, in the contract's words: sending it IS the person's permission.
+    // The form says what the app will do, and while what: sending it IS the person's permission. (Her
+    // switch is on: the played host's, where a test says nothing.)
     assert_eq!(cells(&open.line("  Expires")), ["Expires", "1", "hour"]);
     assert_eq!(
         open.line("cancels at").trim(),
         format!(
-            "cancels at {} while this app is open on one of your devices",
+            "cancels at {} while Exchange is open on this device",
             stamp(at)
         )
     );
@@ -865,11 +880,17 @@ fn a_time_chosen_in_the_order_form_is_the_permission_and_the_order_is_cancelled_
     );
     assert_eq!(
         rows[row + 1].trim(),
-        "while this app is open on one of your devices"
+        "while Exchange is open on this device"
     );
-    assert!(open.text().contains("a   Ask me at that time"));
-    // The hour passes. Nobody presses a key: the view asks its plugin for nothing, and the ONE cancel leaves.
+    // NO KEY OF THE ORDER'S OWN gives or withdraws that: it is the person's switch's to say, for every order.
     let asked = open.asked;
+    open.press("a");
+    assert!(
+        open.asked == asked && !open.text().contains("  a   "),
+        "{}",
+        open.text()
+    );
+    // The hour passes. Nobody presses a key: the view asks its plugin for nothing, and the ONE cancel leaves.
     let left = (at - (psibase_client_plugin::now_ms() / 1000) as u32) as u64;
     open.host.wait((left - 1) * 1000);
     open.sync();
@@ -899,47 +920,109 @@ fn a_time_chosen_in_the_order_form_is_the_permission_and_the_order_is_cancelled_
     assert!(!open.text().contains("Expires"), "{}", open.text());
 }
 
-#[test]
-fn the_permission_is_withdrawn_and_given_again_on_the_open_order_and_then_the_row_asks() {
-    let mut open = Open::new();
+// ------------------------------------------------------------------ the person's switch, and stops
+//
+// WHETHER THE EXCHANGE SENDS BY ITSELF (an order's cancel at its time, a stop's order at its price) IS THE
+// PERSON'S SWITCH'S TO SAY: the host's "Background transactions" for the exchange on this device, for every
+// order and stop of the device at the moment each is reached. No order and no stop has a choice of its own.
+// On: the forms and the rows say that it happens, and while what. Off: they say that the row asks then, and
+// the person's own key sends. THE ONE QUESTION is the host's, put at the person's key alone.
+
+/// alice's view over the one market, on a host where the person's switch is as `background` says when the app
+/// opens (none: the exchange never asked, and the switch is off).
+fn switched(background: Option<bool>) -> Open {
+    let mut host = Host::with_market();
+    host.background = background;
+    host.sign_in("alice");
+    Open::over(host, "alice")
+}
+
+/// A sale of 4 at 260.00 that ends in a day is typed and sent, and the Orders screen opened: its time.
+fn a_sale_with_a_day(open: &mut Open) -> u32 {
     open.keys("Enter s")
         .typed("4")
         .press("Tab")
         .typed("260")
-        .keys("e e Enter");
+        .keys("e e");
     let at = open.model.now + 86_400;
-    open.block().keys("Esc Esc 2");
+    open.press("Enter").block().keys("Esc Esc 2");
+    at
+}
+
+/// The keys the screen offers, as its lines name them.
+fn keys_shown(open: &Open) -> Vec<String> {
+    let key = |line: &str| {
+        ["Enter   ", "b   ", "c   ", "C   ", "d   ", "l   "]
+            .iter()
+            .any(|key| line.starts_with(key))
+    };
+    let shown = lines(&open.model);
+    let shown = shown.iter().map(|line| line.trim());
+    shown.filter(|line| key(line)).map(String::from).collect()
+}
+
+#[test]
+fn while_the_switch_is_off_an_orders_time_asks_and_allowed_at_the_one_question_the_app_cancels_it()
+{
+    // (The exchange never asked on this host: the switch is off. The person allows when asked.)
+    let mut open = switched(None);
+    open.keys("Enter s")
+        .typed("4")
+        .press("Tab")
+        .typed("260")
+        .keys("e e");
+    let at = open.model.now + 86_400;
+    // The form says what happens at that time as the switch stands: the order's row asks.
+    assert_eq!(
+        open.line("asks at").trim(),
+        format!("asks at {}", stamp(at))
+    );
+    open.press("Enter").block().keys("Esc Esc 2");
+    let shown = lines(&open.model);
+    let row = shown.iter().position(|l| l.contains("Sell")).unwrap();
     assert!(
-        open.line("Sell")
-            .ends_with(&format!("cancels at {}", stamp(at))),
+        shown[row].ends_with(&format!("asks at {}", stamp(at)))
+            && !open.text().contains("while Exchange"),
         "{}",
         open.text()
     );
-    // Withdrawn on the open order: the time stays, the row asks then, and says nothing of the app acting.
-    open.press("a");
-    assert_eq!(open.model.message, "Asks at that time");
-    assert!(
-        open.line("Sell")
-            .ends_with(&format!("asks at {}", stamp(at))),
+    // THE ONE QUESTION is offered where a row asks so. Nobody was asked by the opening or by the placing.
+    assert_eq!(
+        (keys_shown(&open), open.host.asked.len()),
+        (
+            vec![
+                "c   Cancel".to_string(),
+                "b   Send without asking".to_string()
+            ],
+            0
+        )
+    );
+    // Her key: the host puts its question, once. Allowed: the same row says that the app cancels it then, and
+    // while what; the key leaves.
+    open.press("b");
+    let put: Vec<bool> = open.host.asked.iter().map(|asked| asked.1).collect();
+    assert_eq!(put, [true]);
+    let shown = lines(&open.model);
+    assert_eq!(
+        (
+            shown[row].ends_with(&format!("cancels at {}", stamp(at))),
+            shown[row + 1].trim(),
+            keys_shown(&open)
+        ),
+        (
+            true,
+            "while Exchange is open on this device",
+            vec!["c   Cancel".to_string()]
+        ),
         "{}",
         open.text()
     );
-    assert!(
-        !open.text().contains("while this app") && open.text().contains("a   Cancel at that time"),
-        "{}",
-        open.text()
-    );
-    // Given again, and withdrawn again.
-    open.press("a");
-    assert_eq!(open.model.message, "Cancels at that time");
-    assert!(
-        open.line("Sell")
-            .ends_with(&format!("cancels at {}", stamp(at)))
-            && open
-                .text()
-                .contains("while this app is open on one of your devices")
-    );
-    open.press("a");
+}
+
+#[test]
+fn while_the_switch_is_off_an_order_past_its_time_asks_and_enter_is_the_persons_own_cancel() {
+    let mut open = switched(Some(false));
+    a_sale_with_a_day(&mut open);
     // The day passes: nothing is sent; the row asks, and Enter is the person's own cancel.
     open.host.wait(86_401_000);
     open.sync();
@@ -948,22 +1031,668 @@ fn the_permission_is_withdrawn_and_given_again_on_the_open_order_and_then_the_ro
         "{}",
         open.text()
     );
-    assert_eq!(open.sent(), ["placeLimit"]);
-    let asked = open.asked;
-    open.press("a");
     assert_eq!(
-        open.asked, asked,
-        "past its time there is nothing to give or withdraw"
-    );
-    assert!(
-        open.text().contains("Enter   Cancel") && !open.text().contains("  a   "),
-        "{}",
-        open.text()
+        (open.sent(), keys_shown(&open)),
+        (
+            vec!["placeLimit".to_string()],
+            vec![
+                "Enter   Cancel".to_string(),
+                "b   Send without asking".to_string()
+            ]
+        )
     );
     open.press("Enter");
     assert_eq!(open.sent(), ["placeLimit", "cancel"]);
     open.block();
     assert!(open.text().contains("No open orders"));
+}
+
+/// A stop is typed in the open market's form (from the list of markets, the market, or its form): the side
+/// (`s` or `b`), the amount, the trigger price and the worst price.
+fn stop_typed(open: &mut Open, side: &str, amount: &str, trigger: &str, worst: &str) {
+    match open.model.screen {
+        Screen::Markets => open.press("Enter"),
+        Screen::Order => open.press("Esc"),
+        _ => &mut *open,
+    };
+    open.keys(&format!("{side} t t"))
+        .typed(amount)
+        .press("Tab")
+        .typed(trigger)
+        .press("Tab")
+        .typed(worst);
+}
+
+/// The stop of [`stop_typed`] is placed, and the Orders screen opened.
+fn stop_placed(open: &mut Open, side: &str, amount: &str, trigger: &str, worst: &str) {
+    stop_typed(open, side, amount, trigger, worst);
+    open.press("Enter").keys("Esc Esc 2");
+}
+
+/// The pool's price (200.00) falls through 195.00: bob sells into it, in a block.
+fn the_price_falls(open: &mut Open) {
+    open.host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    open.block();
+}
+
+/// The list of stops on the Orders screen: its head, then each stop's row and what stands under it.
+#[track_caller]
+fn stops_shown(open: &Open) -> Vec<String> {
+    let shown = lines(&open.model);
+    let Some(head) = shown.iter().position(|l| l.contains("  State")) else {
+        panic!("no list of stops:\n{}", open.text());
+    };
+    let rows = shown[head..].iter().take_while(|l| !l.is_empty());
+    rows.cloned().collect()
+}
+
+/// What the stop form says of a stop the price is already past (nothing: the form says no such thing).
+fn already(open: &Open) -> String {
+    let shown = lines(&open.model);
+    let said = shown.iter().find(|l| l.contains("Already reached"));
+    said.map(|l| l.trim().to_string()).unwrap_or_default()
+}
+
+const SELLS_AT_195: &str =
+    "    sells when the price reaches 195.00 while Exchange is open on this device";
+
+/// A STOP ON THE TERMINAL. Key `t` goes round a limit order, a market order, a stop. A stop has an amount, a
+/// trigger price and a worst price. Under the fields the form says what it will do, in the words its row
+/// says afterwards.
+#[test]
+fn a_stop_is_typed_in_the_order_form_with_a_trigger_price_and_a_worst_price() {
+    let mut open = Open::new();
+    open.keys("Enter s t t");
+    assert!(
+        open.text()
+            .contains("Sell issuer.#1    Limit   Market  [Stop]"),
+        "{}",
+        open.text()
+    );
+    // Enter asks for each thing in its turn, and places nothing.
+    open.press("Enter");
+    let no_amount = open.model.message.clone();
+    open.typed("0.1").press("Enter");
+    let no_trigger = open.model.message.clone();
+    open.press("Tab").typed("195").press("Enter");
+    let no_worst = open.model.message.clone();
+    assert_eq!(
+        (no_amount.as_str(), no_trigger.as_str(), no_worst.as_str()),
+        (
+            "Enter an amount",
+            "Enter a trigger price",
+            "Enter a worst price"
+        )
+    );
+    // The form says what the stop will do, and while what.
+    assert_eq!(open.line("when the price reaches"), SELLS_AT_195[2..]);
+    open.press("Tab").typed("120");
+    // Its three fields, and what she has to sell, in one column.
+    let shown = lines(&open.model);
+    let at = shown.iter().position(|l| l.contains("Amount")).unwrap();
+    let has = open.model.balances.iter().find(|b| b.token.id == BASE);
+    assert_eq!(
+        shown[at..at + 4],
+        [
+            "  Amount        0.1 issuer.#1".to_string(),
+            "  Trigger price 195 issuer.#2".to_string(),
+            "› Worst price   120_ issuer.#2".to_string(),
+            format!(
+                "  Available     {} issuer.#1",
+                model::amount(has.unwrap().spot, 4, 4)
+            ),
+        ]
+    );
+    assert!(
+        open.text()
+            .ends_with("\n\n  Enter   Place stop\n  t   Limit"),
+        "{}",
+        open.text()
+    );
+}
+
+/// A STOP RESTS ON THIS DEVICE: nothing of it is on the chain until its price is reached. With the person's
+/// switch on, its ONE order goes by itself when the pool's price reaches the trigger.
+#[test]
+fn a_stop_placed_is_nothing_on_the_chain_and_its_one_order_leaves_by_itself_when_its_price_is_reached(
+) {
+    let mut open = Open::new();
+    stop_typed(&mut open, "s", "0.1", "195", "120");
+    // Enter places it: nothing is on the chain, and the form is a stop's again, empty.
+    open.press("Enter");
+    let form = &open.model.order;
+    assert_eq!(
+        (
+            open.model.message.as_str(),
+            open.asked,
+            open.sent().len(),
+            form.stop,
+            form.trigger.as_str()
+        ),
+        ("Stop placed", 1, 0, true, "")
+    );
+    // The pool's price falls through the trigger. Nobody presses a key: the view asks its plugin for
+    // nothing, and the ONE order leaves.
+    let asked = open.asked;
+    the_price_falls(&mut open);
+    assert_eq!((open.sent(), open.asked), (vec!["take".to_string()], asked));
+    // Done: its state says it all, and the row has no key.
+    open.block().keys("Esc Esc 2");
+    let stops = stops_shown(&open);
+    assert_eq!(
+        (
+            columns(&stops[1])[4].as_str(),
+            stops.len(),
+            keys_shown(&open).len()
+        ),
+        ("Done", 2, 0)
+    );
+}
+
+/// A STOP'S ROW, on the Orders screen: the market, the side, the price at which it acts, the amount and its
+/// state; and under it the form's own line.
+#[test]
+fn a_stops_row_says_its_market_side_price_amount_and_state_and_under_it_what_it_does() {
+    let mut open = Open::new();
+    stop_placed(&mut open, "s", "0.1", "195", "120");
+    let stops = stops_shown(&open);
+    assert_eq!(
+        (columns(&stops[0]), columns(&stops[1])),
+        (
+            ["Market", "Side", "Price", "Amount", "State"]
+                .map(String::from)
+                .to_vec(),
+            [
+                "› issuer.#1/issuer.#2",
+                "Stop sell",
+                "195.00",
+                "0.1 issuer.#1",
+                "Armed"
+            ]
+            .map(String::from)
+            .to_vec()
+        )
+    );
+    assert_eq!(
+        (&stops[2..], keys_shown(&open)),
+        (
+            &[SELLS_AT_195.to_string()][..],
+            vec!["c   Cancel".to_string()]
+        )
+    );
+}
+
+#[test]
+fn while_the_switch_is_off_a_stop_asks_when_its_price_is_reached_and_enter_on_its_row_sends_it() {
+    let mut open = switched(Some(false));
+    stop_typed(&mut open, "s", "0.1", "195", "120");
+    assert_eq!(
+        open.line("when the price reaches"),
+        "  asks when the price reaches 195.00"
+    );
+    open.press("Enter").keys("Esc Esc 2");
+    assert_eq!(
+        (&stops_shown(&open)[2..], keys_shown(&open)),
+        (
+            &["    asks when the price reaches 195.00".to_string()][..],
+            vec![
+                "c   Cancel".to_string(),
+                "b   Send without asking".to_string()
+            ]
+        )
+    );
+    // The price falls through the trigger: nothing is sent. The row asks, and Enter is her own press.
+    the_price_falls(&mut open);
+    assert_eq!(
+        (
+            &stops_shown(&open)[2..],
+            keys_shown(&open),
+            open.sent().len()
+        ),
+        (
+            &["    Stop reached: sell?".to_string()][..],
+            vec![
+                "Enter   Sell".to_string(),
+                "c   Cancel".to_string(),
+                "b   Send without asking".to_string()
+            ],
+            0
+        )
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["take".to_string()], "Sold")
+    );
+    open.block();
+    assert_eq!(columns(&stops_shown(&open)[1])[4], "Done");
+}
+
+/// A BUY STOP SAYS "BUYS" WHERE A SELL STOP SAYS "SELLS": in the form and on its row.
+#[test]
+fn a_buy_stop_says_buys_where_a_sell_stop_says_sells() {
+    let mut open = Open::new();
+    stop_typed(&mut open, "b", "0.1", "205", "300");
+    let says = "buys when the price reaches 205.00 while Exchange is open on this device";
+    assert_eq!(open.line("when the price reaches").trim(), says);
+    open.press("Enter").keys("Esc Esc 2");
+    let stops = stops_shown(&open);
+    assert_eq!(
+        (columns(&stops[1])[1].as_str(), stops[2].trim()),
+        ("Stop buy", says)
+    );
+}
+
+/// And in its question, and in the word said of the press: the switch off, and the price risen through the
+/// trigger (bob buys).
+#[test]
+fn a_buy_stop_that_asks_says_buy_in_its_question_and_bought_of_the_press() {
+    let mut open = switched(Some(false));
+    stop_placed(&mut open, "b", "0.1", "205", "300");
+    open.host.act("bob", take(1, 0, 20_0000, 1_000, 1)).unwrap();
+    open.block();
+    assert_eq!(
+        (
+            stops_shown(&open)[2].as_str(),
+            keys_shown(&open)[0].as_str()
+        ),
+        ("    Stop reached: buy?", "Enter   Buy")
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["take".to_string()], "Bought")
+    );
+}
+
+/// Each time the host was asked the one question: whether it PUT it to the person (it answers with no
+/// question where the switch already says).
+fn put(open: &Open) -> Vec<bool> {
+    open.host.asked.iter().map(|asked| asked.1).collect()
+}
+
+/// THE ONE QUESTION ("Send without asking"): the host's, put at the person's key alone, never by a screen
+/// opening. Its key stands in the stop form while the switch is off, and on the Orders screen only where a
+/// row asks because it is off.
+#[test]
+fn the_one_question_is_put_at_the_persons_key_alone_and_never_by_a_screen_or_by_typing() {
+    let mut open = switched(None);
+    open.host.person = Person::NotNow;
+    // No row asks: the Orders screen has no such key, and `b` there asks nobody.
+    open.press("2").press("b");
+    assert_eq!(
+        (
+            open.text().contains("Send without asking"),
+            open.asked,
+            open.host.asked.len()
+        ),
+        (false, 0, 0)
+    );
+    // The stop form has it while the switch is off; typing a stop asks nobody.
+    open.press("1");
+    stop_typed(&mut open, "s", "0.1", "195", "120");
+    assert_eq!(
+        (
+            open.text()
+                .ends_with("\n  t   Limit\n  b   Send without asking"),
+            open.host.asked.len()
+        ),
+        (true, 0),
+        "{}",
+        open.text()
+    );
+    // Her key: the host puts its question.
+    open.press("b");
+    assert_eq!(put(&open), [true]);
+}
+
+/// AFTER AN ASK ANSWERED NO THE KEY STAYS, and from then on the line that says where the switch is changed
+/// stands under it, in the stop form and on the Orders screen: the host may answer every later ask with no
+/// question.
+#[test]
+fn after_the_one_question_is_answered_no_its_key_stays_with_where_the_switch_is_changed() {
+    let mut open = switched(None);
+    open.host.person = Person::NotNow;
+    stop_typed(&mut open, "s", "0.1", "195", "120");
+    // Her key: the host puts its question. She says "Not now".
+    open.press("b");
+    assert!(
+        open.text()
+            .ends_with("\n  b   Send without asking\n      Change with clpsi background"),
+        "{}",
+        open.text()
+    );
+    // Placed, its row asks: the Orders screen has the key too, with the line under it.
+    open.press("Enter").keys("Esc Esc 2");
+    assert!(
+        open.text().ends_with(
+            "\n  c   Cancel\n  b   Send without asking\n      Change with clpsi background"
+        ),
+        "{}",
+        open.text()
+    );
+    // SHE TURNS THE SWITCH ON WHERE THE LINE SAYS. Her next press is answered yes with no question: the row
+    // says that the app sells, and while what; the key and its line leave.
+    open.host.background = Some(true);
+    open.press("b");
+    assert_eq!(
+        (
+            put(&open),
+            &stops_shown(&open)[2..],
+            open.text().contains("Send without asking"),
+            open.text().contains("Change with")
+        ),
+        (
+            vec![true, false],
+            &[SELLS_AT_195.to_string()][..],
+            false,
+            false
+        ),
+        "{}",
+        open.text()
+    );
+}
+
+/// THE CURSOR GOES ON FROM THE ORDERS TO THE STOPS, and a key acts on the row it is on: `c` on a stop cancels
+/// the stop and leaves the order resting. A stop the person cancelled is not listed.
+#[test]
+fn the_cursor_goes_on_from_the_orders_to_the_stops_and_a_key_acts_on_the_row_it_is_on() {
+    let mut open = Open::new();
+    open.keys("Enter s")
+        .typed("4")
+        .press("Tab")
+        .typed("260")
+        .press("Enter")
+        .block();
+    stop_placed(&mut open, "s", "0.1", "195", "120");
+    let marked = |open: &Open| -> Vec<String> {
+        let shown = lines(&open.model);
+        let marked = shown.iter().filter(|l| l.starts_with('›'));
+        marked.map(|l| columns(l)[1].clone()).collect()
+    };
+    assert_eq!(marked(&open), ["Sell"]);
+    // (One row down is the stop; there is no row under it.)
+    open.keys("Down Down");
+    assert_eq!(
+        (marked(&open), keys_shown(&open)),
+        (
+            vec!["Stop sell".to_string()],
+            vec!["c   Cancel".to_string()]
+        )
+    );
+    open.press("c");
+    assert_eq!(
+        (
+            open.model.message.as_str(),
+            open.sent(),
+            open.model.orders.len(),
+            open.text().contains("Stop sell")
+        ),
+        ("Stop cancelled", vec!["placeLimit".to_string()], 1, false)
+    );
+}
+
+/// SENT, AND NO ANSWER CAME: the row says that its order was sent and that what became of it is not known,
+/// never that anything was sold. Nothing sends it again and it is not cancelled; the person puts it away
+/// with a key of its own.
+#[test]
+fn a_stop_whose_order_was_sent_and_no_answer_came_says_so_and_is_put_away_with_its_own_key() {
+    let mut open = switched(Some(false));
+    stop_placed(&mut open, "s", "0.1", "195", "120");
+    the_price_falls(&mut open);
+    // Her press: the order leaves, the chain takes it, and no reply comes.
+    open.host.no_reply = Some(true);
+    open.press("Enter");
+    open.host.no_reply = None;
+    open.block();
+    let stops = stops_shown(&open);
+    assert_eq!(
+        (
+            columns(&stops[1])[4].as_str(),
+            &stops[2..],
+            keys_shown(&open)
+        ),
+        (
+            "Sent",
+            &["    Sent. No answer came: check your orders and balances.".to_string()][..],
+            vec!["d   Dismiss".to_string()]
+        )
+    );
+    let asked = open.asked;
+    open.press("Enter").press("c");
+    assert_eq!(
+        (open.asked, open.sent()),
+        (asked, vec!["take".to_string()]),
+        "a sent stop is neither sent again nor cancelled"
+    );
+    open.press("d");
+    assert_eq!(
+        (
+            open.model.message.as_str(),
+            open.text().contains("No open orders")
+        ),
+        ("Dismissed", true),
+        "{}",
+        open.text()
+    );
+}
+
+/// COLLECTED, NOT DONE, on a stop's row: the exchange took its order as a collection only. The row still
+/// asks; under its question it says from how many and that the order was not placed, and the same key sends
+/// it again. (Dave's sale of the model's own play, which collects from twelve and then goes.)
+#[test]
+fn a_stop_whose_order_only_collected_says_so_under_its_row_and_enter_sends_it_again() {
+    let twelve =
+        |step: &serde_json::Value| step["expect"]["result"]["collected"] == serde_json::json!(12);
+    let mut host = Host::played("cover-collect-for-payment", twelve, "dave");
+    host.background = Some(false);
+    host.sign_in("dave");
+    let mut open = Open::over(host, "dave");
+    // (A sell stop far above the price: reached as it is placed.)
+    stop_placed(&mut open, "s", "1", "1000000", "0.01");
+    open.press("Enter");
+    let only = "Collected from 12 covered borrowers. Your order was not placed: send it again.";
+    assert_eq!(
+        (open.model.message.as_str(), &stops_shown(&open)[2..]),
+        (
+            only,
+            &["    Stop reached: sell?".to_string(), format!("    {only}")][..]
+        )
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["take".to_string(), "take".to_string()], "Sold")
+    );
+}
+
+/// A STOP'S WORST PRICE ON THE WRONG SIDE OF ITS TRIGGER could never trade when the stop is reached: the form
+/// says so before the press, and Enter places nothing. AT the trigger is not past it.
+#[test]
+fn a_worst_price_on_the_wrong_side_of_a_stops_trigger_is_said_in_the_form_and_nothing_is_placed() {
+    let mut open = Open::new();
+    stop_typed(&mut open, "s", "0.1", "195", "196");
+    assert!(
+        open.text()
+            .contains("\n  Worst price above the trigger price\n"),
+        "{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.model.message.as_str(), open.asked),
+        ("Worst price above the trigger price", 0)
+    );
+    stop_typed(&mut open, "b", "0.1", "205", "204");
+    open.press("Enter");
+    assert_eq!(
+        (open.model.message.as_str(), open.asked),
+        ("Worst price under the trigger price", 0)
+    );
+    stop_typed(&mut open, "s", "0.1", "195", "195");
+    let said = open.text().contains("Worst price above");
+    open.press("Enter");
+    assert_eq!(
+        (said, open.model.message.as_str(), open.asked),
+        (false, "Stop placed", 1)
+    );
+}
+
+/// THE PRICE IS ALREADY PAST THE STOP BEING TYPED (the pool stands at 200.00): the form says before the
+/// press what placing it does. The switch on: its order goes at once, never worse than the worst price
+/// typed.
+#[test]
+fn a_stop_already_past_its_price_is_said_in_the_form_to_go_at_once_and_at_what_worst_price() {
+    let mut open = Open::new();
+    // (The market's picture is live: a block has followed its opening.)
+    open.press("Enter").block();
+    open.keys("s t t").typed("0.1").press("Tab").typed("205");
+    assert_eq!(already(&open), "Already reached: sells at once");
+    open.press("Tab").typed("190");
+    assert_eq!(
+        already(&open),
+        "Already reached: sells at once, at 190.00 or better"
+    );
+    // And so it is: placed, its ONE order leaves in that press.
+    open.press("Enter");
+    assert_eq!(
+        (open.model.message.as_str(), open.sent()),
+        ("Stop placed", vec!["take".to_string()])
+    );
+    // A buy stop under the price.
+    stop_typed(&mut open, "b", "0.1", "195", "210");
+    assert_eq!(
+        already(&open),
+        "Already reached: buys at once, at 210.00 or better"
+    );
+}
+
+/// The switch off: such a stop asks at once, and the form says so by its row's own words and the key that
+/// stands under them.
+#[test]
+fn with_the_switch_off_a_stop_already_past_its_price_is_said_in_the_form_to_ask_at_once() {
+    let mut open = switched(Some(false));
+    stop_typed(&mut open, "s", "0.1", "205", "190");
+    assert_eq!(
+        already(&open),
+        "Already reached: sells when you press Enter on \"Stop reached: sell?\""
+    );
+    // And so it is: placed, nothing is sent, and its row asks at once.
+    open.press("Enter").keys("Esc Esc 2");
+    assert_eq!(
+        (
+            stops_shown(&open)[2].as_str(),
+            keys_shown(&open)[0].as_str(),
+            open.sent().len()
+        ),
+        ("    Stop reached: sell?", "Enter   Sell", 0)
+    );
+}
+
+/// WHERE THE MARKET'S PICTURE IS NOT LIVE nothing is looked at when a stop is placed: the form does not say
+/// "at once" of a stop the price is past.
+#[test]
+fn a_stop_past_its_price_is_not_said_to_go_at_once_where_the_market_is_not_live() {
+    let mut host = Host::with_market();
+    host.follows = false;
+    let mut open = Open::over(host, "alice");
+    stop_typed(&mut open, "s", "0.1", "205", "190");
+    assert_eq!(
+        (
+            open.text().contains("Not live"),
+            open.line("when the price reaches").trim()
+        ),
+        (
+            true,
+            "sells when the price reaches 205.00 while Exchange is open on this device"
+        )
+    );
+}
+
+/// IN A NARROW TERMINAL a stop's state is the first column to give way, and is not lost with it: it stands
+/// under the stop's row, before what the stop does.
+#[test]
+fn in_a_narrow_terminal_a_stops_state_gives_way_and_is_said_under_its_row() {
+    let mut open = Open::new();
+    stop_placed(&mut open, "s", "0.1", "195", "120");
+    open.model.cols = 60;
+    let shown = lines(&open.model);
+    let head = shown.iter().position(|l| l.starts_with("  Market"));
+    let head = head.expect("the list of stops");
+    assert_eq!(
+        (columns(&shown[head]), &shown[head + 2..head + 4]),
+        (
+            ["Market", "Side", "Price", "Amount"]
+                .map(String::from)
+                .to_vec(),
+            &["    Armed".to_string(), SELLS_AT_195.to_string()][..]
+        ),
+        "{}",
+        open.text()
+    );
+}
+
+/// A STOP OF ANOTHER DEVICE OF THE PERSON'S is said as that device recorded it, and as another device's:
+/// this device sends nothing for it (no question, no key that sends), says nothing of it acting "on this
+/// device", and this device's switch says nothing of it.
+#[test]
+fn a_stop_of_another_device_is_said_as_one_and_this_device_neither_sends_it_nor_asks_for_it() {
+    let stop = |quote: u64, auto: bool| {
+        psio::to_pssz(&(api::StopInput {
+            market: 1,
+            side: "SELL".into(),
+            trigger: api::RatioInput { quote, base: 100 },
+            amount: 1_000,
+            worst_price: api::RatioInput {
+                quote: 12,
+                base: 10,
+            },
+            at_least: 0,
+            auto,
+        },))
+    };
+    let mut host = Host::with_market();
+    // One that sells by itself there (at 195.00), one that asks there (at 190.00).
+    host.intent("place_stop", stop(195, true));
+    host.intent("place_stop", stop(190, false));
+    // The person's other device, holding the same records; its own switch is off.
+    host.store.tables.remove("Device");
+    host.background = Some(false);
+    host.sign_in("alice");
+    let mut open = Open::over(host, "alice");
+    open.press("2");
+    // The price falls through both.
+    open.host.act("bob", take(1, 1, 800_000, 1, 1_000)).unwrap();
+    open.block();
+    let stops = stops_shown(&open);
+    let under = |price: &str| {
+        let row = stops
+            .iter()
+            .position(|l| columns(l).get(2).map(String::as_str) == Some(price));
+        let row = row.unwrap_or_else(|| panic!("no stop at {price}:\n{}", open.text()));
+        (columns(&stops[row])[4].clone(), stops[row + 1].clone())
+    };
+    assert_eq!(
+        (under("195.00"), under("190.00"), stops.len()),
+        (
+            (
+                "On another device".to_string(),
+                "    sells when the price reaches 195.00".to_string()
+            ),
+            (
+                "On another device".to_string(),
+                "    asks when the price reaches 190.00".to_string()
+            ),
+            5
+        ),
+        "{}",
+        open.text()
+    );
+    open.press("Down");
+    assert_eq!(
+        (keys_shown(&open), open.sent().len()),
+        (vec!["c   Cancel".to_string()], 0)
+    );
 }
 
 /// What the chain's own rules say a take did: base, quote, fee, levels.
@@ -2408,7 +3137,7 @@ fn in_a_narrow_terminal_whole_lesser_columns_give_way_and_no_amount_is_cut() {
     open.press("2");
     let shown = lines(&open.model);
     let row = shown.iter().position(|l| l.contains("Sell")).unwrap();
-    let under = format!("cancels at {} {}", stamp(ends), model::WHILE_ANY_DEVICE);
+    let under = format!("cancels at {} {}", stamp(ends), model::WHILE_THIS_DEVICE);
     assert_eq!(shown[row + 1], format!("    {under}"), "{}", open.text());
     assert!(!open.line("Buy ").contains("—"), "{}", open.line("Buy "));
     assert!(
@@ -2423,7 +3152,7 @@ fn in_a_narrow_terminal_whole_lesser_columns_give_way_and_no_amount_is_cut() {
         "{}",
         shown[row]
     );
-    assert_eq!(shown[row + 1], format!("    {}", model::WHILE_ANY_DEVICE));
+    assert_eq!(shown[row + 1], format!("    {}", model::WHILE_THIS_DEVICE));
 
     // THE WIDTH IS THE TERMINAL'S, not the person's: another account signed in draws in the same width.
     open.model.cols = 80;
@@ -2599,7 +3328,7 @@ fn a_market_says_its_tokens_by_the_short_names_it_was_given_and_a_token_given_no
     open.keys("Esc b").typed("1.5").press("Tab").typed("190");
     assert!(
         open.text()
-            .contains("Buy BTC   [Limit]  Market    Standard"),
+            .contains("Buy BTC   [Limit]  Market   Stop    Standard"),
         "{}",
         open.text()
     );

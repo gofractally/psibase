@@ -19,7 +19,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod mine,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ orders { id market side kind price { m x } remaining claimable open expires auto } balances { token { id name precision } wallet spot inOrders claimable } }",
+    query = "{ orders { id market side kind price { m x } remaining claimable open expires auto } stops { id market side trigger { quote base } amount state here watching tx collected unread unknown } autoPermission balances { token { id name precision } wallet spot inOrders claimable } }",
 }
 
 psio_pql_macros::pql_query! {

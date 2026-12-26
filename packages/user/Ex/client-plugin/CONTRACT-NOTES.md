@@ -289,6 +289,57 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     pool as the live picture holds it, which is older than a block where a
     connection has gone quiet and the host library has not yet noticed.
   - There is no branch for a host without the call: the plugin imports it.
+- NO ORDER AND NO STOP HAS A CHOICE OF ITS OWN IN A VIEW (ruled
+  2026-12-26). The record's `auto` stays in the tables (no shape changed),
+  and a view writes it TRUE at every placing and every time set: whether
+  the thing is then sent by itself is the switch's to say, for all. A
+  choice a row at a time, beside a switch that says ARMED or ASK for all,
+  flipped unseen with the switch. The words wherever a thing that is sent
+  by itself is described: "while Exchange is open on this device" (the
+  limit a trader must know: a stop on a familiar exchange fires with the
+  app closed, this one does not), and with the switch off "asks at ..." /
+  "asks when the price reaches ...".
+- THE TERMINAL'S STOPS (`cli-view`, 2026-12-26; the page's words, screen
+  for screen):
+  - THE FORM. Key `t` goes round a limit order, a market order, a stop. A
+    stop has an amount, a trigger price and a worst price, each typed
+    (`parsePrice` reads both prices; a stop has no `quote`: its take goes
+    at the market as it is when reached). Under them the form says what
+    it will do, the line its row says afterwards. Enter: `place_stop` with
+    `auto: true`, `at_least` 0. A WORST PRICE ON THE WRONG SIDE OF THE
+    TRIGGER (a sell stop's above it, a buy stop's under it) could never
+    trade when the stop is reached: said in the form, and Enter places
+    nothing. (The page works a stop's worst price out and cannot have the
+    case.)
+  - ALREADY PAST ITS PRICE AS IT IS TYPED, in a market whose picture is
+    live: the form says what the placing does (above: the stop is looked at
+    in the placing call). Switch on: "Already reached: sells at once, at
+    <worst price> or better". Switch off: "Already reached: sells when you
+    press Enter on "Stop reached: sell?"", the row's own words. Where the
+    market is not live the form does not say "at once": nothing is looked
+    at there.
+  - THE ORDERS SCREEN lists the stops under the orders (not the cancelled
+    and the dismissed, as the page): market, side, price, amount, state in
+    the page's words, and under each row what it does or what became of
+    its take (`Stop.collected`, `tx`, `unread`, `unknown`, `here`). The
+    cursor goes on from the orders. "Stop reached: sell?" is drawn as the
+    page draws it: state `ASK`, this device, the pool at the trigger; THE
+    POOL IS THE LIST'S (`markets { pool }`, open on every screen), not the
+    open market's own answer, which is as of when its screen was left.
+    Keys of a stop's row: Enter (`send_stop`) where it asks and is reached,
+    `c` (`cancel_stop`) while it waits, `d` (`dismiss_stop`) where its
+    result is not known.
+  - THE ONE QUESTION: key `b`, "Send without asking" (`allow_auto`), in the
+    stop form while the switch is off, and on the Orders screen where a row
+    asks because it is off (a waiting stop of this device, an order with a
+    time). After an ask answered no the key stays and under it stands
+    "Change with clpsi background": the plugin cannot tell "Not now", after
+    which the host answers with no question, from a question closed.
+  - The key that gave or withdrew one order's permission (`a`) is gone,
+    and with it the view's use of `set_expiry`.
+  TESTS (`cli-view/tests/screen.rs`, the section "the person's switch, and
+  stops"; on a chain, `tests/src/join/walk.rs`: an order's time with the
+  switch on, and turned off in the host's settings).
 - The test-only door (`auto::grant_for_tests`, the `permission` argument of
   the pure rules) is gone.
 - THE PERMISSION IS PER RECORD and the person's own: the `auto` of the
@@ -368,8 +419,8 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   own ends a stop `FAILED`). Before, the page called `take` and then
   `cancel_stop` itself, which ended the stop on "applied" alone: that
   bookkeeping is out of the page, and the played hooks have the intent.
-  The terminal view has no list of stops and so no key for it (24, WHAT
-  IS NOT BUILT).
+  The terminal view has the same press: Enter on the stop's row (below,
+  THE TERMINAL'S STOPS).
 - A SENT STOP WHOSE RESULT IS NOT KNOWN, AND HOW IT LEAVES (2026-12-26).
   Before, such a stop stayed `SENT` for ever: nothing cancelled it, no
   row had a button for it, and the thirty-day clean-up goes by `ended`.
@@ -409,7 +460,8 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   dismissed stop, as it lists no cancelled one. An order's timed cancel
   that got no reply is as before: its permission is used and its row is
   due while the order is there (a cancel is harmless twice). The
-  terminal view has no list of stops and so no key for this either.
+  terminal view says the same of such a row and puts it away with a key
+  of its own, `d` (below, THE TERMINAL'S STOPS).
   TESTS (`tests/auto.rs`):
   `a_press_no_reply_came_to_leaves_the_stop_sent_with_its_result_not_known_and_no_press_sends_it_again`,
   `a_take_the_plugin_sent_by_itself_that_no_reply_came_to_is_not_failed_it_is_sent_with_its_result_not_known`,
@@ -856,9 +908,11 @@ called is answered as a node answers it: status 500 and the refusal's JSON
 (`MockEx::answered`).
 `client-plugin/tests/common`: the played host. It keeps ONE subscription a
 service and ends the older in the real hosts' words; a query the node did
-not answer with 200 fails the plugin's call ("the node refused the query
-(<status>): <words>", the browser host's words; clpsi's read says
-"<service>: query refused (<status> <reason>): <words>"); the two real
+not answer with 200 fails the plugin's call ("refused: the node refused
+the query (<status>): <words>", the status as a number: the browser
+host's words, and clpsi's too since its read was brought to them; a 401
+or a 403 is "not-signed-in: the network no longer takes this sign-in"
+on both); the two real
 hosts' rule for a transaction is `Gate` (3, last point); their longest
 sleep is a minute. THE WALLET'S PLUGIN IS PLAYED AS THE REAL ONE ANSWERS
 ANOTHER APP (`wallet_answer`, from `Tokens/client-plugin/src/plugin.rs`):
@@ -3938,14 +3992,12 @@ WHAT IS NOT BUILT:
   plugin's preview cannot say that an order would collect only. (The
   service's read `coverLineAfter` says it; the plugin asks no read for
   a preview.)
-- THE TERMINAL VIEW HAS NO LIST OF STOPS, and so no key that sends a
-  reached stop (`send_stop`, 3): a stop is placed, shown and sent by a
-  press on the page only.
 
 (Taken out of this list on 2026-12-26, built: the stops and the timed
 cancels the plugin sends by itself, and a reached stop sent by a press,
 read the action's answer (3); `cancel_all`'s `more` is the action's own
-answer where one was handed (12).)
+answer where one was handed (12); the terminal view places, lists and
+sends stops (3, THE TERMINAL'S STOPS).)
 
 TESTS. `tests/intents.rs`:
 `a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer`

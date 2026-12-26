@@ -154,12 +154,18 @@ async fn run(asks: Vec<Ask>) {
             }
             Ask::Cancel(order) => p.cancel(order).await,
             Ask::CancelAll(market) => p.cancel_all(market).await,
-            Ask::SetExpiry {
-                order,
-                expires,
-                auto,
-            } => p.set_expiry(order, expires, auto).await,
             Ask::Claim(order) => p.claim(order).await,
+            Ask::PlaceStop(stop) => p.place_stop(stop).await,
+            Ask::SendStop { id, .. } => p.send_stop(id).await,
+            Ask::CancelStop(id) => p.cancel_stop(id).await,
+            Ask::DismissStop(id) => p.dismiss_stop(id).await,
+            // THE ONE QUESTION: the host puts it; its answer is whether the person's switch is on now.
+            Ask::AllowAuto => {
+                let answer = p.allow_auto().await;
+                with(|m| m.allowed(answer.map_err(|e| crate::model::failed(e.kind(), e.text()))));
+                redraw();
+                continue;
+            }
             Ask::Deposit { token, amount } => {
                 p.deposit(token, amount, "SPOT".into(), None, false).await
             }
