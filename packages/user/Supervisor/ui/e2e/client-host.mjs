@@ -1424,6 +1424,119 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `${road ?? "held by what the pages were told alone (see the NOTE line)"}; ${said}`;
             });
 
+            // A TOKEN GIVEN UP, ASKED WITH BY ITSELF. The step above reads a road from the node's log, which names no token.
+            // Here the token is known: the shop's own, as this browser holds it for the shop's host (the cookie
+            // `__Host-SESSION`, which no page reads; the host plugin gives exactly this one up at a log-out:
+            // packages/user/Host/plugin/auth `retire_token`). It is sent FROM THIS PROCESS and ALONE: no cookie goes with it,
+            // so nothing else says who asks. It stays in this step's function and is printed nowhere.
+            //
+            // THREE ROUTES, each asked with no token at all and, beside that, with the token: before the shop's log-out and
+            // after it.
+            //   - `supervisor/common/whoami`: the node's own word on whose a token is (the host asks it the same way);
+            //   - the shop's plugin file: what a host asks for with its token when a page opens. (A guest may have a plugin
+            //     file, so on some networks this route shows nothing; it is the route of the host's own first request.)
+            //   - `tokens/pql-schema`: a route the node gives an account and refuses a guest. Its list of what a guest may
+            //     ask (packages/system/HttpServer/src/HttpServer.cpp `guestMayRequest`) reads `GET /pql-schema` as
+            //     `/graphql` and allows that at dyn-ld, branding, accounts and auth-sig alone: the wallet's is not on it.
+            //     It is a stable pick: the wallet is on every chain this walk runs on, its service answers pql (the host
+            //     asks this very route for it with the user's token), and a schema is the same for everyone and changes
+            //     nothing.
+            // NOTHING HERE TYPES A STATUS. Held: before the log-out the node says the token is the account's; after it the
+            // node says the token is nobody's, and on EVERY route the token is answered exactly what no token is answered
+            // beside it. (A network that lets anybody in unidentified answers a route the same with and without a token
+            // even before the log-out: the route shows nothing there, and the step's line says so route by route.)
+            await step(`A TOKEN GIVEN UP GETS WHAT NO TOKEN GETS: the shop's token, sent by itself from outside the browser, is asked with on three routes before the shop is logged out and after. Before, the node says it is ${A}'s; after, the node says it is nobody's and answers it on every route exactly as it answers no token at all`, async () => {
+                const https = await import("node:https");
+                const network = root.slice(0, root.lastIndexOf(":"));
+                /**
+                 * One GET from this process to a host of the network: with `token` alone where one is given, and never a
+                 * cookie. (To this machine's own address, by the host's name: the chain these steps need is here, its socket
+                 * is in CHAIN_DIR; client-host-chain.mjs asks its port the same way. A file of a site is sent as it is stored,
+                 * compressed, and refused to a request that does not take that: `packed` says this request takes it.)
+                 */
+                const alone = (app, target, token, packed) =>
+                    new Promise((resolve, reject) => {
+                        const request = https.request(
+                            { host: "127.0.0.1", port: Number(port), servername: `${app}.${network}`, path: target, method: "GET", agent: false, ...(runCa ? { ca: fs.readFileSync(path.join(runCa, "ca.pem")) } : {}), headers: { Host: `${app}.${root}`, ...(packed ? { "Accept-Encoding": "br, gzip" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
+                            (reply) => {
+                                const parts = [];
+                                reply.on("data", (part) => parts.push(part));
+                                reply.on("end", () => resolve({ status: reply.statusCode, body: Buffer.concat(parts) }));
+                                reply.on("error", reject);
+                            },
+                        );
+                        request.on("error", reject);
+                        request.setTimeout(15000, () => request.destroy(new Error(`${app}.${network}${target}: no answer in 15 s`)));
+                        request.end();
+                    });
+                const ROUTES = [
+                    { app: "supervisor", target: "/common/whoami", says: true },
+                    { app: SHOP, target: "/client/client-plugin.wasm" },
+                    { app: "tokens", target: "/pql-schema" },
+                ];
+                /** What a route answers, in words: its status and, for whoami, whose the node says the token is. */
+                const answer = async (route, token) => {
+                    const { status, body } = await alone(route.app, route.target, token, !route.says);
+                    if (!route.says) return String(status);
+                    let account;
+                    try {
+                        account = JSON.parse(body.toString("utf8")).account;
+                    } catch {
+                        // (Not the answer of whoami: said as it is.)
+                    }
+                    return `${status} ${account === null ? "nobody" : typeof account === "string" ? account : "(no account said)"}`;
+                };
+                /** Every route, asked with no token and, beside it, with `token`. */
+                const round = async (token) => {
+                    const answers = [];
+                    for (const route of ROUTES) answers.push({ route, none: await answer(route, undefined), given: await answer(route, token) });
+                    return answers;
+                };
+                const asWords = (answers) => answers.map(({ route, none, given }) => `${route.app}${route.target} ${given} (no token: ${none})`).join("; ");
+
+                const token = (await context.cookies(`https://${SHOP}.${root}/`)).find((c) => c.name === "__Host-SESSION")?.value;
+                expect(typeof token === "string" && token !== "", `this browser holds no session for ${SHOP}'s host: there is no token to ask with`);
+                const before = await round(token);
+                // The shop is logged out, by the press on the sign-in page as in the steps above.
+                const mark = nodeSaid().length;
+                await page.bringToFront();
+                await go(page, `${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
+                await page.click("#leave-go", { timeout: 30000 });
+                await loggedOutSettled();
+                await shopTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
+                const after = await round(token);
+
+                // LEFT AS FOUND, AND THE HOST TOLD. The shop is entered again. The host may have held this very token (it has
+                // one of its user's apps' tokens for all of them), and it hears that the token was given up at its own check,
+                // made when a page joins it and at most once in 5 s (the step above). So that no later step meets a host that
+                // has not heard, the shop's page is loaded again until the node's log shows a check of the host's after this
+                // log-out. (What the check answered is the step above's subject. A log that tells no request shows no check:
+                // then nothing is waited for, and a NOTE line says so.)
+                await enter(SHOP, HARNESS_PATH);
+                const live = () => Promise.all([walletTab, shopTab].map((tab) => tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 })));
+                await live();
+                const outAt = answeredSince(mark).find((r) => r.method === "POST" && r.route === `transact.${root}/logout` && r.status === "200")?.at;
+                // (This step's own questions of whoami after the log-out, one with no token and one with the token for each
+                // such route, are in the log too: a check of the host's is one more than those.)
+                const mine = 2 * ROUTES.filter((route) => route.says).length;
+                const checked = () => outAt !== undefined && answeredSince(outAt).filter((r) => r.at > outAt && r.method === "GET" && r.route === `supervisor.${root}/common/whoami`).length > mine;
+                let loads = 0;
+                for (; outAt !== undefined && !checked() && loads < 40; ++loads) {
+                    await harness(SHOP, shopTab);
+                    await live();
+                }
+                await live();
+                if (!checked()) console.log(`     NOTE A TOKEN GIVEN UP: the node's log shows no check of the host's after this step's log-out (${outAt === undefined ? "the log-out itself is not in it" : `after ${loads} more loads of the shop's page`}): the host may still hold the token given up here`);
+
+                expect(before[0].given.endsWith(` ${A}`), `before the log-out the node does not say the token is ${A}'s: ${asWords(before)}`);
+                // THE SAFE OUTCOME: nobody's, and nothing but what no token gets.
+                const more = after.filter(({ none, given }) => given !== none);
+                expect(more.length === 0, `AFTER THE LOG-OUT THE TOKEN GIVEN UP IS ANSWERED OTHERWISE THAN NO TOKEN: ${asWords(more)}`);
+                expect(after[0].given.endsWith(" nobody"), `after the log-out the node does not say the token is nobody's: ${asWords(after)}`);
+                const silent = before.filter(({ none, given }) => given === none).map(({ route }) => `${route.app}${route.target}`);
+                return `before: ${asWords(before)} | after: ${asWords(after)} | ${silent.length ? `shows nothing on this network (answered the same with and without a token before the log-out): ${silent.join(", ")}` : "before the log-out every route answered the token otherwise than no token"}${loads ? ` | the host's check was in the node's log after ${loads} more load(s) of the shop's page` : ""}`;
+            });
+
             // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
             // `outside(host, method, path, content_type, body)` asks the host for one request; `outside_through(to,
             // host, path)` has the plugin of `to` ask. The outside host is a server this script starts: another
