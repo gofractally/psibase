@@ -64,6 +64,29 @@ for (const engine of [webkit, chromium]) {
                 assert.deepEqual(result, { aborted: true, rejected: true, head: null, outbox: null });
             });
 
+            await t.test("a synchronous write failure also rolls back preceding requests", async () => {
+                const result = await page.evaluate(async () => {
+                    const { createTableStore, indexedDbBackend } = window.tables;
+                    const store = createTableStore("alice", indexedDbBackend("chain", "alice"));
+                    const original = IDBObjectStore.prototype.put;
+                    let rejected = false;
+                    IDBObjectStore.prototype.put = function (value, key) {
+                        if (Array.isArray(key) && key[3] === "Fail") throw new Error("injected");
+                        return original.call(this, value, key);
+                    };
+                    try {
+                        const row = { key: "01", value: "bb", check: true, expect: null };
+                        await store.apply("sync", [{ ...row, table: "Head" }, { ...row, table: "Fail" }]);
+                    } catch (error) {
+                        rejected = error instanceof Error && error.message === "injected";
+                    } finally {
+                        IDBObjectStore.prototype.put = original;
+                    }
+                    return { rejected, head: await store.get("sync", "Head", "01") };
+                });
+                assert.deepEqual(result, { rejected: true, head: null });
+            });
+
             await t.test("checks and writes share one transaction and check the original state", async () => {
                 const result = await page.evaluate(async () => {
                     const { createTableStore, indexedDbBackend } = window.tables;
@@ -101,9 +124,17 @@ for (const engine of [webkit, chromium]) {
                     const table = db("mail", "Headers");
                     for (let n = 0; n < 50_000; n += 1000)
                         await table.put(Array.from({ length: 1000 }, (_, i) => [key(n + i), "aa"]));
-                    const proto = IDBObjectStore.prototype;
-                    const { getAll, getAllKeys, openCursor, get } = proto;
-                    let values = 0, keys = 0;
+                    const proto = IDBObjectStore.prototype as IDBObjectStore & {
+                        getAllRecords?(options: unknown): IDBRequest<unknown[]>;
+                    };
+                    const { getAll, getAllKeys, openCursor, get, getAllRecords } = proto;
+                    let values = 0, keys = 0, requests = 0;
+                    if (getAllRecords) proto.getAllRecords = function (options) {
+                        ++requests;
+                        const req = getAllRecords.call(this, options);
+                        req.addEventListener("success", () => (values += req.result.length));
+                        return req;
+                    };
                     proto.getAll = function (...args) {
                         const req = getAll.apply(this, args);
                         req.addEventListener("success", () => (values += req.result.length));
@@ -125,22 +156,29 @@ for (const engine of [webkit, chromium]) {
                     };
                     try {
                         const pages = [];
-                        for (const reverse of [false, true]) {
-                            keys = values = 0;
-                            const page = reverse ? { last: 50, before: key(49050), first: null, after: null }
-                                : { first: 50, after: key(48999), last: null, before: null };
-                            const result = await store.range("mail", "Headers", page);
-                            if (result.edges.length !== 50 || result.edges.some((edge, i) => edge.cursor !== key(49000 + i)))
-                                throw Error("wrong window");
-                            pages.push({ keys, values });
+                        for (const fallback of getAllRecords ? [false, true] : [true]) {
+                            if (fallback) proto.getAllRecords = undefined;
+                            for (const reverse of [false, true]) {
+                                keys = values = requests = 0;
+                                const page = reverse ? { last: 50, before: key(49050), first: null, after: null }
+                                    : { first: 50, after: key(48999), last: null, before: null };
+                                const result = await store.range("mail", "Headers", page);
+                                if (result.edges.length !== 50 || result.edges.some((edge, i) => edge.cursor !== key(49000 + i)))
+                                    throw Error("wrong window");
+                                pages.push({ keys, values, requests, fallback });
+                            }
                         }
                         return pages;
                     } finally {
                         Object.assign(proto, { getAll, getAllKeys, openCursor, get });
+                        if (getAllRecords) proto.getAllRecords = getAllRecords;
+                        else delete proto.getAllRecords;
                     }
                 });
-                for (const { keys, values } of counts)
-                    assert.ok(keys <= 52 && values <= 51, `got ${keys} bulk keys and ${values} values`);
+                for (const { keys, values, requests, fallback } of counts) {
+                    assert.ok(keys <= 52 && values === 51, `got ${keys} bulk keys and ${values} values`);
+                    if (!fallback) assert.equal(requests, 1, "use one bounded bulk read when the browser supports it");
+                }
             });
 
             await t.test("both directions match pageOf including gaps, bounds and adjacent partitions", async () => {
