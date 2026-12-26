@@ -26,9 +26,11 @@
 use super::fold::{by_time, fresh};
 use super::played::{self, Prepared, Query};
 use super::rig::{parted, real, Rig};
+use super::walk::{cells, Open};
 use super::*;
 use crate::tables::{DebtRow, PositionRow};
 use crate::tests::bench::acct;
+use ex_cli_view::model::PROFIT_LOSS;
 use ex_client_plugin::api::{state, RatioInput};
 use model::stage2::Action2;
 use psibase::*;
@@ -453,6 +455,205 @@ fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_
             "{side}: the most of an order is less than an order that passes: {most}, {passes}"
         );
     }
+    Ok(())
+}
+
+/// AN AMOUNT THAT IS WORKED OUT, AS THE PAGE WRITES ONE where it says what a
+/// loan has won or lost (ui/src/lib/num.ts, `about` with at least two
+/// places): four digits that say something and at least two places, never
+/// more places than the token has, TO THE NEAREST; the whole part grouped,
+/// noughts at the end left out. Stated here in whole numbers.
+fn page_amount(atoms: u64, precision: u32) -> String {
+    let digits = atoms.to_string().len() as i64;
+    let wanted = match atoms {
+        0 => 2,
+        _ => (4 + precision as i64 - digits).max(2),
+    };
+    let places = wanted.min(precision as i64) as u32;
+    let cut = 10u64.pow(precision - places);
+    let (rounded, unit) = ((atoms + cut / 2) / cut, 10u64.pow(places));
+    let whole: Vec<char> = (rounded / unit).to_string().chars().collect();
+    let mut text = String::new();
+    for (i, digit) in whole.iter().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(*digit);
+    }
+    let part = format!("{:0width$}", rounded % unit, width = places as usize);
+    match part.trim_end_matches('0') {
+        "" => text,
+        part => format!("{text}.{part}"),
+    }
+}
+
+/// A SHARE AS THE PAGE WRITES IT (ui/src/components/margin.tsx, `share`):
+/// hundredths of a percent, CUT and never rounded up.
+fn page_share(ppm: u64) -> String {
+    format!("{}.{:02}%", ppm / 10_000, ppm % 10_000 / 100)
+}
+
+/// WHAT A LOAN HAS WON OR LOST AS THE PAGE WRITES IT of the plugin's answer
+/// to the page's own query (`profit` of `owes`: quote atoms, a loss where it
+/// says so, the share in millionths): the shape, the amount and the share,
+/// each with its sign; and the atoms. Nothing said: the page's dash.
+fn page_says(profit: &Value, precision: u32) -> (String, u64) {
+    if profit.is_null() {
+        return ("—".to_string(), 0);
+    }
+    let (atoms, ppm) = (number(&profit["amount"]), number(&profit["ppm"]));
+    let (shape, sign) = match profit["loss"] == true {
+        true => ("▼", "−"),
+        false => ("▲", "+"),
+    };
+    let figure = format!(
+        "{shape} {sign}{} {sign}{}",
+        page_amount(atoms, precision),
+        page_share(ppm)
+    );
+    (figure, atoms)
+}
+
+/// THE TERMINAL'S DRAWN LINE of the same ("Profit / loss  ▲ +0.00036183
+/// Token 5   +0.70%"), READ AS THE PAGE WOULD WRITE IT: its shape, its
+/// amount by the page's rule (the terminal writes every place the token
+/// has), its share letter for letter; and the atoms its own amount says. A
+/// line with no amount in it: what it says in the amount's place.
+fn terminal_says(line: &str, precision: u32) -> (String, u64) {
+    let cells = cells(line);
+    if cells.len() < 7 {
+        return (cells[3..].join(" "), 0);
+    }
+    let (shape, amount, share) = (cells[3], cells[4], cells[cells.len() - 1]);
+    let sign: String = amount.chars().take(1).collect();
+    let figure = amount[sign.len()..].replace(',', "");
+    let (whole, part) = figure.split_once('.').unwrap_or((figure.as_str(), ""));
+    let atoms: u64 = format!("{whole}{part:0<width$}", width = precision as usize)
+        .parse()
+        .unwrap_or_else(|_| panic!("the amount of the terminal's line: {line:?}"));
+    (
+        format!("{shape} {sign}{} {share}", page_amount(atoms, precision)),
+        atoms,
+    )
+}
+
+/// THE TERMINAL'S LINE AND THE PAGE'S FIGURE ARE ONE WORD OF THE PLUGIN'S,
+/// read with the chain standing at one block (the view is at rest, and
+/// nothing ends between the two reads): the line the terminal view draws
+/// now, against what the page writes of the newest answer to its own
+/// query. And the case is the one meant: a loan that has `lost`, or one that
+/// has won, by the shape both write.
+fn one_word(open: &mut Open, page: &Query, precision: u32, lost: bool, at: &str) {
+    open.sync();
+    let said = open.rig.newest(page);
+    let line = open.line(PROFIT_LOSS);
+    let profit = &said["data"]["positions"][0]["owes"]["profit"];
+    let (written, meant) = (page_says(profit, precision), if lost { "▼" } else { "▲" });
+    assert_eq!(
+        (terminal_says(&line, precision), meant),
+        (written.clone(), written.0.split(' ').next().unwrap_or("")),
+        "{at}: the terminal's line {line:?} is not what the page writes of the plugin's answer to its own query at the same block ({profit}), or the loan has not {}",
+        if lost { "lost" } else { "won" }
+    );
+}
+
+/// The page and the terminal are two views of the same client plugin: the
+/// page asks `positions` with its own prepared text, the terminal view with
+/// another, and each writes what the loan has won or lost by its own code.
+/// Here the REAL plugin over the REAL services answers both at one block,
+/// the terminal view's own model draws its line of it, and that line is
+/// held against the page's figure as the page writes one (`page_amount`,
+/// `page_share`): the same atoms, the same shape and sign, the same cut
+/// share. After the borrower's own market order moved the pool (the loan
+/// stands a little under, by what the order was charged), after another's
+/// purchase raised the price (a loan that has won), and after another's
+/// sale took the price under what the loan bought at (a loan that has
+/// lost). The market's quote token has 8 places: the terminal writes
+/// every one of them and the page four digits that say something, so the
+/// two texts differ and it is the amount that is held.
+/// (The page's own code is held to the same rule by its own tests and, on a
+/// node, by the margin walk.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_terminals_line_of_what_a_loan_has_won_or_lost_is_the_pages_figure_at_the_same_block(
+    chain: Chain,
+) -> Result<(), Error> {
+    const PLACES: u32 = 8;
+    let mut w = World::new(chain);
+    let base = w.base;
+    let fine = w.rig.token(PLACES as u8);
+    for person in [ALICE, CAROL] {
+        w.rig.give(person, fine, 3_000_000_000);
+        w.rig.deposit(person, fine, 2_500_000_000);
+    }
+    w.rig
+        .act(
+            "ex",
+            &model::Action::Two(Action2::SetOpen {
+                bits: model::params::bit::MARGIN | model::params::bit::BAND,
+            }),
+        )
+        .unwrap();
+    // The market: 500,000,000 base atoms and 1,000,000,000 of the quote in its pool, which lends.
+    w.rig
+        .act(
+            CAROL,
+            &model::Action::CreateMarket {
+                base,
+                quote: fine,
+                base_amount: 500_000_000,
+                quote_amount: 1_000_000_000,
+                fee_ppm: 3000,
+                base_name: String::new(),
+                quote_name: String::new(),
+            },
+        )
+        .unwrap();
+    // HER LONG: 5,000,000 of the quote into her margin account, and 5,000,000 base bought from it at the
+    // market (a hundredth of the pool: about 10,300,000 of the quote with what an order that moves the
+    // price is charged), on a loan of what she lacks.
+    w.rig.sign_in(ALICE);
+    applied(
+        &mut w.rig,
+        "to_margin",
+        psio::to_pssz(&(1u32, fine, 5_000_000u64)),
+    );
+    applied(&mut w.rig, "take", margin_take("BUY", 5_000_000));
+    // THE TERMINAL VIEW, open at her margin account of the market, AND THE PAGE'S OWN QUERY beside it, on the same plugin.
+    let mut open = Open::over(w.rig, ALICE);
+    let page = open.rig.open(POSITIONS, r#"{"market":1}"#);
+    open.keys("1 Enter m");
+    open.block();
+    // (Her own order paid more than the pool's price after it, by the charges on it: what the loan bought
+    // is worth a little less than the loan.)
+    one_word(
+        &mut open,
+        &page,
+        PLACES,
+        true,
+        "her own order moved the pool",
+    );
+    // ANOTHER BUYS AT THE MARKET, as much again: the pool's price rises over what her loan bought at.
+    open.rig
+        .act(CAROL, &played::take(1, 0, 5_000_000, 1_000, 1))
+        .unwrap();
+    one_word(
+        &mut open,
+        &page,
+        PLACES,
+        false,
+        "another's purchase raised the price",
+    );
+    // ANOTHER SELLS AT THE MARKET: the pool's price falls under what her loan bought at.
+    open.rig
+        .act(CAROL, &played::take(1, 1, 12_500_000, 1, 1_000))
+        .unwrap();
+    one_word(
+        &mut open,
+        &page,
+        PLACES,
+        true,
+        "another's sale lowered the price",
+    );
     Ok(())
 }
 
