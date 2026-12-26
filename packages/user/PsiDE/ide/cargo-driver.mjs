@@ -599,6 +599,7 @@ export async function lockedDriver({
     ];
     const inputs = new Set();
     if (entry.startsWith("/out/")) inputs.add(entry);
+    if (type === "proc-macro") args.push("--extern", "proc_macro");
     for (const feature of cfg) args.push("--cfg", feature);
     for (const alias of Object.keys(deps).sort()) {
       const src = deps[alias];
@@ -632,7 +633,7 @@ export async function lockedDriver({
     const data = cache
       ? await cache.rustc({ fs: job, root: projectRoot, args, env, entry, output, name }, compile)
       : await compile();
-    if (type === "rlib") {
+    if (type === "rlib" || type === "proc-macro") {
       fs.writeFile(output, data);
       externs.set(name, output);
       dependencies.set(output, inputs);

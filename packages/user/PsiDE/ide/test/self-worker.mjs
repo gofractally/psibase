@@ -7,8 +7,8 @@ import {readTree,serve} from "../host.mjs";
 import {fingerprint} from "../files.mjs";
 
 const [project,release,change] = process.argv.slice(2);
-if (!project || !release) throw Error("Use self-worker.mjs SOURCE CLPSI_RELEASE [tamper]");
-const files = await readTree(project);
+if (!project || !release) throw Error("Use self-worker.mjs SOURCE CLPSI_RELEASE [tamper|verify-release]");
+const files = await readTree(change === "verify-release" ? release : project);
 const payload = [...files].map(([p,b])=>[p,Buffer.from(b).toString("base64")]);
 const expected = await fingerprint(await readTree(release));
 const pw = createRequire(process.env.PLAYWRIGHT_CORE
@@ -39,6 +39,12 @@ try {
       });
     }
     const files=new Map(payload.map(([path,s])=>[path,Uint8Array.from(atob(s),c=>c.charCodeAt(0))]));
+    // Run a single independent browser compile against the exact CLI bytes.
+    if (change === "verify-release") {
+      const report = await run({seq:1,verify:{files}});
+      return {name:report.account,hash:report.bundle,verified:report.status,counts:report.counts,
+        errors:report.errors,issues:report.files.filter(f=>f.status!=="match").slice(0,5)};
+    }
     const built = await run({seq:1,files,clean:true});
     if(change==="tamper") built.files.get("client/client-plugin.wasm")[30]^=1;
     const verified=await run({seq:2,verify:{files:built.files}});

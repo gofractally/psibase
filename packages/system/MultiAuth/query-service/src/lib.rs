@@ -39,7 +39,7 @@
 //! chain; in a pql answer they are the same field.
 #![allow(non_snake_case)]
 
-#[psibase::service(name = "auth-multi+1")]
+#[psibase::service(name = "auth-multi+1", query = "Query")]
 mod service {
     use auth_multi::tables::{Closed, Proposal, Record};
     use auth_multi::{level_word, outcome_word, read, MemberSet};

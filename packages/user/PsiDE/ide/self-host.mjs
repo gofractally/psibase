@@ -7,7 +7,8 @@ import { sha256, sdkAssets, ideOffline } from "./self-assets.mjs";
 const text = new TextDecoder("utf-8", { fatal: true });
 const utf8 = s => new TextEncoder().encode(s);
 const json = value => utf8(JSON.stringify(value, null, 2) + "\n");
-const apps = ["git", "github", "pside"];
+const networkApps = new Set(["accounts","nft","tokens","auth-multi"]);
+const apps = ["git", "github", "pside", ...networkApps];
 
 export function validateHost(files, manifest, config) {
   const spec = manifest.selfHost;
@@ -16,12 +17,15 @@ export function validateHost(files, manifest, config) {
       Object.keys(manifest).some(k => !["name","entry","selfHost"].includes(k)))
     throw Error("Unsupported self-hosted project.");
   if (!files.has("pside.lock")) throw Error("A self-hosted project requires its exact SDK lock.");
-  if (!files.has("ui/index.html") || !manifest.entry.startsWith("ui/") ||
+  const network = networkApps.has(spec.app);
+  if (network && config.account !== spec.app)
+    throw Error("Cannot retarget network services until their authority and cross-service references are portable.");
+  if (!files.has(network ? manifest.entry : "ui/index.html") || !manifest.entry.startsWith("ui/") ||
       !files.has("README.md") || !files.has("release/appstore/developer.json"))
     throw Error("Incomplete project. Include the UI, developer record and README.");
   const code = config.code ?? {};
   if (!code || typeof code !== "object" || Array.isArray(code) ||
-      (spec.app === "git" ? Object.keys(code).length !== 2 ||
+      (spec.app === "git" || network ? Object.keys(code).length !== 2 ||
         code["server/service.wasm"] !== "" || code["server/query.wasm"] !== "+1"
         : Object.keys(code).length !== 0))
     throw Error("Service roles differ from the project recipe.");
@@ -66,6 +70,7 @@ export async function buildHosted(source, manifest, log = () => {}) {
   const read = path => text.decode(get(path));
   const config = JSON.parse(read("release/psibase.json"));
   const account = config.account;
+  const network = networkApps.has(app);
   validateHost(source, manifest, config);
   const out = new Map(), add = (key, bytes) => {
     if (out.has(key) || !(bytes instanceof Uint8Array)) throw Error("Conflicting output " + key);
@@ -74,20 +79,30 @@ export async function buildHosted(source, manifest, log = () => {}) {
   const doc = JSON.parse(read("release/appstore/developer.json"));
   if (doc?.format !== 1 || doc.snapshot || doc.documentation !== "README.md")
     throw Error("Invalid developer record. The build supplies the source revision.");
-  for (const [name, bytes] of source) {
+  if (!network) for (const [name, bytes] of source) {
     if (name.startsWith("release/") && name !== "release/appstore/developer.json")
       add(name.slice(8), bytes);
     if (name.startsWith("ui/")) add("site/" + name.slice(3), bytes);
   }
   const snapshot = await releaseIdentity(source);
   add("appstore/developer.json", json({...doc,snapshot}));
-  if (typeof config.site?.["content-policy"] !== "string" || config.site["single-page"])
+  if (!network) {
+    if (typeof config.site?.["content-policy"] !== "string" || config.site["single-page"])
     throw Error("Expected an explicit site policy and a multi-page app.");
   add("site/_csp", utf8(config.site["content-policy"]));
   if (app === "git") add("site/icon.svg", get("release/appstore/img/icon.svg"));
+  }
   log("Git  Published source tree " + snapshot.tree);
-  const { buildAppRust } = await import("./app-rust.mjs");
-  const artifacts = await buildAppRust(app, source, log, account);
+  let artifacts;
+  if (network) {
+    const { buildNetworkRust } = await import("./network-rust.mjs");
+    const { buildNetworkSite } = await import("./network-site.mjs");
+    artifacts = await buildNetworkRust(app, source, log, account);
+    for (const [path,bytes] of await buildNetworkSite(app, source, artifacts, log)) add(path,bytes);
+  } else {
+    const { buildAppRust } = await import("./app-rust.mjs");
+    artifacts = await buildAppRust(app, source, log, account);
+  }
   for (const [name, data] of artifacts) add(name, data);
   if (!out.has("client/client-plugin.wasm")) throw Error("Missing compiled client plugin.");
   const {pluginSchema, pssz, comments} = await import("./client-schema.mjs");
@@ -95,14 +110,14 @@ export async function buildHosted(source, manifest, log = () => {}) {
   const client = await pluginSchema(out.get("client/client-plugin.wasm"));
   add("schema/client.json", json(client));
   add("schema/client-api.json", json(pssz(client, comments(sources.map(read)))));
-  if (app === "git") {
+  if (app === "git" || network) {
     for (const [role, suffix] of [["service",""],["query","+1"]]) {
       const path = "server/" + role;
       if (!out.has(path + ".wasm")) throw Error("Missing " + role);
       const schema = JSON.parse(text.decode(out.get(path + ".schema.json")));
       if (schema.service !== account + suffix) throw Error("Wrong schema identity " + role);
     }
-    await gitOffline(out, read("offline-worker.js"), read("ui/index.html"), add);
+    if (!network) await gitOffline(out, read("offline-worker.js"), read("ui/index.html"), add);
   } else if (app === "pside") {
     if (!out.has("cli/cli.wasm")) throw Error("Missing compiled CLI view.");
     const assets = await sdkAssets(out, add, log);

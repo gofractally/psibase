@@ -69,7 +69,8 @@ function validateValues(wire, values, location) {
     .sort((a, b) => (BigInt(a.value) < BigInt(b.value) ? -1 : 1));
 }
 export async function generateDocs(schemaBytes, sources, notes = new Map()) {
-  const { schema } = JSON.parse(utf8.decode(schemaBytes));
+  const payload = JSON.parse(utf8.decode(schemaBytes));
+  const schema = payload.schema ?? payload;
   const service = schema.service;
   const abi = members(schema);
   const entries = { actions: new Map(), types: new Map() };
@@ -156,12 +157,13 @@ export async function generateDocs(schemaBytes, sources, notes = new Map()) {
 }
 export async function readDocs(bytes, schemaBytes) {
   const doc = JSON.parse(utf8.decode(bytes));
+  const payload = JSON.parse(utf8.decode(schemaBytes));
   check(
     doc.format === "psibase.api-docs" && doc.version === 1,
     "Unsupported API documentation",
   );
   check(
-    doc.service === JSON.parse(utf8.decode(schemaBytes)).schema.service &&
+    doc.service === (payload.schema ?? payload).service &&
       doc.schemaSha256 === (await sha(schemaBytes)),
     "Documentation does not match this service schema",
   );

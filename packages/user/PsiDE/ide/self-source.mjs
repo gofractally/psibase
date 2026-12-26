@@ -9,10 +9,14 @@ import { siteSources } from "./site-sources.mjs";
 import { validateHost } from "./self-host.mjs";
 import { safePath } from "./files.mjs";
 const [app, destination, historyFile] = process.argv.slice(2);
-const name = new Map([["git","Git"],["github","Github"],["pside","PsiDE"]]).get(app);
+const network = new Map([["tokens","user/Tokens"],["nft","user/Nft"],
+  ["auth-multi","system/MultiAuth"],["accounts","system/Accounts"]]).get(app);
+const name = network?.split("/")[1] || new Map([["git","Git"],["github","Github"],["pside","PsiDE"]]).get(app);
 if (!destination || !name)
-  throw Error("Usage: node self-source.mjs git|github|pside NEW_PROJECT [HISTORY.json]");
-const folder = resolve(home, "../..", name);
+  throw Error("Usage: node self-source.mjs git|github|pside|tokens|nft|auth-multi|accounts NEW_PROJECT [HISTORY.json]");
+const packages = resolve(home,"../../..");
+const relative = network || "user/"+name;
+const folder = join(packages,relative);
 const files = new Map();
 function insert(key, data) {
   if (files.has(safePath(key))) throw Error("Repeated source " + key);
@@ -27,14 +31,28 @@ async function tree(path, prefix) {
     insert(prefix + "/" + key, bytes);
 }
 const manifest = {
-  name, entry: app === "pside" ? "ui/desk.mjs" : "ui/app.js",
+  name, entry: network
+    ? (["nft","auth-multi"].includes(app) ? "ui/static/index.html" : "ui/index.html")
+    : app === "pside" ? "ui/desk.mjs" : "ui/app.js",
   selfHost: {format:1, app},
 };
 insert("pside.json", json(manifest));
 await file("pside.lock", join(home, "sdk/self.lock"));
-await file("README.md");
-for (const path of ["psibase.json", "profile.json", "terms-of-service.md"])
-  await file("release/" + path, join(folder,path));
+if (network) {
+  const {exportNetworkRustSources} = await import("./network-rust-source.mjs");
+  const {exportNetworkSite} = await import("./network-site-source.mjs");
+  for (const input of [await exportNetworkRustSources(app,packages), await exportNetworkSite(app,packages)])
+    for (const [path,bytes] of input) insert(path,bytes);
+  const info = new TextDecoder().decode(files.get("release/appstore/listing.md"));
+  insert("README.md",new TextEncoder().encode(info + "\n\n## Building from source\n\n" +
+    "Use the SDK matching pside.lock. Run `clpsi pside build . --sdk /path/to/sdk --clean --out ../release` " +
+    "and `clpsi pside verify ../release --sdk /path/to/sdk`. This project targets the canonical account @" +
+    app + ". Test changes on a disposable network. Client and service schemas are generated from the build.\n"));
+} else {
+  await file("README.md");
+  for (const path of ["psibase.json", "profile.json", "terms-of-service.md"])
+    await file("release/" + path, join(folder,path));
+}
 const origin = execFileSync("git", ["rev-parse","HEAD"], {cwd:folder,encoding:"utf8"}).trim();
 // Keep history usable on networks that restrict access to the events service.
 const releases = [];
@@ -49,10 +67,10 @@ if (historyFile) {
 }
 insert("release/appstore/developer.json", json({
   format:1, documentation:"README.md",
-  repository:{url:"https://github.com/gofractally/psibase", commit:origin, path:"packages/user/" + name},
+  repository:{url:"https://github.com/gofractally/psibase", commit:origin, path:"packages/" + relative},
   releases,
 }));
-await tree(join(folder,"client-plugin"), "client-plugin");
+if (!network) await tree(join(folder,"client-plugin"), "client-plugin");
 if (app === "pside") {
   for (const dir of ["cli-view","templates"]) await tree(join(folder,dir),dir);
   await file("starter_names.rs");
@@ -71,7 +89,7 @@ if (app === "pside") {
     }
   insert("ui/examples/index.json", json(examples));
   await tree(join(home,"templates"), "ui/templates");
-} else {
+} else if (!network) {
   await tree(join(folder, "site"), "ui");
   await tree(join(folder, "appstore"), "release/appstore");
   if (app === "github") await file("ui/icon.svg", join(folder,"appstore/img/icon.svg"));

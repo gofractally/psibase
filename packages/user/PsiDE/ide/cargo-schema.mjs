@@ -110,7 +110,7 @@ export function generateBindingSchemas(generator, services) {
       throw Error("Invalid binding schema for " + services[i]);
   });
 }
-export async function generateSchemas(generator, indexPaths, account, check = validate) {
+export async function generateSchemas(generator, indexPaths, account, check = validate, context = "service") {
   const mod = await WebAssembly.compile(generator);
   const wasi = Object.create(null);
   let memory;
@@ -144,7 +144,17 @@ export async function generateSchemas(generator, indexPaths, account, check = va
       throw Error("Schema generator stopped with " + code);
     },
   });
+  // A Rust client module can retain host imports through its
+  // dispatch table. Resolve only the exact client ABI, with no capabilities.
+  // Reading time, logging or sending a message during reflection is an error.
+  const psi = Object.create(null);
   for (const item of WebAssembly.Module.imports(mod)) {
+    if (context === "cpp" && item.module === "env" && item.kind === "function" && item.name === "abortMessage") continue;
+    if (context === "client" && item.module === "psi" && item.kind === "function" &&
+        ["now_ms", "send", "log"].includes(item.name)) {
+      psi[item.name] = () => { throw Error("Client host unavailable during reflection"); };
+      continue;
+    }
     if (
       item.module !== "wasi_snapshot_preview1" ||
       item.kind !== "function" ||
@@ -155,7 +165,7 @@ export async function generateSchemas(generator, indexPaths, account, check = va
       );
   }
   const { exports } = await WebAssembly.instantiate(mod, {
-    wasi_snapshot_preview1: wasi,
+    wasi_snapshot_preview1: wasi, psi, env: {abortMessage(){throw Error("C++ schema generator aborted");}},
   });
   memory = exports.memory;
   if (

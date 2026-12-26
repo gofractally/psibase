@@ -88,8 +88,16 @@ export async function compileCppService(
   cache,
   bindings = new Map(),
   debug = false,
+  serviceHeaders = new Map(),
 ) {
   const inputs = new Map();
+  // Authorized by the network profile, never by a project's build config.
+  // A service must use its own version of the public headers it implements.
+  for (const [name, data] of serviceHeaders) {
+    if (!/^services\/(system|user)\/[A-Za-z0-9_]+\.hpp$/.test(name))
+      throw Error("Invalid local service header");
+    inputs.set("sdk/include/" + safePath(name), data);
+  }
   const roots = new Set();
   const addBinding = (name, data) => {
     const path = "bindings/generated/" + safePath(name);
@@ -170,8 +178,8 @@ export async function compileCppService(
   const compile = async () => {
     const fs = new MemFS();
     for (const path of ["/work", "/bindings", "/tmp"]) fs.mkdir(path);
-    for (const [path, data] of inputs) fs.writeFile("/" + path, data);
     await mountSdk(fs, await loadSdk(lock, "service.pack"));
+    for (const [path, data] of inputs) fs.writeFile("/" + path, data);
     for (const entry of fs.entries.values())
       if (entry.kind === "file") entry.mtime_ns = epoch;
     log("Clang  " + source + " · C++23 PSIDK");

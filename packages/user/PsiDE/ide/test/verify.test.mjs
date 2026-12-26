@@ -203,17 +203,19 @@ test("a script or other opaque binary copied with both trees never counts as com
   );
   extra.set("release/server/rpc.bin", Uint8Array.of(1, 2));
   extra.set("schema/schema.graphql", encode("type Root { x: String }"));
+  extra.set("ui/shared/lib/schemas/account.ts", encode("export type Account = string;"));
   const b = withSource(extra, (await buildWithArtifacts(extra)).files);
   const r = await verifyBundle(b);
   assert.equal(r.status, "partial");
   assert.equal(r.ok, false);
-  assert.equal(r.counts.unverified, 5);
+  assert.equal(r.counts.unverified, 6);
   for (const path of [
     "site/other.js",
     "site/image.jpg",
     "server/service.wasm",
     "server/rpc.bin",
     "source/schema/schema.graphql",
+    "source/ui/shared/lib/schemas/account.ts",
   ])
     assert.equal(row(r, path).status, "unverified");
   assert.equal(row(r, "server/rpc.bin").embeddedIn, "server/service.wasm");
