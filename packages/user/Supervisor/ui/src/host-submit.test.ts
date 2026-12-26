@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
 
-import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../external/psio/js/src/index";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { fakeIndexedDb } from "./host/idb-fake";
+import { idNumber } from "./host/key-ids";
 import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
@@ -114,10 +114,15 @@ const signer = { readsHead: true };
  * host/key-ids.ts): here what the sender's record holds beside its key, as the signer of these tests claims it
  * (`transactionFor`). A case gives another reading.
  */
-const keyIds = { read: (_user: string): readonly bigint[] => [accountNumber("verify-sig")!] };
+const keyIds = {
+    read: (_user: string): readonly bigint[] => [accountNumber("verify-sig")!],
+    /** A case has the frame's OWN reader read them (the network's list and the sender's record, as the node of the case answers them). */
+    real: false,
+};
 afterEach(() => {
     signer.readsHead = true;
     keyIds.read = () => [accountNumber("verify-sig")!];
+    keyIds.real = false;
 });
 /**
  * The packed `Transaction` a signer builds of these actions for the head: its header (the head's block, 8 seconds of
@@ -161,7 +166,8 @@ const supervisorWith = (
     const calls: Call[] = [];
     const supervisor = new Supervisor();
     supervisor.readHead = () => ({ status: 200, body: PACKED_HEAD });
-    supervisor.readKeyIds = async (user) => keyIds.read(user);
+    const ownReader = supervisor.readKeyIds;
+    supervisor.readKeyIds = async (user, ask) => (keyIds.real ? ownReader(user, ask) : keyIds.read(user));
     let adds = 0;
     const callerNow = () =>
         (supervisor as unknown as { context?: { stack: { peek(depth: number): { service: string } | undefined } } }).context?.stack.peek(1)
@@ -249,9 +255,11 @@ const supervisorWith = (
         }),
         plugin("transact", "plugin", (method, params) => {
             if (method === "add-evidence") {
-                const [claim, proof] = params as [{ verifyService: string; rawData: Uint8Array }, Uint8Array];
-                // (As the real plugin reads the name: any text of an account, a sub-account's too.)
-                carried.push({ claim: { service: accountNumberFromString(claim.verifyService), data: claim.rawData }, proof });
+                // THE STAND-IN WRITES WHAT THE HOST HANDS IT: the claim record's `checker`, 8 bytes, becomes the claim's
+                // 8 bytes unchanged (the Transact plugins' record of gofractally/psibase#3275: no name is handed, and
+                // the plugin turns none into an id).
+                const [claim, proof] = params as [{ checker: Uint8Array; rawData: Uint8Array }, Uint8Array];
+                carried.push({ claim: { service: idNumber(claim.checker), data: claim.rawData }, proof });
                 return null;
             }
             if (adds++ === failAt) throw new Error("the action could not be added");
@@ -773,22 +781,50 @@ describe("Supervisor.hostSubmit", () => {
          * (both under auth-delg). `reachable` false: the node answers nothing. `during`: called
          * with each of the list's requests while the check waits for it. `validators`: the
          * SUB-ACCOUNTS that are accounts (no other is), each with its code row at `setcode`.
+         * `world`: what the node answers otherwise than the usual: the code row of an account (`codes`; null: none),
+         * the packed list of key checkers (`listed`), and the checker the sender's record holds beside its keys
+         * (`recorded`): the last two are read only by a case that has the frame's own reader of the key ids.
          */
-        const chain = (reachable = true, during?: (query: string) => void, validators: Record<string, { codeHash: string; flags: string[] }> = {}) => {
+        type CodeRow = { codeHash: string; vmType: number; flags: string[] };
+        /** The hash of the code an account of these tests holds (as `setcode` writes one), and the id of that code as a claim's 8 bytes. */
+        const hashOf = (account: string) => Array.from(sha256(new TextEncoder().encode(`the code of ${account}`)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+        const idBytes = (codeHash: string) => Uint8Array.from(codeHash.slice(0, 16).match(/../g)!, (b) => parseInt(b, 16));
+        const idOf = (account: string) => idNumber(idBytes(hashOf(account)));
+        /** An account's code row as a chain has it for a verify service of an app: code of the kind 0, and NO FLAG. */
+        const codeRow = (account: string, codeHash = hashOf(account)): CodeRow => ({ codeHash, vmType: 0, flags: [] });
+        /** What the host hands the signer for a piece: the Transact plugins' claim record, `checker` the 8 bytes of the id of the code the account holds. */
+        const handed = (account: string, rawData: Uint8Array, codeHash = hashOf(account)) => ({ checker: idBytes(codeHash), rawData });
+        const chain = (
+            reachable = true,
+            during?: (query: string) => void,
+            validators: Record<string, CodeRow> = {},
+            world: { codes?: Record<string, CodeRow | null>; listed?: Uint8Array; recorded?: string } = {},
+        ) => {
             const asked: string[] = [];
+            const codes: Record<string, CodeRow | null> = { bridgev: codeRow("bridgev"), bridge: codeRow("bridge"), ...validators, ...world.codes };
             vi.stubGlobal(
                 "fetch",
-                vi.fn(async (_url: string, init?: { body?: unknown }) => {
+                vi.fn(async (url: string, init?: { body?: unknown }) => {
                     const body = typeof init?.body === "string" ? init.body : "";
-                    // (The supervisor asks other things of the node too: only these are the list's.)
+                    // (For the frame's own reader of the key ids: the network's list, as bytes, and the sender's record.)
+                    if (String(url).endsWith("/common/checkers"))
+                        return { status: 200, headers: new Headers({ "Content-Type": "application/octet-stream" }), arrayBuffer: async () => (world.listed ?? new Uint8Array(0)).slice().buffer };
+                    if (body.includes("account(name:")) {
+                        const beside = { verifier: world.recorded ?? "verify-sig" };
+                        return { ok: true, text: async () => JSON.stringify({ data: { account: { owner: beside, active: beside } } }) };
+                    }
+                    // (The supervisor asks other things of the node too: only these are the list's and the code's.)
                     const ofTheList = body.includes("installed(") || body.includes("owner(account:") || body.includes("getAccount(") || body.includes("code(account:");
                     if (!ofTheList) return { ok: true, json: async () => ({ data: { depsFor: null } }), text: async () => "{}" };
                     asked.push(body);
                     during?.(body);
                     const one = body.includes("getAccount(") ? { authService: "auth-delg" } : { owner: "own" };
                     const named = /\((?:accountName|account): "([^"]+)"\)/.exec(body)?.[1] ?? "";
+                    // (Of a code row EXACTLY THE MEMBERS THE QUESTION NAMES, as the node answers.)
+                    const members = /\) \{ ([a-zA-Z ]+) \} \}$/.exec(body)?.[1]?.split(" ") ?? [];
+                    const row = codes[named] as Record<string, unknown> | null | undefined;
                     const data = body.includes("code(account:")
-                        ? { code: validators[named] ?? null }
+                        ? { code: row ? Object.fromEntries(members.map((member) => [member, row[member]])) : null }
                         : body.includes("installed(")
                         ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"], services: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"], services: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
                         : body.includes("a0:")
@@ -803,7 +839,7 @@ describe("Supervisor.hostSubmit", () => {
         };
         const deposit = [action("bridge", "deposit")];
 
-        it("is added after the actions, under the page's app's name, piece by piece in the plugin's order; what leaves has the key's claim and proof, then exactly the evidence's", async () => {
+        it("is added after the actions, under the page's app's name, piece by piece in the plugin's order, EACH WITH THE ID OF THE CODE ITS ACCOUNT HOLDS, which the host read; what leaves has the key's claim and proof, then exactly the evidence's", async () => {
             const asked = chain();
             const { supervisor, calls, pushed } = supervisorWith("alice");
             const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
@@ -811,49 +847,119 @@ describe("Supervisor.hostSubmit", () => {
             expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-evidence", "add-evidence", "finish-tx"]);
             const adds = calls.filter((c) => c.method === "add-evidence");
             expect(adds.map((c) => c.caller)).toEqual(["bridge", "bridge"]);
+            // ONLY THE HOST WRITES THE ID: the plugin named two accounts; the signer is handed 8 bytes for each, and no name.
             expect(adds.map((c) => c.params)).toEqual([
-                [{ verifyService: "bridgev", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)],
-                [{ verifyService: "bridge", rawData: Uint8Array.of(4, 5) }, Uint8Array.of(6)],
+                [handed("bridgev", Uint8Array.of(1)), Uint8Array.of(2, 3)],
+                [handed("bridge", Uint8Array.of(4, 5)), Uint8Array.of(6)],
             ]);
             expect(pushed).toHaveLength(1);
             const { transaction, proofs } = signedOf(pushed[0]);
-            expect(claimsOf(transaction).map((c) => c.service)).toEqual([n("verify-sig"), n("bridgev"), n("bridge")]);
+            expect(claimsOf(transaction).map((c) => c.service)).toEqual([n("verify-sig"), idOf("bridgev"), idOf("bridge")]);
             expect(proofs.slice(1)).toEqual([Uint8Array.of(2, 3), Uint8Array.of(6)]);
             // The list was the chain's word, read where the key is: the app's auth service and owner, the installed packages, the auth services and owners now.
             for (const part of ['getAccount(accountName: "bridge")', 'owner(account: "bridge")', "installed(", 'a0: getAccount(accountName: "bridgev")', 'a0: owner(account: "bridgev")'])
                 expect(asked.some((q) => q.includes(part)), part).toBe(true);
+            // THE CODE EACH NAMED ACCOUNT HOLDS, read by each round's check (two rounds: the first is cut off for the
+            // signature), with the hash and the kind of the code; and NO QUESTION OF THE CHECK NAMES A FLAG.
+            expect([asked.filter((q) => q.includes("code(account:")), asked.filter((q) => q.includes("flags"))]).toEqual([
+                ['{ code(account: "bridgev") { codeHash vmType } }', '{ code(account: "bridge") { codeHash vmType } }', '{ code(account: "bridgev") { codeHash vmType } }', '{ code(account: "bridge") { codeHash vmType } }'],
+                [],
+            ]);
         });
 
-        it("THE APP'S OWN VALIDATOR (`bridge+255`, an account whose code the chain flags as a verify service; gofractally/psibase#2954) is added under that name and leaves as the claim the check numbered, for a person signed in by a readable and by a hashed name", async () => {
-            const flagged = { codeHash: "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4", flags: ["isVerify"] };
+        it("THE APP'S OWN VALIDATOR (`bridge+255`; gofractally/psibase#2954) CARRIES NO FLAG AND IS SIGNED FOR: handed to the signer with the id of its code, for a person signed in by a readable and by a hashed name; ONE WHOSE CODE IS A KEY CHECKER'S is refused before anything is started", async () => {
             const users = ["alice", "carol-whose-name-is-long"];
             // (Both people compared together: a fault shows each it turns.)
             const got: unknown[] = [];
             for (const user of users) {
-                chain(true, undefined, { "bridge+255": flagged });
+                chain(true, undefined, { "bridge+255": codeRow("bridge+255") });
                 const { supervisor, calls } = supervisorWith(user);
                 const outcome = await supervisor.hostSubmit(BRIDGE, user, tx(deposit, { evidence: [piece("bridge+255", Uint8Array.of(1), Uint8Array.of(2, 3))] })).then(
                     () => "sent",
                     (e) => String(e),
                 );
-                // (Sent: the door compared the claim of the validator's number, as the key store packed it from that name, with what was checked.)
+                // (Sent: the door compared the claim the signer packed from the 8 bytes it was handed with the id that was checked.)
                 const adds = calls.filter((c) => c.method === "add-evidence").map((c) => [c.caller, c.params]);
-                // The same piece where the chain does not flag the validator's code: refused before anything is started.
-                chain(true, undefined, { "bridge+255": { ...flagged, flags: [] } });
+                // The same piece where the id of the validator's code is one a key's claim of the sender may carry: refused before anything is started.
+                keyIds.read = () => [n("verify-sig"), idOf("bridge+255")];
                 const not = supervisorWith(user);
                 const refused = await not.supervisor.hostSubmit(BRIDGE, user, tx(deposit, { evidence: [piece("bridge+255")] })).then(
                     () => "sent",
                     (e) => String(e),
                 );
-                got.push({ user, flagged: [outcome, adds], notFlagged: [refused, txCalls(not.calls), not.pushed] });
+                keyIds.read = () => [n("verify-sig")];
+                got.push({ user, noFlag: [outcome, adds], keyChecker: [refused, txCalls(not.calls), not.pushed] });
             }
             expect(got).toEqual(
                 users.map((user) => ({
                     user,
-                    flagged: ["sent", [["bridge", [{ verifyService: "bridge+255", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)]]]],
-                    notFlagged: [expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), [], []],
+                    noFlag: ["sent", [["bridge", [handed("bridge+255", Uint8Array.of(1)), Uint8Array.of(2, 3)]]]],
+                    keyChecker: [expect.stringMatching(/evidence: bridge\+255 holds code that checks a key: a key's checker checks signatures, not evidence$/), [], []],
                 })),
             );
+        });
+
+        it("EVIDENCE NEVER NAMES A KEY CHECKER, BY ID, as the frame's own readers say it: an account that holds a copy of the code a checker account holds today, or of the code the sender's record holds beside a key, is refused before anything is started; any other code is signed for", async () => {
+            keyIds.real = true;
+            // The network's list: one checker account, and the id of the code it holds now. The sender's record: its
+            // keys are checked by `verify-sig` (today's form of the record: the claim's 8 bytes are that account's number).
+            const listedId = "2151c796bb4ba493";
+            const packedList = new Uint8Array(16);
+            new DataView(packedList.buffer).setBigUint64(0, n("verify-k1"), true);
+            packedList.set(idBytes(listedId), 8);
+            const recordedId = new Uint8Array(8);
+            new DataView(recordedId.buffer).setBigUint64(0, n("verify-sig"), true);
+            const tail = hashOf("bridgev").slice(16);
+            const copies: [string, string][] = [
+                ["the code a checker account holds today", listedId.toUpperCase() + tail],
+                ["the code the sender's record holds beside a key", Array.from(recordedId, (b) => b.toString(16).padStart(2, "0")).join("") + tail],
+                ["code of its own", hashOf("bridgev")],
+            ];
+            const got: unknown[] = [];
+            for (const [what, codeHash] of copies) {
+                chain(true, undefined, {}, { listed: packedList, recorded: "verify-sig", codes: { bridgev: codeRow("bridgev", codeHash) } });
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                const ended = await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: [piece()] })).then(
+                    () => "sent",
+                    (e: Error) => e.message,
+                );
+                got.push([what, ended, txCalls(calls).length > 0, pushed.length]);
+            }
+            const refused = expect.stringMatching(/evidence: bridgev holds code that checks a key/);
+            expect(got).toEqual([
+                ["the code a checker account holds today", refused, false, 0],
+                ["the code the sender's record holds beside a key", refused, false, 0],
+                ["code of its own", "sent", true, 1],
+            ]);
+        });
+
+        it("NO KEPT ID, NO SECOND SIGNATURE: a transaction the node refuses because the code its evidence named is gone or has changed is shown as refused, and is not made again", async () => {
+            chain();
+            let finishes = 0;
+            // (The signer's own error for a push the node refused, as the glue throws it; the sentence stands for the node's.)
+            const refusedByNode = () => Object.assign(new Error("ComponentError"), { payload: { code: 0, message: "the code a claim of this transaction names is not held by any account", producer: { service: "transact", plugin: "admin" } } });
+            const { supervisor, pushed } = supervisorWith("alice", -1, (added, push) => {
+                finishes++;
+                push(added);
+                throw refusedByNode();
+            });
+            const ended = await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: [piece()] })).then(
+                () => "sent",
+                (e: Error) => e.message,
+            );
+            expect([ended, finishes, pushed.length]).toEqual(["chain: the code a claim of this transaction names is not held by any account", 1, 1]);
+        });
+
+        it("AN ACCOUNT THAT HOLDS NO CODE A CLAIM COULD NAME, OR WHOSE CODE CANNOT BE READ: refused in the reader's words before anything is started", async () => {
+            const refused = async (codes: Record<string, CodeRow | null>, why: RegExp) => {
+                chain(true, undefined, {}, { codes });
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                await expect(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: [piece()] }))).rejects.toThrow(why);
+                expect([txCalls(calls), pushed]).toEqual([[], []]);
+            };
+            await refused({ bridgev: null }, /evidence: bridgev holds no code$/);
+            await refused({ bridgev: { ...codeRow("bridgev"), vmType: 1 } }, /evidence: the code of bridgev is of a kind \(1\) that checks no claim$/);
+            await refused({ bridgev: { ...codeRow("bridgev"), codeHash: "no hash" } }, /evidence: the code of bridgev could not be read$/);
         });
 
         it("what leaves is compared with what was checked, claim for claim and proof for proof: anything else is not sent", async () => {
@@ -868,6 +974,8 @@ describe("Supervisor.hostSubmit", () => {
                 ["another proof", (c) => [{ ...c[0], proof: Uint8Array.of(2, 4) }, c[1]]],
                 ["another claim", (c) => [{ ...c[0], claim: { ...c[0].claim, data: Uint8Array.of(0) } }, c[1]]],
                 ["another verify service", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("tokens") } }, c[1]]],
+                // (What a signer writes that was handed the account's NAME and packed its number: not the id that was checked.)
+                ["the verify service's own account number where the id of its code was checked", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("bridgev") } }, c[1]]],
             ];
             for (const [what, change] of cases) {
                 const { supervisor, pushed } = supervisorWith("alice", -1, (added, push, carried) => push(added, change(carried)));
@@ -922,7 +1030,7 @@ describe("Supervisor.hostSubmit", () => {
             // The evidence is small and of a listed verify service when hostSubmit is called. While the list is
             // being read (the await in the check) the caller swaps the verify service, the bytes, and makes the proof huge.
             const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3))];
-            const handed = tx(deposit, { evidence });
+            const submitted = tx(deposit, { evidence });
             let changed = false;
             chain(true, () => {
                 if (changed) return;
@@ -933,11 +1041,11 @@ describe("Supervisor.hostSubmit", () => {
                 evidence.push(piece("verify-sig"));
             });
             const { supervisor, calls, pushed } = supervisorWith("alice");
-            await supervisor.hostSubmit(BRIDGE, "alice", handed);
+            await supervisor.hostSubmit(BRIDGE, "alice", submitted);
             expect(changed).toBe(true);
-            expect(calls.filter((c) => c.method === "add-evidence").map((c) => c.params)).toEqual([[{ verifyService: "bridgev", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)]]);
+            expect(calls.filter((c) => c.method === "add-evidence").map((c) => c.params)).toEqual([[handed("bridgev", Uint8Array.of(1)), Uint8Array.of(2, 3)]]);
             const { transaction, proofs } = signedOf(pushed[0]);
-            expect(claimsOf(transaction).slice(1)).toEqual([{ service: n("bridgev"), data: Uint8Array.of(1) }]);
+            expect(claimsOf(transaction).slice(1)).toEqual([{ service: idOf("bridgev"), data: Uint8Array.of(1) }]);
             expect(proofs.slice(1)).toEqual([Uint8Array.of(2, 3)]);
         });
 

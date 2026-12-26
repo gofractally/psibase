@@ -344,6 +344,21 @@ export const signerOutOfBounds = (evidence: Checked["evidence"]): string | undef
     return undefined;
 };
 
+/** The 8 zero bytes as a claim's 8 bytes are read: they name NO code (the chain stores none under them). What a check that read no ids writes where an id would stand. */
+export const NO_CODE = 0n;
+
+/**
+ * WHAT THE SIGNER IS HANDED FOR ONE PIECE OF CHECKED EVIDENCE: the Transact plugins' `claim` record
+ * (gofractally/psibase#3275), `checker` THE 8 BYTES of the id the check read for the piece's account, in the order
+ * they stand in the claim, and `rawData` the claim's bytes. THE ONE PLACE OF THIS PACKAGE THAT BUILDS THAT RECORD.
+ * No name is handed: the signer packs the 8 bytes unchanged, and turns no name into an id.
+ */
+export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint8Array; rawData: Uint8Array } => {
+    const checker = new Uint8Array(8);
+    new DataView(checker.buffer).setBigUint64(0, piece.claim.service, true);
+    return { checker, rawData: piece.claim.data };
+};
+
 /**
  * The chain's key verifiers BY NAME: the accounts that check the signatures
  * of accounts (psibase_client_plugin::host::KEY_VERIFIERS; the `psibase`
@@ -476,6 +491,14 @@ export type ConsentStores = {
      * (`whyNotSigned`).
      */
     keyIds?(user: string): Promise<readonly bigint[]>;
+    /**
+     * THE ID OF THE CODE `account` HOLDS NOW (./key-ids.ts `readCodeId`), as a claim's 8 bytes are read: what the
+     * host writes into the claim of a piece of evidence whose verify service the plugin NAMED. Throws, in words for
+     * the person, where the account holds no code a claim could name or its code could not be read. Asked only for
+     * evidence that has passed the rule by account, by every check that reads ids (`keyIds`), once for each account
+     * named; such a place without this reader refuses every evidence.
+     */
+    codeId?(account: string): Promise<bigint>;
 };
 export type { OwnKeys };
 
@@ -488,8 +511,12 @@ export type Checked = {
      * it stands among the signed transaction's claims (after the signer's
      * key claim), and its proof as it stands among the pushed proofs (after
      * the signature). Empty: the transaction carries none.
+     * `claim.service`: THE ID OF THE CODE THE VERIFY SERVICE HOLDS, as THIS check read it (`ConsentStores.codeId`;
+     * gofractally/psibase#3275): the claim's 8 bytes, which only the host writes. Never the account's number. In a
+     * place that reads no ids (no `keyIds`: it decides by the accounts alone, and nothing that carries a claim
+     * leaves by it) `NO_CODE` stands there.
      */
-    evidence: { /** The verify service by its name, as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
+    evidence: { /** The verify service by its ACCOUNT'S NAME, as the plugin named it and as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
     /**
      * THE IDS A KEY'S CLAIM MAY CARRY, as THIS check read them (`ConsentStores.keyIds`; gofractally/psibase#3275):
      * each a claim's 8 bytes as transaction.ts `claimsOf` reads them. What leaves is held to them (`whyNotSigned`):
@@ -823,14 +850,17 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
          */
         const withKeyIds = async (checked: Checked): Promise<CheckResult> => {
             if (!stores.keyIds) return { ok: true, checked };
-            let keyIds: readonly bigint[];
-            try {
-                keyIds = [...(await stores.keyIds(user))];
-            } catch (e) {
-                return no(`${(e as Error)?.message ?? e}: nothing is signed`);
-            }
-            return { ok: true, checked: { ...checked, keyIds } };
+            const keyIds = await keyIdsNow();
+            return typeof keyIds === "string" ? no(keyIds) : { ok: true, checked: { ...checked, keyIds } };
         };
+        /**
+         * THIS CHECK'S ONE READING of the ids a key's claim may carry (`stores.keyIds`, which the place has), or why
+         * there is none. ONE: the set no evidence may carry an id of (EVIDENCE, below) is the set the check answers
+         * with, which the door holds what leaves to. The next check reads again.
+         */
+        let keyIdsRead: Promise<readonly bigint[] | string> | undefined;
+        const keyIdsNow = () =>
+            (keyIdsRead ??= (async () => [...(await stores.keyIds!(user))])().catch((e: unknown) => `${(e as Error)?.message ?? e}: nothing is signed`));
         /** The branch's own rules passed: what is left is the ids a key's claim may carry, and the suffix's shape, with the vault's answer. */
         const signed = async (checked: Checked): Promise<CheckResult> => {
             const read = await withKeyIds(checked);
@@ -870,12 +900,44 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 if (!allowed) return `evidence: the network could not be asked which verify services are ${piece.by}'s`;
                 if (!allowed.includes(piece.verifyService)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
             }
+            // THE ID EACH CLAIM CARRIES, last: only for pieces the rule by account has passed.
+            const ids = await evidenceIds();
+            if (typeof ids === "string") return ids;
             // (The copies made at the top: what was checked, not what the caller can still change.)
             return evidence.map((piece, i) => ({
                 verifyService: piece.verifyService,
-                claim: { service: services[i]!, data: piece.claim },
+                claim: { service: ids[i]!, data: piece.claim },
                 proof: piece.proof,
             }));
+        };
+        /**
+         * THE ID OF THE CODE EACH PIECE'S VERIFY SERVICE HOLDS NOW (gofractally/psibase#3275), in the pieces' order;
+         * or the words of the refusal. The plugin named an ACCOUNT and the rule above decided by it; ONLY THE HOST
+         * WRITES THE ID, which it reads here for this check (`stores.codeId`: each account once) and keeps nowhere.
+         * EVIDENCE NEVER NAMES A KEY CHECKER, BY ID: a piece whose account holds code with an id a key's claim could
+         * carry (this check's reading of `stores.keyIds`: what the network's key checkers hold now, and what the
+         * sender's own record holds beside a key) is refused, whatever the account is called.
+         * A PLACE THAT READS NO IDS (no `keyIds`) has decided by the accounts alone: its pieces carry `NO_CODE`, never
+         * an account's number, and nothing that carries a claim leaves by its check (`whyNotSigned`).
+         */
+        const evidenceIds = async (): Promise<bigint[] | string> => {
+            if (!stores.keyIds) return evidence.map(() => NO_CODE);
+            if (!stores.codeId) return "evidence: which code a verify service holds cannot be read here";
+            const keyIds = await keyIdsNow();
+            if (typeof keyIds === "string") return keyIds;
+            const held = new Map<string, bigint>();
+            for (const { verifyService } of evidence) {
+                if (held.has(verifyService)) continue;
+                let id: bigint;
+                try {
+                    id = await stores.codeId(verifyService);
+                } catch (e) {
+                    return `evidence: ${(e as Error)?.message ?? e}`;
+                }
+                if (keyIds.includes(id)) return `evidence: ${verifyService} holds code that checks a key: a key's checker checks signatures, not evidence`;
+                held.set(verifyService, id);
+            }
+            return evidence.map((piece) => held.get(piece.verifyService)!);
         };
 
         // BACKGROUND: no page asked; the page's app's own plugin sent it by `submit_under` (SENT IN THE BACKGROUND,
@@ -999,7 +1061,8 @@ const cannotUse = (how: string) =>
  *     outer record as on the inner);
  *   - its actions are the checked actions (`sameActions`);
  *   - claims = the key store's own claim, then exactly the checked
- *     evidence's claims, in order, each with the same verify service and
+ *     evidence's claims, in order, each with the id of code the check read
+ *     for its verify service (never that account's number) and the same
  *     bytes. The key store's own is ONE claim of a key (its 8 bytes are an
  *     id the check read: `Checked.keyIds`) whose bytes
  *     are THE KEY THE KEY STORE WAS ASKED TO SIGN WITH (`made`: exactly one
@@ -1066,6 +1129,8 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
         }
         // (No evidence carries an id a key's claim could carry. Held here, on what leaves, whatever was checked.)
         if (claims.slice(own).some(keyClaim)) return `${NOT_CHECKED}: a claim that a key's claim could be stands among the evidence`;
+        // BY ID: each claim's 8 bytes are the id the check read for the piece's account (`Checked.evidence`), and
+        // not that account's number.
         const sameEvidence = checked.evidence.every(
             (piece, i) => claims[own + i].service === piece.claim.service && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
         );

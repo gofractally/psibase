@@ -15,7 +15,9 @@
 // AN ID HERE IS A NUMBER: a claim's 8 bytes as the host's reader of a transaction gives them (transaction.ts
 // `claimsOf`: least significant byte first). No id is turned into an account's name and no name into an id; a
 // checker ACCOUNT's number is not an id, and is in the set only if a reading gave it as one.
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Checker, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
+import { codeId } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { storedChecker } from "../stored-checker";
 
 /** One GraphQL query of a service, as the check's other readers ask it (./verifiers.ts); undefined: the node did not answer it. */
@@ -71,4 +73,51 @@ const recordedOf = async (user: string, ask: Ask): Promise<unknown[]> => {
 export const readKeyIds = async (user: string, ask: Ask, listed: () => Promise<Checker[]> = () => fetchCheckers()): Promise<bigint[]> => {
     const checkers = await listed();
     return keyClaimIds(checkers, await recordedOf(user, ask));
+};
+
+// ---- THE ID OF THE CODE AN ACCOUNT HOLDS: what a claim of EVIDENCE carries ----
+//
+// An app's plugin names the checker of its evidence by ACCOUNT, and the host decides by that account (consent.ts,
+// EVIDENCE: whose account it is, and what the person is shown). ONLY THE HOST WRITES THE ID: it reads here which code
+// the account holds NOW, for the transaction that is being formed, every time, and keeps none of it.
+//   - The question is `setcode`'s `code(account)` with two members, the code's hash and its kind.
+//   - The account holds code a claim could name where the row is there, its hash's first 8 bytes are not zeros (a row
+//     without code has the hash of zeros, and 8 zero bytes name no code whatever follows them) and its kind is 0.
+//   - NO FLAG IS ASKED: the flag `isVerify` says "one of the chain's own verify services", which an app's checker is
+//     not, and the node reads no flag for a transaction's claim.
+// (Never for a KEY's checker: that id comes from the network's list and the sender's record, above, and nowhere else.)
+
+/** The service that keeps every account's code row. */
+const CODE_SERVICE = "setcode";
+/** The kind of code (`vmType`) a claim's checker is. */
+const CHECKER_KIND = 0;
+
+/**
+ * The id of the code `account` holds now, as the number a claim's 8 bytes are read as: the first 8 bytes of the
+ * code's hash. `account`: the name as the plugin's piece gave it (an account's, or an app's validator `name+255`).
+ * Throws, in words for the person: that the account holds no code; that its code is of a kind that checks no claim;
+ * or that its code could not be read (the node did not answer, or answered what is no answer to the question: that
+ * is not "no code"). What is no account's name is put into no question.
+ */
+export const readCodeId = async (account: string, ask: Ask): Promise<bigint> => {
+    const unread = new Error(`the code of ${account} could not be read`);
+    if (account.startsWith("#") || accountNumberFromString(account) === 0n) throw unread;
+    const text = await ask(CODE_SERVICE, `{ code(account: ${JSON.stringify(account)}) { codeHash vmType } }`);
+    let said: unknown;
+    try {
+        said = text === undefined ? undefined : JSON.parse(text);
+    } catch {
+        said = undefined;
+    }
+    const answer = typeof said === "object" && said !== null ? (said as { data?: unknown; errors?: unknown }) : undefined;
+    const data = answer?.data;
+    if (!answer || answer.errors !== undefined || typeof data !== "object" || data === null || !("code" in data)) throw unread;
+    const row = (data as { code: { codeHash?: unknown; vmType?: unknown } | null }).code;
+    if (row === null) throw new Error(`${account} holds no code`);
+    const { codeHash: hash, vmType: kind } = row;
+    if (typeof hash !== "string" || !/^[0-9a-fA-F]{64}$/.test(hash) || typeof kind !== "number") throw unread;
+    const id = idNumber(codeId(Uint8Array.from(hash.match(/../g) ?? [], (pair) => parseInt(pair, 16))));
+    if (id === 0n) throw new Error(`${account} holds no code`);
+    if (kind !== CHECKER_KIND) throw new Error(`the code of ${account} is of a kind (${kind}) that checks no claim`);
+    return id;
 };

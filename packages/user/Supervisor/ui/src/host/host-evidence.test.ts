@@ -21,8 +21,10 @@ const turns = () => new Promise((r) => setTimeout(r, 5));
  * `setcode` (null: it has none).
  */
 type Validators = Record<string, { codeHash: string; flags: string[] } | null>;
-/** A code row with code that is flagged as a verify service, as `setcode` says one. */
-const FLAGGED = { codeHash: "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4", flags: ["isVerify"] };
+/** A validator's code row as `setcode` says one: code, and NO FLAG (the flag `isVerify` is the chain's own verify services'; no app's deploy sets it, and the host asks none). */
+const WITH_CODE = { codeHash: "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4", flags: [] as string[] };
+/** A code row without code: the hash of zeros. */
+const WITHOUT_CODE = { codeHash: "0".repeat(64), flags: [] as string[] };
 const chain = (query: string, validators: Validators = {}): unknown => {
     if (query.includes("code(account:")) return { code: validators[/code\(account: "([^"]+)"\)/.exec(query)![1]] ?? null };
     // (Sorted: bridgev, movedv, soldv; the key verifier is never asked about.)
@@ -133,16 +135,16 @@ describe("the broker asks which verify services an app's plugin may name (`verif
         expect(h.listed).toEqual([{ app: "loner", list: ["loner"] }]);
         expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "accounts"]);
     });
-    it("THE APP'S OWN VALIDATOR (gofractally/psibase#2954): `bridge+255`, an account whose code is flagged as a verify service, is on the list the broker is given, by the text a plugin names it with; it is asked about last, its code row after its account", async () => {
-        const h = made(true, "alice", { "bridge+255": FLAGGED });
+    it("THE APP'S OWN VALIDATOR (gofractally/psibase#2954): `bridge+255`, an account that has code, WHOSE CODE ROW CARRIES NO FLAG, is on the list the broker is given, by the text a plugin names it with; it is asked about last, its code row after its account, and no flag is asked", async () => {
+        const h = made(true, "alice", { "bridge+255": WITH_CODE });
         asks(h, "bridge");
         await turns();
         // (The broker reads each entry as an account's text; the check before signing compares it with the piece's name, to the letter.)
         expect(given(h.listed)).toEqual([["bridge", ["bridge", "bridge+255", "bridgev"]]]);
         expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts", "setcode"]);
-        expect(h.asked.slice(-2).map((a) => a.query)).toEqual(['query { getAccount(accountName: "bridge+255") { authService } }', 'query { code(account: "bridge+255") { codeHash flags } }']);
-        // An account whose code is not flagged, and one with no code row: not on the list. (Compared together: a fault shows each row it turns.)
-        const rows = [{ ...FLAGGED, flags: [] }, null];
+        expect(h.asked.slice(-2).map((a) => a.query)).toEqual(['query { getAccount(accountName: "bridge+255") { authService } }', 'query { code(account: "bridge+255") { codeHash } }']);
+        // An account whose code row is without code, and one with no code row: not on the list. (Compared together: a fault shows each row it turns.)
+        const rows = [WITHOUT_CODE, null];
         const lists: unknown[] = [];
         for (const row of rows) {
             const not = made(true, "alice", { "bridge+255": row });
@@ -208,25 +210,25 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         ]);
         expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts"]);
     });
-    it("A PIECE THAT NAMES THE APP'S OWN FLAGGED VALIDATOR (`bridge+255`, gofractally/psibase#2954) is handed on under that name, for a person signed in by a readable and by a hashed name; where the chain does not flag it, nothing is handed on", async () => {
+    it("A PIECE THAT NAMES THE APP'S OWN VALIDATOR (`bridge+255`, gofractally/psibase#2954), WHOSE CODE CARRIES NO FLAG, is handed on under that name, for a person signed in by a readable and by a hashed name; where the validator has no code, nothing is handed on", async () => {
         const evidence = [{ verify_service: "bridge+255", claim: "0707", proof: "090909" }];
         // (Both people compared together: a fault shows each it turns.)
         const got: unknown[] = [];
         for (const user of USERS) {
-            const h = made(true, user, { "bridge+255": FLAGGED });
+            const h = made(true, user, { "bridge+255": WITH_CODE });
             h.page("bridge", 7);
             const answer = await h.answerTo(h.call("submit", OWN, deposit(evidence)));
-            // The same piece where the validator's code is not flagged: refused by the list, and nothing is handed on.
-            const not = made(true, user, { "bridge+255": { ...FLAGGED, flags: [] } });
+            // The same piece where the validator's code row is without code: refused by the list, and nothing is handed on.
+            const not = made(true, user, { "bridge+255": WITHOUT_CODE });
             not.page("bridge", 7);
             const refused = await not.answerTo(not.call("submit", OWN, deposit(evidence)));
-            got.push({ user, flagged: [answer?.method, h.submitted.map((request) => request.evidence)], notFlagged: [refused?.method, refused?.json, not.submitted] });
+            got.push({ user, noFlag: [answer?.method, h.submitted.map((request) => request.evidence)], noCode: [refused?.method, refused?.json, not.submitted] });
         }
         expect(got).toEqual(
             USERS.map((user) => ({
                 user,
-                flagged: ["ok", [[{ verifyService: "bridge+255", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" }]]],
-                notFlagged: ["error", expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), []],
+                noFlag: ["ok", [[{ verifyService: "bridge+255", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" }]]],
+                noCode: ["error", expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), []],
             })),
         );
     });
