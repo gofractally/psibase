@@ -20,6 +20,18 @@ pub struct Envelope {
     pub proof: Option<WireProof>,
 }
 
+/// One binary message of the deployment stream. The head is a signed summary
+/// (no account proof). A missing `before` resets the stream: re-establish
+/// membership under the new root if it differs. Otherwise require the last
+/// trusted root and verify the complete transition, including an empty one.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(crate = "psibase::psio")]
+pub struct Update {
+    pub head: Envelope,
+    pub before: Option<[u8; 32]>,
+    pub transition: Vec<u8>,
+}
+
 /// Fixed-width leaf and fork mask followed by only the siblings needed for
 /// the requested path. Bit positions are recovered from the mask, bottom up.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]

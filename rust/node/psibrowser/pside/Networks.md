@@ -15,7 +15,7 @@ Choose **Use this choice at startup** to skip the picker next time. **PsiDE → 
 
 PsiDE checks deployed files before handing them to WebKit. The operator installs one of two trust profiles.
 
-**Signed network** — On an enrolled single-producer network, PsiDE checks the signed deployment root and requests each app’s proof as needed. No separate observer is required. Reopen the network if an active app changes. The client remembers the highest verified block and refuses older blocks. A server can still delay an unseen update within the 90-second freshness window. The signer must be dedicated to this chain.
+**Signed network** — On an enrolled single-producer network, PsiDE checks the signed deployment root and requests each app’s proof as needed. No separate observer is required. A signed WebSocket feed verifies changes while you work. If an active deployment changes, select **Reopen Home** to check and use the current release. The client remembers the highest verified block and refuses older blocks. It reconnects after 8 seconds without an update. A server can delay an unseen release within the 15-second clock window. The signer must be dedicated to this chain.
 
 **Legacy network** — The installer supplies the chain ID and deployment receipts. The observer supplies current deployment information independently of the website. A historical Merkle proof alone cannot establish that an app is still current. If the observer is unreachable, a deployment changes, or a proof or file fails its check, the requested files stay blocked. Ask the network operator for an updated checkpoint after a release. Use ⌘, to change networks.
 

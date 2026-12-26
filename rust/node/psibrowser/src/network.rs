@@ -202,6 +202,58 @@ pub fn restart() {
     }
 }
 
+const OPEN_RELEASE: &str = "https://restart.invalid/verified-update";
+
+/// Never switch code within a running document. Replace the entire verified
+/// process, keeping the same network selection and its saved high-water mark.
+fn reopen(authority: &str, ai: bool) -> String {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return "Please quit and reopen PsiDE.".into();
+    };
+    let mut cmd = Command::new(exe);
+    if ai {
+        cmd.arg("--resume-network");
+    } else {
+        cmd.arg("--network").arg(authority);
+    }
+    let e = cmd.exec();
+    format!("Could not reopen this network. {e}")
+}
+
+fn deployment_page(account: &str) -> String {
+    let name = match account {
+        "appstore" => "App Store",
+        "home" => "Home",
+        "supervisor" => "Supervisor",
+        "vault" => "Vault",
+        "common-api" => "Common API",
+        other => other,
+    };
+    let name = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let safe = account
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Deployment changed</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;background:#101216;color:#f6f7fa;min-height:100vh;display:grid;place-items:center;font:16px -apple-system,system-ui,sans-serif}}
+main{{width:min(90vw,510px);padding:40px 22px}}header{{font-weight:600;display:flex;gap:12px;align-items:center;font-size:15px;color:#bfc7d7}}
+b{{font:600 27px Georgia;background:#29234d;color:#c6b8ff;display:grid;width:42px;height:42px;place-items:center;border-radius:13px}}
+h1{{font-size:clamp(27px,4vw,35px);margin:32px 0 14px;letter-spacing:-.8px;overflow-wrap:anywhere}}
+p{{line-height:1.55;color:#bec4d0;margin:0 0 28px}}a{{display:inline-block;padding:13px 20px;background:#a8adff;color:#151734;border-radius:10px;text-decoration:none;font-weight:650}}
+a:focus-visible{{outline:3px solid white;outline-offset:4px}}small{{color:#afb6c7;margin-left:16px}}code{{font-size:14px;color:#dde0ed}}
+</style><main><header><b>Ψ</b> PsiDE · Deployment verification</header>
+<h1>{name} changed</h1><p>A signed block confirms the deployment for <code>{safe}</code> changed. PsiDE paused this session to keep the old and new code separate. Reopen Home to verify the current release.</p>
+<a href="{OPEN_RELEASE}">Reopen Home</a><small>⌘R</small></main></html>"#
+    )
+}
+
 pub fn hosted(
     events: &Target,
     proxy: EventLoopProxy<Msg>,
@@ -214,7 +266,10 @@ pub fn hosted(
         let _ = ai;
         false
     };
-    let verified = verified::open(&authority, &dir);
+    let notify = proxy.clone();
+    let verified = verified::open(&authority, &dir, move |event| {
+        let _ = notify.send_event(Msg::Deployment(event));
+    });
     let (network, profile) = match &verified {
         Ok(v) => (v.root.clone(), v.fingerprint.as_str()),
         Err(_) => ("blocked.pside.test".to_owned(), "blocked"),
@@ -228,6 +283,7 @@ pub fn hosted(
         .build(events)
         .map_err(|e| e.to_string())?;
     let _menu = menu(proxy.clone(), true);
+    let reopen_proxy = proxy.clone();
     let nav = network.clone();
     let updates = proxy.clone();
     let builder = WebViewBuilder::new();
@@ -240,7 +296,13 @@ pub fn hosted(
         builder.with_incognito(true)
     };
     let builder = builder
-        .with_navigation_handler(move |url| allowed_on(&url, &nav))
+        .with_navigation_handler(move |url| {
+            if url == OPEN_RELEASE {
+                let _ = reopen_proxy.send_event(Msg::DeploymentReload);
+                return false;
+            }
+            allowed_on(&url, &nav)
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |event, url| {
             if let wry::PageLoadEvent::Finished = event {
@@ -288,6 +350,8 @@ pub fn hosted(
         unsafe { pside_install_hosted_ai(object, origin.as_ptr()) };
     }
     let mut loading = attached.is_ok();
+    let mut outdated = false;
+    let mut paused = false;
     let mut attempt = 0usize;
     let connect = |id: usize, view: &WebView, proxy: &EventLoopProxy<Msg>, home: &str| {
         let timer = proxy.clone();
@@ -315,7 +379,31 @@ pub fn hosted(
                 event: WindowEvent::CloseRequested,
                 ..
             } => *flow = ControlFlow::Exit,
-            Event::UserEvent(Msg::Loaded(url)) => {
+            Event::UserEvent(Msg::Deployment(notice)) if attached.is_ok() && !outdated => {
+                use live_deployments::Notice;
+                match notice {
+                    Notice::Offline => {
+                        paused = true;
+                        window.set_title(&format!(
+                            "Reconnecting  •  {authority}  •  Verification paused"
+                        ));
+                    }
+                    Notice::Online => {
+                        paused = false;
+                        window.set_title(&title)
+                    }
+                    Notice::Changed(name) => {
+                        outdated = true;
+                        loading = false;
+                        window.set_title(&format!("Deployment changed  •  {authority}"));
+                        let _ = view.load_html(&deployment_page(&name));
+                    }
+                }
+            }
+            Event::UserEvent(Msg::DeploymentReload) if outdated => {
+                window.set_title(&reopen(&authority, ai));
+            }
+            Event::UserEvent(Msg::Loaded(url)) if !paused && !outdated => {
                 if let Some(origin) = site(&url, &network) {
                     loading = false;
                     if origin == format!("home.{network}") {
@@ -332,10 +420,12 @@ pub fn hosted(
                 window.set_title(&format!("Cannot connect  •  {authority}"));
                 let _=view.load_html(&page(&format!("Could not verify {authority}. Check the observer and network connection. Press ⌘R to retry or ⌘, to change networks.")));
             }
-            Event::UserEvent(Msg::Passkey(req)) => {
+            Event::UserEvent(Msg::Passkey(req)) if !outdated && !paused => {
                 hosted_passkeys::handle(&view, proxy.clone(), req)
             }
-            Event::UserEvent(Msg::PasskeyReply(ans)) => hosted_passkeys::reply(&view, ans),
+            Event::UserEvent(Msg::PasskeyReply(ans)) if !outdated && !paused => {
+                hosted_passkeys::reply(&view, ans)
+            }
             Event::UserEvent(Msg::Menu(cmd)) => match cmd.as_str() {
                 "quit" => *flow = ControlFlow::Exit,
                 "network" => match choose(&dir, true) {
@@ -346,7 +436,9 @@ pub fn hosted(
                     Err(e) => eprintln!("Cannot select network: {e}"),
                     _ => (),
                 },
-                "reload" | "show-home" if attached.is_err() => (),
+                "reload" | "show-home" if outdated || attached.is_err() => {
+                    window.set_title(&reopen(&authority, ai));
+                }
                 "reload" if !loading => {
                     let _ = view.evaluate_script("location.reload()");
                 }
@@ -366,6 +458,13 @@ pub fn hosted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_update_page_has_no_remote_code() {
+        let page = deployment_page("appstore");
+        assert!(page.contains("App Store changed") && page.contains(OPEN_RELEASE));
+        assert!(!page.contains("<script"));
+        assert!(!deployment_page("<img>").contains("<img>"));
+    }
     #[test]
     fn normalize() {
         for raw in ["Some.Chain", "https://HOME.some.chain:443/", "some.chain/"] {

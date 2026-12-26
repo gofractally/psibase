@@ -4164,6 +4164,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "fontdue",
+ "futures-util",
  "hmac",
  "httparse",
  "libc",
@@ -4189,6 +4190,7 @@ dependencies = [
  "softbuffer",
  "tao",
  "tokio",
+ "tokio-tungstenite",
  "wry",
 ]
 

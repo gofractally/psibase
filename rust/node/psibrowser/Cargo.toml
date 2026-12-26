@@ -32,7 +32,7 @@ path = "src/main.rs"
 [features]
 # Dedicated fixture binary. No saved sessions, passkeys or native AI.
 pside-webkit-test = ["pside"]
-pside = ["wry/devtools", "dep:merkle-core", "dep:rustls", "dep:httparse", "dep:tokio", "dep:reqwest"]
+pside = ["wry/devtools", "dep:merkle-core", "dep:rustls", "dep:httparse", "dep:tokio", "dep:reqwest", "dep:tokio-tungstenite", "dep:futures-util"]
 
 [[bin]]
 name = "pside"
@@ -40,6 +40,8 @@ path = "src/bin/pside.rs"
 required-features = ["pside"]
 
 [dependencies]
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 merkle-core = { package = "psibrowser-receipts", path = "pside/receipt", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring","std"], optional = true }
 httparse = { version = "1", optional = true }

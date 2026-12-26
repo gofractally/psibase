@@ -650,3 +650,84 @@ mod tests {
         assert!(second.is_err());
     }
 }
+// Native, push-only feed. Neither WebKit nor app code selects its URL, sends
+// credentials, receives the connection, or interprets event payloads.
+type Feed = tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
+pub struct Subscription(Feed);
+
+impl Fetch {
+    pub fn subscribe(&self) -> Result<Subscription, String> {
+        use tokio_tungstenite::tungstenite::{
+            handshake::{client::generate_key, derive_accept_key},
+            protocol::{Role, WebSocketConfig},
+        };
+        // Reuse the configured HTTPS trust, local resolver and no-redirect
+        // policy. Reqwest does the HTTP upgrade. Tungstenite handles framing.
+        let url = format!("{}/native/deployments/stream", self.source.origin(""));
+        self.runtime.block_on(async {
+            let key = generate_key();
+            let response = self
+                .upstream
+                .get(url)
+                .version(reqwest::Version::HTTP_11)
+                .timeout(Duration::from_secs(8))
+                .header("connection", "Upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", &key)
+                .header("cache-control", "no-store")
+                .send()
+                .await
+                .map_err(|_| "Unable to open signed deployment stream")?;
+            let h = response.headers();
+            let field = |key: &str| h.get(key).and_then(|v| v.to_str().ok()).unwrap_or("");
+            if response.status() != 101
+                || !field("upgrade").eq_ignore_ascii_case("websocket")
+                || !field("connection")
+                    .split(',')
+                    .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+                || field("sec-websocket-accept") != derive_accept_key(key.as_bytes())
+                || h.contains_key("sec-websocket-extensions")
+                || h.contains_key("sec-websocket-protocol")
+            {
+                return Err("Invalid deployment subscription handshake".into());
+            }
+            let upgraded = response
+                .upgrade()
+                .await
+                .map_err(|_| "Deployment subscription dropped")?;
+            let max = psibase::deployments::MAX_TRANSITION_BYTES + 8192;
+            let config = WebSocketConfig::default()
+                .read_buffer_size(8192)
+                .max_message_size(Some(max))
+                .max_frame_size(Some(max));
+            Ok(Subscription(
+                Feed::from_raw_socket(upgraded, Role::Client, Some(config)).await,
+            ))
+        })
+    }
+    pub fn update(&self, feed: &mut Subscription) -> Result<Vec<u8>, String> {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        self.runtime.block_on(async {
+            // Even an endless series of pings or fragments must not keep a
+            // head current. Only a verified advancing block provides liveness.
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    match feed.0.next().await {
+                        Some(Ok(Message::Binary(bytes))) => return Ok(bytes.to_vec()),
+                        Some(Ok(Message::Ping(_))) => feed
+                            .0
+                            .flush()
+                            .await
+                            .map_err(|_| "Deployment stream write failed")?,
+                        Some(Ok(Message::Pong(_))) => (),
+                        _ => return Err("Deployment stream disconnected".into()),
+                    }
+                }
+            })
+            .await
+            .map_err(|_| "No signed deployment update")?
+        })
+    }
+}

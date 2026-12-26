@@ -237,7 +237,7 @@ pub fn verify_current(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use p256::{
         ecdsa::{signature::Signer, SigningKey},
@@ -251,14 +251,14 @@ mod tests {
     const CHAIN: Checksum256 = [0x8b; 32];
     const NOW: u64 = 1_780_000_000;
 
-    struct Chain {
+    pub(crate) struct Chain {
         signer: SigningKey,
-        pin: Pin,
-        consensus: JointConsensus,
+        pub(crate) pin: Pin,
+        pub(crate) consensus: JointConsensus,
     }
 
     impl Chain {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let signer = SigningKey::random(&mut rand_core::OsRng);
             let spki = signer.verifying_key().to_public_key_der().unwrap();
             let producer = Producer {
@@ -286,7 +286,7 @@ mod tests {
             }
         }
 
-        fn head(&self) -> BlockHeader {
+        pub(crate) fn head(&self) -> BlockHeader {
             let mut previous = [3; 32];
             previous[..4].copy_from_slice(&100u32.to_be_bytes());
             BlockHeader {
@@ -302,7 +302,7 @@ mod tests {
             }
         }
 
-        fn sign(&self, h: &BlockHeader) -> Vec<u8> {
+        pub(crate) fn sign(&self, h: &BlockHeader) -> Vec<u8> {
             let sig: Signature = self
                 .signer
                 .sign(BlockSignatureInfo::new(&psibase::block_id(h)).as_ref());

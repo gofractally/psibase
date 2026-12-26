@@ -1,7 +1,10 @@
 //! Hosted WebKit's only network path. It never processes a site response
 //! supplied by the origin. Only bytes that match the selected file are used.
 //! Metadata, MIME, routing, security policy and generated documents are local.
-use crate::{deployments::Site, live_deployments::Live};
+use crate::{
+    deployments::Site,
+    live_deployments::{Live, Notice, Watch},
+};
 use crate::{
     deployments::{self, Catalog, Check, CORE},
     verified_common as common,
@@ -10,7 +13,7 @@ use crate::{
     verified_transport::{self, Request, Response, Transport},
 };
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 pub(crate) trait Pages {
     fn root(&self) -> &str;
@@ -43,16 +46,21 @@ impl Pages for Catalog {
 
 enum Provider {
     Historic(Catalog),
-    Signed(Live),
+    Signed(Arc<Live>),
 }
 
 pub struct Hosted {
     pub root: String,
     pub fingerprint: String,
     pub transport: Transport,
+    _watch: Option<Watch>,
 }
 
-pub fn open(authority: &str, dir: &Path) -> Check<Hosted> {
+pub fn open(
+    authority: &str,
+    dir: &Path,
+    notify: impl Fn(Notice) + Send + 'static,
+) -> Check<Hosted> {
     #[derive(serde::Deserialize)]
     struct Version {
         format: u32,
@@ -60,20 +68,20 @@ pub fn open(authority: &str, dir: &Path) -> Check<Hosted> {
     let bytes = Catalog::read(authority)?;
     let version: Version =
         serde_json::from_slice(&bytes).map_err(|_| "Malformed network enrollment")?;
-    let (catalog, root, fingerprint, fetch) = match version.format {
+    let (catalog, root, fingerprint, fetch, watch) = match version.format {
         1 => {
             let c = Catalog::parse(authority, dir, &bytes)?;
             let fetch = Fetch::new(authority, &c.root, &c.witness)?;
             c.live(&fetch, &CORE, true)?;
             let (root, id) = (c.root.clone(), c.fingerprint.clone());
-            (Provider::Historic(c), root, id, fetch)
+            (Provider::Historic(c), root, id, Arc::new(fetch), None)
         }
         2 => {
-            let c = Live::open(authority, dir, &bytes)?;
-            let fetch = Fetch::new(authority, &c.root, "signed:")?;
-            c.confirm(&fetch, &CORE)?;
+            let c = Arc::new(Live::open(authority, dir, &bytes)?);
+            let fetch = Arc::new(Fetch::new(authority, &c.root, "signed:")?);
+            let watch = c.watch(fetch.clone(), notify)?;
             let (root, id) = (c.root.clone(), c.fingerprint.clone());
-            (Provider::Signed(c), root, id, fetch)
+            (Provider::Signed(c), root, id, fetch, Some(watch))
         }
         _ => return Err("Unknown enrollment format".into()),
     };
@@ -121,6 +129,7 @@ pub fn open(authority: &str, dir: &Path) -> Check<Hosted> {
         root,
         fingerprint,
         transport,
+        _watch: watch,
     })
 }
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
@@ -163,7 +172,7 @@ fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
     let c = match provider {
         Provider::Signed(live) => {
             let owner = if !matches!(req.method.as_str(), "GET" | "HEAD")
-                || is_data(path, &req.method)
+                || is_data(app, path, &req.method)
                 || app == "x-signup"
                 || matches!(
                     path,
@@ -174,7 +183,6 @@ fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
                         | "/common/enter.js"
                         | "/common/enter.css"
                 )
-                || (app == "appstore" && path.starts_with("/listing/"))
                 || matches!(
                     (app, path),
                     ("sites", "/plugin-hashes") | ("ipfs", "/plugin-ids")
@@ -320,15 +328,15 @@ fn reply(
             ],
         });
     }
-    if req.method == "OPTIONS"
-        || is_data(path, req.method.as_str())
-        || (app == "x-signup" && matches!(path, "/status" | "/arrival" | "/check_name"))
-        || (app == "appstore" && path.starts_with("/listing/") && icon_account(app, path).is_none())
-    {
+    if is_data(app, path, &req.method) {
         if !matches!(dest, "" | "empty" | "image" | "audio" | "video") {
             return Err("This endpoint can only supply data".into());
         }
-        return data(f.fetch(app, req)?);
+        if !read || icon_account(app, path).is_none() {
+            return data(f.fetch(app, req)?);
+        }
+        // The legacy checkpoint can supply a verified icon. Keep serving it
+        // under the same restrictions as other dynamic listing media.
     }
     if !read {
         return Err("Unsupported operation".into());
@@ -437,20 +445,28 @@ fn verified_bytes(id: &str, download: Response) -> Check<Vec<u8>> {
     Ok(download.body)
 }
 
-fn is_data(path: &str, method: &str) -> bool {
-    matches!(
-        path,
-        "/graphql"
-            | "/pql"
-            | "/pql-schema"
-            | "/push_transaction"
-            | "/common/tapos/head"
-            | "/common/pack/Transaction"
-            | "/common/pack/SignedTransaction"
-            | "/common/whoami"
-            | "/common/end-session"
-            | "/common/set-host-cookie"
-    ) || path.starts_with("/proxy/")
+// Classification is a local rule, shared by deployment selection and
+// response handling. Unknown GET paths always require the package resolver.
+// Neither the server's suffix, status, MIME, ETag nor a missing file grants
+// permission to switch a static download into a remote generated document.
+fn is_data(app: &str, path: &str, method: &str) -> bool {
+    method == "OPTIONS"
+        || (app == "x-signup" && matches!(path, "/status" | "/arrival" | "/check_name"))
+        || (app == "appstore" && path.starts_with("/listing/"))
+        || matches!(
+            path,
+            "/graphql"
+                | "/pql"
+                | "/pql-schema"
+                | "/push_transaction"
+                | "/common/tapos/head"
+                | "/common/pack/Transaction"
+                | "/common/pack/SignedTransaction"
+                | "/common/whoami"
+                | "/common/end-session"
+                | "/common/set-host-cookie"
+        )
+        || path.starts_with("/proxy/")
         || path.starts_with("/common/transit/")
         || path.starts_with("/native/")
         || path.starts_with("/avatar/")
@@ -572,6 +588,69 @@ mod test {
             target: path.into(),
             body: vec![],
             headers: vec![("accept-encoding".into(), "br".into())],
+        }
+    }
+    #[test]
+    fn dynamic_routes_cannot_supply_documents_or_executable_files() {
+        struct Empty;
+        impl Pages for Empty {
+            fn root(&self) -> &str {
+                "check.pside.test"
+            }
+            fn chain(&self) -> &str {
+                ""
+            }
+            fn site(&self, _: &str) -> Option<&Site> {
+                None
+            }
+            fn linkage(&self, _: &str) -> Option<&Value> {
+                None
+            }
+            fn policy(&self, _: &str) -> Option<&Vec<u8>> {
+                None
+            }
+            fn service_file(&self, _: &Site, _: &str, _: &[u8]) -> Check<()> {
+                unreachable!()
+            }
+        }
+        let upstream = Tamper(b"server response".to_vec());
+        for path in [
+            "/",
+            "/unknown",
+            "/client/client-plugin.wasm",
+            "/assets/foo.js",
+            "/server/service.wasm",
+            "/other.json",
+        ] {
+            assert!(!is_data("appstore", path, "GET"));
+            let req = request(Empty.root(), "appstore", path);
+            assert!(reply(&Empty, &upstream, &req, "appstore", path, "empty").is_err());
+        }
+        for path in [
+            "/pql",
+            "/graphql",
+            "/listing/git/icon",
+            "/avatar/alice",
+            "/proxy/upstream",
+        ] {
+            let req = request(Empty.root(), "appstore", path);
+            for dest in [
+                "document",
+                "iframe",
+                "script",
+                "worker",
+                "serviceworker",
+                "style",
+                "object",
+            ] {
+                assert!(reply(&Empty, &upstream, &req, "appstore", path, dest).is_err());
+            }
+            let r = reply(&Empty, &upstream, &req, "appstore", path, "empty").unwrap();
+            assert_eq!(
+                header(&r.headers, "content-type"),
+                "application/octet-stream"
+            );
+            assert_eq!(header(&r.headers, "x-content-type-options"), "nosniff");
         }
     }
     #[test]

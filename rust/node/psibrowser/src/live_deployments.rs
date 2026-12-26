@@ -1,12 +1,12 @@
 //! On-demand authenticated deployments. A signed enrollment contains one
 //! chain-specific producer and consensus pin. No site list or event history.
-//! A proof can be reused across headers only while the root is unchanged.
+//! A verified two-root update carries unchanged claims forward.
 use crate::{
-    deployment_wire::Envelope,
+    deployment_wire::{Envelope, Update},
     deployments::{Check, Site},
     signed_deployments::{self as signed, Checkpoint, Pin},
     verified::Pages,
-    verified_fetch::Fetch,
+    verified_fetch::{Fetch, Subscription},
     verified_folder,
 };
 use psibase::{deployments::Deployment, files_format as files, AccountNumber, Checksum256 as Hash};
@@ -16,8 +16,11 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Deserialize)]
@@ -57,10 +60,58 @@ fn account(s: &str) -> Check<AccountNumber> {
     AccountNumber::from_exact(s).map_err(|_| "Invalid deployment account".into())
 }
 
+const STREAM_AGE: u64 = 15;
+fn trace() -> bool {
+    std::env::var_os("PSIDE_VERIFY_TRACE").is_some()
+}
+
+pub enum Notice {
+    Online,
+    Offline,
+    Changed(String),
+}
+enum Monitor {
+    Initial,
+    Online(Instant),
+    Offline,
+    Changed(String),
+}
+pub struct Watch {
+    stop: Arc<AtomicBool>,
+    worker: std::thread::JoinHandle<()>,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+    }
+}
+impl State {
+    fn changed(&mut self, name: &str) -> String {
+        self.monitor = Monitor::Changed(name.to_string());
+        format!("{name} changed. Reopen the network to switch releases.")
+    }
+    fn ready(&self) -> Check<()> {
+        match &self.monitor {
+            Monitor::Changed(a) => Err(format!(
+                "{a} changed. Reopen the network to switch releases."
+            )),
+            Monitor::Initial => Ok(()),
+            Monitor::Online(at)
+                if at.elapsed() < Duration::from_secs(8)
+                    && now()?.saturating_sub(u64::from(self.head.time)) <= STREAM_AGE =>
+            {
+                Ok(())
+            }
+            _ => Err("Waiting for fresh signed deployment evidence".into()),
+        }
+    }
+}
+
 struct State {
     head: Checkpoint,
-    checked: Option<Instant>,
-    // Only the verified claims at this header's root. Drop on any root change.
+    monitor: Monitor,
+    // Claims anchored by direct inclusion or by verified transitions.
     claims: BTreeMap<String, Deployment>,
     // Running documents keep a consistent release. Change requires a reopen.
     active: BTreeMap<String, Deployment>,
@@ -183,7 +234,7 @@ impl Live {
             linkage: p.linkage,
             state: Mutex::new(State {
                 head,
-                checked: None,
+                monitor: Monitor::Initial,
                 claims: BTreeMap::new(),
                 active: BTreeMap::new(),
                 packages: BTreeMap::new(),
@@ -198,9 +249,26 @@ impl Live {
             }
             None => "/native/deployments".to_owned(),
         };
-        let start = Instant::now();
+        if trace() {
+            eprintln!("Deployment lookup {target}");
+        }
         self.accept(s, name, &f.evidence("", &target)?)?;
-        s.checked = Some(start);
+        Ok(())
+    }
+    fn persist(&self, s: &mut State, next: Checkpoint) -> Check<()> {
+        if s.head == next {
+            return Ok(());
+        }
+        let temp = self
+            .store
+            .with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(
+            &temp,
+            serde_json::to_vec(&next).map_err(|_| "Cannot encode checkpoint")?,
+        )
+        .and_then(|_| fs::rename(temp, &self.store))
+        .map_err(|e| e.to_string())?;
+        s.head = next;
         Ok(())
     }
     fn accept(&self, s: &mut State, name: Option<&str>, raw: &[u8]) -> Check<()> {
@@ -226,53 +294,257 @@ impl Live {
         } else {
             None
         };
-        if s.head != next {
-            let temp = self
-                .store
-                .with_extension(format!("{}.tmp", std::process::id()));
-            fs::write(
-                &temp,
-                serde_json::to_vec(&next).map_err(|_| "Cannot encode checkpoint")?,
-            )
-            .and_then(|_| fs::rename(temp, &self.store))
-            .map_err(|e| e.to_string())?;
-            if s.head.root != next.root {
-                s.claims.clear()
-            }
-            s.head = next;
+        // A first-use lookup may race the socket. If it jumps over a change
+        // there is no verified path from our last root: reconcile active apps.
+        let reset = s.head.root != next.root;
+        self.persist(s, next)?;
+        if reset {
+            s.claims.clear()
         }
         if let Some((a, d)) = verified {
             if s.active.get(a).is_some_and(|before| *before != d) {
-                return Err(format!(
-                    "{a} changed. Reopen the network to switch releases."
-                ));
+                return Err(s.changed(a));
             }
             s.claims.insert(a.into(), d);
         }
         Ok(())
     }
-    fn authorize(&self, s: &mut State, f: &Fetch, names: &[&str], since: Instant) -> Check<()> {
-        // Optimistically reuse proofs until the authenticated root changes.
-        // If a deployment races the batch, restart instead of mixing roots.
-        // Parallel requests may share a check that began after their own
-        // barrier. A previous navigation or pre-download check cannot qualify.
-        if s.checked.is_none_or(|t| t < since) {
-            self.obtain(s, f, None)?;
+
+    fn reconcile(&self, s: &mut State, f: &Fetch, names: &[&str]) -> Check<()> {
+        let mut wanted: Vec<String> = s.active.keys().cloned().collect();
+        for &a in names {
+            if !s.active.contains_key(a) {
+                wanted.push(a.to_owned())
+            }
         }
+        // All participating accounts must have been proven at one root.
         for _ in 0..4 {
-            for &a in names {
+            for a in &wanted {
                 if !s.claims.contains_key(a) {
-                    self.obtain(s, f, Some(a))?
+                    self.obtain(s, f, Some(a))?;
                 }
             }
-            if names.iter().all(|a| s.claims.contains_key(*a)) {
+            if wanted.iter().all(|a| s.claims.contains_key(a)) {
                 for &a in names {
-                    s.active.insert(a.into(), s.claims[a]);
+                    s.active.insert(a.to_owned(), s.claims[a]);
                 }
                 return Ok(());
             }
         }
         Err("Deployment root changed while loading proofs".into())
+    }
+    fn authorize(&self, s: &mut State, f: &Fetch, names: &[&str]) -> Check<()> {
+        s.ready()?;
+        if matches!(s.monitor, Monitor::Initial) {
+            self.obtain(s, f, None)?;
+        }
+        if !names
+            .iter()
+            .all(|a| s.claims.contains_key(*a) && s.active.contains_key(*a))
+            || s.claims.len() != s.active.len()
+        {
+            self.reconcile(s, f, names)?;
+        }
+        s.ready()
+    }
+
+    // Signed heads are the only source of deployment events. A UI message
+    // cannot mark anything current, invalidate an account or trigger a fetch.
+    fn event(&self, f: &Fetch, raw: &[u8], cursor: Option<&Checkpoint>) -> Check<Checkpoint> {
+        let Update {
+            head: r,
+            before,
+            transition,
+        } = psibase::exact_pssz::<Update>(raw).map_err(|_| "Malformed deployment update")?;
+        if r.proof.is_some() {
+            return Err("Unexpected account response in subscription".into());
+        }
+        let mut s = self
+            .state
+            .lock()
+            .map_err(|_| "Signed deployment session stopped")?;
+        if let Monitor::Changed(a) = &s.monitor {
+            return Err(format!("{a} changed"));
+        }
+        let now = now()?;
+        let baseline = cursor.unwrap_or(&s.head);
+        let next = signed::verify_current(
+            &self.pin,
+            &r.chain,
+            &r.header,
+            &r.signature,
+            Some(baseline),
+            now,
+        )?;
+        if now.saturating_sub(u64::from(next.time)) > STREAM_AGE {
+            return Err("Delayed deployment head".into());
+        }
+        if let Some(last) = cursor {
+            if next.number <= last.number {
+                return Err("Deployment stream did not advance".into());
+            }
+        } else if before.is_some() {
+            return Err("Missing initial signed deployment snapshot".into());
+        }
+        let changes = match before {
+            Some(root) if root == baseline.root => Some(
+                psibase::deployments::verify_transition(&root, &next.root, &transition)
+                    .ok_or("Incomplete deployment change proof")?,
+            ),
+            None if transition.is_empty() => None,
+            _ => return Err("Deployment stream missed an update".into()),
+        };
+        // An independently verified account GET may have reached this block
+        // first. Do not roll back to a queued frame or extend its deadline.
+        if next.number < s.head.number {
+            return Ok(next);
+        }
+        if next.number == s.head.number && s.head != next {
+            return Err("Conflicting signed deployment head".into());
+        }
+        if next.number > s.head.number && cursor.is_some_and(|c| c.number < s.head.number) {
+            signed::verify_current(
+                &self.pin,
+                &r.chain,
+                &r.header,
+                &r.signature,
+                Some(&s.head),
+                now,
+            )?;
+        }
+        let old = s.head.root;
+        self.persist(&mut s, next)?;
+        if old != next.root {
+            if let Some(changed) = changes.filter(|_| before == Some(old)) {
+                if trace() {
+                    eprintln!(
+                        "Deployment transition verified block={} changed={} proof={}B active={}",
+                        next.number,
+                        changed.len(),
+                        transition.len(),
+                        s.active.len()
+                    );
+                }
+                // Entries came from canonical account leaves, including a
+                // proved absence for removals. Unchanged subtrees have the
+                // same commitment in both roots, so retain all their claims.
+                s.claims.retain(|_, d| {
+                    changed
+                        .binary_search_by_key(&d.account, |entry| entry.0)
+                        .is_err()
+                });
+                let affected = s.active.iter().find_map(|(name, d)| {
+                    let i = changed
+                        .binary_search_by_key(&d.account, |entry| entry.0)
+                        .ok()?;
+                    (changed[i].1 != Some(*d)).then(|| name.clone())
+                });
+                if let Some(name) = affected {
+                    return Err(s.changed(&name));
+                }
+            } else {
+                // Startup, a reconnect across a new root, or a transition
+                // over the size budget. Never trust a reset's missing list.
+                s.claims.clear();
+            }
+        }
+        if cursor.is_none() || s.claims.len() != s.active.len() {
+            if trace() {
+                eprintln!(
+                    "Deployment snapshot verified block={} cached={} active={}",
+                    next.number,
+                    s.claims.len(),
+                    s.active.len()
+                );
+            }
+            self.reconcile(&mut s, f, &crate::deployments::CORE)?;
+        }
+        s.monitor = Monitor::Online(Instant::now());
+        s.ready()?;
+        Ok(next)
+    }
+    fn connect(&self, f: &Fetch) -> Check<(Subscription, Checkpoint)> {
+        let mut feed = f.subscribe()?;
+        let checkpoint = self.event(f, &f.update(&mut feed)?, None)?;
+        Ok((feed, checkpoint))
+    }
+    pub fn watch(
+        self: &Arc<Self>,
+        f: Arc<Fetch>,
+        notify: impl Fn(Notice) + Send + 'static,
+    ) -> Check<Watch> {
+        // Finish the first verified snapshot before creating the WebKit
+        // transport. Subsequent heads arrive without a request per file.
+        let (mut feed, mut cursor) = self.connect(&f)?;
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        let live = self.clone();
+        let worker = std::thread::Builder::new()
+            .name("signed-deployments".into())
+            .spawn(move || {
+                let mut delay = 1;
+                while !stop.load(Ordering::Acquire) {
+                    let result = f
+                        .update(&mut feed)
+                        .and_then(|raw| live.event(&f, &raw, Some(&cursor)));
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match result {
+                        Ok(head) => {
+                            cursor = head;
+                            delay = 1;
+                            continue;
+                        }
+                        Err(e) => {
+                            if trace() {
+                                eprintln!("Deployment feed stopped: {e}")
+                            }
+                        }
+                    }
+                    drop(feed);
+                    let mut announced = false;
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        {
+                            let Ok(mut s) = live.state.lock() else { return };
+                            if let Monitor::Changed(name) = &s.monitor {
+                                notify(Notice::Changed(name.clone()));
+                                return;
+                            }
+                            s.monitor = Monitor::Offline;
+                        }
+                        if !announced {
+                            notify(Notice::Offline);
+                            announced = true
+                        }
+                        std::thread::park_timeout(Duration::from_secs(delay));
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        delay = (delay * 2).min(8);
+                        match live.connect(&f) {
+                            Ok(pair) => {
+                                (feed, cursor) = pair;
+                                notify(Notice::Online);
+                                break;
+                            }
+                            Err(e) => {
+                                if trace() {
+                                    eprintln!("Deployment reconnect: {e}")
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Watch {
+            stop: stopping,
+            worker,
+        })
     }
     pub fn head_stamp(&self) -> Check<(String, String)> {
         let s = self
@@ -282,12 +554,11 @@ impl Live {
         Ok((s.head.number.to_string(), files::hex(&s.head.id)))
     }
     pub fn confirm(&self, f: &Fetch, names: &[&str]) -> Check<()> {
-        let since = Instant::now();
         let mut s = self
             .state
             .lock()
             .map_err(|_| "Signed deployment session stopped")?;
-        self.authorize(&mut s, f, names, since)
+        self.authorize(&mut s, f, names)
     }
     // A data request can originate in a running document without fetching
     // another file. Recheck its release and all server modules already loaded
@@ -310,12 +581,11 @@ impl Live {
         Ok(checks)
     }
     pub fn page<'a>(&'a self, f: &Fetch, names: &[&str], owner: Option<&str>) -> Check<Page<'a>> {
-        let since = Instant::now();
         let mut s = self
             .state
             .lock()
             .map_err(|_| "Signed deployment session stopped")?;
-        self.authorize(&mut s, f, names, since)?;
+        self.authorize(&mut s, f, names)?;
         let mut page = Page {
             owner: self,
             loaded: None,
@@ -347,7 +617,7 @@ impl Live {
             let mut entries = names.to_vec();
             entries.extend(p.site.binaries.keys().map(String::as_str));
             if !p.site.binaries.is_empty() {
-                self.authorize(&mut s, f, &entries, since)?
+                self.authorize(&mut s, f, &entries)?
             }
             for key in p.site.binaries.keys() {
                 page.codes.insert(key.clone(), s.claims[key].code);
@@ -436,6 +706,147 @@ mod tests {
         }
         drop(s);
         drop(reopened);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn signed_transition_reuses_unchanged_claims_and_blocks_a_live_change() {
+        use crate::signed_deployments::tests::Chain;
+        use psibase::{
+            deployments::{branch, TransitionWriter},
+            psio::to_pssz,
+            BlockHeader, BlockTime,
+        };
+        let c = Chain::new();
+        let mut initial = c.head();
+        let t = now().unwrap() as u32 - 5;
+        initial.time = BlockTime::from_ticks(t);
+        let home = Deployment {
+            account: account("home").unwrap().value,
+            site: [1; 32],
+            ..Default::default()
+        };
+        let other = Deployment {
+            account: account("github").unwrap().value,
+            site: [2; 32],
+            ..Default::default()
+        };
+        let bit = 63 - (home.account ^ other.account).leading_zeros() as u8;
+        let digest = |a: Deployment, b: Deployment| {
+            if a.account < b.account {
+                branch(bit, &a.leaf(), &b.leaf())
+            } else {
+                branch(bit, &b.leaf(), &a.leaf())
+            }
+        };
+        initial.deploymentRoot = Some(digest(home, other));
+        let envelope = |h: &BlockHeader| Envelope {
+            header: to_pssz(h),
+            signature: c.sign(h),
+            chain: c.pin.chain,
+            proof: None,
+        };
+        let first = envelope(&initial);
+        let dir = std::env::temp_dir().join(format!("deployment-monitor-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let host = "signed.localhost";
+        let profile = serde_json::json!({
+            "format":2,"authority":host,"chain":files::hex(&first.chain),
+            "consensus":files::hex(&to_pssz(&c.consensus)),
+            "header":files::hex(&first.header),"signature":files::hex(&first.signature)
+        });
+        let live = Live::open(host, &dir, &serde_json::to_vec(&profile).unwrap()).unwrap();
+        let f = Fetch::new(host, &live.root, "signed:").unwrap();
+        let base = {
+            let mut s = live.state.lock().unwrap();
+            s.active.insert("home".into(), home);
+            s.claims = s.active.clone();
+            s.head
+        };
+        let successor = |old: &Checkpoint, root: Hash| {
+            let mut h = initial.clone();
+            h.blockNum = old.number + 1;
+            h.commitNum = h.blockNum;
+            h.time = BlockTime::from_ticks(old.time + 1);
+            h.previous = old.id;
+            h.deploymentRoot = Some(root);
+            Update {
+                head: envelope(&h),
+                before: Some(old.root),
+                transition: Vec::new(),
+            }
+        };
+        let change = |from: Deployment, to: Deployment, fixed: Deployment| {
+            let mut w = TransitionWriter::default();
+            w.fork(bit).unwrap();
+            if from.account > fixed.account {
+                w.shared(&fixed.leaf()).unwrap()
+            }
+            w.change(Some(from), Some(to)).unwrap();
+            if from.account < fixed.account {
+                w.shared(&fixed.leaf()).unwrap()
+            }
+            w.into_bytes()
+        };
+        let other2 = Deployment {
+            site: [3; 32],
+            ..other
+        };
+        let mut u = successor(&base, digest(home, other2));
+        // A signed new root alone cannot carry the old claims forward.
+        assert!(live.event(&f, &to_pssz(&u), Some(&base)).is_err());
+        u.transition = change(other, other2, home);
+        let mut bad = u.clone();
+        bad.transition[4] ^= 1;
+        assert!(live.event(&f, &to_pssz(&bad), Some(&base)).is_err());
+        bad = u.clone();
+        bad.head.signature[0] ^= 1;
+        assert!(live.event(&f, &to_pssz(&bad), Some(&base)).is_err());
+        assert_eq!(live.state.lock().unwrap().head, base);
+        let next = live.event(&f, &to_pssz(&u), Some(&base)).unwrap();
+        assert_eq!(live.state.lock().unwrap().claims.get("home"), Some(&home));
+        // There is no server here. Reusing this proven claim needs no I/O.
+        live.confirm(&f, &["home"]).unwrap();
+        assert!(live.event(&f, &to_pssz(&u), Some(&next)).is_err());
+        let quiet = successor(&next, next.root);
+        assert!(live.event(&f, &to_pssz(&quiet), Some(&base)).is_err());
+        let current = live.event(&f, &to_pssz(&quiet), Some(&next)).unwrap();
+        live.state.lock().unwrap().monitor = Monitor::Offline;
+        assert!(live.confirm(&f, &["home"]).is_err());
+        let home2 = Deployment {
+            code: [7; 32],
+            ..home
+        };
+        let mut update = successor(&current, digest(home2, other2));
+        update.transition = change(home, home2, other2);
+        assert!(live
+            .event(&f, &to_pssz(&update), Some(&current))
+            .unwrap_err()
+            .contains("home changed"));
+        assert!(live.confirm(&f, &["home"]).is_err());
+        assert!(
+            matches!(&live.state.lock().unwrap().monitor,Monitor::Changed(name) if name=="home")
+        );
+        drop(live);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a signed chain publishing on the deployment WebSocket"]
+    fn signed_chain_subscription() {
+        let authority = std::env::var("PSIDE_TEST_AUTHORITY").unwrap();
+        let dir = std::env::temp_dir().join(format!("pside-monitor-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let profile = crate::deployments::Catalog::read(&authority).unwrap();
+        let live = Live::open(&authority, &dir, &profile).unwrap();
+        let f = Fetch::new(&authority, &live.root, "signed:").unwrap();
+        let (mut feed, first) = live.connect(&f).unwrap();
+        assert_eq!(live.state.lock().unwrap().active.len(), CORE.len());
+        let next = live
+            .event(&f, &f.update(&mut feed).unwrap(), Some(&first))
+            .unwrap();
+        assert!(next.number > first.number);
+        live.confirm(&f, &CORE).unwrap();
+        drop(live);
         fs::remove_dir_all(dir).unwrap();
     }
 }

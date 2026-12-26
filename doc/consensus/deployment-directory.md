@@ -43,6 +43,27 @@ See [wire types](../../rust/node/psinode-http/src/deployment_wire.rs) and the [p
 
 The [Mac verifier](../../rust/node/psibrowser/pside/verified/README.md) verifies producer trust, freshness and rollback before using the commitment. An app's query service is outside that trust bootstrap. Applications still use PQL for ordinary queries. See the [paired signed-chain benchmark](../../programs/psinode/tests/deployment_benchmark.md).
 
+## Authenticated deployment events
+
+The same proof endpoint offers a push-only WebSocket. Upgrade `GET /native/deployments/stream` with standard WebSocket version 13. A plain GET at that path still requests the account named `stream`. Use TLS on the public network and preserve the WebSocket upgrade through the gateway. No application bearer, node administration token or client input is needed.
+
+Each binary message is a canonical PSSZ `Update`. Its `head` is a signed summary with no account proof. The initial message omits `before` and has no transition bytes. Later messages carry the previous deployment root in `before`. While there are subscribers the HTTP node retains a single prior revision and generates a shared message on publication. It releases that revision when the last subscriber leaves. Slow viewers have bounded queues and are disconnected individually. There is no per-viewer database scan or list of watched accounts on the node.
+
+1. Verify the producer, chain, consensus, block ID, height, time, signature and finality assumption before accepting a head. Reject non-advancing stream frames. A valid signature alone cannot establish that the server has delivered the newest block.
+2. Match `before` against the last accepted root. An unchanged root requires an empty transition. Otherwise verify the change proof against both roots. A missed transition, corrupt proof or broken socket suspends ordinary requests while the client reconnects. An explicit reset with no transition permits **no** inference of unchanged membership under a different root.
+3. Compare the authenticated changed accounts to the accounts used by the running session, including published server modules. Retain the claims for unchanged accounts. Discard affected claims and require reopening an affected session before mixing releases. A reset across a changed root needs fresh proofs for active accounts. Without a change the existing claims are still valid.
+4. At cold start, establish the current signed root and prove the core accounts before serving Home. Prove each additional app on demand. Reconnecting verifies the current state. An intermediate release that was already reverted to the same bytes during a disconnection is outside a net-change proof. Replay the intervening history for a complete release audit.
+
+The proof is a preorder traversal of the union of the two compressed radix trees. A shared subtree contributes one digest to both roots. Divergent branches are expanded only where needed. Reconstruct the left and right children in each revision separately and collapse any single-child forks. A changed leaf exposes its account and both committed values. The verifier requires strictly ordered accounts, valid branch positions, no trailing bytes and both expected digests. Hiding a changed account as a single shared digest cannot reconstruct both authenticated roots.
+
+| Tag byte | Following fields |
+|---|---|
+| 0 through 63 | Fork bit, encoded by the tag itself, followed by left and right subtrees |
+| 64 | One shared 32-byte hash |
+| 65 through 79 | Little-endian account number followed by the fields selected by the low four bits, in order of old site, old code plus VM, new site, new code plus VM |
+
+The maximum proof is 512 KiB. If the node has no usable prior revision or the transition exceeds that bound it sends a signed reset. No change to consensus, to header size, or to state storage is needed for this feed. This uses the existing signed deployment commitment. The stream does not depend on the historical Merkle event index or trust an unsigned UI event list.
+
 ## Event retention
 
 Current deployment proofs do not read historical event rows. The benchmark keeps the existing events enabled in both arms. It measures the incremental cost of the tree. Historical audit, relays, event subscribers and older clients may still require those events. Removing events or pruning their receipts would be a separate compatibility decision.

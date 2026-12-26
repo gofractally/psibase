@@ -2354,7 +2354,7 @@ pub(crate) async fn websocket_session(
             }
             Step::Command(Some(WsCommand::Event { data })) => {
                 let bytes = data.len();
-                outbox.push_back((Message::Binary(data.into()), None, bytes));
+                outbox.push_back((Message::Binary(data), None, bytes));
             }
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
             Step::Command(Some(WsCommand::Pump)) => pump = true,

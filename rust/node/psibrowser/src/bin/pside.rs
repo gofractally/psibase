@@ -143,6 +143,8 @@ enum Msg {
     Passkey(hosted_passkeys::Request),
     PasskeyReply(hosted_passkeys::Reply),
     HostedTimeout(usize),
+    Deployment(live_deployments::Notice),
+    DeploymentReload,
     Loaded(String),
     LoadTimeout,
     Ready(String),

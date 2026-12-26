@@ -8,7 +8,7 @@ use crate::{
     error::{check, Error, Result},
 };
 use psibase::{
-    deployments::{branch, empty, Deployment, Proof, TABLE},
+    deployments::{branch, empty, Deployment, Proof, TransitionWriter, TABLE},
     files_format as files, AccountNumber, Checksum256 as Hash, CodeRow, DbId,
 };
 use std::{collections::BTreeSet, sync::OnceLock, time::Instant};
@@ -302,12 +302,7 @@ impl<'a, R: Rows> Tree<'a, R> {
                 return Ok(None);
             }
             if link.len == 64 {
-                let data = self
-                    .db
-                    .read(&link.key())?
-                    .ok_or_else(|| Error::msg("missing deployment"))?;
-                let deployment = leaf(account, &data)?;
-                check(deployment.leaf() == link.hash, "deployment data mismatch")?;
+                let deployment = self.read_leaf(link)?;
                 siblings.reverse();
                 return Ok(Some(Proof {
                     deployment,
@@ -322,6 +317,71 @@ impl<'a, R: Rows> Tree<'a, R> {
             link = kids[edge];
         }
     }
+    fn read_leaf(&mut self, link: Link) -> Result<Deployment> {
+        self.stats.reads += 1;
+        let data = self
+            .db
+            .read(&link.key())?
+            .ok_or_else(|| Error::msg("missing deployment"))?;
+        let d = leaf(link.prefix, &data)?;
+        check(d.leaf() == link.hash, "deployment data mismatch")?;
+        Ok(d)
+    }
+
+    // At a fork of the union, an individual tree can skip the split
+    // entirely. Keep that subtree intact in its single matching child.
+    fn split(&mut self, link: Option<Link>, len: u8) -> Result<[Option<Link>; 2]> {
+        let mut result = [None; 2];
+        if let Some(l) = link {
+            if l.len == len {
+                return Ok(self.fork(l)?.map(Some));
+            }
+            result[side(l.prefix, len)] = Some(l);
+        }
+        Ok(result)
+    }
+}
+
+fn transition_inner<R: Rows>(
+    old: &mut Tree<'_, R>,
+    new: &mut Tree<'_, R>,
+    a: Option<Link>,
+    b: Option<Link>,
+    out: &mut TransitionWriter,
+) -> Result<()> {
+    let invalid = || Error::msg("invalid or oversized deployment transition");
+    let len = match (a, b) {
+        (Some(l), Some(r)) if l == r => return out.shared(&l.hash).ok_or_else(invalid),
+        (Some(l), Some(r)) => l.len.min(r.len).min(common(l.prefix, r.prefix)),
+        (Some(l), None) | (None, Some(l)) => l.len,
+        (None, None) => return Err(invalid()),
+    };
+    if len == 64 {
+        let before = a.map(|l| old.read_leaf(l)).transpose()?;
+        let after = b.map(|l| new.read_leaf(l)).transpose()?;
+        return out.change(before, after).ok_or_else(invalid);
+    }
+    out.fork(63 - len).ok_or_else(invalid)?;
+    let left = old.split(a, len)?;
+    let right = new.split(b, len)?;
+    for side in 0..2 {
+        transition_inner(old, new, left[side], right[side], out)?;
+    }
+    Ok(())
+}
+
+fn transition_proof<R: Rows>(old: &mut Tree<'_, R>, new: &mut Tree<'_, R>) -> Result<Vec<u8>> {
+    let mut out = TransitionWriter::default();
+    if old.root != new.root {
+        transition_inner(old, new, old.root, new.root, &mut out)?;
+    }
+    Ok(out.into_bytes())
+}
+
+/// Compare two immutable revisions with active read sessions. Reads the
+/// root references and descends only the paths whose subtrees differ.
+pub fn transition(before: &Database, after: &Database) -> Result<Vec<u8>> {
+    transition_proof(&mut Tree::open(before)?, &mut Tree::open(after)?)
 }
 
 /// A loaded revision must carry the deployment directory its head signed.
@@ -547,5 +607,226 @@ mod tests {
         c.record(DbId::Service, &top);
         c.record(DbId::Service, &top);
         assert_eq!(c.accounts, BTreeSet::from([a.value]));
+    }
+    use psibase::deployments::{verify_transition, MAX_TRANSITION_BYTES};
+
+    fn edit(db: &Memory, changes: impl IntoIterator<Item = Deployment>) -> Hash {
+        let mut tree = Tree::open(db).unwrap();
+        let root = tree.digest();
+        for d in changes {
+            tree.update(d).unwrap()
+        }
+        tree.finish(root).unwrap();
+        tree.digest()
+    }
+
+    fn witnessed(old: &Memory, new: &Memory) -> Vec<u8> {
+        transition_proof(&mut Tree::open(old).unwrap(), &mut Tree::open(new).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn transition_includes_all_changes_and_cannot_hide_one() {
+        let old = Memory::default();
+        let was = install(&old, [1, 3, 4, 8, 9, 10, 35, u64::MAX].into_iter());
+        let new = old.clone();
+        let moved = Deployment {
+            code: [7; 32],
+            vm: [1, 2],
+            ..site(9)
+        };
+        let code_only = Deployment {
+            code: [8; 32],
+            ..clear(1 << 63)
+        };
+        let now = edit(&new, [clear(1), site(6), moved, clear(35), code_only]);
+        let proof = witnessed(&old, &new);
+        assert_eq!(
+            verify_transition(&was, &now, &proof),
+            Some(vec![
+                (1, None),
+                (6, Some(site(6))),
+                (9, Some(moved)),
+                (35, None),
+                (1 << 63, Some(code_only)),
+            ])
+        );
+        let reverse = witnessed(&new, &old);
+        assert_eq!(
+            verify_transition(&now, &was, &reverse),
+            Some(vec![
+                (1, Some(site(1))),
+                (6, None),
+                (9, Some(site(9))),
+                (35, Some(site(35))),
+                (1 << 63, None),
+            ])
+        );
+        // Omit the server-code update but present an otherwise authentic proof.
+        let partial = new.clone();
+        let without_code = edit(&partial, [site(9)]);
+        let omission = witnessed(&old, &partial);
+        assert!(verify_transition(&was, &without_code, &omission).is_some());
+        assert!(verify_transition(&was, &now, &omission).is_none());
+        assert!(verify_transition(&was, &now, &reverse).is_none());
+        assert!(verify_transition(&now, &now, &proof).is_none());
+        let mut tampered = proof.clone();
+        for i in 0..proof.len() {
+            assert!(verify_transition(&was, &now, &proof[..i]).is_none());
+            tampered[i] ^= 1;
+            assert!(
+                verify_transition(&was, &now, &tampered).is_none(),
+                "byte {i}"
+            );
+            tampered[i] ^= 1;
+        }
+        tampered.push(0);
+        assert!(verify_transition(&was, &now, &tampered).is_none());
+    }
+
+    #[test]
+    fn transition_empty_disjoint_vacant_and_impossible_forks() {
+        let old = Memory::default();
+        let new = Memory::default();
+        let first = install(&old, [1].into_iter());
+        assert_eq!(witnessed(&old, &old), Vec::<u8>::new());
+        assert_eq!(verify_transition(&first, &first, &[]), Some(Vec::new()));
+        assert_eq!(
+            verify_transition(&first, &empty(), &witnessed(&old, &new)),
+            Some(vec![(1, None)])
+        );
+        assert_eq!(
+            verify_transition(&empty(), &first, &witnessed(&new, &old)),
+            Some(vec![(1, Some(site(1)))])
+        );
+        let last = install(&new, [7].into_iter());
+        let mut proof = witnessed(&old, &new);
+        assert_eq!(
+            verify_transition(&first, &last, &proof),
+            Some(vec![(1, None), (7, Some(site(7)))])
+        );
+        // The two revisions have no fork themselves. The union must still
+        // split at bit 2 (highest differing bit), not at another differing bit.
+        assert_eq!(proof[0], 2);
+        proof[0] = 1;
+        assert!(verify_transition(&first, &last, &proof).is_none());
+        assert!(verify_transition(&first, &last, &[63; 65]).is_none());
+        assert!(verify_transition(&first, &last, &vec![0; MAX_TRANSITION_BYTES + 1]).is_none());
+
+        let old = Memory::default();
+        let a = install(&old, [1, 3].into_iter());
+        let new = old.clone();
+        let b = edit(&new, [site(2)]);
+        // Both children cannot be opaque if the root changed.
+        let mut forged = TransitionWriter::default();
+        forged.fork(1).unwrap();
+        forged.shared(&site(1).leaf()).unwrap();
+        forged.shared(&site(3).leaf()).unwrap();
+        assert!(verify_transition(&a, &b, &forged.into_bytes()).is_none());
+        let mut duplicate = TransitionWriter::default();
+        duplicate.fork(1).unwrap();
+        duplicate.change(None, Some(site(2))).unwrap();
+        duplicate.change(None, Some(site(2))).unwrap();
+        assert!(verify_transition(&a, &b, &duplicate.into_bytes()).is_none());
+    }
+
+    #[test]
+    fn transition_full_depth_and_oversized_snapshot() {
+        let old = Memory::default();
+        let before = install(
+            &old,
+            std::iter::once(u64::MAX).chain((0..64).map(|i| u64::MAX ^ (1 << i))),
+        );
+        let new = old.clone();
+        let after = edit(&new, [clear(u64::MAX)]);
+        let proof = witnessed(&old, &new);
+        assert_eq!(
+            verify_transition(&before, &after, &proof),
+            Some(vec![(u64::MAX, None)])
+        );
+        let huge = Memory::default();
+        install(&huge, 1..=13_000);
+        let vacant = Memory::default();
+        assert!(transition_proof(
+            &mut Tree::open(&vacant).unwrap(),
+            &mut Tree::open(&huge).unwrap()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn transition_checks_all_six_key_insert_and_removal_combinations() {
+        // Include low, high and adjacent bits to exercise asymmetric path compression.
+        let ids = [1, 2, 3, 21, 1 << 63, u64::MAX];
+        let trees = (0..64)
+            .map(|mask| {
+                let db = Memory::default();
+                let root = install(
+                    &db,
+                    ids.iter()
+                        .enumerate()
+                        .filter_map(|(i, &k)| (mask & (1 << i) != 0).then_some(k)),
+                );
+                (db, root)
+            })
+            .collect::<Vec<_>>();
+        for (i, (a, was)) in trees.iter().enumerate() {
+            for (j, (b, now)) in trees.iter().enumerate() {
+                let expected = ids
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(n, &k)| {
+                        let bit = 1 << n;
+                        ((i ^ j) & bit != 0).then_some((k, (j & bit != 0).then_some(site(k))))
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    verify_transition(was, now, &witnessed(a, b)),
+                    Some(expected),
+                    "{i} -> {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transition_for_one_of_ten_thousand_reads_only_the_changed_paths() {
+        let old = Memory::default();
+        let keys = (0..10_000).map(|i| {
+            let suffix = [i / (26 * 26), (i / 26) % 26, i % 26].map(|n| (b'a' + n as u8) as char);
+            AccountNumber::from_exact(&format!("sites{}", suffix.iter().collect::<String>()))
+                .unwrap()
+                .value
+        });
+        let key = keys.clone().next().unwrap();
+        let was = install(&old, keys);
+        let depth = Tree::open(&old)
+            .unwrap()
+            .proof(key)
+            .unwrap()
+            .unwrap()
+            .siblings
+            .len();
+        let new = old.clone();
+        let d = Deployment {
+            site: [11; 32],
+            ..site(key)
+        };
+        let now = edit(&new, [d]);
+        let mut t0 = Tree::open(&old).unwrap();
+        let mut t1 = Tree::open(&new).unwrap();
+        let proof = transition_proof(&mut t0, &mut t1).unwrap();
+        assert_eq!(
+            verify_transition(&was, &now, &proof),
+            Some(vec![(key, Some(d))])
+        );
+        assert_eq!(proof.len(), 73 + 34 * depth);
+        for tree in [&t0, &t1] {
+            assert_eq!(tree.stats.reads, depth as u64 + 2);
+            assert_eq!(tree.stats.writes, 0);
+        }
+        eprintln!("sitesaaa replacement / 10000 accounts: {depth} forks, {} transition bytes, {} total tree reads",proof.len(),t0.stats.reads+t1.stats.reads);
+        let same = transition_proof(&mut t0, &mut Tree::open(&old).unwrap()).unwrap();
+        assert!(same.is_empty());
+        assert_eq!(t0.stats.reads, depth as u64 + 2);
     }
 }

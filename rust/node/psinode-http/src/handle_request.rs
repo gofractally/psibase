@@ -915,6 +915,21 @@ pub struct HttpSocket {
     pub refusal: RefCell<Option<Vec<u8>>>,
 }
 
+/// What Beast's accept writes (as `accept_web_socket`), for a
+/// WebSocket of the node's own.
+fn accept_response(req: &Request) -> Response {
+    let mut response = Response::new(101, req.version);
+    response.headers.set("Upgrade", "websocket");
+    response.headers.set("Connection", "upgrade");
+    let key = req.headers.get("sec-websocket-key").unwrap_or(&[]);
+    response.headers.set(
+        "Sec-WebSocket-Accept",
+        tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
+    );
+    response.headers.set("Server", SERVER);
+    response
+}
+
 fn is_web_socket_handshake_reply(reply: &HttpReply) -> bool {
     let get = |name: &str| {
         reply
@@ -1217,15 +1232,7 @@ impl HttpSocket {
             .replace(writer, self, socket.clone() as Rc<dyn Socket>)?;
         // What Beast's accept writes, then the service's headers
         // (`websocket::stream_base::decorator`).
-        let mut response = Response::new(101, self.req.version);
-        response.headers.set("Upgrade", "websocket");
-        response.headers.set("Connection", "upgrade");
-        let key = self.req.headers.get("sec-websocket-key").unwrap_or(&[]);
-        response.headers.set(
-            "Sec-WebSocket-Accept",
-            tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
-        );
-        response.headers.set("Server", SERVER);
+        let mut response = accept_response(&self.req);
         for h in &result.headers {
             if h.matches("Sec-WebSocket-Accept")
                 || h.matches("Upgrade")
@@ -1251,31 +1258,16 @@ impl HttpSocket {
     /// the socket set). The sampler thread sends it the backfill and what
     /// follows; nothing of the stream runs on this thread after this.
     fn accept_health_stream(&self, node: &Rc<Node>, health: &crate::health::Health) {
-        let (sink, link) = crate::websocket::health_link(
+        let (sink, link) = crate::websocket::stream_link(
             node,
             crate::websocket::MAX_HEALTH_PENDING_BYTES,
             health.stream_idle_ms(),
         );
-        let response = self.accept_response();
+        let response = accept_response(&self.req);
         // Frames wait in the connection's queue until it has written the
         // handshake reply.
         health.service.subscribe(sink);
         self.send_outcome(Outcome::Upgrade { response, link });
-    }
-
-    /// What Beast's accept writes (as `accept_web_socket`), for a
-    /// WebSocket of the node's own.
-    fn accept_response(&self) -> Response {
-        let mut response = Response::new(101, self.req.version);
-        response.headers.set("Upgrade", "websocket");
-        response.headers.set("Connection", "upgrade");
-        let key = self.req.headers.get("sec-websocket-key").unwrap_or(&[]);
-        response.headers.set(
-            "Sec-WebSocket-Accept",
-            tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
-        );
-        response.headers.set("Server", SERVER);
-        response
     }
 
     /// `GET /native/admin/health/range?from=&to=&points=`. The request is
@@ -1532,7 +1524,7 @@ impl HttpSocket {
                     Some(log) => {
                         let link = crate::websocket::log_link(node, log);
                         self.send_outcome(Outcome::Upgrade {
-                            response: self.accept_response(),
+                            response: accept_response(&self.req),
                             link,
                         });
                     }
@@ -1556,7 +1548,7 @@ impl HttpSocket {
                     .expect("checked");
                 let link = crate::websocket::log_link(node, stream);
                 self.send_outcome(Outcome::Upgrade {
-                    response: self.accept_response(),
+                    response: accept_response(&self.req),
                     link,
                 });
             }
@@ -2111,7 +2103,33 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             if let Some(meter) = node.system.usage_meter() {
                 meter.enforce_quota(usage_record.as_ref());
             }
-            send_now(crate::deployment::response(node, &req, &builder));
+            // Only Upgrade requests use the stream. A regular GET to the
+            // same path is still the account receipt for the name "stream".
+            if req.target == crate::deployment::STREAM && req.headers.contains("upgrade") {
+                let same_origin = req.headers.get("origin").is_none_or(|o| {
+                    std::str::from_utf8(o)
+                        .is_ok_and(|o| o != "null" && remove_scheme(o) == req_host)
+                });
+                if node.thread || !same_origin || !crate::deployment::valid_upgrade(&req) {
+                    send_now(builder.bad_request("Invalid deployment stream handshake"));
+                } else {
+                    let link = node
+                        .deployment_feed
+                        .borrow_mut()
+                        .subscribe(node, usage_record.clone());
+                    match link {
+                        Ok(link) => reply.take().expect("not answered yet")(Outcome::Upgrade {
+                            response: accept_response(&req),
+                            link,
+                        }),
+                        Err(_) => {
+                            send_now(builder.error(503, "Signed deployment stream unavailable"))
+                        }
+                    }
+                }
+            } else {
+                send_now(crate::deployment::response(node, &req, &builder));
+            }
             return Ok(());
         }
         data.body = req.body.clone();
