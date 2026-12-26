@@ -51,7 +51,8 @@ import {
     noteMaking,
     readHandoverRequest,
 } from "./handover-request";
-import { APP_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
+import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
@@ -595,15 +596,14 @@ const rememberApp = (app: string) => {
 
 /** Ends the session everywhere this browser holds it, and drops its keys. */
 const signOutEverywhere = async () => {
-    const apps: string[] = JSON.parse(
-        window.localStorage.getItem(APPS_KEY) ?? "[]",
-    );
+    const apps: unknown = JSON.parse(window.localStorage.getItem(APPS_KEY) ?? "[]");
     // Each app drops its own session, and with it the network-wide
     // identity that usage is counted under. The destination is included so
     // that identity goes even if no app was entered from this page.
-    const hosts = new Set([...apps.filter((app) => APP_NAME.test(app)), destination.app]);
+    // (One of the node's own services that is in the list is ended as any other: destination.ts `signedOutAt`.)
+    const hosts = signedOutAt(apps, destination.app);
     await Promise.allSettled(
-        [...hosts].map(async (app) =>
+        hosts.map(async (app) =>
             fetch(`${await resolveAppOrigin(app)}/common/end-session`, {
                 method: "POST",
                 credentials: "include",
@@ -1052,6 +1052,22 @@ const showRefused = (account: string, keyKept: boolean | undefined) => {
         window.location.replace(pressedAddress(window.location.pathname, window.location.search));
     };
     $("btn-refused-accounts").onclick = () => go("manage");
+    show("refused");
+};
+
+/**
+ * THE APP NAMED IS ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): the page says that it is no
+ * app, by the host it refuses, and nothing else of it runs. ONE PRESS, to the person's accounts, WITH NO APP NAMED: an
+ * address that named the same app again would end on this screen again.
+ */
+const showNotAnApp = (name: string) => {
+    document.title = `Sign in · ${rootName}`;
+    $("refused-title").textContent = notAnAppWords(name, rootName);
+    $("refused-detail").textContent = "";
+    $("refused-detail").hidden = true;
+    $("btn-refused-retry").textContent = NOT_AN_APP_PRESS;
+    $("btn-refused-retry").onclick = () => leave(`${window.location.pathname}?${new URLSearchParams({ step: "manage" })}`, true);
+    $("btn-refused-accounts").hidden = true;
     show("refused");
 };
 
@@ -2065,6 +2081,13 @@ const begin = async () => {
     if (window.top === window) arrivedNow = await settleArrivals(`${siblingOrigin("transact")}/guest-login`, forgetOtherNetwork);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
+    // THE APP THE ADDRESS NAMES IS ONE OF THE NODE'S OWN SERVICES, OR ONE OF THEM ANSWERS FOR IT (node-own.ts;
+    // gofractally/psibase#3386): said, AND NOTHING BELOW RUNS. No round goes on for it, no account is shown to press,
+    // no choice is recorded, no log-in is signed and no host is asked to take or end a session.
+    {
+        const notAnApp = await refusedName(destination, nodeOwnAnswers);
+        if (notAnApp) return showNotAnApp(notAnApp);
+    }
     // Apps the visitor logged out of on the app's own page, where the supervisor's frame there could not write this
     // page's records (a browser that keeps a framed origin's storage apart: left-list.ts): taken up before anything
     // is decided for an app, so that none of them is entered again by itself.

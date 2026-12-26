@@ -4,7 +4,7 @@ use crate::bindings::host::auth::api as HostAuth;
 use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::types::types::Error;
 use crate::bindings::transact::query_auth::api as QueryAuth;
-use crate::errors::ErrorType::SessionRefused;
+use crate::errors::ErrorType::{NotAnApp, SessionRefused};
 use crate::helpers::HOST_APP;
 use crate::kept_token;
 use crate::sign_out;
@@ -46,6 +46,10 @@ impl kept_token::Host for Plugins {
 
     fn new_token_refused(&mut self, words: String) -> Error {
         SessionRefused(words).into()
+    }
+
+    fn not_an_app(&mut self, words: String) -> Error {
+        NotAnApp(words).into()
     }
 }
 

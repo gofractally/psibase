@@ -19,6 +19,7 @@
 // page sealed for the frame (`vk`, in the fragment), which it hands to the
 // frame and puts in no address. The rules of that are here: `owesLogin`,
 // `carriedKeyText`, `finishedByThePage`.
+import { forNodeOwn } from "./node-own";
 import { forWantOfKey } from "./quiet-entry";
 
 const query = new URLSearchParams(window.location.search);
@@ -91,9 +92,13 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * found after the address is read and is not always the name in it: a name whose host the node redirects to another
  * app's is signed in under that app's, and the network's own name is `www` for the plugins (main.ts `start`,
  * `nameForPlugins`). Compared with the name in the address, such a round's own return was taken for nobody's.
+ *
+ * AND NEVER A RECORD OF A ROUND INTO ONE OF THE NODE'S OWN SERVICES (node-own.ts `forNodeOwn`; gofractally/
+ * psibase#3386): by the name it has for the app, or by where its last step posts. This page keeps none; one that is
+ * found is finished by nobody.
  */
-export const returnsTo = (kept: { back?: unknown; at?: unknown } | null | undefined, here: string, now: number): boolean =>
-    !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
+export const returnsTo = (kept: { back?: unknown; at?: unknown; app?: unknown; action?: unknown } | null | undefined, here: string, now: number): boolean =>
+    !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000 && !forNodeOwn(kept);
 
 /**
  * WHAT BECOMES OF THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING (passkey.ts `vaultKeyRequest`) when the visitor is
