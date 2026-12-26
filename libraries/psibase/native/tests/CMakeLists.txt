@@ -306,6 +306,20 @@ else()
     set_tests_properties(HostApiConformanceTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
+# A call in the callback mode on a node that applies a block: its dropped
+# failure leaves no mark of an abort on the transaction
+# (gofractally/psibase#3326). The cases are those of the Rust node's tests
+# (rust/node/psinode-native/tests/native_functions.rs, mod callback_mode).
+# The services are the psizam-callback-*.wasm modules beside this file,
+# which PsizamFixtureTests holds to their .wat sources.
+add_executable(CallbackAbortMarksTests CallbackAbortMarksTests.cpp)
+target_compile_definitions(CallbackAbortMarksTests PRIVATE
+    PSIBASE_CALLBACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_directories(CallbackAbortMarksTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(CallbackAbortMarksTests psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME CallbackAbortMarksTests COMMAND CallbackAbortMarksTests)
+set_tests_properties(CallbackAbortMarksTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME PsizamAltTimeout
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_psizam_alt_timeout.py"
