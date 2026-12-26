@@ -61,10 +61,18 @@
 // And for rules 1 to 3 such a key counts as NO key (`keyKeptNow`).
 //
 // WHERE THE PAGE CANNOT SAY (the key record could not be read, there is
-// none, or this browser's record does not have the account): as before, by
-// the vault's answer alone.
+// none, this browser's record does not have the account, or the key it
+// keeps for the account was brought in and not made from the two numbers:
+// device.ts `numbersSpeakFor`): as before, by the vault's answer alone.
 //
 // WHAT IS LEFT:
+// - An account that signs in here with a key that was BROUGHT IN (pasted
+//   from a key file): this browser's numbers say nothing of that key, so the
+//   page does not say "replaced" of it. Where its SIGNING key was replaced
+//   all the same, rules 1 and 3 are as before: the app's session is ended
+//   for a login that fails, and the screen of rule 3 says the passkey is not
+//   needed. The vault's frame answering for the key the record names now
+//   would end that too.
 // - This browser's numbers speak for the last key THIS PAGE had the vault
 //   take. One road puts a key in the vault's frame without this page: the
 //   key carried from the vault's own page, in a browser that keeps the frame
