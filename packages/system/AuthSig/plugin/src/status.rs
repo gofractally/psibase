@@ -59,8 +59,13 @@ pub fn account_status(s: types::Status, checkers: &Checkers) -> AccountStatus {
             freeze_seconds: p.freezeSeconds,
             requested: p.requested,
         }),
+        // THE PAGE'S TYPE CANNOT SAY "NOT READ": the member is a list
+        // (wit/world.wit), so where the requests were not read (one
+        // account's record) no request is handed on. The page reads this
+        // member of a partner's lists alone.
         recovery_requests: s
             .recoveryRequests
+            .unwrap_or_default()
             .into_iter()
             .map(|r| RecoveryRequest {
                 id: r.id,
@@ -172,12 +177,12 @@ mod tests {
                 freezeSeconds: None,
                 requested: "2026-12-14T02:15:00Z".to_string(),
             }),
-            recoveryRequests: vec![StatusRecovery {
+            recoveryRequests: Some(vec![StatusRecovery {
                 id: 9,
                 owner: key("RECOVERY OWNER", HELD_BY_NOBODY, 1),
                 active: key("RECOVERY ACTIVE", K1_NOW, 2),
                 time: "2026-12-15T00:00:00Z".to_string(),
-            }],
+            }]),
         };
         let told = account_status(record, &checkers());
 

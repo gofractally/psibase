@@ -373,6 +373,7 @@ dependencies = [
 name = "auth-sig"
 version = "0.29.0"
 dependencies = [
+ "auth-sig-record",
  "k256",
  "lazy_static",
  "p256",
@@ -383,6 +384,14 @@ dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "auth-sig-record"
+version = "0.29.0"
+dependencies = [
+ "psio",
+ "psio-pql-macros",
 ]
 
 [[package]]
@@ -2631,6 +2640,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

@@ -105,5 +105,9 @@ pub struct Status {
     pub stateSince: Option<String>,
     pub stateUntil: Option<String>,
     pub pending: Option<StatusPending>,
-    pub recoveryRequests: Vec<StatusRecovery>,
+    /// The sets of new keys that wait for the partner while the account is
+    /// frozen. None: NOT READ. The read of one account's record does not
+    /// ask for them (`helpers::Asked::Account`), and what was not read is
+    /// not "there are none".
+    pub recoveryRequests: Option<Vec<StatusRecovery>>,
 }
