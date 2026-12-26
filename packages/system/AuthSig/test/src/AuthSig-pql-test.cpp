@@ -2147,8 +2147,10 @@ static void answersRecoveryRequestsByIdAsTheFileHasThem(bool whole)
    auto& part = *file.recovery;
    auto& byId = whole ? *part.recordWithRequests : *part.requests;
    // no record; a record and no request; two requests whose ids are not in
-   // a row
-   REQUIRE(byId.cases.size() == 3);
+   // a row. With the whole record there is a fourth: a paused account with
+   // a change that is pending (and no request), so that what is pending is
+   // in the bytes a reader of the record with the ids is held to.
+   REQUIRE(byId.cases.size() == (whole ? std::size_t{4} : std::size_t{3}));
    if (whole)
    {
       // The selection is the one of `prepared` of `cases`, member for
