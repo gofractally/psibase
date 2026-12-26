@@ -252,7 +252,9 @@ await step(p, "in the frame, a send to bob@other-net.example is handed to the br
 // the account from THE DOCK, for a load the dock itself started (the word of the load: common-lib dock.ts). So the
 // page is opened here as the dock opens any page of the wallet's: at the wallet's asking, by a link to the dock's
 // own address for it. (A frame put over the dock's page by anybody else gets no word; that is the step's last part.)
-await step(p, "the approval page in the dock: asked for as another account than the dock's, it shows one line and nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the dock's account, it goes on to the request; in a frame the dock did not make it shows nothing of a request whichever account is named", async () => {
+await step(p, "the approval page in the dock: asked for as another account than the dock's, one this device does not know, it shows one line that says who the wallet is open as and does not repeat the name from the address, nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the dock's account, it goes on to the request; in a frame the dock did not make it shows nothing of a request whichever account is named", async () => {
+    // (A name no device knows: it is in no account's list of connected ones, and the page must not repeat it:
+    // gofractally/psibase#3337. An account from the address is named only where this device knows it.)
     const other = `zz${rand()}`;
     const request = "ab".repeat(16);
     const SAYS = /The wallet is open as|This request is not known|not known here/;
@@ -295,7 +297,8 @@ await step(p, "the approval page in the dock: asked for as another account than 
     };
     // As ANOTHER account than the dock's.
     const wrong = await inTheDock(other);
-    check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
+    check(wrong.text.includes(`The wallet is open as @${A} here.`), `the page says: ${wrong.text}`);
+    check(!wrong.text.includes(other), `the page repeats a name this device does not know (${other}) from its address: ${wrong.text}`);
     nothingOfARequest(wrong.text, "asked for as another account");
     const buttons = await wrong.f.locator("button:visible").count();
     check(buttons === 0, `${buttons} button(s) are offered in the frame`);
@@ -332,7 +335,8 @@ await step(p, "the approval page in the dock: asked for as another account than 
             if (Date.now() > end) throw new Error(`the approval page in a frame the dock did not make shows: ${text.slice(0, 200)}`);
             await page.waitForTimeout(200);
         }
-        check(new RegExp(`The wallet is open as (nobody|@${A}) here, not as @${other}\\.`).test(stray.text), `in a frame the dock did not make, the page says: ${stray.text}`);
+        check(new RegExp(`The wallet is open as (nobody|@${A}) here\\.`).test(stray.text), `in a frame the dock did not make, the page says: ${stray.text}`);
+        check(!stray.text.includes(other), `in a frame the dock did not make, the page repeats a name this device does not know (${other}) from its address: ${stray.text}`);
         nothingOfARequest(stray.text, "in a frame the dock did not make");
         const pressed = await stray.f.locator("button:visible").count();
         check(pressed === 0, `${pressed} button(s) are offered in a frame the dock did not make`);

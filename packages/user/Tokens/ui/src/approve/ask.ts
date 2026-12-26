@@ -141,12 +141,26 @@ export function requestUser(search: string): string | undefined {
 }
 
 /**
+ * WHETHER THIS DEVICE KNOWS AN ACCOUNT THAT AN ADDRESS NAMES. Anybody can
+ * write a name into a link, so the page repeats one (in a line, on a
+ * button) only if it is the account this page's plugin runs as (`own`) or
+ * one of those connected to the wallet on this device (`connected`; where
+ * that list cannot be had it is empty: what is not known is not known).
+ * THE ONE TEST of it: `switchFirst` and `notOpenAsScreen` both ask here.
+ */
+export const knownHere = (
+    named: string | undefined,
+    own: string | null,
+    connected: readonly string[],
+): named is string => !!named && (named === own || connected.includes(named));
+
+/**
  * Whether the wallet has to be switched before anything is read, from the
  * address's hint: the screen to show, or nothing when the wallet is open
  * as the hinted account (or no account was hinted). The account is named
- * on the screen only if it is one of those connected to the wallet on
- * this device: a name the device does not know is not repeated from a
- * link, and the user chooses in the ordinary chooser.
+ * on the screen only if this device knows it (`knownHere`): a name the
+ * device does not know is not repeated from a link, and the user chooses
+ * in the ordinary chooser.
  */
 export function switchFirst(
     hinted: string | undefined,
@@ -156,7 +170,7 @@ export function switchFirst(
     if (!hinted || hinted === openAs) return undefined;
     return {
         kind: "another-user",
-        askedOf: connected.includes(hinted) ? hinted : null,
+        askedOf: knownHere(hinted, openAs, connected) ? hinted : null,
         openAs,
     };
 }
@@ -621,3 +635,42 @@ export const notOpenAs = (
     ...(user ? [", not as ", { account: user } as const] : []),
     ".",
 ];
+
+/** What the page shows in a request's place where it may draw none: the line, and what may be pressed (in a frame: nothing). */
+export type NotOpenAs = {
+    line: Words;
+    /** `switchTo`: the account the wallet is to be opened as; undefined: the ordinary chooser. */
+    button?: { label: string; switchTo: string | undefined };
+};
+
+/**
+ * THAT SCREEN, for the account the request was made as (`user`: the
+ * address's, or with none the page's own). It is named on the line and
+ * offered on the button ONLY IF THIS DEVICE KNOWS IT (`knownHere`): the
+ * address's word is anybody's, and "Open the wallet as @<a name from a
+ * link>" would be the wallet saying it. An account the device does not
+ * know leaves the line with who the wallet is open as and nothing else,
+ * and the button with the ordinary chooser. In a frame (the dock) the
+ * line follows the same rule and nothing is offered: the library has told
+ * the dock already.
+ */
+export const notOpenAsScreen = (
+    whoami: string | null | undefined,
+    user: string | undefined,
+    own: string | null,
+    connected: readonly string[],
+    inFrame: boolean,
+): NotOpenAs => {
+    const named = knownHere(user, own, connected) ? user : undefined;
+    return {
+        line: notOpenAs(whoami, named),
+        ...(inFrame
+            ? {}
+            : {
+                  button: {
+                      label: named ? `Open the wallet as @${named}` : "Choose the account",
+                      switchTo: named,
+                  },
+              }),
+    };
+};
