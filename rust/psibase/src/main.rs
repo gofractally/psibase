@@ -465,8 +465,10 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an app.json is marked as an app folder, and the
-    /// one whose site is the account's site now as live.
+    /// A folder that holds an app.json is marked as an app folder, and
+    /// such a folder whose id is the id of the folder kept at /site as
+    /// kept at /site. The mark is of the path: what the account's
+    /// address serves is not read here.
     Ls(FilesLsArgs),
 
     /// Print the IPFS handle of each file: what the Files app names a
@@ -2521,7 +2523,8 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
-    let site_now = folder_at(api, &mut client, account, "/site").await?;
+    // The folder kept at /site: the path, not what is published.
+    let kept_at_site = folder_at(api, &mut client, account, "/site").await?;
     let mut after = String::new();
     let mut first = true;
     loop {
@@ -2557,11 +2560,11 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
                     stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await?
                 {
                     if kind == "file" {
-                        notes.push("app folder".to_string());
-                        // Live: it is the account's site now (the same folder under the name /site).
-                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
-                            notes.push("live".to_string());
-                        }
+                        notes = psibase::app_deploy::app_folder_notes(
+                            &inside,
+                            &entry.handle,
+                            kept_at_site.as_deref(),
+                        );
                     }
                 }
             }
