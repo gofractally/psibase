@@ -156,9 +156,9 @@ pub fn compress_code(module: &[u8]) -> Vec<u8> {
 /// the node's own). It is code like any other. As a rule it is OTHER
 /// bytes than [`compress_code`] gives, so another hash and another id.
 /// That is no promise: bytes that neither setting can compress CAN come
-/// out the same from both (a test holds that they do for such bytes of 1
-/// to 262,144 bytes, and that at 262,145 bytes they do not). Code that is
-/// published is made by [`compress_code`].
+/// out the same from both (a test holds that they do at the eight sizes
+/// it tries from 1 to 262,144 bytes, and that at 262,145 bytes they do
+/// not). Code that is published is made by [`compress_code`].
 pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 2)
 }
@@ -216,7 +216,8 @@ fn compress_in_window(module: &[u8], quality: i32, window_bits: u8) -> Vec<u8> {
 /// keep as it is too, and where they then state the window this form
 /// states (2^16: a module of up to 65,520 bytes) they can give these very
 /// bytes, which are then one code with one id (a test holds that both
-/// settings do, for bytes that do not compress of 1 to 65,520 bytes).
+/// settings do for bytes that do not compress, at the six sizes it tries
+/// from 1 to 65,520 bytes).
 pub fn code_not_compressed(module: &[u8]) -> Vec<u8> {
     // Bits fill each byte from its least significant end (RFC 7932).
     // The stream begins with the bit 0: a window of 2^16. A meta-block

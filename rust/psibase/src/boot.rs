@@ -1547,7 +1547,8 @@ mod tests {
     /// bytes: the library's compressors keep such a module as it is too,
     /// and for a module of up to 65,520 bytes they state the window this
     /// form states (2^16). A test of `psibase_code` holds that they are
-    /// the same for bytes of a generator of numbers of 1 to 65,520 bytes.
+    /// the same for bytes of a generator of numbers, at the six sizes it
+    /// tries from 1 to 65,520 bytes.
     /// The test's modules are that small, so it holds first that they
     /// compress.
     fn counted(module: &[u8]) -> Vec<u8> {

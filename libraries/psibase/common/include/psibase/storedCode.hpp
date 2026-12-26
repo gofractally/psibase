@@ -38,8 +38,8 @@ namespace psibase
    /// another hash, of a module that compresses; a short module that it
    /// keeps as it is can come out as these very bytes (`compressCode`
    /// states the same window, 2^16, for a module of up to 65,520 bytes;
-   /// seen at both settings for bytes that do not compress of up to that
-   /// length).
+   /// seen at both settings for bytes that do not compress, at six sizes
+   /// from 1 byte to that length).
    /// What it inflates to is the module's own length
    /// (`vectors/stored-code.json`, `notCompressed`; the twins are
    /// `code_not_compressed` of `rust/psibase_code` and of the Python
@@ -130,8 +130,8 @@ namespace psibase
    /// otherwise the encoder's highest quality, for code that is published.
    /// As a rule the two give different bytes, so different hashes. That
    /// is no promise: bytes that neither can compress can come out the
-   /// same from both (seen for such bytes of up to 262,144 bytes, and not
-   /// at 262,145; a test of `rust/psibase_code` holds both). Either way
+   /// same from both (seen at eight sizes from 1 to 262,144 bytes, and
+   /// not at 262,145; a test of `rust/psibase_code` holds both). Either way
    /// the stream states a window fitted to the module
    /// (doc/consensus/claims.md, section 5, "The window").
    StatedCode compressCode(std::span<const char> module, bool quick);
