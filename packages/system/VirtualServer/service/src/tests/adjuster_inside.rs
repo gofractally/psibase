@@ -219,7 +219,9 @@ fn the_report_of_a_block_calls_nobody(chain: Chain) -> Result<(), psibase::Error
 // * bandwidth and CPU are congested above 2 parts per million of a
 //   block's capacity and idle below 1, so that one transaction in a block
 //   is congestion and an empty block is idle;
-// * bandwidth doubles in 6 seconds of congestion and halves in 3 of idle;
+// * bandwidth doubles in 24 seconds of congestion and halves in 3 of
+//   idle (a transaction is some tens of steps: a busy block about
+//   doubles the price);
 // * CPU rises at the least rate there is (1 part per million a step) and
 //   halves in a second. A transaction's time is not the same from run to
 //   run, so CPU is set where its time does not matter: at that rate the
@@ -235,11 +237,19 @@ fn the_report_of_a_block_calls_nobody(chain: Chain) -> Result<(), psibase::Error
 // Then, block by block: a block starts (its report moves the three), the
 // three are read as a page reads them, and in each of the first six
 // blocks alice reserves 3000 bytes of disk (a billed transaction: bytes,
-// time, and bytes taken from the market).
+// time, and bytes taken from the market). A page is answered from the
+// rows of the last block made, as of a second after it (the tester
+// answers a query in a block of its own, begun on the last block made
+// and thrown away): what a page is told when a block has started is how
+// the block before left the three, with the windows run out since taken
+// in. The multiplier of disk is read from the row beside it, in the
+// block being built: after its report.
 //
 // Bandwidth and disk are counted from the bytes of the transactions and
 // the bytes taken, which are the same in every run: their figures are
-// pinned, and they are what the old service gave for this run.
+// pinned, and they are what the old service gave for this run (they were
+// taken from a run of this test on a chain that still had that service,
+// where the test failed only where it looks for the service's absence).
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_three_prices_move_as_they_did_without_the_old_service(
     chain: Chain,
@@ -267,7 +277,7 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
         },
     );
     own().cpu_thresholds(1, 2).get()?;
-    own().net_rates(6, 3).get()?;
+    own().net_rates(24, 3).get()?;
     own().net_thresholds(1, 2).get()?;
     // (Lowering the thresholds under the use already counted is one step
     // up at once, and the block of the transaction that lowered them is
@@ -289,17 +299,14 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     const BUSY: usize = 6;
     const BLOCKS: usize = 30;
     let (mut net, mut cpu, mut disk) = (Vec::new(), Vec::new(), Vec::new());
+    let mut multiplier = Vec::new();
     for block in 0..BLOCKS {
         chain.start_block();
         let (net_price, cpu_price, surge_ppm) = prices(&chain);
-        assert_eq!(
-            surge_ppm,
-            surge(&chain).multiplier - SURGE_FLOOR,
-            "the surge a page is told is the multiplier of the row, block {block}"
-        );
         net.push(net_price);
         cpu.push(cpu_price);
         disk.push(surge_ppm);
+        multiplier.push(surge(&chain).multiplier);
         if block < BUSY {
             let trace = push_actions(&chain, vec![buy(ALICE, 3000)]);
             assert!(
@@ -309,44 +316,59 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
             );
         }
     }
-    println!("BANDWIDTH price at each block's start: {net:?}");
-    println!("CPU price at each block's start: {cpu:?}");
-    println!("DISK surge (ppm) at each block's start: {disk:?}");
+    println!("BANDWIDTH price a page is told, block by block: {net:?}");
+    println!("CPU price a page is told, block by block: {cpu:?}");
+    println!("DISK surge (ppm) a page is told, block by block: {disk:?}");
+    println!("DISK multiplier of the row, block by block: {multiplier:?}");
 
-    // BANDWIDTH: up at the start of each block that follows a busy one,
-    // and down again when the blocks are empty.
-    assert!(after_thresholds > 1);
-    assert_eq!(net[0], 1);
-    assert!(net[..=BUSY].windows(2).all(|w| w[1] > w[0]), "{net:?}");
-    assert!(net[BUSY..].windows(2).all(|w| w[1] <= w[0]), "{net:?}");
-    assert!(net[BLOCKS - 1] < net[BUSY], "{net:?}");
+    // THE SURGE A PAGE IS TOLD IS THE MULTIPLIER OF THE ROW, as the block
+    // before left it.
+    assert_eq!(disk[0], 0, "{disk:?}");
+    for block in 1..BLOCKS {
+        assert_eq!(
+            disk[block],
+            multiplier[block - 1] - SURGE_FLOOR,
+            "block {block}: {disk:?} {multiplier:?}"
+        );
+    }
 
-    // CPU: up by the least move at the start of each block that follows a
-    // busy one. Then down: nothing at the start of the first empty
-    // block's successor (an increase counts as made at the end of its
-    // block, so no window has run out), then by 0.693147 of itself a
-    // window, 7 to 2 to the floor. Whether the first window that runs
-    // out counts as idle depends on the remainder the last increase left
-    // of the time used, so the fall starts in the block numbered 8 or in
-    // the next; from the one numbered 10 the price is at its floor.
-    assert_eq!(cpu[..=BUSY + 1], [1, 2, 3, 4, 5, 6, 7, 7], "{cpu:?}");
+    // BANDWIDTH: up after each busy block, and down again when the blocks
+    // are empty. THE FIGURES THE OLD SERVICE GAVE FOR THIS RUN.
+    assert_eq!(after_thresholds, 2);
+    assert_eq!(
+        net,
+        [
+            1, 1, 2, 3, 4, 5, 7, 9, 6, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+            1
+        ]
+    );
+
+    // CPU: up by the least move after each busy block. Then down, by
+    // 0.693147 of itself a window: 7 to 2 to the floor. Whether the first
+    // window that runs out after the last increase counts as idle
+    // depends on the remainder that increase left of the time used, so
+    // the fall shows in the block numbered 8 or in the next; from the one
+    // numbered 10 the price is at its floor.
+    assert_eq!(cpu[..=BUSY + 1], [1, 1, 2, 3, 4, 5, 6, 7], "{cpu:?}");
     assert!(
         [(7, 2), (2, 1)].contains(&(cpu[BUSY + 2], cpu[BUSY + 3])),
         "{cpu:?}"
     );
     assert!(cpu[BUSY + 4..].iter().all(|price| *price == 1), "{cpu:?}");
 
-    // DISK: a rush in a block is averaged at the start of the next and
-    // shows from the one after; it goes on rising while the average is
-    // over the target, and falls when growth is flat.
-    assert_eq!((disk[0], disk[1]), (0, 0), "{disk:?}");
-    assert!(disk[2] > 0, "{disk:?}");
-    assert!(
-        disk[1..=BUSY + 1].windows(2).all(|w| w[1] > w[0]),
-        "{disk:?}"
+    // DISK: a rush in a block is averaged at the start of the next and is
+    // in the fee from the one after; it goes on rising while the average
+    // is over the target, and falls when growth is flat. THE FIGURES THE
+    // OLD SERVICE GAVE FOR THIS RUN.
+    assert_eq!(
+        multiplier,
+        [
+            1_000_000, 1_000_000, 1_185_719, 1_611_199, 2_265_234, 3_295_136, 4_959_411, 7_214_238,
+            8_850_521, 9_802_978, 10_142_719, 10_494_235, 10_494_235, 9_766_827, 9_089_839,
+            8_459_776, 7_873_386, 7_327_642, 6_819_726, 6_347_016, 5_907_072, 5_497_623, 5_116_555,
+            4_761_900, 4_431_828, 4_124_635, 3_838_735, 3_572_653, 3_325_014, 3_094_540,
+        ]
     );
-    let most = *disk.iter().max().unwrap();
-    assert!(disk[BLOCKS - 1] < most, "{disk:?}");
 
     // THE OLD SERVICE IS NOT ON THIS CHAIN: its account holds no code and
     // it has no row. (The same reading finds this service's code.)
@@ -438,5 +460,95 @@ fn a_price_and_its_settings_are_told_as_the_setters_left_them(
         .value,
         num(&cpu["pricePerUnit"])
     );
+    Ok(())
+}
+
+// WHAT THE OLD SERVICE GIVES WHERE ITS OWN TESTS DO NOT LOOK, asked of the
+// old service itself while it is still on a chain of this package. Its
+// own tests (`packages/user/DiffAdjust/service/src/tests`) are carried to
+// `tests/adjuster.rs` with their figures; none of them would notice three
+// things, and each is a figure here and the same figure there:
+// * THE POWER OF AN INCREASE, TO THE LAST BIT. Several steps at once are
+//   one power of the rate, worked out by squaring. From a value of
+//   10^15 + 1 the last bits of that power are whole units of the value:
+//   the same steps taken one by one, a power made by multiplying in turn,
+//   and the power of a mathematics library each give another figure.
+// * A FALL OVER SEVERAL WINDOWS IS CUT TO A WHOLE NUMBER AT EACH WINDOW,
+//   not once at the end (856 after three windows of 5% from 1000, where
+//   one power gives 857).
+// * NEW TARGETS UNDER THE USE ALREADY COUNTED ARE ONE STEP UP, however
+//   many steps the count holds, and the count starts again from nothing.
+//
+// This test goes when this package no longer brings the old service to
+// its chains: `tests/adjuster.rs` then holds the same figures alone.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn what_the_old_service_gives_where_its_own_tests_do_not_look(
+    mut chain: Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::diff_adjust::Wrapper as Old;
+    use psibase::Push;
+    chain.set_auto_block_start(false);
+    chain.new_account(ALICE).unwrap();
+    let old = || Old::push_from(&chain, ALICE);
+    const LARGE: u64 = 1_000_000_000_000_001;
+    const DAY: u32 = 86_400;
+
+    // The power: (the rate, the steps at once, the value after them).
+    for (ppm, steps, after) in [
+        (50_000, 11, 1_710_339_358_116_315u64),
+        (50_000, 20, 2_653_297_705_144_423),
+        (115_525, 13, 4_142_199_386_217_060),
+    ] {
+        let id = old().create(LARGE, DAY, 0, 0, 1, ppm, 50_000).get()?;
+        chain.start_block();
+        assert_eq!(old().increment(id, steps).get()?, LARGE);
+        let told = old().get_diff(id).get()?;
+        println!("OLD: {LARGE} raised {steps} times at once by {ppm} ppm: {told}");
+        assert_eq!(told, after, "{steps} steps of {ppm} ppm at once");
+        chain.start_block();
+    }
+
+    // The fall: (from, the rate, the windows run out with no use, the
+    // value after them). The windows are of 1 second, and a record's
+    // first window begins a second after the block it was made in.
+    for (from, ppm, windows, after) in [
+        (1000u64, 50_000, 3, 856u64),
+        (LARGE, 231_049, 5, 268_839_655_553_940),
+    ] {
+        let id = old().create(from, 1, 5, 5, 1, 50_000, ppm).get()?;
+        for _ in 0..windows + 1 {
+            chain.start_block();
+        }
+        let told = old().get_diff(id).get()?;
+        println!("OLD: {from} lowered over {windows} windows by {ppm} ppm: {told}");
+        assert_eq!(told, after, "{windows} windows of {ppm} ppm");
+        chain.start_block();
+    }
+
+    // New targets: a use of 5 is counted under targets of 5 and 6, and the
+    // targets are then set to 0 and 1. A step is now every 2 of use, so
+    // the count holds two steps and 1 over: ONE step is made (1050, not
+    // 1102) and the count is 0.
+    let id = old().create(1000, 60, 5, 6, 1, 50_000, 50_000).get()?;
+    nft::Wrapper::push_from(&chain, ALICE)
+        .debit(id, "".into())
+        .get()?;
+    chain.start_block();
+    assert_eq!(old().increment(id, 5).get()?, 1000);
+    assert_eq!(old().get_diff(id).get()?, 1000);
+    old().set_targets(id, 0, 1).get()?;
+    assert_eq!(old().get_targets(id).get()?, (0, 1));
+    chain.start_block();
+    assert_eq!(old().get_diff(id).get()?, 1050);
+    let record = old().get(id).get()?.expect("the record");
+    assert_eq!(record.activity_count, 0);
+    // Nothing was carried: one more of use is not over the target of 1,
+    // and the one after it is.
+    assert_eq!(old().increment(id, 1).get()?, 1050);
+    chain.start_block();
+    assert_eq!(old().get_diff(id).get()?, 1050);
+    assert_eq!(old().increment(id, 1).get()?, 1050);
+    chain.start_block();
+    assert_eq!(old().get_diff(id).get()?, 1102);
     Ok(())
 }
