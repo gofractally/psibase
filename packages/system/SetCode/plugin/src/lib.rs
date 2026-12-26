@@ -4,6 +4,7 @@ mod bindings;
 use bindings::*;
 use exports::setcode::plugin::api::Guest as Api;
 use exports::setcode::plugin::authorized::Guest as Authorized;
+use host::client::api as Client;
 use host::http::api as Server;
 use host::types::types::Error;
 use psibase::services::setcode::action_structs::{setCode, stageCode};
@@ -70,9 +71,55 @@ impl Api for SetcodePlugin {
     }
 }
 
+psibase::plugin_error! {
+    pub ErrorType
+
+    // `authorized.graphql` was asked by an app that is not one of its
+    // callers (gofractally/psibase#3385). The words are for whoever builds
+    // that app; nothing was posted to the service for it.
+    NotAQueryCaller => "authorized.graphql is for the Workshop and Explorer apps (the code an \
+                        account holds): no other app is answered",
+}
+
+/// THE APPS `authorized.graphql` ANSWERS, as the host names the app that
+/// calls (`host:client/api`, `get-sender`: "the account name of the caller
+/// app"), and nothing else in the tree calls it:
+///
+/// - `workshop`: Workshop's page asks directly, for the hash of the code an
+///   account holds;
+/// - `explorer`: Explorer's plugin asks for Explorer's own page, for an
+///   account's code record.
+const QUERY_CALLERS: [&str; 2] = ["workshop", "explorer"];
+
+/// `authorized.graphql` for the app `sender`, the query posted through
+/// `post`: the host's call, or a played host in the tests below.
+///
+/// THE CALL PASSES ITS CALLER'S OWN TEXT ON, as the signed-in person, and
+/// hands back what the service answered. So WHO ASKS is looked at first:
+/// an app that is not one of `QUERY_CALLERS` is refused in words
+/// (`NotAQueryCaller`) before anything is posted, and with no question put
+/// to the person. No trust level opens it: an app that was given trust to
+/// set code is not thereby one that reads as the person
+/// (gofractally/psibase#3385).
+///
+/// The text itself is not read here, for a caller or for anyone: what a
+/// query may ask is the service's to say.
+fn graphql_through(
+    sender: &str,
+    query: &str,
+    post: impl FnOnce(&str) -> Result<String, Error>,
+) -> Result<String, Error> {
+    if !QUERY_CALLERS.contains(&sender) {
+        return Err(ErrorType::NotAQueryCaller.into());
+    }
+    post(query)
+}
+
 impl Authorized for SetcodePlugin {
     fn graphql(query: String) -> Result<String, Error> {
-        Server::post_graphql_get_json(&query)
+        graphql_through(&Client::get_sender(), &query, |text| {
+            Server::post_graphql_get_json(text)
+        })
     }
 }
 
