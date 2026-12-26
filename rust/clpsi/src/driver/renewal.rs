@@ -42,15 +42,30 @@
 //! A RENEWAL THAT DID NOT HELP. The node gave a token at the sign-in and
 //! refuses the read sent again with it, as it refused the first. Nothing
 //! this terminal can sign mends that: the plugin is told `not-signed-in`,
-//! the terminals say that the network no longer takes the sign-in and
-//! bring up the sign-in screen ([`Driver::sign_in_ended`]), AND NO FURTHER
-//! SIGN-IN IS MADE for that sign-in for as long as this client holds that
-//! token: each later refused read goes out once and is told at once
-//! ([`Driver::renewals_stopped`]). Otherwise a node that gives tokens it
-//! does not take would have a terminal sign once for every read a plugin
-//! makes, under a bar that says its person is signed in. Renewals go on
-//! where another terminal's renewal is taken (another token is held), and
-//! for a person's new sign-in (another number).
+//! AND NO FURTHER SIGN-IN IS MADE BY THIS PROCESS FOR THAT SIGN-IN
+//! ([`Stop`]). Otherwise a node that gives tokens it does not take would
+//! have a terminal sign once for every read a plugin makes, under a bar
+//! that says its person is signed in.
+//!
+//! THE STOP IS FOR THE SIGN-IN (its number), NOT FOR A TOKEN: whatever
+//! token this client comes to hold, it stands. A node's key for tokens is
+//! its own, so "a node that gives tokens it does not take" is an ordinary
+//! state, and so are two terminals on one home: were the stop lifted by
+//! another token in the home's file, each terminal's renewal would lift
+//! the other's stop, and the two would sign in turn about for as long as
+//! a plugin reads. While it stands, a refused read may go out ONCE more,
+//! with a token of the file's that it did not carry (another terminal's
+//! renewal: a send signs nothing), and is told at once otherwise. The
+//! terminals say that the network no longer takes the sign-in and bring
+//! up the sign-in screen ([`Driver::sign_in_ended`]), once for the stop:
+//! when a read is told under it and this client holds nothing left to
+//! try. WHAT LIFTS IT: a read that was refused for the sign-in and is
+//! ANSWERED on its send again (the node takes a token again), and a
+//! person's new sign-in (another number). Not an answer to a first send:
+//! a node whose gate is off answers a token it no longer takes too, as
+//! nobody. So, for one sign-in of a person, on a node that takes no
+//! token, THIS PROCESS SIGNS IN ONCE, however many tokens the home's
+//! other terminals write and however many reads plugins make.
 //!
 //! A RENEWAL IS NO PERSON'S SIGN-IN. The home's session file keeps the
 //! number of the sign-in a person made ([`crate::config::Session::sign_in`]);
@@ -84,11 +99,21 @@ pub(super) struct Renewal {
     /// a token of this process's own renewal from one taken from the
     /// home's file.
     given: Option<String>,
-    /// A RENEWAL THAT DID NOT HELP: the sign-in it was made for
-    /// ([`Driver::own_sign_in`]), and the token the node gave and then did
-    /// not take. While this client holds that token for that sign-in, no
-    /// sign-in is made ([`Driver::renewals_stopped`]).
-    did_not_help: Option<(Option<WhichSignIn>, String)>,
+    /// A RENEWAL OF THIS PROCESS'S DID NOT HELP ([`Stop`]). None: none
+    /// did, or what it stopped was lifted.
+    stop: Option<Stop>,
+}
+
+/// THE STOP a renewal that did not help sets ([`Driver::did_not_help`]):
+/// while this session is the sign-in it stands for
+/// ([`Driver::stop_stands`]), this process makes no sign-in of its own.
+struct Stop {
+    /// The sign-in it stands for ([`Driver::own_sign_in`]): a person's new
+    /// sign-in is another, by its number.
+    which: Option<WhichSignIn>,
+    /// The terminals were led to the sign-in for it: once
+    /// ([`Driver::lead_once`]).
+    led: bool,
 }
 
 /// With whose token a read was sent again.
@@ -96,7 +121,8 @@ pub(super) struct Renewal {
 enum Again {
     /// One taken from the home's file: another terminal renewed the
     /// sign-in. This process has signed nothing for the read: refused for
-    /// the sign-in, it goes on to this process's own sign-in.
+    /// the sign-in, it goes on to this process's own sign-in (unless a
+    /// renewal of its own did not help already: [`Stop`]).
     TheFiles,
     /// The one a sign-in of this process's was given. THE LAST SEND: what
     /// the node answers it is the plugin's answer, whatever it is.
@@ -129,8 +155,11 @@ impl Driver {
     /// said it.
     ///
     /// Answered, or refused for a reason that is not the sign-in's: the
-    /// plugin has it, in the host's words ([`told_the_plugin`]). REFUSED
-    /// BECAUSE OF THE SIGN-IN (401, 403: [`QueryRefused::of_the_sign_in`]):
+    /// plugin has it, in the host's words ([`told_the_plugin`]). (A read
+    /// that was refused for the sign-in and is ANSWERED on its send again:
+    /// the node takes a token again, which lifts what a renewal that did
+    /// not help stopped: [`Stop`].) REFUSED BECAUSE OF THE SIGN-IN (401,
+    /// 403: [`QueryRefused::of_the_sign_in`]):
     ///
     /// - a read that went out once: the sign-in is renewed and the read
     ///   sent again ([`Driver::not_taken`]);
@@ -152,6 +181,9 @@ impl Driver {
             .and_then(|error| error.downcast_ref::<QueryRefused>())
             .is_some_and(QueryRefused::of_the_sign_in);
         if !of_the_sign_in {
+            if again.is_some() && result.is_ok() {
+                self.renewal.stop = None;
+            }
             return self.done(call.id, result.map_err(told_the_plugin));
         }
         match again {
@@ -173,9 +205,14 @@ impl Driver {
     /// 1. The home's session file is looked at, as before a transaction
     ///    reaches the key: for a session another process ended nothing is
     ///    signed ([`Driver::look_at_session`]).
-    /// 2. A renewal did not help for this sign-in, and this client still
-    ///    holds the token it gave ([`Driver::renewals_stopped`]): the
-    ///    plugin is told, at once.
+    /// 2. A renewal of this process's did not help for this sign-in
+    ///    ([`Driver::stop_stands`]): NO SIGN-IN IS MADE. Where this client
+    ///    holds a token of the file's that the read did not carry (another
+    ///    terminal's renewal; not the one this process's own sign-in was
+    ///    given), and the read was not sent again already, it is sent
+    ///    again with that one, once: a send signs nothing. Otherwise the
+    ///    plugin is told, at once, and the terminals are led to the
+    ///    sign-in ([`Driver::lead_once`]): nothing is left to try.
     /// 3. This client holds ANOTHER token by now than the read carried: a
     ///    renewal came between (this process's, or another terminal's,
     ///    which the look just took). The read is sent again with that one,
@@ -192,7 +229,13 @@ impl Driver {
         if self.look_at_session() {
             return self.done(call.id, Err(not_taken()));
         }
-        if self.renewals_stopped() {
+        if self.stop_stands() {
+            let held = &self.node.token;
+            let untried = held.is_some() && *held != carried && *held != self.renewal.given;
+            if untried && !with_the_files {
+                return self.send_again(call);
+            }
+            self.lead_once();
             return self.done(call.id, Err(not_taken()));
         }
         let another = self.node.token.is_some() && self.node.token != carried;
@@ -294,32 +337,49 @@ impl Driver {
 
     /// A RENEWAL DID NOT HELP: the node gave this process a token at a
     /// sign-in, and refused for the sign-in the read sent again with it
-    /// (`carried`). The terminals lead to the sign-in
-    /// ([`Driver::sign_in_ended`]), and no further sign-in is made for
-    /// this sign-in while this client holds that token
-    /// ([`Driver::renewals_stopped`]). Where this client holds another
-    /// token by now (another terminal's renewal was taken meanwhile),
-    /// nothing is said and nothing is stopped: the next read goes with
-    /// that one.
+    /// (`carried`). THE STOP IS SET for the sign-in this session is
+    /// ([`Stop`]), whatever token this client holds by now: that this
+    /// process's renewal did not help is true of the sign-in. (One that
+    /// stands for it already stays as it is.)
+    ///
+    /// The terminals are led to the sign-in where the refused token is
+    /// still the one held: nothing is left to try. Where this client holds
+    /// another by now (another terminal's renewal was taken meanwhile),
+    /// nobody is led yet: the node may take that one. The next read that
+    /// is told under the stop leads ([`Driver::not_taken`]).
     fn did_not_help(&mut self, carried: Option<String>) {
-        if carried.is_none() || carried != self.node.token {
-            return;
+        if !self.stop_stands() {
+            let which = self.own_sign_in();
+            self.renewal.stop = Some(Stop { which, led: false });
         }
-        let which = self.own_sign_in();
-        self.renewal.did_not_help = carried.map(|token| (which, token));
-        self.sign_in_ended();
+        if carried == self.node.token {
+            self.lead_once();
+        }
     }
 
-    /// WHETHER NO FURTHER SIGN-IN IS MADE: a renewal did not help
-    /// ([`Driver::did_not_help`]), this session is still the sign-in it
-    /// was made for, and this client still holds the token the node gave
-    /// then. Not for good: another terminal's renewal, taken at a look, is
-    /// another token; a person's new sign-in is another number.
-    fn renewals_stopped(&self) -> bool {
-        match (&self.renewal.did_not_help, &self.node.token) {
-            (Some((which, token)), Some(held)) => token == held && *which == self.own_sign_in(),
-            _ => false,
+    /// WHETHER THIS PROCESS MAKES NO SIGN-IN OF ITS OWN: a renewal of its
+    /// own did not help ([`Driver::did_not_help`]), and this session is
+    /// still the sign-in that was true of. Not for good: a refused read
+    /// that is answered on its send again lifts it
+    /// ([`Driver::read_answered`]), and a person's new sign-in is another
+    /// number. NOT LIFTED BY ANOTHER TOKEN HELD: the stop is for the
+    /// sign-in.
+    fn stop_stands(&self) -> bool {
+        match &self.renewal.stop {
+            Some(stop) => stop.which == self.own_sign_in(),
+            None => false,
         }
+    }
+
+    /// The terminals are led to the sign-in ([`Driver::sign_in_ended`]),
+    /// ONCE for the stop that stands: a terminal whose person left the
+    /// sign-in screen is not told again at every read.
+    fn lead_once(&mut self) {
+        match self.renewal.stop.as_mut() {
+            Some(stop) if !stop.led => stop.led = true,
+            _ => return,
+        }
+        self.sign_in_ended();
     }
 
     /// THE NETWORK NO LONGER TAKES THIS SESSION'S SIGN-IN, AND IT CANNOT BE
@@ -447,7 +507,8 @@ mod tests {
     use crate::checker::tests::{is_record_asked, record_answer};
     use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
     use crate::driver::tests::{
-        a_driver, alice_can_sign, asks_host, has_a_locked_key, the_users_record, OwnHome,
+        a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
+        OwnHome,
     };
     use crate::node::tests::{a_signing_head, head_answer, node_playing, HEAD_LINE};
     use crate::views::tests::Fake;
@@ -501,13 +562,18 @@ mod tests {
 
     /// WHICH TOKENS THE NODE OF A TEST TAKES for a read: those that begin
     /// with one of the names the test gave. The test may give other names
-    /// later: a token's time ends, another terminal's is taken.
+    /// later: a token's time ends, another terminal's is taken. And what
+    /// happens elsewhere at each read the node gets, where the test says
+    /// so ([`Takes::at_each_read`]).
     #[derive(Clone)]
-    struct Takes(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct Takes(std::sync::Arc<std::sync::Mutex<Vec<String>>>, Elsewhere);
+
+    /// What a test has happen elsewhere at each read its node gets.
+    type Elsewhere = std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>>;
 
     impl Takes {
         fn of(tokens: &[&str]) -> Takes {
-            let takes = Takes(Default::default());
+            let takes = Takes(Default::default(), Default::default());
             takes.now(tokens);
             takes
         }
@@ -515,6 +581,19 @@ mod tests {
         /// From now on: the tokens that begin with one of `tokens`, and no other.
         fn now(&self, tokens: &[&str]) {
             *self.0.lock().unwrap() = tokens.iter().map(|token| token.to_string()).collect();
+        }
+
+        /// From now on, AT EACH READ THE NODE GETS and before it answers,
+        /// `happens`: another terminal of the home is at work meanwhile.
+        fn at_each_read(&self, happens: impl FnMut() + Send + 'static) {
+            *self.1.lock().unwrap() = Some(Box::new(happens));
+        }
+
+        /// The node got a read: what the test said happens elsewhere then.
+        fn a_read_came(&self) {
+            if let Some(happens) = self.1.lock().unwrap().as_mut() {
+                happens();
+            }
         }
 
         /// Whether `request` carries a token the node takes now.
@@ -570,6 +649,7 @@ mod tests {
                     ),
                 }
             } else if line == READ_LINE {
+                takes.a_read_came();
                 match takes.the_token_of(request) {
                     true => ("200 OK", String::new(), ANSWER.to_vec()),
                     false => (
@@ -590,6 +670,11 @@ mod tests {
     /// with her key `alice`: by the sign-in `number`, with `token`.
     /// Written as every writer writes it ([`Session::save`]).
     fn the_home_says(home: &OwnHome, token: &str, number: u64) {
+        the_home_at_says(&home.0, token, number)
+    }
+
+    /// The same of the home in the directory `dir`.
+    fn the_home_at_says(dir: &std::path::Path, token: &str, number: u64) {
         Session {
             api: Some("http://psibase.localhost:1/".to_string()),
             chain: Some("c0ffee".to_string()),
@@ -599,7 +684,7 @@ mod tests {
             sign_in: Some(number),
             ..Session::default()
         }
-        .save(&Home(home.0.clone()))
+        .save(&Home(dir.to_path_buf()))
         .unwrap();
     }
 
@@ -833,14 +918,15 @@ mod tests {
         assert_eq!(found, [(told.clone(), led, 1, 2), (told, led, 1, 3)]);
     }
 
-    /// ANOTHER TERMINAL'S RENEWAL IS TAKEN, AND RENEWALS GO ON. After a
-    /// renewal that did not help, another terminal of the home renews the
-    /// sign-in and the node takes its token: this session's next refused
-    /// read is sent again with it and answered, with no sign-in of this
-    /// process's. And when that token's time is over, the next refused
-    /// read IS renewed for and answered: what stopped the renewals held
-    /// for the token that did not help, not for good. THE FAULT: a session
-    /// that never renews again once one renewal did not help.
+    /// A REFUSED READ THAT IS ANSWERED ON ITS SEND AGAIN LIFTS THE STOP:
+    /// the node takes a token again. After a renewal that did not help,
+    /// another terminal of the home renews the sign-in and the node takes
+    /// its token: this session's next refused read is sent again with it,
+    /// once, and answered, with no sign-in of this process's. And when
+    /// that token's time is over, the next refused read IS renewed for and
+    /// answered: the stop was lifted, it did not stand for good. THE
+    /// FAULT: a session that never renews again once one renewal did not
+    /// help.
     #[tokio::test]
     async fn another_terminals_renewal_lifts_what_a_renewal_that_did_not_help_stopped() {
         let takes = Takes::of(&[]);
@@ -1169,23 +1255,192 @@ mod tests {
         );
     }
 
-    /// WHERE THIS CLIENT HOLDS ANOTHER TOKEN BY NOW than the one a renewal
-    /// was given (another terminal's renewal was taken while the read sent
-    /// again was under way), the refusal of that read says nothing of the
-    /// token held: no terminal is led and nothing is stopped. With the
-    /// refused token still held: both. THE FAULT: a terminal led to the
-    /// sign-in for a token it no longer holds.
-    #[test]
-    fn a_renewal_that_did_not_help_says_nothing_of_another_token_held_by_now() {
-        let mut found = Vec::new();
-        for (name, refused) in [("another-held", "alices-renewed-1"), ("still-held", OLD)] {
-            let (mut driver, _home) = a_noted_session(name);
-            driver.did_not_help(Some(refused.to_string()));
-            found.push((led_to(&driver), driver.renewals_stopped()));
+    /// A RENEWAL THAT DID NOT HELP STOPS, WHATEVER TOKEN THIS CLIENT HOLDS
+    /// BY THEN. While the read sent again with this process's own token is
+    /// under way, another terminal of the home renews the sign-in, and
+    /// this one takes its token at a look (as at a key's press). The read
+    /// is refused: this process's renewal did not help, and that is true
+    /// of the sign-in whatever is held now. Its plugin is told, AND NOBODY
+    /// IS LED YET: the token held may be one the node takes. It is not:
+    /// the next refused read goes out once, is told AND LEADS, and nothing
+    /// is signed for it. THE FAULT: nothing stopped where another token is
+    /// held, and a second sign-in at the next read; a terminal led to the
+    /// sign-in before the token it holds was refused.
+    #[tokio::test]
+    async fn a_renewal_that_did_not_help_stops_whatever_token_is_held_by_then() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, home, lines) =
+            a_session("another-held", false, SignIn::Gives, &takes, true).await;
+        reads(&mut driver, &plugin, 1, "query");
+        // Until this process's sign-in was given its token: the read is
+        // sent again with it, and that send has no answer yet.
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.node.token.as_deref() == Some(OLD) && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
         }
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        let held = driver.node.token.clone();
+        let first = (
+            answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await,
+            led_to(&driver),
+        );
+        reads(&mut driver, &plugin, 2, "query");
+        let next = (
+            answered_within(&mut driver, &plugin, 2, &lines, (1, 3)).await,
+            led_to(&driver),
+        );
+        let told = Err(NOT_TAKEN.to_string());
+        assert_eq!(
+            (
+                over,
+                held.as_deref(),
+                first,
+                next,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE)
+            ),
+            (
+                false,
+                Some("another-terminals"),
+                (told.clone(), (false, false, false)),
+                (told, (false, false, true)),
+                1,
+                3
+            )
+        );
+    }
+
+    /// THE BOUND: FOR ONE SIGN-IN OF A PERSON THIS PROCESS SIGNS IN ONCE on
+    /// a node that takes no token, however many tokens the home's other
+    /// terminals write to its file and however many reads a plugin makes.
+    /// Another terminal of the home writes a new token at EVERY read the
+    /// node gets, and the node takes none of them. The first read goes out
+    /// three times (with the token it had, with the file's, with the one
+    /// this process's sign-in was given), and the terminal is led to the
+    /// sign-in, ONCE: what its screen took is not said again. Each later
+    /// read goes out twice and no more (with the token held, and once with
+    /// the newest of the file's: a send signs nothing) and is told. One
+    /// sign-in in all. THE FAULT: a stop that another token in the file
+    /// lifts, so that the terminals of one home sign in turn about for as
+    /// long as a plugin reads; a read sent again for every token the file
+    /// has next; a terminal led again at every read.
+    #[tokio::test]
+    async fn on_a_node_that_takes_no_token_one_sign_in_is_made_whatever_the_file_has_next() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, home, lines) =
+            a_session("the-bound", false, SignIn::Gives, &takes, true).await;
+        let (dir, written) = (home.0.clone(), AtomicUsize::new(0));
+        takes.at_each_read(move || {
+            let n = written.fetch_add(1, Ordering::SeqCst) + 1;
+            the_home_at_says(&dir, &format!("another-terminals-{n}"), 4);
+        });
+        let mut found = Vec::new();
+        for (number, most) in [(1, 3), (2, 5), (3, 7), (4, 9)] {
+            reads(&mut driver, &plugin, number, "query");
+            let told = answered_within(&mut driver, &plugin, number, &lines, (1, most)).await;
+            // (As a terminal's screen takes what it is told: once.)
+            let led = std::mem::take(&mut driver.terminal(0).sign_in_not_taken);
+            found.push((
+                told,
+                led,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+            ));
+        }
+        let told = Err(NOT_TAKEN.to_string());
         assert_eq!(
             found,
-            [((false, false, false), false), ((false, false, true), true)]
+            [
+                (told.clone(), true, 1, 3),
+                (told.clone(), false, 1, 5),
+                (told.clone(), false, 1, 7),
+                (told, false, 1, 9)
+            ]
+        );
+    }
+
+    /// TWO TERMINALS OF ONE HOME DO NOT SIGN IN TURN ABOUT. Each is a
+    /// process of its own on the same home, with the same key, and the
+    /// node takes no token. Each signs in ONCE: the node gets two sign-ins
+    /// for the two, however many reads their plugins make after, each
+    /// plugin is told every time, and each terminal is led to the sign-in.
+    /// (Otherwise each one's token in the home's file lifts the other's
+    /// stop, and each signs in again at its next read, for as long as
+    /// either reads.) THE FAULT: the same: a stop that holding another
+    /// token lifts.
+    #[tokio::test]
+    async fn two_terminals_of_one_home_sign_in_once_each_on_a_node_that_takes_no_token() {
+        let takes = Takes::of(&[]);
+        let (mut one, plugin_one, home, lines) =
+            a_session("two-terminals", false, SignIn::Gives, &takes, true).await;
+        // The home's other terminal: a process of its own on the same
+        // home, at the same node, with the same key in the same vault.
+        let (mut two, plugin_two, _the_same_home) =
+            a_driver_at(home.0.clone(), false, "alice", "shop");
+        (two.vault, two.key, two.node) = (one.vault.clone(), one.key.clone(), one.node.clone());
+        two.note_session();
+        let (mut told, mut most) = (Vec::new(), 0);
+        for number in 1..=3 {
+            for (driver, plugin) in [(&mut one, &plugin_one), (&mut two, &plugin_two)] {
+                // (A read goes out three times at most, and twice at most
+                // once the renewals stopped.)
+                most += if number == 1 { 3 } else { 2 };
+                reads(driver, plugin, number, "query");
+                told.push(answered_within(driver, plugin, number, &lines, (2, most)).await);
+            }
+        }
+        assert_eq!(
+            (told, count(&lines, LOGIN_LINE), led_to(&one), led_to(&two)),
+            (
+                vec![Err(NOT_TAKEN.to_string()); 6],
+                2,
+                (false, false, true),
+                (false, false, true)
+            )
+        );
+    }
+
+    /// A TOKEN THE NODE ANSWERS ON A FIRST SEND LIFTS NOTHING. (A node
+    /// whose gate is off answers a token it no longer takes too, as
+    /// nobody: until the node marks such an answer, a plain answer proves
+    /// nothing of the token.) After a renewal that did not help, another
+    /// terminal's token is taken at a look and the node takes it: the next
+    /// read is answered at once. When that token's time is over, the next
+    /// refused read is told at once and nothing is signed: the stop stood
+    /// all the while. THE FAULT: the stop lifted by any answer.
+    #[tokio::test]
+    async fn an_answer_to_a_first_send_does_not_lift_what_a_renewal_that_did_not_help_stopped() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, home, lines) =
+            a_session("first-send", false, SignIn::Gives, &takes, true).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let stopped = answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await;
+        the_home_says(&home, "another-terminals", 4);
+        takes.now(&["another-terminals"]);
+        let over = driver.look_at_session();
+        reads(&mut driver, &plugin, 2, "query");
+        let at_once = (
+            answered_within(&mut driver, &plugin, 2, &lines, (1, 3)).await,
+            count(&lines, READ_LINE),
+        );
+        // That token's time is over; the node would take what it gives.
+        takes.now(&[GIVEN]);
+        reads(&mut driver, &plugin, 3, "query");
+        let after = (
+            answered_within(&mut driver, &plugin, 3, &lines, (1, 4)).await,
+            count(&lines, LOGIN_LINE),
+            count(&lines, READ_LINE),
+        );
+        let told = Err(NOT_TAKEN.to_string());
+        assert_eq!(
+            (over, stopped, at_once, after),
+            (
+                false,
+                told.clone(),
+                (Ok(psio::to_pssz(&ANSWER.to_vec())), 3),
+                (told, 1, 4)
+            )
         );
     }
 }
