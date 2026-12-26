@@ -4,7 +4,10 @@
 #
 #   roles-demo.sh <build-dir> <chain-dir> [packages-dir]
 #
-#   <build-dir>     the build whose psibase command and packages booted the chain
+#   <build-dir>     the build whose psibase command and packages booted the chain;
+#                   its clpsi is run too, and must be of a tree that has
+#                   `clpsi checkers` (it prints what a key's claim names its
+#                   checker by)
 #   <chain-dir>     the chain's directory (its socket is asked)
 #   [packages-dir]  where Roles.psi and MultiAuth.psi are (default: this
 #                   tree's build/packages/system/target/wasm32-wasip1/release/packages,
@@ -56,7 +59,9 @@ DIR=$(cd "${2:?$USAGE}" && pwd -P)
 PKGS=${3:-$HERE/../../build/packages/system/target/wasm32-wasip1/release/packages}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 CLI=$BUILD/rust/release/psibase
+CLPSI=$BUILD/rust/release/clpsi
 [ -S "$DIR/socket" ] || { echo "no node socket at $DIR/socket" >&2; exit 1; }
+[ -x "$CLPSI" ] || { echo "no clpsi at $CLPSI: build it (the acme step asks it which code checks a key)" >&2; exit 1; }
 for p in Roles MultiAuth; do
     [ -f "$PKGS/$p.psi" ] || { echo "no $p.psi in $PKGS: build it (see the head of this script)" >&2; exit 1; }
 done
@@ -133,6 +138,18 @@ step "acme: under auth-multi with one scratch key; it invites alice, bob, carol 
 "$CLI" key generate --pem -o "$WORK/first.pem" > /dev/null
 FIRST=$(openssl pkey -in "$WORK/first.pem" -pubout -outform DER | python3 -c 'import sys; print(sys.stdin.buffer.read().hex())')
 [ -n "$FIRST" ] || { echo "no scratch key was made" >&2; exit 1; }
+# WHAT A KEY'S CLAIM NAMES ITS CHECKER BY (gofractally/psibase#3275): the id of the code that checks the key,
+# never a checker account's name ("verify-k1" there is refused). For a NEW key it is the id the checker account of
+# the key's type holds NOW, read from the node's list of key checkers at that moment.
+# TODAY the claim's member is still `service`, typed as an account number: it takes the account text of the id's
+# 8 bytes. THE TERMINAL PRINTS THAT TEXT, one line, taken here whole: no byte is read or packed in this script and
+# nothing of the line is parsed. It reads the list as nobody (no vault, no sign-in). Where the list does not come,
+# holds no entry for the account, or the account holds no code, it ends with one line of its own on the error
+# stream: that line is this script's failure, as it is.
+# AT THE RENAME the member becomes `verifier` with the id as 16 hex digits, which
+# `clpsi -a <node> checkers <account>` prints alone: then this function loses its flag and the member's name
+# changes in the one JSON line below.
+checker_text() { "$CLPSI" -a "http://$HOST/" --proxy "unix:$DIR/socket" checkers "$1" --as-account-text; }
 as_acme() { # the actions on stdin, as one transaction signed with the scratch key
     if ! P push --sign "$WORK/first.pem" - > "$WORK/push.json" 2> "$WORK/push.err"; then
         cat "$WORK/push.err" "$WORK/push.json" >&2
@@ -142,9 +159,13 @@ as_acme() { # the actions on stdin, as one transaction signed with the scratch k
 m() { printf '{"account":"%s","key":null,"level":%s,"label":"%s"}' "$1" "$2" "$3"; }
 i() { printf '{"person":"%s","level":%s,"label":"%s"}' "$1" "$2" "$3"; }
 # (While acme is on auth-any nothing signs for it: its first record, and the service.)
+# (The scratch key is NEW here: its checker is read just before this push. No later record of this script holds
+# the key: it is out again below, so no key that stays is ever sent.)
+CHECKER=$(checker_text verify-k1) || exit 1
+[ -n "$CHECKER" ] || { echo "the terminal printed nothing for the id of the code verify-k1 holds" >&2; exit 1; }
 cat <<JSON | push
 [{"sender":"acme","service":"auth-multi","method":"setRecord","data":{"account":"acme",
-  "members":[{"account":null,"key":{"service":"verify-k1","rawData":"$FIRST"},"level":3,"label":""}],
+  "members":[{"account":null,"key":{"service":"$CHECKER","rawData":"$FIRST"},"level":3,"label":""}],
   "needed":1,"control":1,"public":false,"lifetime":604800}},
  {"sender":"acme","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}}]
 JSON
