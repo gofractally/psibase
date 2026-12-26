@@ -2,8 +2,9 @@
 //! passed on, the bound and the edge, lines taken back and deletes that
 //! come before their lines, the pin, the end, what a page reads, and that
 //! the value made again from its rows is the value; then asking for a
-//! room's earlier messages, answering, and an answer taken; and the
-//! ceiling, with the round of asking for the notes made since.
+//! room's earlier messages, answering, and an answer taken; the ceiling,
+//! with the round of asking for the notes made since; and asking for the
+//! lines written since.
 
 mod common;
 use chat_core::clear::{
@@ -2940,5 +2941,135 @@ fn the_stretch_of_an_ask_for_notes_alone_is_from_a_time_on_and_under_a_place() {
     assert_eq!(
         [given(0, &notes[5]), given(notes[2].note.at_ms, &notes[3])],
         [under, vec![notes[2].clone()]]
+    );
+}
+
+// ------------------------------------------------ the lines written since
+
+/// The ask for at most `most` of the lines that stand above this one.
+fn above(newest: &RoomLine, most: u32) -> RoomAsk {
+    asks(&[], Some((Some(key(newest)), LAST)), most)
+}
+
+impl Device {
+    /// Asks `peer` for the lines written since, and then for whatever is left to ask, at most `most` lines an
+    /// answer: how many lines a page reads after each answer. (No more than 50 answers.)
+    fn catches_up(&mut self, peer: &Device, most: u32) -> Vec<usize> {
+        let mut read = vec![];
+        let mut next = self.room.ask_newer(1, most);
+        while let Some(ask) = next.take().filter(|_| read.len() < 50) {
+            let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+            self.answer(&ask, &answer, 0);
+            read.push(self.shown(NOW).len());
+            next = self.room.ask(1, NOW, most);
+        }
+        read
+    }
+}
+
+#[test]
+fn a_device_that_was_away_over_three_lines_asks_once_for_what_stands_above_its_newest() {
+    // Eight lines were written. The device was there for five of them, and nobody writes after the eighth.
+    let made = chain(8, &[]);
+    let all: Vec<u16> = (1..=8).collect();
+    let peer = Device::holding(16, true, &made, &all);
+    let mut device = Device::holding(16, false, &made, &all[..5]);
+    // It asks ONCE, for what stands above line 5, its newest. The peer gives lines 8, 7 and 6: a page reads all
+    // eight, and nothing is missing before any of them.
+    let ask = above(&made[&5], 10);
+    let asked = [device.room.ask_newer(1, 10), device.room.ask_newer(1, 10)];
+    let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+    let took = device.answer(&ask, &answer, 0);
+    assert_eq!(
+        (asked, took.1, device.shown(NOW), device.gaps(NOW)),
+        ([Some(ask), None], vec![KEPT; 3], all, vec![])
+    );
+}
+
+#[test]
+fn a_device_that_was_away_over_300_lines_is_filled_down_to_what_it_held_gap_by_gap() {
+    // 305 lines were written, each naming the one before it. The device was there for five of them, and nobody
+    // writes after the last.
+    let made = chain(305, &[]);
+    let all: Vec<u16> = (1..=305).collect();
+    let peer = Device::holding(512, true, &made, &all);
+    let mut device = Device::holding(512, false, &made, &all[..5]);
+    // The first answer gives the 64 newest. The lowest of them names a line the device does not hold: a gap,
+    // which is asked down, 64 lines an answer, until line 6 has come. The last ask is for what lies below the
+    // floor, and brings nothing. A page reads all 305, and nothing is missing before any of them.
+    let read = device.catches_up(&peer, 64);
+    assert_eq!(
+        (read, device.shown(NOW), device.gaps(NOW)),
+        (vec![69, 133, 197, 261, 305, 305], all, vec![])
+    );
+}
+
+#[test]
+fn when_a_peer_gives_none_of_the_lines_written_since_the_next_peer_that_comes_is_asked() {
+    let made = chain(5, &[]);
+    let mut device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+    let ask = above(&made[&5], 10);
+    // The one peer there has nothing above line 5, or keeps it to itself: its answer is empty. The device reads
+    // what it read, and does not ask again. When a peer comes that was not asked, it asks again.
+    let first = device.room.ask_newer(1, 10);
+    let took = device.answer(&ask, &nothing(false), 0);
+    let again = device.room.ask_newer(1, 10);
+    device.room.peer_came();
+    let then = device.room.ask_newer(1, 10);
+    assert_eq!(
+        (first, took, device.shown(NOW), again, then),
+        (
+            Some(ask.clone()),
+            (vec![], vec![]),
+            vec![1, 2, 3, 4, 5],
+            None,
+            Some(ask)
+        )
+    );
+}
+
+#[test]
+fn the_value_made_again_from_its_rows_asks_for_the_lines_written_since() {
+    let made = chain(8, &[]);
+    let all: Vec<u16> = (1..=8).collect();
+    let peer = Device::holding(16, true, &made, &all);
+    let mut device = Device::holding(16, false, &made, &all[..5]);
+    // The device asked, and was closed before an answer came. That it asked is not written: the value made
+    // again from its rows asks again, above the same line, and with the answer a page reads all eight.
+    let ask = above(&made[&5], 10);
+    let asked = device.room.ask_newer(1, 10);
+    let mut again = Device {
+        room: HeldRoom::from_rows(lobby(), device.stored()).unwrap(),
+        store: device.store.clone(),
+    };
+    let asked_again = again.room.ask_newer(1, 10);
+    let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+    again.answer(&ask, &answer, 0);
+    assert_eq!(
+        (asked, asked_again, again.shown(NOW)),
+        (Some(ask.clone()), Some(ask), all)
+    );
+}
+
+#[test]
+fn the_lines_written_since_are_not_asked_for_of_nobody_nor_by_a_value_that_holds_nothing() {
+    let made = chain(5, &[]);
+    let mut holds = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+    let mut empty = Device::new(16, false);
+    // A value that holds nothing has no newest slot: what it asks is everything, a first ask. With nobody to
+    // ask, and for no lines (which would be an ask for notes alone), nothing is asked; and neither of the two
+    // counts as having asked.
+    let none = [
+        empty.room.ask_newer(1, 10),
+        holds.room.ask_newer(0, 10),
+        holds.room.ask_newer(1, 0),
+    ];
+    assert_eq!(
+        (none, empty.ask(1), holds.room.ask_newer(1, 10)),
+        (
+            [None, None, None],
+            Some(asks(&[], Some(ALL), 10)),
+            Some(above(&made[&5], 10))
+        )
     );
 }

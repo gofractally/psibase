@@ -163,12 +163,33 @@
 //! oldest are not asked for. And the notes dated within the window under
 //! the ceiling's note are given again in every round.
 //!
+//! THE LINES WRITTEN SINCE ([`HeldRoom::ask_newer`]). A line names the
+//! lines before it, so a device learns that lines are missing as soon as
+//! ONE newer line comes. If nobody writes after, none comes: no gap is
+//! known, and nothing below the floor reaches above the newest slot. So
+//! once after the value is made or made again, and once after each
+//! [`HeldRoom::peer_came`], it asks for WHAT STANDS ABOVE ITS NEWEST
+//! SLOT: an ask like any other, with a stretch and no ids, answered and
+//! taken as any other is. The answer gives the stretch from its newest
+//! end. Where more was written than an answer holds, the lowest line
+//! that came names one the device does not hold: that is a gap, and
+//! [`HeldRoom::ask`] asks it down as it does every gap. A value with no
+//! slot asks nothing here: its first ask is for everything. It is asked
+//! when a peer comes, never by a clock.
+//! LIMITS. A peer can leave lines out, as in any answer; the next peer
+//! that comes is asked again. A line dated under the newest slot (one
+//! writer's clock may be ahead of another's by the judge's window) is
+//! not in the stretch: it comes when a line that came names it. And a
+//! gap is known only by what lines name: under a line that names
+//! nothing, nothing is asked.
+//!
 //! EVERY BOUND, and what holds it:
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
 //! - marks: `keep`, by the oldest leaving;
 //! - the edge and the floor: one place each; the ceiling: one time;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
-//!   peers, three numbers;
+//!   peers, three numbers; whether the lines written since were asked
+//!   for: one bit;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
 //! - the writers' rates: `ROOM_RATES`. A writer whose time has come is let
 //!   go; a live line or note of one more writer is not taken ([`Why::Busy`]);
@@ -190,9 +211,11 @@
 //! each line that ended by the time handed in, and one drop for each mark
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
-//! rates, what is remembered of asking, and the round of asking for
-//! notes. A value made again has every writer with nothing on account (a
-//! burst is forgiven), and has asked nothing: its round is to begin.
+//! rates, what is remembered of asking, the round of asking for notes,
+//! and whether the lines written since were asked for. A value made
+//! again has every writer with nothing on account (a burst is forgiven),
+//! and has asked nothing: its round is to begin, and it asks for the
+//! lines written since.
 //!
 //! TWO VALUES THAT TOOK THE SAME accepted lines and notes show a page the
 //! same, in whatever order they came, WHILE NEITHER HAS DROPPED FOR ITS
@@ -411,6 +434,8 @@ pub struct HeldRoom {
     asking: Asking,
     /// None: the round of asking for notes is to begin.
     round: Option<Round>,
+    /// The lines written since were asked for, since a peer last came.
+    newer: bool,
 }
 
 impl HeldRoom {
@@ -438,6 +463,7 @@ impl HeldRoom {
             rates: BTreeMap::new(),
             asking: Asking::default(),
             round: None,
+            newer: false,
         };
         let writes = Writes {
             put: vec![room.head()],
@@ -1217,10 +1243,42 @@ impl HeldRoom {
     }
 
     /// A peer came that was not asked: what was asked in vain may be
-    /// asked again, and a round of asking for notes is to begin.
+    /// asked again, a round of asking for notes is to begin, and the
+    /// lines written since are to be asked for.
     pub fn peer_came(&mut self) {
         self.asking = Asking::default();
         self.round = None;
+        self.newer = false;
+    }
+
+    // ---------------------------------------------- the lines written since
+
+    /// WHAT WAS WRITTEN WHILE THIS DEVICE WAS AWAY: what to ask of the
+    /// `peers` peers there are for the lines that stand above its newest
+    /// slot, at most `most` of them. Once after the value is made or made
+    /// again, and once after each [`HeldRoom::peer_came`]. None: it was
+    /// asked; or there is nobody to ask, or no line is asked for (`most`
+    /// 0), and then it is not asked; or the value has no slot, and
+    /// [`HeldRoom::ask`] asks for everything. The caller sends it to each
+    /// peer and hands it back with each answer
+    /// ([`HeldRoom::take_answer`]); what an answer leaves missing below
+    /// its lowest line, [`HeldRoom::ask`] asks. It is handed no time. See
+    /// the module.
+    pub fn ask_newer(&mut self, peers: u32, most: u32) -> Option<RoomAsk> {
+        if peers == 0 || most == 0 || self.newer {
+            return None;
+        }
+        let newest = *self.slots.keys().next_back()?;
+        self.newer = true;
+        Some(RoomAsk {
+            room: self.name.clone(),
+            wanted: vec![],
+            range: Some(RoomRange {
+                after: Some(newest),
+                before: RoomKey::LAST,
+            }),
+            most,
+        })
     }
 
     // ------------------------------------------------ the notes made since

@@ -358,8 +358,8 @@ row), which step 1 replaces.
     pin; the walk's state, which is of what lies below the floor.
   - **Rows**: `RoomRow { room, n, what }`, the head (row 0: the edge, the floor, the ceiling, the pin note) and
     one row for each slot and each mark, at most 2298 bytes each. The value made again from its rows is the
-    value, but for the rates, for what it remembers of asking, and for its round of asking for notes, which
-    is to begin.
+    value, but for the rates, for what it remembers of asking, for its round of asking for notes, which is
+    to begin, and for whether it asked for the lines written since.
 - **Asking** (`HeldRoom::ask`). By id: what held lines name and the device does not know, at most 64, what the
   newest lines name first; and the pinned message while the device does not know it. By range: the newest gap,
   from the slot below the lowest of the lines in a row that name unknown messages up to that line. A gap that an
@@ -420,6 +420,14 @@ row), which step 1 replaces.
     its date; and an answer counts only once the caller knows of every writer in it. Never on a word that
     nothing is new: two devices that come back together and ask each other first leave each other's ceiling
     where it was, and the peer that has the notes is asked from there.
+- **The lines written since** (`HeldRoom::ask_newer`). A line names the lines before it, so a device learns
+  that lines are missing as soon as one newer line comes. If nobody writes after, none comes: a device that
+  came back would read the room as it left it. So once after the value is made or made again, and once after
+  each peer that comes, it asks for what stands above its newest slot: an ask like any other (a range, no
+  ids; no new type, nothing kept), answered and taken as any other is. The answer gives that range from its
+  newest end. Where more was written than an answer holds, the lowest line that came names one the device
+  does not hold: that is a gap, and it is asked down as every gap is. A device that holds nothing of the room
+  asks nothing here; its first ask is for everything. It is asked when a peer comes, never by a clock.
 - **Limits, as built.** A line the device never held can come when its mark has left as the oldest. A line at or
   under the edge is not taken for being pinned. A device that never held a line that has ended misses its id
   for good, and its state before the oldest message is then "none", never the start. With the edge set, what
@@ -428,8 +436,11 @@ row), which step 1 replaces.
   the deletes that the peer's slots and marks hold. If every peer asked in one coming-back leaves a note out
   and one of them gives a newer true note, later peers are not asked for it. Of a peer that keeps more notes
   than a device of 2000 slots can, the oldest are not asked for. The notes dated within two minutes under
-  the ceiling's note are given again in every round. A LINE written while a device was away is not asked for
-  by this: nothing asks for lines above the newest slot until a line comes that names them. To an ask that
+  the ceiling's note are given again in every round. Of the lines written while a device was away, a peer can
+  leave some out, as in any answer; the next peer that comes is asked again. A line dated under the device's
+  newest slot (one writer's clock may be up to two minutes ahead of another's) is not in what is asked: it
+  comes when a line that came names it. A gap is known only by what lines name: under a line that names
+  nothing, nothing is asked. To an ask that
   asks for lines an answer gives at most 65 of the notes dated inside the range, by their kind; a note that
   did not go in comes only with a round of asking for notes. Lines in a gap that an answer filled from its
   newest end are asked on only while the lowest that came names another. Two devices that took the same
