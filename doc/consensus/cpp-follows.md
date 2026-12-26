@@ -13,13 +13,12 @@ its twin. If this page and the code differ, the page is wrong: open an issue.
 
 ## On this branch now
 
-One piece is listed: a rule for a node that applies a block, which the Rust node program
-has and the node program written in C++ does not have yet. Every other rule of consensus
-on this branch is in both node programs.
+Nothing is listed: every rule of consensus on this branch is in both node programs. The
+table keeps each piece that was listed, with where its twin landed.
 
 | Piece | Rust side landed | What the C++ side lacks | Tests that fail there meanwhile | Issue | Twin landed |
 |---|---|---|---|---|---|
-| On a node applying a block, a callback's dropped failure leaves no abort marks | this pull request (commit cede04f7ac) | `libraries/psibase/native/src/TransactionContext.cpp:649-662` keeps `serviceAbort`, `abortError`, `aborting` and `firstAbort` after the dropped failure, so `NativeFunctions.cpp:1688` then fails the caller and the node refuses a block its producer made. To build: the four set aside before the `try` and put back on every way out by a guard declared BEFORE the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`, `:155-161`); `failIfAborting()` called after `execCalledAction` inside the `try`; `atrace.error` set for a callee that was told of an abort and returned | none: none of the C++ test programs drives the case | gofractally/psibase#3326 | |
+| On a node applying a block, a callback's dropped failure leaves no abort marks | pull request 3335 (commit cede04f7ac) | nothing since its twin. In `libraries/psibase/native/src/TransactionContext.cpp` the four marks (`serviceAbort`, `abortError`, `aborting`, `firstAbort`) are set aside before the dropped run and put back on every way out by a guard, `AbortMarksAside`, declared before the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`); `failIfAborting()` is called after `execCalledAction` inside the `try`; `atrace.error` is set for a callee that was told of an abort and returned | none. `CallbackAbortMarksTests` (`libraries/psibase/native/tests/`: the four cases of the Rust node's tests) was seen red, four cases of four, on the commit that adds it alone, and green with the change; a fifth case in `PsizamTests` tells "put back" from "cleared". Built with warnings denied and run on x86_64 Linux with the wasmtime backend only; not seen on another engine | gofractally/psibase#3326 | the pull request that adds this line (commit a715c4727b) |
 
 What is being built ahead of this branch, with what the C++ side lacks there, is in
 `NEXT.md` on the branch `bytemaster/next`.
