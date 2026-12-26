@@ -1,8 +1,8 @@
 //! GitHub is the sole owner of these Vault credentials. Installed apps
-//! receive access to Git operations on a single repository, never a token.
+//! receive access to Git operations on approved repositories, never a token.
 mod operation;
 use github_client_api::{api, api_dispatch, ApiHandler, SERVICE};
-use operation::{policy, repository, slot};
+use operation::{policy, scope, slot, ALL};
 use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::{json, Value};
@@ -35,7 +35,7 @@ fn owner() -> Result<String> {
 }
 fn origin(sender: &str, origin: &str) -> Result<String> {
     check(
-        !sender.is_empty()
+        envelope::valid_app(sender)
             && sender != SERVICE
             && sender != envelope::HOST
             && !envelope::is_view(sender)
@@ -93,17 +93,38 @@ pub struct Catalog {
 }
 table!(Catalog, persistent, u8, |_row| 0);
 
+// Existing storage stays valid. A plain app name grants the connection's
+// scope. A narrower grant on the account connection is keyed by app/owner/repo.
+// App names cannot contain '/'. Never accept the composite key from a caller.
+impl Grant {
+    fn parts<'a>(&'a self, c: &'a Connection) -> (&'a str, &'a str) {
+        self.app.split_once('/').unwrap_or((&self.app, &c.repo))
+    }
+}
+
 impl Catalog {
     fn get(&self, repo: &str) -> Option<&Connection> {
         self.connections.iter().find(|c| c.repo == repo)
     }
+    // A separate, named connection remains the preferred source of new
+    // authorizations. An explicit narrow grant takes precedence over ALL.
+    fn connection(&self, repo: &str) -> Option<&Connection> {
+        self.get(repo).or_else(|| self.get(ALL))
+    }
     fn access(&self, repo: &str, app: &str) -> Option<(&Connection, &Grant)> {
-        let c = self.get(repo)?;
-        let g = c
-            .grants
-            .iter()
-            .find(|g| g.app == app && (!g.write || c.write))?;
-        Some((c, g))
+        let find = |c: &Connection, scope: &str| {
+            c.grants
+                .iter()
+                .position(|g| g.parts(c) == (app, scope) && (!g.write || c.write))
+        };
+        if let Some(c) = self.get(repo) {
+            if let Some(index) = find(c, repo) {
+                return Some((c, &c.grants[index]));
+            }
+        }
+        let c = self.get(ALL)?;
+        let index = find(c, repo).or_else(|| find(c, ALL))?;
+        Some((c, &c.grants[index]))
     }
     fn bind(&mut self, repo: &str, version: &str, write: bool) -> Result<()> {
         check(valid(version))?;
@@ -124,21 +145,36 @@ impl Catalog {
         Ok(())
     }
     fn revoke(&mut self, repo: &str, app: &str) {
-        if let Some(c) = self.connections.iter_mut().find(|c| c.repo == repo) {
-            c.grants.retain(|g| g.app != app);
+        for c in &mut self.connections {
+            let key = if c.repo == repo {
+                app.to_owned()
+            } else if c.repo == ALL {
+                format!("{app}/{repo}")
+            } else {
+                continue;
+            };
+            c.grants.retain(|g| g.app != key);
         }
     }
     fn allow(&mut self, ask: &Ask, version: &str) -> Result<()> {
+        check(envelope::valid_app(&ask.app) && scope(&ask.repo)? == ask.repo)?;
+        let c = self.connection(&ask.repo).ok_or_else(refused)?;
+        check(c.version == version && (!ask.write || c.write))?;
+        let source = c.repo.clone();
+        let app = if source == ask.repo {
+            ask.app.clone()
+        } else {
+            format!("{}/{}", ask.app, ask.repo)
+        };
+        self.revoke(&ask.repo, &ask.app);
         let c = self
             .connections
             .iter_mut()
-            .find(|c| c.repo == ask.repo)
+            .find(|c| c.repo == source)
             .ok_or_else(refused)?;
-        check(c.version == version && (!ask.write || c.write))?;
-        c.grants.retain(|g| g.app != ask.app);
         check(c.grants.len() < 64)?;
         c.grants.push(Grant {
-            app: ask.app.clone(),
+            app,
             write: ask.write,
             id: random()?,
         });
@@ -160,6 +196,10 @@ async fn edit(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<()> {
 struct Ask {
     who: String,
     deciding: bool,
+    // Ephemeral only. Approval is for the credential that was actually
+    // reviewed. Replacing it, or switching to a different slot, invalidates
+    // the preview even when the requested repository has not changed.
+    reviewed: Option<(String, String)>,
     app: String,
     repo: String,
     write: bool,
@@ -186,6 +226,12 @@ fn pending(id: &str) -> Result<Ask> {
             .ok_or_else(refused)
     })
 }
+fn reviewed(ask: &Ask, connection: &Connection) -> bool {
+    ask.reviewed
+        .as_ref()
+        .is_some_and(|(slot, version)| slot == &connection.repo && version == &connection.version)
+}
+
 async fn credential(repo: &str, mut command: Value) -> Result<Value> {
     command["name"] = json!(slot(repo));
     let result = host::http_credential(command.to_string())
@@ -220,6 +266,7 @@ async fn status(repo: &str, app: &str) -> Result<String> {
     };
     let mut result = ready(c).await?;
     if result["ready"] == true {
+        result["scope"] = json!(g.parts(c).1);
         result["grant"] = json!(g.id);
         result["write"] = json!(g.write);
     }
@@ -242,15 +289,47 @@ fn response(mut v: Value) -> Result<String> {
     }
     Ok(answer.to_string())
 }
-async fn send(c: &Connection, write: bool, job: &str, op: &str) -> Result<String> {
+// Discovery is a data-only list. Never pass through repository URLs,
+// pagination destinations, owner metadata or self-reported permissions.
+fn discovery(mut result: Value) -> Result<Value> {
+    if result["status"] == 200 {
+        #[derive(serde::Deserialize)]
+        struct Item {
+            full_name: String,
+            private: Option<bool>,
+        }
+        let items: Vec<Item> = serde_json::from_str(result["body"].as_str().ok_or_else(refused)?)
+            .map_err(|_| refused())?;
+        check(items.len() <= 100)?;
+        let mut rows = Vec::with_capacity(items.len());
+        for item in items {
+            let name = operation::repository(&item.full_name)?;
+            rows.push(json!({"full_name":name, "private":item.private.unwrap_or(true)}));
+        }
+        result["body"] = json!(Value::Array(rows).to_string());
+        result["headers"] = json!({});
+    } else {
+        check(result["status"].as_u64().is_some_and(|n| n >= 300))?;
+    }
+    Ok(result)
+}
+
+async fn send(c: &Connection, repo: &str, write: bool, job: &str, op: &str) -> Result<String> {
     check(valid(job) && (!write || c.write))?;
-    let mut req = operation::request(&c.repo, write, op)?;
+    check(c.repo == ALL || c.repo == repo)?;
+    let mut req = operation::request(repo, write, op)?;
     req["version"] = json!(c.version);
     req["job"] = json!(job);
-    response(credential(&c.repo, req).await?)
+    let result = credential(&c.repo, req).await?;
+    response(if repo == ALL {
+        discovery(result)?
+    } else {
+        result
+    })
 }
 async fn revoke(repo: String, app: String) -> Result<()> {
-    let repo = repository(&repo)?;
+    check(envelope::valid_app(&app))?;
+    let repo = scope(&repo)?;
     requests(|q| {
         q.retain(|_, a| a.repo != repo || a.app != app);
         Ok(())
@@ -270,11 +349,11 @@ impl ApiHandler for Github {
         Ok(())
     }
     async fn status(&self, repo: String) -> Result<String> {
-        status(&repository(&repo)?, &app()?).await
+        status(&scope(&repo)?, &app()?).await
     }
     async fn authorize(&self, repo: String, write: bool) -> Result<String> {
         let app = app()?;
-        let repo = repository(&repo)?;
+        let repo = scope(&repo)?;
         requests(|q| {
             q.retain(|_, a| a.repo != repo || a.app != app);
             check(q.len() < 64 && q.values().filter(|a| a.app == app).count() < 8)?;
@@ -284,6 +363,7 @@ impl ApiHandler for Github {
                 Ask {
                     who: user()?,
                     deciding: false,
+                    reviewed: None,
                     app,
                     repo,
                     write,
@@ -323,27 +403,31 @@ impl ApiHandler for Github {
         job: String,
         operation: String,
     ) -> Result<String> {
-        let repo = repository(&repo)?;
+        let repo = scope(&repo)?;
         let app = app()?;
         let before = read().await?;
         let (c, g) = before.access(&repo, &app).ok_or_else(refused)?;
         check(g.id == grant)?;
-        let reply = send(c, g.write, &job, &operation).await?;
+        let reply = send(c, &repo, g.write, &job, &operation).await?;
         // Replacing a connection, downgrading or revoking access invalidates
         // in-flight replies too. Requests already sent can still take effect.
         check(
             read()
                 .await?
                 .access(&repo, &app)
-                .is_some_and(|(now, active)| now.version == c.version && active == g),
+                .is_some_and(|(now, active)| {
+                    now.repo == c.repo && now.version == c.version && active == g
+                }),
         )?;
         Ok(reply)
     }
     async fn cancel(&self, repo: String, job: String) -> Result<()> {
-        app()?;
+        let app = app()?;
         check(valid(&job))?;
+        let catalog = read().await?;
+        let (c, _) = catalog.access(&scope(&repo)?, &app).ok_or_else(refused)?;
         // Supervisor keys cancellation by originating app + service + connection.
-        credential(&repository(&repo)?, json!({"action":"cancel","job":job})).await?;
+        credential(&c.repo, json!({"action":"cancel","job":job})).await?;
         Ok(())
     }
     async fn settings(&self) -> Result<String> {
@@ -356,7 +440,10 @@ impl ApiHandler for Github {
                 let grants = c
                     .grants
                     .iter()
-                    .map(|g| json!({"app":g.app,"write":g.write}))
+                    .map(|g| {
+                        let (app, repo) = g.parts(c);
+                        json!({"app":app,"repo":repo,"write":g.write})
+                    })
                     .collect::<Vec<_>>();
                 json!({"repo":c.repo,"write":c.write,"grants":grants})
             })
@@ -367,13 +454,27 @@ impl ApiHandler for Github {
         let who = owner()?;
         let ask = pending(&id)?;
         let catalog = read().await?;
-        let usable = if let Some(c) = catalog.get(&ask.repo) {
+        let source = catalog.connection(&ask.repo);
+        let usable = if let Some(c) = source {
             (!ask.write || c.write) && ready(c).await?["ready"] == true
         } else {
             false
         };
+        requests(|q| {
+            let pending = q
+                .get_mut(&id)
+                .filter(|a| a.answer.is_none() && !a.deciding)
+                .ok_or_else(refused)?;
+            if pending.reviewed.is_some() {
+                check(source.is_some_and(|c| reviewed(pending, c)))?;
+            }
+            pending.reviewed = source
+                .filter(|_| usable)
+                .map(|c| (c.repo.clone(), c.version.clone()));
+            Ok(())
+        })?;
         Ok(
-            json!({"user":who,"repo":ask.repo,"app":ask.app,"write":ask.write,"usable":usable})
+            json!({"user":who,"repo":ask.repo,"app":ask.app,"write":ask.write,"usable":usable,"connection":source.map(|c| &c.repo)})
                 .to_string(),
         )
     }
@@ -382,18 +483,27 @@ impl ApiHandler for Github {
         let ask = pending(&id)?;
         if allow {
             let catalog = read().await?;
-            let c = catalog.get(&ask.repo).ok_or_else(refused)?;
-            check(ready(c).await?["ready"] == true)?;
+            let c = catalog.connection(&ask.repo).ok_or_else(refused)?;
+            check(reviewed(&ask, c) && ready(c).await?["ready"] == true)?;
             // While the write is pending, polls still see a pending request.
             requests(|q| {
                 let a = q
                     .get_mut(&id)
-                    .filter(|a| a.answer.is_none() && !a.deciding)
+                    .filter(|a| a.answer.is_none() && !a.deciding && reviewed(a, c))
                     .ok_or_else(refused)?;
                 a.deciding = true;
                 Ok(())
             })?;
-            let saved = edit(|catalog| catalog.allow(&ask, &c.version)).await;
+            let saved = edit(|catalog| {
+                requests(|q| check(q.get(&id).is_some_and(|a| a.deciding && a.answer.is_none())))?;
+                check(
+                    catalog
+                        .connection(&ask.repo)
+                        .is_some_and(|current| reviewed(&ask, current)),
+                )?;
+                catalog.allow(&ask, &c.version)
+            })
+            .await;
             requests(|q| {
                 let a = q.get_mut(&id).ok_or_else(refused)?;
                 a.deciding = false;
@@ -409,7 +519,7 @@ impl ApiHandler for Github {
     }
     async fn connect(&self, repo: String, write: bool, ticket: String) -> Result<String> {
         owner()?;
-        let repo = repository(&repo)?;
+        let repo = scope(&repo)?;
         let (ticket, action) = if ticket.is_empty() {
             let ticket = random()?;
             let action = json!({"action":"setup","ticket":ticket,"policy":policy(&repo,write)});
@@ -432,7 +542,7 @@ impl ApiHandler for Github {
     }
     async fn disconnect(&self, repo: String) -> Result<()> {
         owner()?;
-        let repo = repository(&repo)?;
+        let repo = scope(&repo)?;
         credential(&repo, json!({"action":"forget"})).await?;
         edit(|catalog| {
             catalog.connections.retain(|c| c.repo != repo);
@@ -447,14 +557,28 @@ impl ApiHandler for Github {
     async fn branches(&self, repo: String, page: u32) -> Result<String> {
         owner()?;
         let catalog = read().await?;
-        let c = catalog.get(&repository(&repo)?).ok_or_else(refused)?;
-        send(
+        let repo = scope(&repo)?;
+        let c = catalog.connection(&repo).ok_or_else(refused)?;
+        let op = if repo == ALL {
+            "repositories"
+        } else {
+            "branches"
+        };
+        let result = send(
             c,
+            &repo,
             false,
             &random()?,
-            &json!({"op":"branches","page":page}).to_string(),
+            &json!({"op":op,"page":page}).to_string(),
         )
-        .await
+        .await?;
+        check(
+            read()
+                .await?
+                .connection(&repo)
+                .is_some_and(|active| active.repo == c.repo && active.version == c.version),
+        )?;
+        Ok(result)
     }
 }
 pcp::export! {

@@ -2,9 +2,11 @@
 
 The `github` app owns GitHub.com credentials. Its view lets you connect repositories in Vault, inspect branches and manage access. Its client plugin implements a closed set of Git operations usable from other installed applications even when the GitHub page is closed. No service, companion process or local token file is required.
 
-## Connect a repository
+## Connect once
 
-In Home, open **GitHub**, enter `owner/repository`, choose fetch or fetch and push, then select **Connect in Vault**. Create a fine-grained token on GitHub restricted to this repository, with the matching Contents permission. Enter it only in Vault. Use **Branches** to check it. Only the owner view can create, replace or disconnect a credential.
+Choose **All repositories this token can access** or **One repository only**. To limit the connection to one repository, enter its GitHub URL or `owner/repository`. Select **Fetch only** or **Fetch and push**, then **Add token in Vault**. Review the request and paste your fine-grained token only in Vault. The connection cannot expand the permissions GitHub gave the token.
+
+The repository list shows what this connection can access. An all-repositories grant also follows future changes in the token’s coverage. Keep the connection broad and approve a single repository at a time if you prefer. Each app needs its own grant. Removing one repository grant leaves an independently approved all-repositories grant in place.
 
 When an app requests access, Home opens GitHub. Verify the requesting account, repository and scope before granting access. Choose **Return** to continue. Later use **Revoke** for one app or **Disconnect** for everyone on this device. Previously transmitted requests may still complete. Revoke the original token on GitHub to invalidate it everywhere.
 
@@ -19,12 +21,17 @@ Declare `github` as a dependency and import [github-client-api](client-plugin/ap
 3. `poll(id)` returns a JSON string containing `pending: true`, a denial, or a ready grant. Requests expire after ten minutes and are discarded at sign-in. The caller may also refresh via `status`. A ready reply includes `write` and an opaque app grant. Each grant is specific to this Home user, device, app, repository and Vault version. Replacing the credential invalidates all grants for it.
 4. `execute(repo, grant, job, operation)` takes a fresh 32-digit lowercase hexadecimal job id and a JSON-encoded operation. The result contains HTTP status, selected pagination headers and the successful response body as a string. Non-success response bodies are withheld. `cancel(repo, job)` targets only this caller’s pending job. `release(repo)` removes only its own grant.
 
+### Repository discovery
+
+Request `authorize("*", false)` for read access across the connected repositories. After approval, call `execute` with that grant, `"*"` and the operation `{"op":"repositories","page":1}`. Use a concrete repository for file, history and branch operations. Use the exact repository name in the initial request when you need only one.
+
 ### Operations
 
 The [decoder](client-plugin/src/operation.rs) rejects unknown operations and fields. Each operation carries an `op` string, for example `{"op":"branches","page":1}`. Object identifiers are 40 lowercase hexadecimal digits. Pages start at 1.
 
 | Operation | Additional fields |
 | --- | --- |
+| `repositories` | `page` (all-repositories grant) |
 | `repository` | None |
 | `branches` | `page` (100 per page) |
 | `branch`, `ref` | `branch` |
@@ -48,6 +55,15 @@ The last five operations require push access. Branch updates always set `force` 
 - App permissions persist across sessions on this device. The browser page must stay open until the Vault setup result has been recorded. If interrupted, reconnect in the GitHub app. Revoking access cannot stop a GitHub request that already left the browser.
 
 ## Build and test
+
+Open this release in PsiDE and choose Verify for an independent rebuild. In a terminal, use the SDK selected by `pside.lock` from the root of the extracted source.
+
+```sh
+clpsi pside build . --sdk /path/to/sdk --clean --out ../release
+clpsi pside verify ../release --sdk /path/to/sdk
+```
+
+### Platform maintainer tests
 
 From the user package workspace with the matching Psibase toolchain, run the following commands.
 

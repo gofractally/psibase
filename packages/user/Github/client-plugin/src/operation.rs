@@ -1,4 +1,4 @@
-// Only the GitHub data API for the selected repository. The view supplies
+// GitHub data API for a concrete repository, or account discovery. The view supplies
 // neither an origin nor a credential name, headers or arbitrary route policy.
 // Supervisor enforces this same policy on every use of the saved grant.
 use psibase_client_plugin::{kind, Error, Result};
@@ -30,9 +30,25 @@ pub(super) fn repository(repo: &str) -> Result<String> {
     Ok(repo.to_ascii_lowercase())
 }
 
+// The account-wide selector is never interpolated into a URL. Only the
+// installed policy contains placeholders. Every object request is concrete.
+pub(super) const ALL: &str = "*";
+pub(super) fn scope(input: &str) -> Result<String> {
+    if input == ALL {
+        Ok(ALL.into())
+    } else {
+        repository(input)
+    }
+}
 pub(super) fn policy(repo: &str, write: bool) -> Value {
-    let base = format!("/repos/{repo}");
-    let mut routes = vec![json!({"method":"GET","path":base})];
+    let mut routes = Vec::new();
+    let (label, base) = if repo == ALL {
+        routes.push(json!({"method":"GET","path":"/user/repos"}));
+        ("All accessible repositories", "/repos/:owner/:repo".into())
+    } else {
+        (repo, format!("/repos/{repo}"))
+    };
+    routes.push(json!({"method":"GET","path":base}));
     for suffix in [
         "branches",
         "commits",
@@ -52,12 +68,15 @@ pub(super) fn policy(repo: &str, write: bool) -> Value {
             .push(json!({"method":"PATCH","path":format!("{base}/git/refs/heads"),"prefix":true}));
     }
     json!({
-        "label": format!("{} · {}", repo, if write { "fetch + push" } else { "fetch" }),
+        "label": format!("{} · {}", label, if write { "fetch + push" } else { "fetch" }),
         "origin":"https://api.github.com", "auth":"bearer", "delegated":true, "routes":routes
     })
 }
 
 pub(super) fn slot(repo: &str) -> String {
+    if repo == ALL {
+        return "github-account".into();
+    }
     let digest = ipfs_core::sha256(format!("github/repo/v1\n{repo}").as_bytes());
     let mut name = String::from("github-");
     for byte in &digest[..28] {
@@ -89,6 +108,9 @@ struct Identity {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Operation {
+    Repositories {
+        page: u32,
+    },
     Repository {},
     Branches {
         page: u32,
@@ -194,9 +216,20 @@ pub(super) fn request(repo: &str, write: bool, operation: &str) -> Result<Value>
     ensure(operation.len() <= 12 * 1024 * 1024)?;
     let op: Operation = serde_json::from_str(operation).map_err(|_| invalid())?;
     use Operation::*;
+    let base = if repo == ALL {
+        ensure(matches!(op, Repositories { .. }))?;
+        String::from("/user/repos")
+    } else {
+        ensure(!matches!(op, Repositories { .. }))?;
+        format!("/repos/{}", repository(repo)?)
+    };
     let get = |p: String| ("GET", p, None);
     let post = |p: &str, v: Value| ("POST", p.to_owned(), Some(v));
     let (method, suffix, body) = match op {
+        Repositories { page: n } => get(format!(
+            "?per_page=100&page={}&sort=full_name&direction=asc",
+            page(n)?
+        )),
         Repository {} => get(String::new()),
         Branches { page: n } => get(format!("/branches?per_page=100&page={}", page(n)?)),
         Branch { branch } => get(format!("/branches/{}", branch_name(&branch, true)?)),
@@ -293,7 +326,7 @@ pub(super) fn request(repo: &str, write: bool, operation: &str) -> Result<Value>
             Some(json!({"sha":oid(&sha)?,"force":false})),
         ),
     };
-    let mut req = json!({"action":"request","method":method,"path":format!("/repos/{repo}{suffix}"),
+    let mut req = json!({"action":"request","method":method,"path":format!("{base}{suffix}"),
        "headers":{"accept":"application/vnd.github+json","x-github-api-version":"2026-03-10"}});
     if let Some(body) = body {
         req["headers"]["content-type"] = json!("application/json");

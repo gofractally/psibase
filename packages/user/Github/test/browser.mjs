@@ -29,15 +29,21 @@ export const clientPlugin=()=>({
     return JSON.stringify({user:who,app:"pside",repo:"studio/tickets",write:true,usable:repos.some(r=>r.repo==="studio/tickets")});
    case "connect":
     if(!args.ticket)return JSON.stringify({pending:true,ticket:id});
-    if(args.ticket!==id||args.repo!=="studio/tickets"||!args.write)throw Error();
-    repos.push({repo:args.repo,write:true,grants:[]});
+    if(args.ticket!==id || !["studio/tickets","studio/hello","*"].includes(args.repo)) throw Error();
+    repos.push({repo:args.repo,write:args.write,grants:args.repo==="*"?
+      [{app:"pside",repo:"*",write:false},{app:"git",repo:"studio/tickets",write:false}]:[]});
     return JSON.stringify({ready:true});
    case "decide":
     if(args.id!==id||!args.allow)throw Error();
     repos[1].grants.push({app:"pside",write:true});
     return;
-   case "branches":return JSON.stringify({status:200,body:JSON.stringify([{name:"main",commit:{sha:"abcde".repeat(8)},protected:true}])});
-   case "revoke":repos.find(r=>r.repo===args.repo).grants=[];return;
+   case "branches":
+     if(args.repo==="*") return JSON.stringify({status:200,body:JSON.stringify([
+       {full_name:"Studio/Tickets",private:true},{full_name:"Studio/Samples"},{full_name:"<img>"}])});
+     return JSON.stringify({status:200,body:JSON.stringify([{name:"main",commit:{sha:"abcde".repeat(8)},protected:true}])});
+   case "revoke":
+     for (const row of repos) row.grants=row.grants.filter(g=>g.app!==args.app||(g.repo||row.repo)!==args.repo);
+     return;
    case "disconnect":repos=repos.filter(r=>r.repo!==args.repo);return;
    default:throw Error("Unknown action");
   }
@@ -129,6 +135,41 @@ for (const engine of ["chromium", "webkit"]) {
     await el("review").waitFor({ state: "hidden" });
     await el("empty").waitFor();
     assert.equal(await page.locator("article").count(), 0);
+    await page.goto("https://github.test/");
+    await el("connect").waitFor();
+    assert.equal(await el("coverage").inputValue(),"all");
+    assert.equal(await el("connect").innerText(),"Add token in Vault");
+    assert.equal(await el("scope-select").inputValue(),"read");
+    assert(await el("repo-field").isHidden());
+    assert(await page.evaluate(()=>document.body.scrollWidth <= innerWidth));
+    if (process.env.PSIDE_SCREENSHOTS) await page.screenshot({path:resolve(process.env.PSIDE_SCREENSHOTS,engine+"-setup-mobile.png"),fullPage:true});
+    await page.setViewportSize({width:1160,height:846});
+    if (process.env.PSIDE_SCREENSHOTS) await page.screenshot({path:resolve(process.env.PSIDE_SCREENSHOTS,engine+"-setup.png")});
+    await el("connect").click();
+    assert.match(await el("review-detail").innerText(),/private and future/);
+    await el("cancel").click();
+    assert.equal(await page.evaluate(()=>window.seen.filter(([k])=>k==="connect").length),0);
+    await el("connect").click();
+    await el("proceed").click();
+    const all=page.locator("article").filter({hasText:"All accessible repositories"});
+    await all.getByText("List repositories",{exact:true}).click();
+    await all.getByText("studio/tickets · private",{exact:true}).waitFor();
+    assert.equal(await all.locator("img").count(),0);
+    await all.locator("input").fill("tickets");
+    assert.equal(await all.locator("li[data-repo]:visible").count(),1);
+    await all.getByText("Branches",{exact:true}).first().click();
+    await all.getByText("main",{exact:false}).waitFor();
+    await all.locator(".grant").filter({hasText:"@git"}).getByText("Revoke").click();
+    await all.locator(".grant").filter({hasText:"@git"}).waitFor({state:"detached"});
+    assert.equal(await all.locator(".grant").count(),1);
+    assert.deepEqual(await page.evaluate(()=>window.seen.filter(([k])=>k==="revoke").at(-1)),
+      ["revoke",{app:"git",repo:"studio/tickets"}]);
+    await el("coverage").selectOption("one");
+    await el("repo").fill("https://github.com.evil.test/owner/app");
+    assert(await el("connect").isDisabled());
+    await el("repo").fill("https://github.com/Studio/Hello.git");
+    await el("connect").click();
+    await page.locator("article").filter({hasText:"studio/hello"}).waitFor();
     assert.deepEqual(errors, []);
     console.log(engine, "GitHub owner and permission controls passed");
   } finally {

@@ -1,4 +1,5 @@
 use super::*;
+use operation::repository;
 
 const REPO: &str = "team/tools";
 const OID: &str = "1234567890abcdef1234567890abcdef12345678";
@@ -21,6 +22,7 @@ fn grant_rotation_and_revocation_are_scoped() {
     let mut a = Ask {
         who: "alice".into(),
         deciding: false,
+        reviewed: None,
         app: "pside".into(),
         repo: REPO.into(),
         write: false,
@@ -162,4 +164,175 @@ fn rejects_arbitrary_routes_and_malformed_operations() {
         response(json!({"status":403,"body":"private error","headers":{"authorization":"secret"}}))
             .unwrap();
     assert!(!sanitized.contains("private") && !sanitized.contains("secret"));
+}
+
+fn ask_for(repo: &str, write: bool) -> Ask {
+    Ask {
+        who: "alice".into(),
+        deciding: false,
+        reviewed: None,
+        app: "pside".into(),
+        repo: repo.into(),
+        write,
+        expires: 1,
+        answer: None,
+    }
+}
+
+#[test]
+fn account_policy_and_listing_are_explicit_and_distinct_from_repo_actions() {
+    assert_eq!(scope("*").unwrap(), ALL);
+    for bad in ["", " *", "*/x", "team/*", ":owner/:repo", "/user/repos"] {
+        assert!(scope(bad).is_err());
+    }
+    assert_eq!(slot(ALL), "github-account");
+    assert_ne!(slot(REPO), slot(ALL));
+    let read = policy(ALL, false);
+    let write = policy(ALL, true);
+    assert_eq!(
+        read["routes"][0],
+        json!({"method":"GET","path":"/user/repos"})
+    );
+    assert!(read["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["method"] == "GET"));
+    assert_eq!(
+        write["routes"].as_array().unwrap()[1..],
+        policy(":owner/:repo", true)["routes"].as_array().unwrap()[..]
+    );
+    let status = json!({"ready":true, "policy":write});
+    assert!(matches_policy(ALL, true, &status));
+    assert!(!matches_policy(REPO, true, &status));
+    assert!(!matches_policy(ALL, false, &status));
+
+    let list = json!({"op":"repositories","page":2});
+    let request = operation::request(ALL, false, &list.to_string()).unwrap();
+    assert_eq!(
+        request["path"],
+        "/user/repos?per_page=100&page=2&sort=full_name&direction=asc"
+    );
+    assert_eq!(request["method"], "GET");
+    assert!(build(true, list).is_err());
+    for op in [
+        json!({"op":"repository"}),
+        json!({"op":"repositories","page":0}),
+        json!({"op":"repositories","page":1,"repo":REPO}),
+        json!({"op":"branches","page":1}),
+        json!({"op":"putBlob","content":"YWJj"}),
+    ] {
+        assert!(operation::request(ALL, true, &op.to_string()).is_err());
+    }
+    assert!(operation::request("team/*", false, r#"{"op":"repository"}"#).is_err());
+}
+
+#[test]
+fn one_token_can_grant_one_repo_without_account_discovery() {
+    let mut catalog = Catalog::default();
+    let version = random().unwrap();
+    catalog.bind(ALL, &version, true).unwrap();
+    assert!(catalog.access(REPO, "pside").is_none());
+    catalog.allow(&ask_for(REPO, false), &version).unwrap();
+    let (connection, grant) = catalog.access(REPO, "pside").unwrap();
+    assert_eq!(connection.repo, ALL);
+    assert_eq!(grant.parts(connection), ("pside", REPO));
+    assert!(!grant.write);
+    for repo in [ALL, "team/private", "other/repo"] {
+        assert!(catalog.access(repo, "pside").is_none());
+    }
+    assert!(catalog.access(REPO, "git").is_none());
+    assert!(origin("pside/team/tools", "pside/team/tools").is_err());
+    assert!(catalog
+        .allow(
+            &Ask {
+                app: "pside/team/tools".into(),
+                ..ask_for(ALL, true)
+            },
+            &version
+        )
+        .is_err());
+    catalog.revoke(REPO, "pside");
+    assert!(catalog.access(REPO, "pside").is_none());
+}
+
+#[test]
+fn blanket_access_and_single_repo_grants_have_independent_lifetimes() {
+    let mut catalog = Catalog::default();
+    let (account, token) = (random().unwrap(), random().unwrap());
+    catalog.bind(ALL, &account, true).unwrap();
+    catalog.allow(&ask_for(ALL, false), &account).unwrap();
+    let all = catalog.access(ALL, "pside").unwrap().1.clone();
+    assert!(!all.write);
+    assert_eq!(catalog.access("team/new", "pside").unwrap().1.id, all.id);
+    catalog.allow(&ask_for(REPO, true), &account).unwrap();
+    let exact = catalog.access(REPO, "pside").unwrap().1.clone();
+    assert!(exact.write);
+    assert_ne!(exact.id, all.id);
+    assert_eq!(catalog.access(ALL, "pside").unwrap().1.id, all.id);
+    catalog.revoke(ALL, "pside");
+    assert!(catalog.access(ALL, "pside").is_none());
+    assert!(catalog.access("team/new", "pside").is_none());
+    assert_eq!(catalog.access(REPO, "pside").unwrap().1.id, exact.id);
+    catalog.bind("team/new", &token, true).unwrap();
+    catalog.allow(&ask_for("team/new", false), &token).unwrap();
+    catalog.bind(ALL, &random().unwrap(), false).unwrap();
+    assert!(catalog.access(REPO, "pside").is_none());
+    assert!(catalog.access("team/new", "pside").is_some());
+    assert!(catalog.allow(&ask_for(ALL, false), &account).is_err());
+}
+
+#[test]
+fn read_only_token_cannot_be_upgraded_by_grants_and_separate_connection_wins() {
+    let mut c = Catalog::default();
+    let (all, own) = (random().unwrap(), random().unwrap());
+    c.bind(ALL, &all, false).unwrap();
+    for repo in [ALL, REPO] {
+        assert!(c.allow(&ask_for(repo, true), &all).is_err());
+    }
+    c.allow(&ask_for(REPO, false), &all).unwrap();
+    c.bind(REPO, &own, true).unwrap();
+    assert!(c.allow(&ask_for(REPO, false), &all).is_err());
+    c.allow(&ask_for(REPO, true), &own).unwrap();
+    let (connection, g) = c.access(REPO, "pside").unwrap();
+    assert!(g.write);
+    assert_eq!(connection.repo, REPO);
+    c.revoke(REPO, "pside");
+    assert!(c.access(REPO, "pside").is_none());
+}
+
+#[test]
+fn reviewing_a_grant_does_not_approve_a_replacement_credential() {
+    let mut catalog = Catalog::default();
+    let version = random().unwrap();
+    catalog.bind(ALL, &version, true).unwrap();
+    let mut ask = ask_for(REPO, false);
+    assert!(!reviewed(&ask, catalog.connection(REPO).unwrap()));
+    ask.reviewed = Some((ALL.into(), version.clone()));
+    assert!(reviewed(&ask, catalog.connection(REPO).unwrap()));
+    catalog.bind(ALL, &random().unwrap(), true).unwrap();
+    assert!(!reviewed(&ask, catalog.connection(REPO).unwrap()));
+    catalog.bind(REPO, &version, true).unwrap();
+    assert!(!reviewed(&ask, catalog.connection(REPO).unwrap()));
+}
+
+#[test]
+fn account_results_expose_only_names_and_privacy_not_grant_metadata() {
+    let reply = |rows: Value| {
+        discovery(json!({"status":200,"body":rows.to_string(),"headers":{"link":"not used"}}))
+    };
+    let result = reply(json!([{"full_name":"Example/Tools","private":false,
+        "permissions":{"push":true},"owner":{"login":"private metadata"},"write":true},
+        {"full_name":"example/notes"}]))
+    .unwrap();
+    let body: Value = serde_json::from_str(result["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!([{"full_name":"example/tools","private":false},{"full_name":"example/notes","private":true}])
+    );
+    assert_eq!(result["headers"], json!({}));
+    assert!(reply(json!([{"full_name":"*"}])).is_err());
+    assert!(reply(json!([{"full_name":"other/repo/xxx"}])).is_err());
+    assert!(reply(json!([{"full_name":"https://github.com/owner/repo"}])).is_err());
+    assert!(reply(json!(vec![json!({"full_name":REPO}); 101])).is_err());
 }
