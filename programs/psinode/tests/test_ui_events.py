@@ -748,7 +748,9 @@ class TestUiEvents(unittest.TestCase):
             # A packed QueryResult: [u32 14], sub, block, status, where the body is
             kind, fixed, got, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
             self.assertEqual((kind, fixed, got, status, at), (RESULT, 14, sub, 200, 14))
-            self.assertIn('refBlockSuffix', json.loads(bytes(message[5 + at:])))
+            # (the body: the packed head a signer reads, 67 bytes, the first its size)
+            body = bytes(message[5 + at:])
+            self.assertEqual((len(body), body[0]), (67, 66))
             return block
         async def events(ws):
             message = await recv(ws)

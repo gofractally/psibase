@@ -863,7 +863,18 @@ impl SharedDatabaseImpl {
                     return fail("the head of the fork database is not a block id");
                 };
                 match load_revision(&s, &top_root, &id)? {
-                    Some(head) => head,
+                    Some(head) => {
+                        // Before the new genesis, the deployment root used exactly
+                        // (30, 0). A recent-block key always has a fourth byte.
+                        // Refuse the old directory before replacing the head cache.
+                        let legacy_root = [head.native_prefix, 0, 30, 0];
+                        if s.get_into(&head.trees[OBJECTIVE_TREE], &legacy_root, None, None)? {
+                            return fail(
+                                "Legacy deployment directory in native table 30; use a fresh chain directory",
+                            );
+                        }
+                        head
+                    }
                     None => return fail("the head block has no entry in the fork database"),
                 }
             }

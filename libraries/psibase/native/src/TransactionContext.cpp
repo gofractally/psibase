@@ -357,12 +357,16 @@ namespace psibase
             {
                self.blockContext.modifiedAuthAccounts.insert(service.service);
             }
+            // The first block's code is held to the checks of any stored
+            // code: one stream, the stated size, admission.
+            const auto module = storedCodeModule(
+                {reinterpret_cast<const std::uint8_t*>(service.code.data()), service.code.size()},
+                service.inflatedSize);
             if (service.vmType == 0)
-               self.admitCode(
-                   sha256(service.code.data(), service.code.size()),
-                   {reinterpret_cast<const char*>(service.code.data()), service.code.size()},
-                   service.vmVersion);
-            setCode(db, service.service, service.vmType, service.vmVersion,
+               self.admitCode(sha256(service.code.data(), service.code.size()),
+                              {reinterpret_cast<const char*>(module.data()), module.size()},
+                              service.vmVersion);
+            setCode(db, service.service, service.vmType, service.vmVersion, service.inflatedSize,
                     {service.code.data(), service.code.size()});
          }
       }
@@ -436,7 +440,10 @@ namespace psibase
       check(signedTransaction.proofs.size() == claimsView.size(),
             "proofs and claims must have same size");
       auto id = sha256(signedTransaction.transaction.data(), signedTransaction.transaction.size());
-      execVerifyProof(id, claimsView[i].unpack(), signedTransaction.proofs[i]);
+      // What the keys signed is not the id but the hash over it and the
+      // id of the block the transaction names (BlockContext::signedHashOf)
+      execVerifyProof(blockContext.signedHashOf(signedTransaction, id), claimsView[i].unpack(),
+                      signedTransaction.proofs[i]);
    }
    catch (const accounting::Cancelled&)
    {

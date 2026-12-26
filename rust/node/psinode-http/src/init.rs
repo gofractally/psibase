@@ -377,7 +377,10 @@ fn load_local_packages(
     for package in packages {
         node.log(Level::Info, &format!("Loading {}", package.meta.name));
         for (account, code, info) in &package.services {
-            let code_hash = psibase::sha256(code);
+            // A package holds the module as it was built: whoever stores
+            // it compresses it and states its length.
+            let code_by_hash = CodeByHashRow::of_module(code, 0, 0);
+            let code_hash = code_by_hash.codeHash;
             let code_row = CodeRow {
                 codeNum: *account,
                 flags: info.parse_flags(),
@@ -392,12 +395,6 @@ fn load_local_packages(
             tc.admit_code(&code_hash, code, 0, true)?;
             bc.db
                 .kv_put(DbId::NativeSubjective, &code_row.key(), &code_row)?;
-            let code_by_hash = CodeByHashRow {
-                codeHash: code_hash,
-                vmType: 0,
-                vmVersion: 0,
-                code: code.clone(),
-            };
             bc.db
                 .kv_put(DbId::NativeSubjective, &code_by_hash.key(), &code_by_hash)?;
             if let Some(server) = info.server {
@@ -707,7 +704,7 @@ pub fn initialize_database(
                 for (_, code, _) in &package.services {
                     // (Code that is not admissible stops the load with the
                     // reason, where it is stored: `load_local_packages`.)
-                    let code_hash = psibase::sha256(code);
+                    let code_hash = CodeByHashRow::of_module(code, 0, 0).codeHash;
                     if tc.admit_code(&code_hash, code, 0, true).is_ok() {
                         tc.precompile_for_serve(&code_hash, 0, code)?;
                     }

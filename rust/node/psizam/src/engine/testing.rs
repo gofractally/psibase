@@ -440,9 +440,14 @@ fn clone_class(error: &CallError) -> CallError {
 /// of `cpp-reference/vm-reference`, and so are the lines:
 ///
 /// ```text
-/// [--profile strict|performance] [--pool N] [--debug]
+/// [--profile strict|performance] [--version N] [--pool N] [--debug]
 /// [--mode module|service|local] [--set member=value]... FILE.wasm [STEP]...
 /// ```
+///
+/// `--version N` is the code version (`vmVersion`) the module is admitted
+/// and compiled under: its float profile and, for version 2, tail calls
+/// (`doc/consensus/tail-calls.md`). Without it the version is the
+/// profile's: 0 for strict, 1 for performance.
 ///
 /// Steps, in order, on one instance:
 ///
@@ -470,6 +475,7 @@ fn clone_class(error: &CallError) -> CallError {
 pub fn run_scenario(args: &[String]) -> Result<String, String> {
     let mut out = String::new();
     let mut profile = FloatProfile::Strict;
+    let mut version: Option<u8> = None;
     let mut pool = 0u32;
     let mut debug = false;
     let mut scope = Scope::Module;
@@ -478,7 +484,7 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
     let mut file = None;
     while let Some(arg) = rest.next() {
         match arg.as_str() {
-            "--profile" | "--pool" | "--mode" | "--set" => {}
+            "--profile" | "--version" | "--pool" | "--mode" | "--set" => {}
             "--debug" => {
                 debug = true;
                 continue;
@@ -500,6 +506,7 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
                     _ => return Err(format!("unknown profile {value}")),
                 }
             }
+            "--version" => version = Some(value.parse().map_err(|_| "bad --version".to_string())?),
             "--pool" => pool = value.parse().map_err(|_| "bad --pool".to_string())?,
             "--mode" => {
                 scope = match value {
@@ -527,10 +534,10 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
     let steps: Vec<&String> = rest.collect();
     let wasm = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
 
-    let vm_version = match profile {
+    let vm_version = version.unwrap_or(match profile {
         FloatProfile::Strict => 0,
         FloatProfile::Performance => 1,
-    };
+    });
     let admitted = match crate::admission::admit_with(&wasm, &options, vm_version, scope) {
         Ok(admitted) => admitted,
         Err(refusal) => {
@@ -545,11 +552,16 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
     );
 
     let imports = host_imports::<Double>()?;
-    let engine_options = if pool != 0 {
+    // The engine of the code version, as `Runtimes` makes it.
+    let profile = admitted.float_profile;
+    let mut engine_options = if pool != 0 {
         EngineOptions::pooled(profile, debug, pool)
     } else {
         EngineOptions::unpooled(profile, debug)
     };
+    if crate::admission::admits_tail_calls(vm_version) {
+        engine_options = engine_options.with_tail_calls();
+    }
     let runtime = Rc::new(Runtime::new(engine_options, &imports)?);
     let module = match runtime
         .engine()

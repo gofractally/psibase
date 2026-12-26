@@ -3157,6 +3157,26 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
          result.row = sd::Bytes(row->begin(), row->end());
       return result;
    };
+   // Two deltas in order: the second is applied to the state the first
+   // left (one delta holds one record of a key). The first is taken.
+   auto afterBoth = [&](const sd::Bytes& first, const sd::Bytes& second, const sd::Bytes& key)
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      After    result;
+      sd::apply(db, first);
+      try
+      {
+         sd::apply(db, second);
+      }
+      catch (sd::Fault& e)
+      {
+         result.refusal = e.what();
+      }
+      if (auto row = db.kvGetRaw(DbId::native, chars(key)))
+         result.row = sd::Bytes(row->begin(), row->end());
+      return result;
+   };
    auto putOf = [](std::uint32_t database, const sd::Bytes& key, const sd::Bytes& value)
    {
       sd::Writer out{7, 7};
@@ -3170,10 +3190,11 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       return out.finish();
    };
 
-   // A row of every table a delta may write. The code is no module: it is
+   // A row of every table a delta may write. The code is a stream of
+   // bytes that are no module: it is held to the rule for stored code, and
    // neither admitted nor compiled when a delta brings it.
    const std::vector<std::uint8_t> code{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
-   const CodeByHashRow codeByHash{.codeHash = sha256(code.data(), code.size()), .code = code};
+   const CodeByHashRow             codeByHash = codeRowOfModule(code, 0, 0);
    const CodeRow        codeRow{.codeNum = AccountNumber{"alice"}, .codeHash = codeByHash.codeHash};
    const ScheduledSnapshotRow snapshot{.blockNum = 9};
    const DeltaCommitRow       commit{.producer = AccountNumber{"prod"},
@@ -3268,6 +3289,101 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
          const auto got = after(putOf(sd::dbService, row.key, cut), row.key, DbId::service);
          CHECK(got.refusal == "");
          CHECK(got.row == std::optional{cut});
+      }
+   }
+
+   // The record of recent blocks (table 30,
+   // doc/consensus/claims-build.md, 2.2): a row is taken when it unpacks,
+   // its key is its slot's and the number its id begins with is one that
+   // writes that slot. It is never removed.
+   {
+      auto rowOf = [](std::uint8_t slot, std::uint32_t num)
+      {
+         RecentBlockRow row{.slot = slot};
+         row.blockId.fill(0xab);
+         for (int i = 0; i < 4; ++i)
+            row.blockId[i] = static_cast<std::uint8_t>(num >> (24 - 8 * i));
+         return row;
+      };
+      const std::string notItsSlot = "RecentBlockRow's block does not write its slot";
+      struct Case
+      {
+         std::uint8_t  slot;
+         std::uint32_t num;
+         std::string   refusal;
+      };
+      const Case cases[] = {
+          // (the low 7 bits of the number)
+          {5, 133, ""},
+          {5, 5, ""},
+          {127, 255, ""},
+          {0, 128, ""},
+          {6, 133, notItsSlot},
+          {5, 134, notItsSlot},
+          // (the number's high bits do not name a slot of old blocks)
+          {0x85, 133, notItsSlot},
+          // (the chain's first block: its own slot, and slot 128)
+          {2, 2, ""},
+          {0x80, 2, ""},
+          {0x82, 2, notItsSlot},
+          // (a multiple of 8,192: slot 0, and the old slot of its
+          // quotient; no other number writes an old slot)
+          {0, 8192, ""},
+          {0x81, 8192, ""},
+          {0x80, 8192, notItsSlot},
+          {0x81, 8193, notItsSlot},
+          {0x83, 3 * 8192, ""},
+          {0x80, 128 * 8192, ""},
+          {0x81, 129 * 8192, ""},
+          // (no block has the number 0 or 1)
+          {0, 0, notItsSlot},
+          {0x80, 0, notItsSlot},
+          {1, 1, notItsSlot},
+      };
+      for (const auto& item : cases)
+      {
+         INFO("slot " << unsigned{item.slot} << ", block " << item.num);
+         const auto row = rowOf(item.slot, item.num);
+         const auto key = keyOf(recentBlockKey(item.slot));
+         // (the key: the table, index 0, the slot; the row: 33 bytes)
+         CHECK(key == sd::Bytes{0, 30, 0, item.slot});
+         CHECK(packed(row).size() == 33);
+         const auto got = after(putOf(sd::dbNative, key, packed(row)), key);
+         CHECK(got.refusal == (item.refusal.empty() ? "" : text(30, item.refusal)));
+         CHECK(got.row == (item.refusal.empty() ? std::optional{packed(row)} : std::nullopt));
+      }
+      const auto row = rowOf(5, 133);
+      const auto key = keyOf(recentBlockKey(5));
+      // Bytes that are not exactly its packing
+      auto cut = packed(row);
+      cut.pop_back();
+      auto longer = packed(row);
+      longer.push_back(0);
+      for (const auto& value : {cut, longer, sd::Bytes{}})
+      {
+         const auto got = after(putOf(sd::dbNative, key, value), key);
+         CHECK(got.refusal == text(30, "RecentBlockRow has invalid format"));
+         CHECK(!got.row);
+      }
+      // The row under another slot's key, and under a longer key
+      for (const auto& other : {keyOf(recentBlockKey(6)), sd::Bytes{0, 30, 0, 5, 0}})
+      {
+         const auto got = after(putOf(sd::dbNative, other, packed(row)), other);
+         CHECK(got.refusal == text(30, "RecentBlockRow has incorrect key"));
+         CHECK(!got.row);
+      }
+      // Its removal is refused, of a row that is there and of one that is
+      // not: the row stays
+      {
+         // (there: an earlier delta put it)
+         const auto got = afterBoth(putOf(sd::dbNative, key, packed(row)),
+                                    removeOf(sd::dbNative, key), key);
+         CHECK(got.refusal == text(30, "Unrecognized key in nativeConstrained"));
+         CHECK(got.row == std::optional{packed(row)});
+      }
+      {
+         const auto got = after(removeOf(sd::dbNative, key), key);
+         CHECK(got.refusal == text(30, "Unrecognized key in nativeConstrained"));
       }
    }
 
@@ -3976,6 +4092,44 @@ TEST_CASE("a store capped below its configured size is told apart and named in o
    CHECK_FALSE(capped_store_warning({.asked = 8 * GiB, .granted = 8 * GiB, .configured = 32 * GiB}));
    CHECK_FALSE(capped_store_warning({.asked = 8 * GiB, .granted = 4 * GiB, .configured = 4 * GiB}));
    CHECK(capped_store_warning({.asked = 8 * GiB, .granted = 4 * GiB, .configured = 4 * GiB + 1}));
+}
+
+TEST_CASE("psitri refuses the legacy deployment directory but accepts recent block slots",
+          "[storage][psitri][deployment]")
+{
+   using psibase::storage::open_mode;
+   for (bool legacy : {false, true})
+   {
+      auto path = directory("deployment-reopen");
+      {
+         SharedDatabase shared(path, config, open_mode::create_new);
+         auto           writer = shared.createWriter();
+         Database       db(shared, shared.emptyRevision());
+         auto           session = db.startWrite(writer);
+         if (legacy)
+         {
+            constexpr char key[] = {0, 30, 0};
+            db.kvPutRaw(DbId::native, key, std::vector<char>(41));
+         }
+         else
+         {
+            RecentBlockRow recent{2, blockId(2)};
+            db.kvPut(DbId::native, recent.key(), recent);
+         }
+         shared.setHead(*writer, session.writeRevision(blockId(2)));
+      }
+      for (auto mode : {open_mode::read_only, open_mode::read_write})
+      {
+         if (legacy)
+         {
+            CHECK_THROWS_WITH(
+                SharedDatabase(path, config, mode),
+                "Legacy deployment directory in native table 30; use a fresh chain directory");
+         }
+         else
+            CHECK_NOTHROW(SharedDatabase(path, config, mode));
+      }
+   }
 }
 
 TEST_CASE("psitri refuses prior root-level storage layouts before creating state",

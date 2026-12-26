@@ -9,6 +9,9 @@ use helpers::*;
 
 mod endpoint;
 
+mod get;
+use get::Get;
+
 mod types;
 
 use bindings::host::auth::api as HostAuth;
@@ -55,20 +58,24 @@ fn do_post(
     .send()?)
 }
 
-fn do_get(app: String, endpoint: String) -> Result<BridgeTypes::HttpResponse, Error> {
+/// A GET of `endpoint`, as the plugin gave it, under `app`'s address. The
+/// ONE way out for `get-json` and `get-bytes`: what they ask for (`get`)
+/// changes the `Accept` and nothing else (get.rs).
+fn do_get(app: String, endpoint: String, get: Get) -> Result<BridgeTypes::HttpResponse, Error> {
     let auth_token = get_auth_token();
-    let headers = if auth_token.is_none() {
-        make_headers(&[("Accept", "application/json")])
-    } else {
-        make_headers(&[
-            ("Accept", "application/json"),
-            ("Authorization", &format!("Bearer {}", auth_token.unwrap())),
-        ])
-    };
+    let (uri, headers) = get.request(
+        &CallContext::get_app_url(&app),
+        endpoint,
+        auth_token.as_deref(),
+    );
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     Ok(HttpRequest {
-        uri: format!("{}/{}", CallContext::get_app_url(&app), endpoint),
+        uri,
         method: "GET".to_string(),
-        headers,
+        headers: make_headers(&headers),
         body: None,
     }
     .send()?)
@@ -130,13 +137,13 @@ impl Api for HostHttp {
     }
 
     fn get_json(endpoint: String) -> Result<String, Error> {
-        let endpoint = normalize_endpoint(endpoint);
-        let res = do_get(CallContext::get_sender(), endpoint)?;
+        let res = do_get(CallContext::get_sender(), endpoint, Get::Json)?;
+        Get::json(res.body).map_err(make_error)
+    }
 
-        match res.body {
-            Some(BridgeTypes::BodyTypes::Json(body)) => Ok(body),
-            _ => Err(make_error("Http response body absent or wrong type")),
-        }
+    fn get_bytes(endpoint: String) -> Result<Vec<u8>, Error> {
+        let res = do_get(CallContext::get_sender(), endpoint, Get::Bytes)?;
+        Get::bytes(res.body).map_err(make_error)
     }
 
     fn get_ws_ticket(service: String, path: String) -> Result<String, Error> {

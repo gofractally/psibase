@@ -13,7 +13,7 @@ use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow, DbId, VMOptions};
 use psizam::engine::{
     CodeKey, Compiled, EntryPoint, HostContext, Instance, InstanceLimits, ObtainError, Scope,
-    NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
+    ENTRY_NATIVE_BYTES_PER_BUDGET, ENTRY_NATIVE_STACK_BYTES,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -108,12 +108,36 @@ impl ExecutionContext {
                 Cause::Refused,
                 &format!("service account {service} cannot be used in verify mode"),
             )?;
+            // The code that checks a claim has no tail calls, whatever
+            // version a chain stores code under by default
+            // (doc/consensus/tail-calls.md, section 1). The node refuses
+            // such a row wherever it writes or takes one
+            // (`check_verify_code_version`), so no block, header or delta
+            // leads here: this is the last lock, for a row that came into
+            // a database another way.
+            check_as(
+                !psizam::admission::admits_tail_calls(code.vmVersion),
+                Cause::Refused,
+                &format!(
+                    "service account {service} cannot be used in verify mode: \
+                     its code version admits tail calls"
+                ),
+            )?;
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
+        // The engine's limit of the native stack is of one entry into a
+        // service, and the budget has to be what runs out first: 10
+        // native bytes for a byte of budget within 160 MiB, under every
+        // code version (doc/consensus/tail-calls.md, section 5). That
+        // says `max_stack_bytes` is at most 16 MiB, which the ceiling of
+        // that limit says already wherever a chain's limits are written
+        // in a block. So this refuses only a setting that came into the
+        // state without that check, as with a state loaded from a
+        // snapshot.
         check_as(
-            u64::from(options.max_stack_bytes) * NATIVE_BYTES_PER_BUDGET
-                <= SERVICE_NATIVE_STACK_BYTES,
+            u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
+                <= ENTRY_NATIVE_STACK_BYTES,
             Cause::Node,
             "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;
@@ -152,7 +176,12 @@ impl ExecutionContext {
                             // run compiles here, waits or does not go on is the
                             // node's rule; this node compiles here.
                             tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
-                            Ok(row.code)
+                            // The row holds the module compressed; it was
+                            // held to its stated size when it was written.
+                            crate::native_functions::stored_code_module(
+                                &row.code,
+                                row.inflatedSize,
+                            )
                         })
                     })
                     .map_err(|e| match e {

@@ -924,7 +924,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
  * checked actions: as many, in order, each with the same sender, service,
  * method and bytes. Synchronous: it is called where the bytes leave.
  *
- * OUTSIDE THIS COMPARISON: the tapos, and the pushed `SignedTransaction`'s
+ * OUTSIDE THIS COMPARISON: the header, and the pushed `SignedTransaction`'s
  * claims and proofs. `whyNotSigned` below is the whole comparison, of the
  * signed transaction: use that where the bytes leave.
  */
@@ -949,9 +949,12 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
  * open: the key it was asked to sign with (the public key's bytes, as a key
  * claim carries them) and the signature it answered. In the browser every
  * signature of the legacy path passes the frame's own `sign`
- * (supervisor.ts), which records them.
+ * (supervisor.ts), which records them. `digest`: the 32 bytes the key
+ * store was asked to sign, as that `sign` handed them over: what a
+ * transaction signed for a head is held to (signing-head.ts
+ * `whyNotForHead`).
  */
-export type KeyStoreSignature = { key: Uint8Array; signature: Uint8Array };
+export type KeyStoreSignature = { key: Uint8Array; signature: Uint8Array; digest?: Uint8Array };
 
 const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
 /** Why an account's own way of signing is not one the host signs with. */
@@ -984,14 +987,16 @@ const cannotUse = (how: string) =>
  * legacy plugin added a claim of its own) is refused here for EVERY client
  * plugin's transaction, and only here: after its signature was made (and
  * dropped: see supervisor.ts `checkOutgoing`). The words say so.
- * OUTSIDE THE COMPARISON, and why: the tapos (the signer's: a reference
- * block, and the account's next sequence or an expiration; the legacy
- * `transact` plugin signs a page's transaction sequenced, good for 120
- * blocks: gofractally/psibase#2512); WHICH key the user's account
- * has (the key store's and the chain's matter: this compares the claim
- * with the key that signed, not with a key read from the chain); and the
- * hash the signature is over (the chain's verify service checks the
- * signature against the transaction it receives).
+ * OUTSIDE THE COMPARISON, and why: WHICH key the user's account has (the
+ * key store's and the chain's matter: this compares the claim with the key
+ * that signed, not with a key read from the chain); and the header's
+ * expiration or sequence (the signer's: the legacy `transact` plugin signs
+ * a page's transaction sequenced, good for 120 blocks:
+ * gofractally/psibase#2512).
+ * HELD BESIDE THIS COMPARISON, where it is called (supervisor.ts
+ * `checkOutgoing`), by signing-head.ts `whyNotForHead`: the block the
+ * header names, its budget for the proofs, and the hash the signature is
+ * over, each against the one head the signing read.
  * Synchronous: it is called where the bytes leave.
  */
 export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): string | undefined => {

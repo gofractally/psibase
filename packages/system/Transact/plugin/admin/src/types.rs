@@ -3,65 +3,78 @@ use crate::bindings::host::http as Host;
 use crate::bindings::host::types::types as HostTypes;
 use crate::errors::ErrorType::*;
 use crate::replay;
-use psibase::{BlockTime, Tapos, TimePointSec};
-use serde::Deserialize;
+use crate::signing_head;
+use psibase::{SigningHead, Tapos};
 
-/// What `/common/tapos/head` answers: the head block's reference, number
-/// and time, all of one block (gofractally/psibase#2512).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeadReply {
-    ref_block_index: u8,
-    ref_block_suffix: u32,
-    #[allow(dead_code)]
-    block_num: u32,
-    time: BlockTime,
-}
-
-/// The node's head block as a signer needs it. The TIME is the chain's:
-/// this computer's clock has no part in a transaction's header.
-pub struct Head {
-    ref_block_index: u8,
-    ref_block_suffix: u32,
-    /// The block's time in whole seconds (rounded down)
-    time: TimePointSec,
-}
+/// The node's signing head, as a transaction is made and signed for it
+/// (gofractally/psibase#3275): the block the header names, with its whole
+/// id, the head's time, and the pair the budget for proofs is counted in,
+/// all of one answer of the node. The TIME is the chain's: this computer's
+/// clock has no part in a transaction's header.
+pub struct Head(SigningHead);
 
 impl Head {
-    /// Asked of the node. (A query: in a call that is made again for the
-    /// vault's signature it is answered as the first time, so the
-    /// transaction made again is the one that was signed.)
+    /// Asked of the node, as the packed record, once for a transaction:
+    /// `make_transaction` asks, inside `finish-tx`, and nothing else in
+    /// this plugin does. A head that does not name the block it says it
+    /// names is not taken (`signing_head::head_of`).
     pub fn read() -> Result<Head, HostTypes::Error> {
-        let text = Host::api::get_json("/common/tapos/head")?;
-        let reply: HeadReply = serde_json::from_str(&text).map_err(|e| {
+        let packed = Host::api::get_bytes(signing_head::ENDPOINT)?;
+        signing_head::head_of(&packed).map(Head).map_err(|why| {
             TransactionError(format!(
-                "The node did not say what its head block is ({e}): nothing was signed."
+                "The node did not say what its head block is ({why}): nothing was signed."
             ))
-        })?;
-        Ok(Head {
-            ref_block_index: reply.ref_block_index,
-            ref_block_suffix: reply.ref_block_suffix,
-            time: psibase::seconds_of(reply.time),
+            .into()
         })
     }
 
-    /// The header of a HASH-MODE transaction: it expires
+    /// The header of a transaction with `claims` claims (EVERY claim it
+    /// carries: the user's, the extra ones, the evidence ones), and the
+    /// sequence of a sequenced one.
+    ///
+    /// SEQUENCED where `account` is given (the sender of its first action,
+    /// by the name it signed in with): the head's time in seconds, or one
+    /// above the last this browser signed for the account
+    /// ([`SequenceMemory`]), which is written here, and only for a header
+    /// that is made. HASH MODE otherwise: it expires
     /// `Tapos::HASH_SIGN_AHEAD_SECONDS` after the head's time.
-    pub fn hash_tapos(&self) -> Tapos {
-        Tapos::hash(self.time, self.ref_block_index, self.ref_block_suffix)
+    ///
+    /// Where the chain's limit for proofs does not cover the claims there
+    /// is no header: the error says so and nothing is signed.
+    pub fn header(
+        &self,
+        claims: usize,
+        account: Option<&str>,
+    ) -> Result<(Tapos, Option<u32>), HostTypes::Error> {
+        replay::header(
+            &self.0,
+            claims,
+            account.map(SequenceMemory::last),
+            |sequence| {
+                if let Some(account) = account {
+                    SequenceMemory::signed(account, sequence);
+                }
+            },
+        )
+        .ok_or_else(|| {
+            TransactionError(format!(
+                "{}: nothing was signed.",
+                signing_head::limit_does_not_cover(claims)
+            ))
+            .into()
+        })
     }
 
-    /// The header of a SEQUENCED transaction of `account` (the sender of
-    /// its first action), and its sequence: the head's time in seconds, or
-    /// one above the last this browser signed for the account
-    /// ([`SequenceMemory`]). The memory is written here.
-    pub fn sequenced_tapos(&self, account: &str) -> (Tapos, u32) {
-        let sequence = replay::next_sequence(self.time.ticks(), SequenceMemory::last(account));
-        SequenceMemory::signed(account, sequence);
-        (
-            Tapos::sequenced(sequence, self.ref_block_index, self.ref_block_suffix),
-            sequence,
-        )
+    /// What the proofs of the packed transaction are over: the 32 bytes a
+    /// key signs for it and this head's block (`replay::proof_input`).
+    pub fn proof_input(&self, packed: &[u8]) -> Result<[u8; 32], HostTypes::Error> {
+        replay::proof_input(&self.0, packed).ok_or_else(|| {
+            TransactionError(format!(
+                "{}: nothing was signed.",
+                psibase::NOT_THE_HEADS_BLOCK
+            ))
+            .into()
+        })
     }
 }
 

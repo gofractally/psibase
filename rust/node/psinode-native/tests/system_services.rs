@@ -105,13 +105,7 @@ impl Chain {
             writer,
             revision,
         };
-        let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code,
-        };
+        let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService::of_module(name, flags, 1, &code);
         let mut data = GenesisActionData {
             debug: None,
             memo: String::new(),
@@ -213,6 +207,21 @@ impl Chain {
         bc
     }
 
+    /// A block whose header says that block `final_num` is final (it
+    /// says so where the chain has more than one producer; with one, every
+    /// block is final when it is written).
+    fn block_final(&self, final_num: u32) -> Rc<BlockContext> {
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, final_num).unwrap();
+        bc
+    }
+
     /// A block at this time (seconds)
     fn block_at(&self, seconds: i64) -> Rc<BlockContext> {
         let bc = BlockContext::new(
@@ -248,6 +257,39 @@ impl Chain {
     /// [`Self::act`] with the action's arguments exactly as given
     fn act_as_given(&mut self, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
         let bc = self.block();
+        self.act_in(bc, mode, action)
+    }
+
+    /// [`Self::call`] in a block in which `startBlock` ran first: for a
+    /// chain whose Transact holds every block to that.
+    fn call_started(
+        &mut self,
+        sender: &str,
+        service: &str,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        let bc = self.block();
+        bc.call_start_block().unwrap();
+        self.act_in(
+            bc,
+            DbMode::transaction(),
+            packed_empty(Action {
+                sender: account(sender),
+                service: account(service),
+                method: MethodNumber::from(method),
+                rawData: args.into(),
+            }),
+        )
+    }
+
+    /// One action by itself in this block, which is then finished
+    fn act_in(
+        &mut self,
+        bc: Rc<BlockContext>,
+        mode: DbMode,
+        action: Action,
+    ) -> Result<Vec<u8>, String> {
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(0, action);
@@ -1522,12 +1564,25 @@ fn code_by_hash(chain: &Chain, hash: &psibase::Checksum256) -> Option<psibase::C
         .unwrap()
 }
 
-fn refs(chain: &Chain, hash: &psibase::Checksum256) -> Option<u32> {
+/// setcode's count of the code rows and staged rows that name this code,
+/// with the size the code was stored with: (inflatedSize, numRefs)
+fn counted(chain: &Chain, hash: &psibase::Checksum256) -> Option<(u32, u32)> {
     setcode_row(chain, 0, &psio::to_key(&(*hash, 0u8, 1u8))).map(|row| {
-        let (h, t, v, n): (psibase::Checksum256, u8, u8, u32) = psio::from_pssz(&row).unwrap();
+        let (h, t, v, size, n): (psibase::Checksum256, u8, u8, u32, u32) =
+            psio::from_pssz(&row).unwrap();
         assert_eq!((h, t, v), (*hash, 0, 1));
-        n
+        (size, n)
     })
+}
+
+fn refs(chain: &Chain, hash: &psibase::Checksum256) -> Option<u32> {
+    counted(chain, hash).map(|(_, n)| n)
+}
+
+/// The hash the code of a module of the first block is stored under: the
+/// chain's genesis compresses it as `GenesisService::of_module` does.
+fn genesis_hash(module: &[u8]) -> psibase::Checksum256 {
+    psibase::CodeByHashRow::of_module(module, 0, 1).codeHash
 }
 
 #[test]
@@ -1535,17 +1590,31 @@ fn setcode_its_rows_checks_and_texts() {
     let mut chain = Chain::new("setcode");
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("setcode", result, text);
-    let one = module(1);
-    let two = module(2);
+    // Code is the module compressed; with it goes what it inflates to
+    // (doc/consensus/claims.md, section 5).
+    let (module_one, module_two) = (module(1), module(2));
+    let (size1, size2) = (module_one.len() as u32, module_two.len() as u32);
+    let one = psibase::compress_code(&module_one);
+    let two = psibase::compress_code(&module_two);
     let h1 = psibase::sha256(&one);
     let h2 = psibase::sha256(&two);
 
-    // init counts what the code table names: the conformance module is two accounts'
+    // init counts what the code table names, each with the size in its
+    // code's row: the conformance module is two accounts'
     assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
-    assert_eq!(refs(&chain, &psibase::sha256(CONFORMANCE_WASM)), Some(2));
-    assert_eq!(refs(&chain, &psibase::sha256(DB_WASM)), Some(1));
+    assert_eq!(
+        counted(&chain, &genesis_hash(CONFORMANCE_WASM)),
+        Some((CONFORMANCE_WASM.len() as u32, 2))
+    );
+    assert_eq!(
+        counted(&chain, &genesis_hash(DB_WASM)),
+        Some((DB_WASM.len() as u32, 1))
+    );
     assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
-    assert_eq!(refs(&chain, &psibase::sha256(CONFORMANCE_WASM)), Some(2));
+    assert_eq!(
+        counted(&chain, &genesis_hash(CONFORMANCE_WASM)),
+        Some((CONFORMANCE_WASM.len() as u32, 2))
+    );
 
     // the default version
     assert_eq!(
@@ -1566,9 +1635,25 @@ fn setcode_its_rows_checks_and_texts() {
             &mut chain,
             "setcode",
             "setDefaultVmVersion",
-            psio::to_pssz(&(2u8,)),
+            psio::to_pssz(&(3u8,)),
         ),
         "unsupported type or version",
+    );
+    // version 2 (version 1 with tail calls, doc/consensus/tail-calls.md)
+    // may be made the default
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(2u8,))
+        ),
+        nothing
+    );
+    assert_eq!(setcode_row(&chain, 3, &[]), Some(psio::to_pssz(&(2u8,))));
+    assert_eq!(
+        sc(&mut chain, "alice", "defaultVmVersion", Vec::new()),
+        Ok(psio::to_pssz(&2u8))
     );
     assert_eq!(
         sc(
@@ -1582,23 +1667,80 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(setcode_row(&chain, 3, &[]), Some(psio::to_pssz(&(1u8,))));
 
     // setCode: the account itself
-    let set = |service: &str, vm_type: u8, version: u8, code: &[u8]| {
-        psio::to_pssz(&(account(service), vm_type, version, code.to_vec()))
+    const ABOVE: &str = "the code states a size above the limit for a module";
+    const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
+    const STORED_OTHER: &str = "the code is stored with another size than was stated";
+    let set = |service: &str, vm_type: u8, version: u8, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), vm_type, version, size, code.to_vec()))
     };
     no(
-        sc(&mut chain, "bob", "setCode", set("alice", 0, 0, &one)),
+        sc(&mut chain, "bob", "setCode", set("alice", 0, 0, size1, &one)),
         "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
     );
     no(
-        sc(&mut chain, "alice", "setCode", set("alice", 1, 0, &one)),
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 1, 0, size1, &one),
+        ),
         "unsupported type or version",
     );
     no(
-        sc(&mut chain, "alice", "setCode", set("alice", 0, 2, &one)),
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 3, size1, &one),
+        ),
         "unsupported type or version",
     );
+    // The stated size of code that is new is the NODE's to hold, when the
+    // code's row is written: above the limit, or any other wrong size, and
+    // nothing of the action stays.
+    no(
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 0, psibase::MAX_INFLATED_CODE + 1, &one),
+        ),
+        ABOVE,
+    );
+    for wrong in [size1 + 1, size1 - 1, 0] {
+        no(
+            sc(
+                &mut chain,
+                "alice",
+                "setCode",
+                set("alice", 0, 0, wrong, &one),
+            ),
+            OTHER_SIZE,
+        );
+    }
+    // the module as it was built, not compressed, is not code
+    let not_code = psibase::stored_module(&module_one, size1)
+        .expect_err("a module that is not compressed")
+        .to_string();
+    no(
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 0, size1, &module_one),
+        ),
+        &not_code,
+    );
+    assert_eq!(counted(&chain, &h1), None);
+    assert!(code_by_hash(&chain, &h1).is_none());
+    assert!(counted(&chain, &psibase::sha256(&module_one)).is_none());
     assert_eq!(
-        sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &one)),
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 0, size1, &one)
+        ),
         nothing
     );
     let row = code_of(&chain, "alice").unwrap();
@@ -1612,30 +1754,73 @@ fn setcode_its_rows_checks_and_texts() {
         ),
         (account("alice"), 0, h1, 0, 1)
     );
+    // the row holds the code as it was sent, with the size stated; the
+    // count's row holds that size too
     assert_eq!(
-        code_by_hash(&chain, &h1).map(|row| row.code),
-        Some(one.clone())
+        code_by_hash(&chain, &h1).map(|row| (row.inflatedSize, row.code)),
+        Some((size1, one.clone()))
     );
-    assert_eq!(refs(&chain, &h1), Some(1));
+    assert_eq!(counted(&chain, &h1), Some((size1, 1)));
+    // Code that is stored: no row is written for it again, so the service
+    // holds the size stated to the one it is stored with, for the account
+    // that has it and for another.
+    for (who, wrong) in [("alice", size1 + 1), ("bob", size1 - 1), ("bob", 0)] {
+        no(
+            sc(&mut chain, who, "setCode", set(who, 0, 0, wrong, &one)),
+            STORED_OTHER,
+        );
+    }
+    // a size above the limit is another size than the stored one, and no
+    // more: no row is written, so the node is not asked
+    no(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 0, psibase::MAX_INFLATED_CODE + 1, &one),
+        ),
+        STORED_OTHER,
+    );
+    assert_eq!(counted(&chain, &h1), Some((size1, 1)));
+    assert!(code_of(&chain, "bob").is_none());
     // the same code again changes nothing; a second account shares it
     assert_eq!(
-        sc(&mut chain, "alice", "setCode", set("alice", 0, 1, &one)),
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 1, size1, &one)
+        ),
         nothing
     );
     assert_eq!(refs(&chain, &h1), Some(1));
     assert_eq!(
-        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &one)),
+        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, size1, &one)),
         nothing
     );
-    assert_eq!(refs(&chain, &h1), Some(2));
+    assert_eq!(counted(&chain, &h1), Some((size1, 2)));
     // other code: the old count drops, and the code goes with its last user
     assert_eq!(
-        sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &two)),
+        sc(
+            &mut chain,
+            "alice",
+            "setCode",
+            set("alice", 0, 0, size2, &two)
+        ),
         nothing
     );
-    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(1), Some(1)));
     assert_eq!(
-        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &[])),
+        (counted(&chain, &h1), counted(&chain, &h2)),
+        (Some((size1, 1)), Some((size2, 1)))
+    );
+    // no bytes remove the account's code, and state no size
+    no(
+        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, 1, &[])),
+        "removing code states no size",
+    );
+    assert_eq!(code_of(&chain, "bob").map(|row| row.codeHash), Some(h1));
+    assert_eq!(
+        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, 0, &[])),
         nothing
     );
     assert_eq!(refs(&chain, &h1), None);
@@ -1672,25 +1857,77 @@ fn setcode_its_rows_checks_and_texts() {
     );
 
     // staged code
-    let stage = |service: &str, id: u64, code: &[u8]| {
-        psio::to_pssz(&(account(service), id, 0u8, 0u8, code.to_vec()))
+    let stage = |service: &str, id: u64, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), id, 0u8, 0u8, size, code.to_vec()))
     };
     no(
-        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &[])),
+        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, 0, &[])),
         "Cannot stage empty code",
     );
+    // staged code states its size as set code does: `one` is new again
+    // (the node checks its row), `two` is stored (the service does)
+    no(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, psibase::MAX_INFLATED_CODE + 1, &one),
+        ),
+        ABOVE,
+    );
+    no(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, size1 + 1, &one),
+        ),
+        OTHER_SIZE,
+    );
+    no(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, size2 + 1, &two),
+        ),
+        STORED_OTHER,
+    );
+    no(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, psibase::MAX_INFLATED_CODE + 1, &two),
+        ),
+        STORED_OTHER,
+    );
     assert_eq!(
-        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &one)),
+        (counted(&chain, &h1), counted(&chain, &h2)),
+        (None, Some((size2, 1)))
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, size1, &one)
+        ),
         nothing
     );
     no(
-        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &two)),
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("bob", 7, size2, &two),
+        ),
         "staged code id must be unique",
     );
-    assert_eq!(refs(&chain, &h1), Some(1));
+    assert_eq!(counted(&chain, &h1), Some((size1, 1)));
     assert_eq!(
-        code_by_hash(&chain, &h1).map(|row| row.code),
-        Some(one.clone())
+        code_by_hash(&chain, &h1).map(|row| (row.inflatedSize, row.code)),
+        Some((size1, one.clone()))
     );
     assert_eq!(
         setcode_row(
@@ -1769,11 +2006,11 @@ fn setcode_its_rows_checks_and_texts() {
             &mut chain,
             "carolina",
             "stageCode",
-            stage("davidson", 1, &two)
+            stage("davidson", 1, size2, &two)
         ),
         nothing
     );
-    assert_eq!(refs(&chain, &h2), Some(2));
+    assert_eq!(counted(&chain, &h2), Some((size2, 2)));
     no(
         sc(
             &mut chain,
@@ -1850,6 +2087,439 @@ fn setcode_its_rows_checks_and_texts() {
         nothing
     );
     assert!(code_of(&chain, "erin").is_none());
+
+    // version 2 (doc/consensus/tail-calls.md): code may name it, and the
+    // node admits a tail call under it and under no other version. Its code
+    // is stored as any code is: one stream and the size it inflates to.
+    let tail_module = wat::parse_str(
+        r#"(module (memory 1)
+             (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
+             (func $last (param i64 i64 i64 i32 i32))
+             (func (export "called") (param i64 i64 i64 i32 i32)
+               (return_call $last (local.get 0) (local.get 1) (local.get 2)
+                                  (local.get 3) (local.get 4))))"#,
+    )
+    .unwrap();
+    let size_tail = tail_module.len() as u32;
+    let tail = psibase::compress_code(&tail_module);
+    let ht = psibase::sha256(&tail);
+    let stored_under = |chain: &Chain, version: u8| {
+        chain
+            .block()
+            .db
+            .kv_get::<psibase::CodeByHashRow, _>(
+                DbId::Native,
+                &psibase::code_by_hash_key(&ht, 0, version),
+            )
+            .unwrap()
+    };
+    // setcode's count of the code under a version: (inflatedSize, numRefs)
+    let counted_under = |chain: &Chain, version: u8| {
+        setcode_row(chain, 0, &psio::to_key(&(ht, 0u8, version))).map(|row| {
+            let (_, _, _, size, n): (psibase::Checksum256, u8, u8, u32, u32) =
+                psio::from_pssz(&row).unwrap();
+            (size, n)
+        })
+    };
+    let not_enabled: Result<Vec<u8>, String> =
+        Err("tail calls not enabled: tail calls not enabled".into());
+    // named 1, and not named while the default is 1: the node refuses the code
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 1, size_tail, &tail)
+        ),
+        not_enabled
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 0, size_tail, &tail)
+        ),
+        not_enabled
+    );
+    // (and bob keeps the code it had; nothing of the two actions stays)
+    let row = code_of(&chain, "bob").unwrap();
+    assert_eq!((row.codeHash, row.vmType, row.vmVersion), (h1, 0, 1));
+    for version in [1, 2] {
+        assert!(stored_under(&chain, version).is_none(), "{version}");
+        assert!(counted_under(&chain, version).is_none(), "{version}");
+    }
+    // named 2: stored under 2, and it runs
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 2, size_tail, &tail)
+        ),
+        nothing
+    );
+    let row = code_of(&chain, "bob").unwrap();
+    assert_eq!((row.codeHash, row.vmType, row.vmVersion), (ht, 0, 2));
+    let stored = stored_under(&chain, 2).unwrap();
+    assert_eq!(
+        (stored.vmVersion, stored.inflatedSize, stored.module()),
+        (2, size_tail, Ok(tail_module.clone()))
+    );
+    assert!(stored_under(&chain, 1).is_none());
+    assert_eq!(counted_under(&chain, 2), Some((size_tail, 1)));
+    assert!(counted_under(&chain, 1).is_none());
+    assert_eq!(chain.call("alice", "bob", "anything", Vec::new()), nothing);
+
+    // The other actions that name a version: 2 is one, 3 is none. (Every
+    // line is looked at; those that differ are named together.)
+    let unsupported: Result<Vec<u8>, String> = Err("unsupported type or version".into());
+    let no_match: Result<Vec<u8>, String> = Err("staged code does not match".into());
+    let consent = |version: u8| psio::to_pssz(&(account("bob"), ht, 0u8, version));
+    let stage_as = |service: &str, id: u64, version: u8| {
+        psio::to_pssz(&(account(service), id, 0u8, version, size_tail, tail.clone()))
+    };
+    let take =
+        |from: &str, id: u64, version: u8| psio::to_pssz(&(account(from), id, 0u8, version, ht));
+    let staged_row = |chain: &Chain, id: u64, service: &str| {
+        setcode_row(
+            chain,
+            1,
+            &psio::to_key(&(account("carolina"), id, account(service))),
+        )
+    };
+    let staged_as = |id: u64, service: &str, version: u8| {
+        Some(psio::to_pssz(&(
+            account("carolina"),
+            account(service),
+            id,
+            ht,
+            0u8,
+            version,
+        )))
+    };
+    let version_of =
+        |chain: &Chain, name: &str| code_of(chain, name).map(|row| (row.codeHash, row.vmVersion));
+    let mut differing = Vec::new();
+    let mut hold = |what: &str, holds: bool| {
+        if !holds {
+            differing.push(what.to_string());
+        }
+    };
+    // authCode: consent for code under version 2
+    hold(
+        "authCode naming 2",
+        sc(&mut chain, "bob", "authCode", consent(2)) == nothing,
+    );
+    hold(
+        "authCode naming 3",
+        sc(&mut chain, "bob", "authCode", consent(3)) == unsupported,
+    );
+    // stageCode: staged under the version it names; under 1, named or the
+    // default, the node refuses this code as it does for setCode
+    hold(
+        "stageCode naming 3",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 3),
+        ) == unsupported,
+    );
+    hold(
+        "stageCode naming 1",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 1),
+        ) == not_enabled,
+    );
+    hold(
+        "stageCode naming none",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 0),
+        ) == not_enabled,
+    );
+    hold(
+        "nothing staged yet",
+        staged_row(&chain, 21, "davidson").is_none(),
+    );
+    hold(
+        "stageCode naming 2",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 2),
+        ) == nothing,
+    );
+    hold(
+        "staged under 2",
+        staged_row(&chain, 21, "davidson") == staged_as(21, "davidson", 2),
+    );
+    hold(
+        "counted under 2: bob's and the staged row's",
+        counted_under(&chain, 2) == Some((size_tail, 2)),
+    );
+    // setCodeStaged: the version is the one the code was staged under; a
+    // named 3 or 1 does not name it
+    hold(
+        "setCodeStaged naming 3",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 3),
+        ) == no_match,
+    );
+    hold(
+        "setCodeStaged naming 1",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 1),
+        ) == no_match,
+    );
+    hold(
+        "the staged row stays",
+        staged_row(&chain, 21, "davidson") == staged_as(21, "davidson", 2),
+    );
+    hold(
+        "setCodeStaged naming 2",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 2),
+        ) == nothing,
+    );
+    hold(
+        "davidson runs it under 2",
+        version_of(&chain, "davidson") == Some((ht, 2))
+            && chain.call("alice", "davidson", "anything", Vec::new()) == nothing,
+    );
+    // (a named 0 takes the staged version as well)
+    hold(
+        "staged for fiona",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("fiona", 22, 2),
+        ) == nothing,
+    );
+    hold(
+        "setCodeStaged naming none",
+        sc(
+            &mut chain,
+            "fiona",
+            "setCodeStaged",
+            take("carolina", 22, 0),
+        ) == nothing,
+    );
+    hold(
+        "fiona runs it under 2",
+        version_of(&chain, "fiona") == Some((ht, 2)),
+    );
+    hold(
+        "counted under 2: bob, davidson, fiona",
+        counted_under(&chain, 2) == Some((size_tail, 3))
+            && staged_row(&chain, 21, "davidson").is_none()
+            && staged_row(&chain, 22, "fiona").is_none(),
+    );
+    assert!(differing.is_empty(), "{differing:?}");
+
+    // with 2 the default, code that names no version is stored under 2
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(2u8,))
+        ),
+        nothing
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "erin",
+            "setCode",
+            set("erin", 0, 0, size_tail, &tail)
+        ),
+        nothing
+    );
+    assert_eq!(code_of(&chain, "erin").map(|row| row.vmVersion), Some(2));
+    assert_eq!(counted_under(&chain, 2), Some((size_tail, 4)));
+    assert_eq!(chain.call("alice", "erin", "anything", Vec::new()), nothing);
+}
+
+/// Verify code is stored without tail calls (doc/consensus/tail-calls.md,
+/// section 1). The NODE refuses the write of an account's code row that is
+/// flagged for verify mode and names version 2, however `setcode` comes to
+/// write it: code set with a named 2, code set with no version on a chain
+/// whose default is 2, staged code taken, and the flag set on an account
+/// whose code is of version 2. Nothing of a refused action stays. On the
+/// chain whose default is 2, a flagged account's code that names version 1
+/// is taken, and so it is where no code is given (which takes an account's
+/// code away): the row a flagged account keeps names a version too.
+#[test]
+fn the_node_stores_no_verify_code_under_version_2() {
+    let mut chain = Chain::new("setcode-verify-version");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let refused: Result<Vec<u8>, String> =
+        Err("verify code is stored without tail calls: name version 1".into());
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    let (module_one, module_two) = (module(1), module(2));
+    let (size1, size2) = (module_one.len() as u32, module_two.len() as u32);
+    let one = psibase::compress_code(&module_one);
+    let two = psibase::compress_code(&module_two);
+    let h1 = psibase::sha256(&one);
+    let h2 = psibase::sha256(&two);
+    let set = |service: &str, version: u8, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, version, size, code.to_vec()))
+    };
+    let flag = |service: &str, flags: u64| psio::to_pssz(&(account(service), flags));
+    let default = |version: u8| psio::to_pssz(&(version,));
+    // an account's row: (flags, codeHash, vmVersion)
+    let row_of = |chain: &Chain, name: &str| {
+        code_of(chain, name).map(|row| (row.flags, row.codeHash, row.vmVersion))
+    };
+    let stored = |chain: &Chain, hash: &psibase::Checksum256, version: u8| {
+        chain
+            .block()
+            .db
+            .kv_get::<psibase::CodeByHashRow, _>(
+                DbId::Native,
+                &psibase::code_by_hash_key(hash, 0, version),
+            )
+            .unwrap()
+            .is_some()
+    };
+    const VERIFY: u64 = CodeRow::IS_VERIFY;
+    let staged_row = |chain: &Chain| {
+        setcode_row(
+            chain,
+            1,
+            &psio::to_key(&(account("carolina"), 9u64, account("alice"))),
+        )
+    };
+    // Every line is looked at; those that differ are named together.
+    let mut differing = Vec::new();
+    let mut hold = |what: &str, holds: bool| {
+        if !holds {
+            differing.push(what.to_string());
+        }
+    };
+    let unset = Some((VERIFY, [0u8; 32], 0));
+
+    // alice is flagged for verify mode and has no code
+    hold(
+        "the flag on an account without code",
+        sc(&mut chain, "setcode", "setFlags", flag("alice", VERIFY)) == nothing
+            && row_of(&chain, "alice") == unset,
+    );
+
+    // 1. a named 2
+    hold(
+        "a named 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 2, size1, &one)) == refused,
+    );
+    hold(
+        "a named 2: nothing stays",
+        row_of(&chain, "alice") == unset && !stored(&chain, &h1, 2),
+    );
+
+    // 2. no version named, on a chain whose default is 2
+    assert_eq!(
+        sc(&mut chain, "setcode", "setDefaultVmVersion", default(2)),
+        nothing
+    );
+    hold(
+        "no version named, the default 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 0, size1, &one)) == refused,
+    );
+    hold(
+        "no version named: nothing stays",
+        row_of(&chain, "alice") == unset && !stored(&chain, &h1, 2),
+    );
+
+    // 3. staged code (under 2, the default), taken by the flagged account
+    let stage = psio::to_pssz(&(account("alice"), 9u64, 0u8, 0u8, size1, one.clone()));
+    hold(
+        "code staged for the flagged account, under the default 2",
+        sc(&mut chain, "carolina", "stageCode", stage) == nothing
+            && stored(&chain, &h1, 2)
+            && staged_row(&chain).is_some(),
+    );
+    let take = psio::to_pssz(&(account("carolina"), 9u64, 0u8, 0u8, h1));
+    hold(
+        "staged code taken",
+        sc(&mut chain, "alice", "setCodeStaged", take) == refused,
+    );
+    hold(
+        "staged code taken: nothing changes",
+        row_of(&chain, "alice") == unset && staged_row(&chain).is_some(),
+    );
+
+    // 4. the flag set afterwards: erin's code is of version 2
+    hold(
+        "code of version 2 for an account without the flag",
+        sc(&mut chain, "erin", "setCode", set("erin", 0, size2, &two)) == nothing
+            && row_of(&chain, "erin") == Some((0, h2, 2)),
+    );
+    for flags in [VERIFY, VERIFY | 4] {
+        hold(
+            &format!("the flag set afterwards ({flags})"),
+            sc(&mut chain, "setcode", "setFlags", flag("erin", flags)) == refused,
+        );
+        hold(
+            &format!("the flag set afterwards ({flags}): nothing stays"),
+            row_of(&chain, "erin") == Some((0, h2, 2)),
+        );
+    }
+    // (any other flag is no obstacle)
+    hold(
+        "another flag on an account of version 2",
+        sc(&mut chain, "setcode", "setFlags", flag("erin", 4)) == nothing
+            && row_of(&chain, "erin") == Some((4, h2, 2)),
+    );
+
+    // 5. the same where no code is given, which is how an account's code
+    // is taken away: a flagged account keeps its row, and the row names
+    // the version the request resolves to. With no version named that is
+    // the default, 2, and the row is refused; naming version 1 it is
+    // taken. (alice has no code here. An account that has the flag and
+    // code is a verify service of the chain, and `setcode` changes none
+    // while a change of consensus is pending, which the block that gave
+    // it code began: this chain never ends one.)
+    let remove = |service: &str, version: u8| {
+        psio::to_pssz(&(account(service), 0u8, version, 0u32, Vec::<u8>::new()))
+    };
+    let unnamed = sc(&mut chain, "alice", "setCode", remove("alice", 0));
+    hold(
+        &format!("no code and no version named, the default 2: {unnamed:?}"),
+        unnamed == refused && row_of(&chain, "alice") == unset,
+    );
+    let named = sc(&mut chain, "alice", "setCode", remove("alice", 1));
+    hold(
+        &format!("no code, naming version 1: {named:?}"),
+        named == nothing && row_of(&chain, "alice") == Some((VERIFY, [0u8; 32], 1)),
+    );
+
+    // 6. on the chain whose default is 2, a flagged account's code that
+    // names version 1 is taken
+    hold(
+        "a flagged account's code naming version 1, the default 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 1, size1, &one)) == nothing
+            && row_of(&chain, "alice") == Some((VERIFY, h1, 1))
+            && stored(&chain, &h1, 1),
+    );
+    assert!(differing.is_empty(), "{differing:?}");
 }
 
 // ---------------------------------------------------------------------
@@ -1876,6 +2546,63 @@ fn producer(name: &str) -> Producer {
         auth: Claim::default(),
         finality: None,
     }
+}
+
+/// gofractally/psibase#3296: code staged for an account that ALREADY RUNS
+/// exactly that code. `setCodeStaged` takes the staged row away and
+/// changes nothing else; the staged row's hold on the code must go with
+/// it, or the code is held once too often for good and its bytes are never
+/// removed.
+#[test]
+fn setcode_gives_back_the_hold_of_staged_code_the_account_already_runs() {
+    let mut chain = Chain::new("setcode-staged-same");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    let module_x = module(1);
+    let size = module_x.len() as u32;
+    let x = psibase::compress_code(&module_x);
+    let hash = psibase::sha256(&x);
+    let set = |service: &str, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, 0u8, size, code.to_vec()))
+    };
+    // 1. alice runs X: one holder.
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", size, &x)), nothing);
+    assert_eq!(counted(&chain, &hash), Some((size, 1)));
+    // 2. bob stages X for alice: two.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "stageCode",
+            psio::to_pssz(&(account("alice"), 5u64, 0u8, 0u8, size, x.clone()))
+        ),
+        nothing
+    );
+    assert_eq!(counted(&chain, &hash), Some((size, 2)));
+    // 3. alice takes the staged code, which is the code she runs: the
+    // staged row is gone, and so is its hold.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "alice",
+            "setCodeStaged",
+            psio::to_pssz(&(account("bob"), 5u64, 0u8, 0u8, hash))
+        ),
+        nothing
+    );
+    assert!(setcode_row(
+        &chain,
+        1,
+        &psio::to_key(&(account("bob"), 5u64, account("alice")))
+    )
+    .is_none());
+    assert_eq!(code_of(&chain, "alice").map(|row| row.codeHash), Some(hash));
+    assert_eq!(counted(&chain, &hash), Some((size, 1)), "one holder: alice");
+    assert!(code_by_hash(&chain, &hash).is_some());
+    // 4. alice removes her code: nobody holds X, and its bytes are gone.
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, &[])), nothing);
+    assert_eq!(counted(&chain, &hash), None, "no count row is left for it");
+    assert!(code_by_hash(&chain, &hash).is_none(), "the code's row is removed");
 }
 
 #[test]
@@ -2372,13 +3099,30 @@ fn seconds(time: psibase::BlockTime) -> i64 {
 /// head: the head named, expiring `ahead` seconds after the block's time
 fn tapos_of(chain: &Chain, ahead: i64) -> Tapos {
     let head = status(chain).head.unwrap();
-    let id = &head.blockId;
     Tapos {
         expiration: TimePointSec::from_ticks(seconds(head.header.time) + 1 + ahead),
-        refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
         flags: 0,
-        refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+        refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+        claimBudget: 0,
     }
+}
+
+/// The record of recent blocks as the chain's state holds it (native
+/// table 30): the id under each slot that has a row.
+fn recent_blocks(chain: &Chain) -> std::collections::BTreeMap<u8, psibase::Checksum256> {
+    let bc = chain.block();
+    (0..=255u8)
+        .filter_map(|slot| {
+            let row: Option<psibase::RecentBlockRow> = bc
+                .db
+                .kv_get(DbId::Native, &psibase::recent_block_key(slot))
+                .unwrap();
+            row.map(|row| {
+                assert_eq!(row.slot, slot, "the row is under its own slot's key");
+                (slot, row.blockId)
+            })
+        })
+        .collect()
 }
 
 fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
@@ -2412,10 +3156,10 @@ fn transact_runs_the_transactions_of_blocks() {
             ..Default::default()
         };
         let mut named = boot.clone();
-        named.refBlockSuffix = 1;
+        named.refBlockIndex = 1;
         transact_refused(
             push(bc, named, vec![get_auth("alice")]),
-            "transaction references non-existing block",
+            psibase::NAMES_NO_BLOCK,
         );
         let answer = push(
             bc,
@@ -2528,17 +3272,14 @@ fn transact_runs_the_transactions_of_blocks() {
         push(&bc, tapos_of(&chain, 11), vec![get_auth("alice")]),
         "transaction was submitted too early: it may expire at most 10 seconds after the block's time",
     );
-    let mut wrong = tapos_of(&chain, 5);
-    wrong.refBlockSuffix ^= 1;
-    transact_refused(
-        push(&bc, wrong, vec![get_auth("alice")]),
-        "transaction references non-existing block",
-    );
+    // (WHICH block the index names is not this service's to check: the
+    // node holds each proof to the named block's whole id,
+    // `a_proof_is_checked_against_the_block_the_transaction_names`.)
     let mut wrong = tapos_of(&chain, 5);
     wrong.refBlockIndex = wrong.refBlockIndex.wrapping_add(1);
     transact_refused(
         push(&bc, wrong, vec![get_auth("alice")]),
-        "transaction references non-existing block",
+        psibase::NAMES_NO_BLOCK,
     );
     let mut wrong = tapos_of(&chain, 5);
     wrong.flags = 4;
@@ -2742,21 +3483,123 @@ fn transact_runs_the_transactions_of_blocks() {
         push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]),
         Ok(vec![psio::to_pssz(&account("auth-any"))])
     );
-    let (tapos_index, suffix): (u8, u32) = psio::from_pssz(
+    // The index a transaction names the head with is the slot the node
+    // keeps the head's id under.
+    let head = status(&chain).head.unwrap();
+    assert_eq!(
+        recent_blocks(&chain).get(&tapos_of(&chain, 0).refBlockIndex),
+        Some(&head.blockId)
+    );
+    chain.finish(bc);
+
+    // WHAT A SIGNER READS (`signingHead`). One producer: every head is
+    // final when it is written, so the head is named, and is final.
+    let (answered, expected) = signing_head_answered(&mut chain, 0);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal),
+        (answered.headNum, true)
+    );
+    // More than one producer: a header says which block is final. The
+    // newest final block is named while the record holds it, with the id
+    // the record has, three blocks behind the head here.
+    assert_eq!(
+        chain.call_started(
+            "producers",
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
+        ),
+        Ok(Vec::new())
+    );
+    let last_final = status(&chain).head.unwrap();
+    let final_num = last_final.header.blockNum;
+    for _ in 0..3 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (
+            answered.headNum,
+            answered.refBlockNum,
+            answered.refBlockId,
+            answered.isFinal
+        ),
+        (final_num + 3, final_num, last_final.blockId, true)
+    );
+    assert_eq!(
+        answered.refBlockIndex,
+        psibase::recent_block_slots(final_num).0
+    );
+    // 127 blocks past the final block is the last head whose record still
+    // holds it; one block later its slot holds the head, and the head is
+    // named, which is not final.
+    while status(&chain).head.unwrap().header.blockNum < final_num + 127 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (
+            answered.headNum,
+            answered.refBlockNum,
+            answered.refBlockId,
+            answered.isFinal
+        ),
+        (final_num + 127, final_num, last_final.blockId, true)
+    );
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.isFinal),
+        (final_num + 128, final_num + 128, false)
+    );
+    // (the slot that held the final block is the one the head was written
+    // to, 128 blocks later)
+    assert_eq!(
+        answered.refBlockIndex,
+        psibase::recent_block_slots(final_num).0
+    );
+    assert_ne!(answered.refBlockId, last_final.blockId);
+}
+
+/// What Transact answers a signer (its action `signingHead`) in the block
+/// after the head, and what the library's rule gives for that head and the
+/// node's record of recent blocks. `final_num`: what the header of that
+/// next block says is final (read only where the chain has more than one
+/// producer).
+fn signing_head_answered(
+    chain: &mut Chain,
+    final_num: u32,
+) -> (psibase::SigningHead, psibase::SigningHead) {
+    let head = status(chain).head.unwrap();
+    let record = recent_blocks(chain);
+    let bc = chain.block_final(final_num);
+    bc.call_start_block().unwrap();
+    let answered: psibase::SigningHead = psio::from_pssz(
         &push(
             &bc,
-            tapos_of(&chain, 4),
-            vec![action("alice", "transact", "headTapos", Vec::new())],
+            tapos_of(chain, 4),
+            vec![action("alice", "transact", "signingHead", Vec::new())],
         )
         .unwrap()[0],
     )
     .unwrap();
-    let expected = tapos_of(&chain, 0);
-    assert_eq!(
-        (tapos_index, suffix),
-        (expected.refBlockIndex, expected.refBlockSuffix)
-    );
     chain.finish(bc);
+    let expected = psibase::SigningHead::of_chain(
+        head.header.blockNum,
+        &head.blockId,
+        psibase::seconds_of(head.header.time),
+        head.header.commitNum,
+        psibase::claim_gas::DEFAULT_PAIR,
+        |slot| record.get(&slot).copied(),
+    );
+    (answered, expected)
 }
 
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
@@ -3217,8 +4060,15 @@ impl Key {
     }
 }
 
-/// A transaction with a claim and a proof for each key
-fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransaction {
+/// A transaction with a claim and a proof for each key, signed for the
+/// block of this id (`psibase::signed_hash`): the block its header names,
+/// if the node is to accept it.
+fn signed_by(
+    block_id: &psibase::Checksum256,
+    tapos: Tapos,
+    actions: Vec<Action>,
+    keys: &[&Key],
+) -> SignedTransaction {
     use k256::ecdsa::signature::hazmat::PrehashSigner;
     let claims = keys
         .iter()
@@ -3234,11 +4084,11 @@ fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransac
         claims,
     })
     .unwrap();
-    let id = psibase::sha256(transaction.bytes());
+    let signed = psibase::signed_hash(block_id, &psibase::sha256(transaction.bytes()));
     let proofs = keys
         .iter()
         .map(|key| {
-            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&signed).unwrap();
             signature
                 .normalize_s()
                 .unwrap_or(signature)
@@ -3319,14 +4169,13 @@ fn auth_sig_keys_and_the_states_of_an_account() {
             let bc = chain.block_at(*now);
             bc.call_start_block().unwrap();
             let head = status(chain).head.unwrap();
-            let id = &head.blockId;
             let tapos = Tapos {
                 expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
-                refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
                 flags: 0,
-                refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+                refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+                claimBudget: 0,
             };
-            let trx = Rc::new(signed_by(tapos, vec![act], keys));
+            let trx = Rc::new(signed_by(&head.blockId, tapos, vec![act], keys));
             // The node's check of each proof: the claim's verify service
             for i in 0..keys.len() {
                 let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
@@ -4991,3 +5840,148 @@ fn the_sdks_agree() {
         println!("(no tests/data/sdkconform-cpp.wasm: the Rust service alone)");
     }
 }
+
+// THE RECORD OF RECENT BLOCKS (doc/consensus/claims-build.md, 2.2;
+// gofractally/psibase#3275). At the end of every block the node writes the
+// new head's id to each slot its number writes: the number's low 7 bits,
+// and for the chain's first block the first old slot too. Nothing else of
+// the record changes, and no row is removed.
+#[test]
+fn the_node_keeps_each_new_heads_id_under_the_slots_its_number_writes() {
+    let mut chain = Chain::new("recent-blocks");
+    let mut model = std::collections::BTreeMap::new();
+    let mut first = None;
+    for _ in 0..140 {
+        let head = status(&chain).head.unwrap();
+        let number = head.header.blockNum;
+        first.get_or_insert((number, head.blockId));
+        assert_eq!(head.blockId[..4], number.to_be_bytes(), "an id begins with its number");
+        let (recent, old) = psibase::recent_block_slots(number);
+        model.insert(recent, head.blockId);
+        if let Some(old) = old {
+            model.insert(old, head.blockId);
+        }
+        assert_eq!(recent_blocks(&chain), model, "the whole record after block {number}");
+        let bc = chain.block();
+        chain.finish(bc);
+    }
+    let (first_number, first_id) = first.unwrap();
+    assert_eq!(first_number, psibase::FIRST_BLOCK);
+    let record = recent_blocks(&chain);
+    let head = status(&chain).head.unwrap().header.blockNum;
+    assert_eq!(head, 142);
+    // The first block's own slot was written again by block 130; the old
+    // slot it stands in still holds it.
+    assert_ne!(record[&2], first_id);
+    assert_eq!(record[&0x80], first_id);
+    assert_eq!(record.len(), 129, "128 recent slots and one old one");
+    // Each index names, by the rule, the block whose id its slot holds.
+    for (slot, id) in &record {
+        let named = psibase::named_block(head, *slot).expect("a written slot names a block");
+        assert_eq!(id[..4], named.to_be_bytes(), "slot {slot}");
+    }
+    for slot in 0..=255u8 {
+        assert_eq!(
+            psibase::named_block(head, slot).is_some(),
+            record.contains_key(&slot),
+            "slot {slot}"
+        );
+    }
+}
+
+// WHAT A KEY SIGNS (doc/consensus/claims.md, section 3; claims-build.md,
+// 2.3): the node hands verify code the hash over the WHOLE id of the block
+// the transaction names and the transaction's id, the block's id read from
+// its own record. FAULT (before this change): verify code was given the
+// transaction's id, and the header carried 4 bytes of the block's id: a
+// signature was good on every fork whose block of that number ended in
+// the same 4 bytes, and a signature made for no block at all was good.
+#[test]
+fn a_proof_is_checked_against_the_block_the_transaction_names() {
+    let key = k1_key(7);
+    let mut chain = Chain::with_transact(
+        "signed-for-a-block",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
+    for _ in 0..3 {
+        let bc = chain.block();
+        chain.finish(bc);
+    }
+    let head = status(&chain).head.unwrap();
+    let index = psibase::recent_block_slots(head.header.blockNum).0;
+    let tapos = |index: u8| Tapos {
+        expiration: TimePointSec::from_ticks(seconds(head.header.time) + 5),
+        flags: 0,
+        refBlockIndex: index,
+        claimBudget: 0x2000,
+    };
+    let act = || action("alice", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)));
+    let bc = chain.block();
+    let check = |trx: SignedTransaction| -> Result<(), String> {
+        let (_, verified) = bc.verify_proof(&Rc::new(trx), 0, None, &[0; 32]);
+        verified.map_err(|e| e.what())
+    };
+    let wrong_signature = |result: Result<(), String>| {
+        let text = result.expect_err("accepted");
+        assert_ne!(text, psibase::NAMES_NO_BLOCK, "refused for the slot, not the signature");
+        text
+    };
+
+    // Signed for the block its header names: accepted.
+    assert_eq!(check(signed_by(&head.blockId, tapos(index), vec![act()], &[&key])), Ok(()));
+
+    // Signed for another block of the same number whose id ends in the
+    // same 4 bytes (a block of another fork, as far as the old header
+    // could tell): refused.
+    let mut other = head.blockId;
+    other[10] ^= 1;
+    assert_eq!(other[28..], head.blockId[28..]);
+    let refusal = wrong_signature(check(signed_by(&other, tapos(index), vec![act()], &[&key])));
+
+    // Signed as before this change (the transaction's id alone is what
+    // `signed_hash` is NOT): refused, with the same words a bad signature
+    // always had.
+    let old_form = {
+        use k256::ecdsa::signature::hazmat::PrehashSigner;
+        let mut trx = signed_by(&head.blockId, tapos(index), vec![act()], &[&key]);
+        let id = psibase::sha256(trx.transaction.bytes());
+        let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+        trx.proofs = vec![signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()];
+        trx
+    };
+    assert_eq!(wrong_signature(check(old_form)), refusal);
+
+    // Signed for no block (a sign-in's form) but naming one: refused.
+    assert_eq!(
+        wrong_signature(check(signed_by(&psibase::NO_BLOCK_ID, tapos(index), vec![act()], &[&key]))),
+        refusal
+    );
+
+    // An earlier block of this chain, named by its own index and signed
+    // for its id: accepted. Named by the head's index: refused.
+    let record = recent_blocks(&chain);
+    let earlier = index - 1;
+    let earlier_id = record[&earlier];
+    assert_ne!(earlier_id, head.blockId);
+    assert_eq!(check(signed_by(&earlier_id, tapos(earlier), vec![act()], &[&key])), Ok(()));
+    assert_eq!(
+        wrong_signature(check(signed_by(&earlier_id, tapos(index), vec![act()], &[&key]))),
+        refusal
+    );
+
+    // An index whose slot was never written names no block: refused with
+    // the node's own words, whatever it was signed for.
+    let empty = index + 1;
+    assert!(!record.contains_key(&empty));
+    assert_eq!(
+        check(signed_by(&head.blockId, tapos(empty), vec![act()], &[&key])),
+        Err(psibase::NAMES_NO_BLOCK.to_string())
+    );
+    assert_eq!(
+        check(signed_by(&psibase::NO_BLOCK_ID, tapos(0), vec![act()], &[&key])),
+        Err(psibase::NAMES_NO_BLOCK.to_string())
+    );
+}
+

@@ -236,8 +236,9 @@ ipfs.deploy(folder: String, code: [CodeFile { sub: u8, name: String }], site: bo
 
 **`setcode.authCode(service, codeHash, vmType, vmVersion)`** is an account's
 consent, for the rest of the transaction it is in, to ONE `setCode` of
-`service` by any sender, with code whose sha-256 is `codeHash`, under
-exactly that VM type and execution version (the version as it is recorded:
+`service` by any sender, with code whose sha-256 is `codeHash` (the code as
+`setCode` is given it: one Brotli stream, doc/consensus/claims.md section
+5), under exactly that VM type and execution version (the version as it is recorded:
 0 is the chain's default, here as in `setCode`). The sender is `service`
 itself or, for a numbered sub-account, its primary (`app` for `app+1`).
 The `setCode` that uses the consent removes it. Nothing is stored: it is
@@ -249,12 +250,16 @@ held in the service's memory, which lives for one transaction (below).
 1. `folder` is a path in the sender's own files (`/todo-1`).
 2. For each of `code`: `name` is the path of a file in that folder
    (`server/service.wasm`), and the code of the sender (`sub` 0) or of its
-   sub-account `sub` (`1`: `+1`, …). If the
-   account already runs it, the file is skipped: nothing is read, copied or
-   billed, and no consent is needed. Otherwise its bytes are read and
-   `setcode.setCode(account, 0, 0, bytes)` is called, which uses the
-   consent the sender gave with `authCode` for exactly those bytes, VM type
-   0 and version 0.
+   sub-account `sub` (`1`: `+1`, …). The file is a module as it was
+   compiled. Its bytes are read, and the code is one Brotli stream that
+   holds them NOT compressed (`psibase::code_not_compressed`: no
+   compressor runs in a transaction), with the file's length as the size
+   stated. If the account already runs that code, the file is skipped:
+   nothing is set or billed, and no consent is needed. Otherwise
+   `setcode.setCode(account, 0, 0, size, code)` is called, which uses the
+   consent the sender gave with `authCode` for exactly that code
+   (`psibase::app_deploy::deployed_code_hash` of the file), VM type 0 and
+   version 0.
 3. With `site`: the folder itself becomes `/site` of the sender's files,
    as `setPath("/site", id)` does (nothing is copied: the same id under
    one more name). If it is the site already, nothing is written.
@@ -272,17 +277,26 @@ the chain parses no JSON. `site` is a yes or no, because the layout fixes
 what the site is (the folder). The code hashes are not arguments:
 `authCode` is where the account names them, and `setCode` checks them.
 
-**What "already runs it" compares.** The sha-256 of the file's bytes as
-stored against the code hash `setCode` recorded for the account. A file of
-one chunk (up to 1,048,576 bytes) is named in its folder by exactly that
-hash, so the comparison reads nothing. A larger file is named by its tree
-of chunks, so its chunks are read and hashed to compare (and `setCode` is
-still not called when it is what runs). The execution version is not
-compared: code that is skipped keeps the version it was deployed under.
-With compressed code (#2480) the stored bytes are no longer the code:
-`store::changed_code` (the service) and `files_deploy` (the command line)
-are the two places that must then compare what `setCode` records for
-compressed code.
+**What "already runs it" compares.** The sha-256 of the stream that holds
+the file's bytes not compressed, against the code hash `setCode` recorded
+for the account. The file is read and hashed to compare, whatever its
+size (and `setCode` is not called when it is what runs). The execution
+version is not compared: code that is skipped keeps the version it was
+deployed under. `store::changed_code` (the service) and
+`app_deploy::deployed_code_hash` (the command line and the hosts) are the
+two places that form that hash.
+
+**Not built: a folder that holds its code compressed.** That is the app
+half of #2480: the code file is then the Brotli stream itself, its entry
+states what it inflates to, the file's id is what `setCode` records, and
+a code file that did not change is skipped without a read. Until then
+the code of an app that is deployed from a folder is stored not
+compressed, and is counted by its own length; and every deploy READS AND
+HASHES each code file of the folder, changed or not, to find whether the
+account already runs it (the folder knows the file by the hash of its
+module, the chain knows the code by the hash of the stream). Before code
+was stored as a stream, a code file that had not changed was compared
+without a read.
 
 ### A code file must be where a transaction can read it
 
@@ -370,10 +384,11 @@ version is live:
 
 Not built; this is what the two hashes are of.
 
-- **A wasm.** `CodeSet.codeHash` is the sha-256 of the module's bytes as
-  `setCode` was given them: hash the bytes served as the account's code and
-  compare. (With compressed code, #2480, it must be said whether this is
-  the hash of the compressed or of the inflated bytes.)
+- **A wasm.** `CodeSet.codeHash` is the sha-256 of the code as `setCode`
+  was given it: the Brotli stream, not the module it inflates to. For a
+  folder's code file that is `app_deploy::deployed_code_hash` of the bytes
+  served: form the stream that holds them not compressed, hash it, and
+  compare.
 - **A page.** `SiteSet.folder` is the sha-256 of the site folder's one
   directory node, in the IPFS form (dag-pb, UnixFS directory; FORMAT.md):
   the digest of the folder's content id, which is also the

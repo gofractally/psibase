@@ -49,6 +49,14 @@ const walk = async (view) => {
     p.page.on("framenavigated", (f) => f === p.page.mainFrame() && went.push(f.url()));
     const press = (locator) => (touch ? locator.tap({ timeout: T }) : locator.click({ timeout: T }));
     const says = async () => (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+    /**
+     * Home's note for an account this browser cannot act as, where it is up: what it reads ("": it is not up). Known
+     * by its own element (the dock's note holding a press that carries `data-continue`), never by its words. (Each of
+     * the two checks on it was held against a Home built to take this device to hold nobody at that moment: the check
+     * fails and says what the note reads.)
+     */
+    const noteUp = async () =>
+        (await p.page.locator("#note:not([hidden]) [data-continue]").first().isVisible().catch(() => false)) ? (await p.page.locator("#note").innerText().catch(() => "")).replace(/\s+/g, " ").trim() || "(a note with no words)" : "";
     const none = (when) => check(asked.prompts().length === 0, `${when}, a passkey was asked for: ${asked.prompts().map((a) => `${a.op} at ${a.at} under ${a.top}`).join("; ")}`);
 
     /** The wallet in Home's dock, as `A`: its frame, with the row of the first token it lists. */
@@ -132,7 +140,7 @@ const walk = async (view) => {
             throw new Error(`${e.message}; the tab went: ${went.slice(from).map(short).join(" > ")}`);
         });
         await p.page.waitForTimeout(2000);
-        check(!/cannot act as/i.test(await says()), "Home says this browser cannot act as them");
+        check(!(await noteUp()), `Home holds up its note that this browser cannot act as them: "${(await noteUp()).slice(0, 200)}"`);
         none("signing in");
         return came.did.join("; ");
     });
@@ -147,7 +155,7 @@ const walk = async (view) => {
             const short = (u) => `${new URL(u).host.split(".")[0]}${new URL(u).pathname}${[...new URL(u).searchParams.keys()].length ? `?${[...new URL(u).searchParams.keys()].join("&")}` : ""}`;
             throw new Error(`${e.message}; the tab went: ${went.slice(from).map(short).join(" > ")}`);
         });
-        check(!/cannot act as/i.test(await says()), "Home says this browser cannot act as them");
+        check(!(await noteUp()), `Home holds up its note that this browser cannot act as them: "${(await noteUp()).slice(0, 200)}"`);
         none("logging in by the row");
         return came.did.join("; ");
     });

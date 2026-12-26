@@ -369,15 +369,25 @@ async fn main() -> anyhow::Result<()> {
     // The network's bare name answers a read with a redirect to its front
     // page, and no redirect is followed.
     let transact = services::transact::SERVICE.url(&base)?;
+    // The head: the block the transaction names and is signed for, by its
+    // whole id (gofractally/psibase#3275)
+    let head = get_signing_head(&transact, client.clone()).await?;
+    let tapos = head.hash_tapos_for(claims.len()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the chain's limit does not cover the checks of {} claims",
+            claims.len()
+        )
+    })?;
     let trx = Transaction {
-        tapos: get_tapos_for_head(&transact, client.clone())
-            .await?
-            .hash_tapos(),
+        tapos,
         actions,
         claims,
     };
     let packed = psio::to_pssz(&trx);
-    let mut proofs: Vec<Vec<u8>> = keys.iter().map(|k| k.sign(&packed).into()).collect();
+    let to_sign = head
+        .bytes_to_sign(&packed)
+        .ok_or_else(|| anyhow::anyhow!(psibase::NOT_THE_HEADS_BLOCK))?;
+    let mut proofs: Vec<Vec<u8>> = keys.iter().map(|k| k.sign(&to_sign).into()).collect();
     proofs.extend(extra);
     let signed = SignedTransaction {
         transaction: psio::pssz::Nested::unchecked(packed),

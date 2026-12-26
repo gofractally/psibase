@@ -831,6 +831,7 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         |head| {
             Ok(sign_transaction(
                 head.transaction(mode, actions.clone()),
+                head,
                 &sig_args.sign,
             )?)
         },
@@ -3795,23 +3796,31 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         .api
         .domain()
         .expect("api must use a domain name");
-    let actions = vec![login_action(args.user.into(), transact::SERVICE, root_host)];
-
     let now = chrono::Utc::now();
     let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10)).unwrap();
     // A login is good once: the node refuses one it has already exchanged
     // for a token ("Login already used", gofractally/psibase#2390). Its
     // expiry is a whole second, so two logins of one account made within
-    // the same second were the same bytes and the second was refused
+    // the same second would be the same bytes and the second refused
     // (gofractally/psibase#2441). When it is made, to the nanosecond, goes
-    // into a field of the reference block, which a login that is never
-    // broadcast has no other use for, so each login is its own.
+    // into the login's own data, so each login is its own.
     let made_at = (now.timestamp_nanos_opt().unwrap_or_default() as u64 & 0xffff_ffff) as u32;
+    let actions = vec![login_action(
+        args.user.into(),
+        transact::SERVICE,
+        root_host,
+        made_at,
+    )];
+    // A login names no block. The chain's current pair, which its budget
+    // is counted in, is read from the node it is sent to.
+    let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
+        .await?
+        .pair();
     let tapos = Tapos {
         expiration: expiration,
-        refBlockSuffix: made_at,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
         refBlockIndex: 0,
+        claimBudget: 0,
     };
     let trx = Transaction {
         tapos: tapos,
@@ -3824,7 +3833,7 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
             .post(transact::SERVICE.url(&args.node_args.api)?.join("/login")?)
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/json")
-            .body(psio::to_pssz(&sign_transaction(trx, &args.sign)?)),
+            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &args.sign)?)),
     )
     .await?;
     println!("{} {}", reply.token_type, reply.access_token);

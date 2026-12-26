@@ -41,6 +41,28 @@ pub struct Site {
     pub receipt: Option<Receipt>,
     pub binaries: BTreeMap<String, String>,
 }
+impl Site {
+    // Files authenticates the plain module by CID. ipfs.deploy wraps that
+    // module in the chain's deterministic Brotli stream before setCode.
+    // Verify both identities, even when several services share a file.
+    pub fn verify_service(
+        &self,
+        id: &str,
+        bytes: &[u8],
+        hash: impl Fn(&str) -> Option<[u8; 32]>,
+    ) -> Check<()> {
+        let deployed = std::cell::LazyCell::new(|| psibase::app_deploy::deployed_code_hash(bytes));
+        for (account, cid) in &self.binaries {
+            if cid == id {
+                check(
+                    hash(account) == Some(*deployed),
+                    "Unsigned or mismatched service code",
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
 pub const CORE: [&str; 4] = ["home", "supervisor", "vault", "common-api"];
 pub struct Catalog {
     pub chain: String,
@@ -286,16 +308,9 @@ impl Catalog {
     }
 
     pub fn service_file(&self, site: &Site, id: &str, bytes: &[u8]) -> Check<()> {
-        for (name, link) in &site.binaries {
-            if link == id {
-                let value = &self.codes[name].leaf.value;
-                check(
-                    hex(&files::sha256(bytes)).eq_ignore_ascii_case(&value[16..80]),
-                    "Wasm does not match its CodeSet event",
-                )?;
-            }
-        }
-        Ok(())
+        site.verify_service(id, bytes, |name| {
+            files::digest_of_hex(self.codes.get(name)?.leaf.value.get(16..80)?)
+        })
     }
     // No request for code, including a hit in the settings cache, may rely on
     // the serving origin's answer to "what is current?".
@@ -426,6 +441,37 @@ fn match_row(r: &Receipt, row: &Value) -> Check<()> {
 #[cfg(test)]
 mod test {
     use super::*;
+    #[test]
+    fn file_ids_are_plain_and_every_served_module_matches_stored_code() {
+        for size in [8, 65_536, 65_537, files::CHUNK + 7] {
+            let mut module = vec![7; size];
+            module[..8].copy_from_slice(b"\0asm\x01\0\0\0");
+            let chunks: Vec<_> = module
+                .chunks(files::CHUNK)
+                .map(|b| (files::sha256(b), b.len() as u32))
+                .collect();
+            let cid = files::file_link(&chunks).0.to_string();
+            let site = Site {
+                id: String::new(),
+                files: Directory::new(),
+                receipt: None,
+                binaries: [("game".into(), cid.clone()), ("game+1".into(), cid.clone())].into(),
+            };
+            let hash = files::sha256(&psibase::code_not_compressed(&module));
+            let raw = files::sha256(&module);
+            blob(&cid, &module).unwrap();
+            site.verify_service(&cid, &module, |_| Some(hash)).unwrap();
+            assert!(site.verify_service(&cid, &module, |_| Some(raw)).is_err());
+            assert!(site
+                .verify_service(&cid, &module, |a| (a == "game").then_some(hash))
+                .is_err());
+            site.verify_service("unrelated", &module, |_| panic!())
+                .unwrap();
+            module[size - 1] ^= 1;
+            assert!(blob(&cid, &module).is_err());
+            assert!(site.verify_service(&cid, &module, |_| Some(hash)).is_err());
+        }
+    }
     #[test]
     #[ignore = "requires an independently provisioned checkpoint and live witness"]
     fn live_checkpoint() {

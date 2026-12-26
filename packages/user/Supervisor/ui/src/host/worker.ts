@@ -5,6 +5,9 @@
 import { loadBroker, makeDeps } from "./deps";
 import { ClientHost } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost, transferOf } from "./remote";
+import { workerProofs } from "./signed-page";
+import { setProofsPage } from "./signed-proofs";
+import { browserSigned } from "./signed-rows";
 
 declare const self: SharedWorkerGlobalScope;
 
@@ -14,24 +17,30 @@ declare const self: SharedWorkerGlobalScope;
 void loadBroker(new URL("/supervisor.wasm", self.location.href).href).catch(() => undefined);
 
 const connect = serveHost(
-    async (hello, services) =>
-        new ClientHost(
-            await makeDeps({
-                user: hello.user,
-                ...(hello.told ? { told: hello.told } : {}),
-                token: services.token,
-                chain: hello.chain,
-                // Told apart from every host a page may have talked to before.
-                session: Date.now(),
-                sibling: (app, path) => hello.siblingTemplate.replace(APP_PLACEHOLDER, app).replace(/\/$/, "") + path,
-                submit: services.submit,
-                refused: services.refused,
-                outside: services.outside,
-                credential: services.credential,
-                appKeys: services.appKeys,
-                log: (line) => console.debug(`client host (worker): ${line}`),
-            }),
-        ),
+    async (hello, services) => {
+        /** The address of `path` at `app`'s host on this network. */
+        const sibling = (app: string, path: string) => hello.siblingTemplate.replace(APP_PLACEHOLDER, app).replace(/\/$/, "") + path;
+        const deps = await makeDeps({
+            user: hello.user,
+            ...(hello.told ? { told: hello.told } : {}),
+            token: services.token,
+            chain: hello.chain,
+            // Told apart from every host a page may have talked to before.
+            session: Date.now(),
+            sibling,
+            submit: services.submit,
+            refused: services.refused,
+            outside: services.outside,
+            credential: services.credential,
+            appKeys: services.appKeys,
+            log: (line) => console.debug(`client host (worker): ${line}`),
+        });
+        // WHAT THIS WORKER ASKS A NODE FOR PROOFS WITH (./signed-page.ts): it sends the request itself, as its user, with
+        // the user's token as it is then, at the `transact` host's `/tx_proof`. Its host's event socket starts the
+        // passes (host.ts: the node's fork notice; a connection lost that speaks again), and nothing else does here.
+        setProofsPage(workerProofs({ user: hello.user, chain: hello.chain, store: browserSigned(), token: services.token, url: sibling("transact", "/tx_proof") }));
+        return new ClientHost(deps);
+    },
     // Granted exactly when the frame that holds it is gone.
     (lock, run) => void navigator.locks.request(lock, async () => run()),
     undefined,

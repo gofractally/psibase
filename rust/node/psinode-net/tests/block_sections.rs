@@ -1,7 +1,8 @@
 //! `doc/consensus/vectors/block-sections.json`: a block's three sections,
-//! the two hashes of them its header holds, the block with and without its
-//! proofs section, and the first message of a connection, which says which
-//! of the two a node takes (`doc/consensus/block-sections.md`).
+//! the tree and the hash of them its header holds, the block with and
+//! without its proofs section, and the first message of a connection,
+//! which says which of the two a node takes
+//! (`doc/consensus/block-sections.md`).
 //!
 //! The file is made here from fixed values:
 //!
@@ -16,7 +17,7 @@
 #![allow(non_snake_case)]
 
 use psibase::{
-    block_id, body_matches_header, execution_hash, proof_hash, sha256, trx_hash, AccountNumber,
+    block_id, body_matches_header, execution_root, proof_hash, sha256, trx_hash, AccountNumber,
     Action, Block, BlockHashes, BlockHeader, BlockTime, Claim, MethodNumber, SignedBlock,
     SignedTransaction, Tapos, Transaction,
 };
@@ -49,9 +50,9 @@ fn transaction(n: u8, claims: usize) -> Vec<u8> {
     psio::to_pssz(&Transaction {
         tapos: Tapos {
             expiration: psibase::TimePointSec::from_ticks(1_800_000_000 + i64::from(n)),
-            refBlockSuffix: 0x0403_0201,
             flags: 0,
             refBlockIndex: 4,
+            claimBudget: 0x0201,
         },
         actions: vec![Action {
             sender: account("alice"),
@@ -135,42 +136,93 @@ fn list(out: &mut Vec<u8>, items: &[Vec<u8>]) {
         out.extend_from_slice(item);
     }
 }
-fn preimages(parts: &Parts) -> (Vec<u8>, Vec<u8>) {
-    let (mut trx, mut proof) = (Vec::new(), Vec::new());
+/// The leaf of a transaction:
+/// `SHA-256( 00 ‖ id ‖ SHA-256( list(S) ) )`, the id the SHA-256 of the
+/// packed transaction.
+fn leaf(transaction: &[u8], subjective: &[Vec<u8>]) -> [u8; 32] {
+    let mut listed = Vec::new();
+    list(&mut listed, subjective);
+    let mut bytes = vec![0x00];
+    bytes.extend_from_slice(&sha256(transaction));
+    bytes.extend_from_slice(&sha256(&listed));
+    sha256(&bytes)
+}
+/// The leaf of the record of failed events: `SHA-256( 02 ‖ F )`.
+fn record_leaf(record: &[u8]) -> [u8; 32] {
+    sha256(&[&[0x02][..], record].concat())
+}
+/// The tree over the leaves `[a, b)` of the block after `previous`: the
+/// leaf where it is one; else, with `k` the largest power of two smaller
+/// than `b - a`, the first 16 bytes of
+/// `SHA-256( 01 ‖ previous ‖ le32(level) ‖ le32(index) ‖ left ‖ right )`,
+/// `left` the tree over `[a, a+k)`, `right` the tree over `[a+k, b)`,
+/// `level = log2(k) + 1`, `index = a / 2^level`.
+fn tree(previous: &[u8; 32], leaves: &[[u8; 32]], a: usize, b: usize) -> Vec<u8> {
+    if b - a == 1 {
+        return leaves[a].to_vec();
+    }
+    let mut k = 1;
+    while 2 * k < b - a {
+        k *= 2;
+    }
+    let level = k.trailing_zeros() as usize + 1;
+    let mut bytes = vec![0x01];
+    bytes.extend_from_slice(previous);
+    bytes.extend_from_slice(&le32(level));
+    bytes.extend_from_slice(&le32(a >> level));
+    bytes.extend_from_slice(&tree(previous, leaves, a, a + k));
+    bytes.extend_from_slice(&tree(previous, leaves, a + k, b));
+    sha256(&bytes)[..16].to_vec()
+}
+/// `executionRoot`: no bytes for no leaf, the leaf for one, the top node
+/// for more.
+fn root(previous: &[u8; 32], leaves: &[[u8; 32]]) -> Vec<u8> {
+    if leaves.is_empty() {
+        Vec::new()
+    } else {
+        tree(previous, leaves, 0, leaves.len())
+    }
+}
+/// The leaves of the transactions, and what the proof hash is of.
+fn preimages(parts: &Parts) -> (Vec<[u8; 32]>, Vec<u8>) {
+    let (mut leaves, mut proof) = (Vec::new(), Vec::new());
     for (transaction, subjective, proofs) in parts {
-        trx.extend_from_slice(&le32(transaction.len()));
-        trx.extend_from_slice(transaction);
-        list(&mut trx, subjective);
+        leaves.push(leaf(transaction, subjective));
         list(&mut proof, proofs);
     }
-    (trx, proof)
+    (leaves, proof)
 }
 
-/// `trxHash`: the SHA-256 of the two hashes, 64 bytes.
-fn both(execution: &[u8; 32], proof: &[u8; 32]) -> [u8; 32] {
-    let mut bytes = execution.to_vec();
+/// `trxHash`: the SHA-256 of the root as it is (0, 32 or 16 bytes) and
+/// the proof hash.
+fn both(root: &[u8], proof: &[u8; 32]) -> [u8; 32] {
+    let mut bytes = root.to_vec();
     bytes.extend_from_slice(proof);
     sha256(&bytes)
 }
 
+fn previous_of(name: &str) -> [u8; 32] {
+    if name == FIRST {
+        [0; 32]
+    } else {
+        let mut id = sha256(b"psibase block sections vector");
+        id[..4].copy_from_slice(&4u32.to_be_bytes());
+        id
+    }
+}
+
 fn block_of(name: &str, parts: &Parts) -> SignedBlock {
-    let (trx, proof) = preimages(parts);
+    let (leaves, proof) = preimages(parts);
     let first = name == FIRST;
     let header = BlockHeader {
-        previous: if first {
-            [0; 32]
-        } else {
-            let mut id = sha256(b"psibase block sections vector");
-            id[..4].copy_from_slice(&4u32.to_be_bytes());
-            id
-        },
+        previous: previous_of(name),
         blockNum: if first { 2 } else { 5 },
         time: BlockTime::from_ticks(1_800_000_000),
         producer: account("prod"),
         term: if first { 0 } else { 3 },
         commitNum: if first { 0 } else { 4 },
         consensusState: sha256(b"psibase block sections vector consensus"),
-        trxHash: both(&sha256(&trx), &sha256(&proof)),
+        trxHash: both(&root(&previous_of(name), &leaves), &sha256(&proof)),
         eventMerkleRoot: [0; 32],
         newConsensus: None,
         authCode: None,
@@ -205,7 +257,7 @@ fn made() -> Value {
         .into_iter()
         .map(|(name, parts)| {
             let signed = block_of(name, &parts);
-            let (trx, proof) = preimages(&parts);
+            let (leaves, proof) = preimages(&parts);
             let stripped = SignedBlock {
                 block: signed.block.clone().without_proofs(),
                 ..signed.clone()
@@ -219,8 +271,8 @@ fn made() -> Value {
                     "subjectiveData": hexes(subjective),
                     "proofs": hexes(proofs),
                 })).collect::<Vec<_>>(),
-                "executionPreimage": hex(&trx),
-                "executionHash": hex(&sha256(&trx)),
+                "leaves": leaves.iter().map(|leaf| hex(leaf)).collect::<Vec<_>>(),
+                "executionRoot": hex(&root(&header.previous, &leaves)),
                 "proofPreimage": hex(&proof),
                 "proofHash": hex(&signed.block.proofHash),
                 "trxHash": hex(&header.trxHash),
@@ -345,12 +397,11 @@ fn made() -> Value {
         let mut signed = block_of(name, &parts);
         let without = signed.block.header.clone();
         let record = vec![0u8, 12, 0, 0b11, 0b0100_0100, 0b0100];
-        let (mut trx, proof) = preimages(&parts);
-        trx.extend_from_slice(&[0xff; 4]);
-        trx.extend_from_slice(&le32(record.len()));
-        trx.extend_from_slice(&record);
+        let (mut leaves, proof) = preimages(&parts);
+        leaves.push(record_leaf(&record));
+        let with_record = root(&signed.block.header.previous, &leaves);
         signed.block.failedEvents = Some(record.clone());
-        signed.block.header.trxHash = both(&sha256(&trx), &sha256(&proof));
+        signed.block.header.trxHash = both(&with_record, &sha256(&proof));
         let stripped = SignedBlock {
             block: signed.block.clone().without_proofs(),
             ..signed.clone()
@@ -373,8 +424,8 @@ fn made() -> Value {
         json!({
             "of": name,
             "failedEvents": hex(&record),
-            "executionPreimage": hex(&trx),
-            "executionHash": hex(&sha256(&trx)),
+            "leaves": leaves.iter().map(|leaf| hex(leaf)).collect::<Vec<_>>(),
+            "executionRoot": hex(&with_record),
             "trxHash": hex(&signed.block.header.trxHash),
             "header": hex(&psio::to_pssz(&signed.block.header)),
             "blockId": hex(&block_id(&signed.block.header)),
@@ -440,23 +491,44 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             })
             .collect();
 
-        // The two hashes, by the definition.
-        let (trx, proof) = preimages(&parts);
-        assert_eq!(hex(&trx), text(&case["executionPreimage"]), "{name}");
+        // The leaves, the root and the two hashes, by the definition.
+        let (leaves, proof) = preimages(&parts);
+        let previous: [u8; 32] = bytes(&case["previous"]).try_into().unwrap();
+        let root_by_definition = root(&previous, &leaves);
+        assert_eq!(
+            leaves.iter().map(|leaf| leaf.to_vec()).collect::<Vec<_>>(),
+            list_of(&case["leaves"]),
+            "{name}"
+        );
         assert_eq!(hex(&proof), text(&case["proofPreimage"]), "{name}");
-        assert_eq!(hex(&sha256(&trx)), text(&case["executionHash"]), "{name}");
+        assert_eq!(
+            hex(&root_by_definition),
+            text(&case["executionRoot"]),
+            "{name}"
+        );
         assert_eq!(hex(&sha256(&proof)), text(&case["proofHash"]), "{name}");
-        let trx_hash_by_definition = both(&sha256(&trx), &sha256(&proof));
+        let trx_hash_by_definition = both(&root_by_definition, &sha256(&proof));
         assert_eq!(
             hex(&trx_hash_by_definition),
             text(&case["trxHash"]),
             "{name}"
         );
+        // The root is no bytes, a leaf or a node.
+        assert_eq!(
+            root_by_definition.len(),
+            match parts.len() {
+                0 => 0,
+                1 => 32,
+                _ => 16,
+            },
+            "{name}"
+        );
         if parts.is_empty() {
-            // Nothing is hashed, and that is no special case.
+            // No leaf: no root, and the proof hash is of nothing.
             let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-            assert_eq!(text(&case["executionHash"]), nothing);
+            assert_eq!(text(&case["executionRoot"]), "");
             assert_eq!(text(&case["proofHash"]), nothing);
+            assert_eq!(trx_hash_by_definition, sha256(&sha256(b"")));
         }
 
         // The header and the id from the members.
@@ -585,12 +657,18 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             sha256(&proof),
             "{name}"
         );
-        assert_eq!(execution_hash(&full.block), Some(sha256(&trx)), "{name}");
+        let root_of = |block: &Block| {
+            execution_root(block)
+                .unwrap()
+                .map_or(Vec::new(), |root| root.as_bytes().to_vec())
+        };
+        assert_eq!(root_of(&full.block), root_by_definition, "{name}");
+        assert_eq!(root_of(&stripped.block), root_by_definition, "{name}");
         assert!(body_matches_header(&full.block), "{name}");
         assert!(body_matches_header(&stripped.block), "{name}");
         // Fed one transaction at a time, as a producer feeds them, and
         // taken apart into transactions, as a node executes them.
-        let mut hashes = BlockHashes::default();
+        let mut hashes = BlockHashes::new(header.previous);
         let mut taken = full.block.clone();
         let transactions: Vec<SignedTransaction> = taken.take_transactions().collect();
         assert_eq!(transactions.len(), parts.len());
@@ -765,7 +843,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
     }
 
     // The section of failed events (header-v2.md, section 10), from the
-    // file's bytes alone: the hash covers it after the last transaction,
+    // file's bytes alone: it is a leaf after the last transaction's,
     // every form of the block carries it, with or without the proofs.
     let section = &file["failedEvents"];
     let record = bytes(&section["failedEvents"]);
@@ -775,15 +853,21 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
         .iter()
         .find(|block| block["name"] == section["of"])
         .unwrap();
-    let mut preimage = bytes(&of["executionPreimage"]);
-    preimage.extend_from_slice(&[0xff; 4]);
-    preimage.extend_from_slice(&le32(record.len()));
-    preimage.extend_from_slice(&record);
-    assert_eq!(preimage, bytes(&section["executionPreimage"]));
-    assert_eq!(sha256(&preimage).to_vec(), bytes(&section["executionHash"]));
+    let mut leaves: Vec<[u8; 32]> = list_of(&of["leaves"])
+        .into_iter()
+        .map(|leaf| leaf.try_into().unwrap())
+        .collect();
+    leaves.push(record_leaf(&record));
+    assert_eq!(
+        leaves.iter().map(|leaf| leaf.to_vec()).collect::<Vec<_>>(),
+        list_of(&section["leaves"])
+    );
+    let previous: [u8; 32] = bytes(&of["previous"]).try_into().unwrap();
+    let with_record = root(&previous, &leaves);
+    assert_eq!(with_record, bytes(&section["executionRoot"]));
     let proof_hash_of: [u8; 32] = bytes(&of["proofHash"]).try_into().unwrap();
     assert_eq!(
-        both(&sha256(&preimage), &proof_hash_of).to_vec(),
+        both(&with_record, &proof_hash_of).to_vec(),
         bytes(&section["trxHash"])
     );
     let with: Block = psio::from_pssz(&bytes(&section["block"])).unwrap();
@@ -802,8 +886,8 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
     assert_eq!(psio::to_pssz(&with.header), bytes(&section["header"]));
     assert_eq!(with.header.trxHash.to_vec(), bytes(&section["trxHash"]));
     assert_eq!(
-        execution_hash(&with).unwrap().to_vec(),
-        bytes(&section["executionHash"])
+        execution_root(&with).unwrap().unwrap().as_bytes(),
+        &bytes(&section["executionRoot"])[..]
     );
     assert!(body_matches_header(&with) && body_matches_header(&stripped));
     assert_eq!(block_id(&with.header).to_vec(), bytes(&section["blockId"]));

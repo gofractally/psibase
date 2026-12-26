@@ -255,11 +255,14 @@ pub struct BlockContext {
     ui_stream: RefCell<Option<crate::ui_event_stream::StreamedBlock>>,
     /// How many transactions were applied (the next one's index)
     transactions_applied: Cell<u32>,
-    /// The header's two hashes of the body, fed by each transaction when
-    /// it joins the block ([`Self::append`]) and by nothing else: a
-    /// transaction that failed or was deferred was never in them, and
-    /// finishing the block hashes nothing.
-    hashes: RefCell<psibase::BlockHashes>,
+    /// What the header holds of the body, the tree of its transactions
+    /// and the hash of its proofs, fed by each transaction when it joins
+    /// the block ([`Self::append`]) and by nothing else: a transaction
+    /// that failed or was deferred was never in them, and finishing the
+    /// block hashes only the few nodes of the root. Made when the block
+    /// is started ([`Self::start`]): every node of the tree is mixed
+    /// with the header's `previous`, which is known then.
+    hashes: RefCell<Option<psibase::BlockHashes>>,
     /// The block was received (`start_block`): its `proofHash` is the
     /// sender's and is held to the proofs, where they are there.
     received: Cell<bool>,
@@ -460,7 +463,7 @@ impl BlockContext {
             events_streamed: Cell::new(0),
             ui_stream: RefCell::new(None),
             transactions_applied: Cell::new(0),
-            hashes: RefCell::new(psibase::BlockHashes::default()),
+            hashes: RefCell::new(None),
             received: Cell::new(false),
             checked_trx_hash: Cell::new(None),
             indexing: Cell::new(false),
@@ -672,6 +675,9 @@ impl BlockContext {
                 current.header.time = time;
             }
         }
+        // The tree of the block's transactions is that of the block after
+        // `previous` (zero in a chain's first block), from its first leaf.
+        *self.hashes.borrow_mut() = Some(psibase::BlockHashes::new(current.header.previous));
         // (The C++ reads `status->head` here without a check; `next` is
         // never set without a head, plan R10.)
         let pending_before = status.head.is_some() && status.consensus.next.is_some();
@@ -1233,7 +1239,7 @@ impl BlockContext {
         let mut current = self.current.borrow_mut();
         // The record of failed events (PB-E9) is a section of the block
         // (`Block::failedEvents`; doc/consensus/header-v2.md, section 10),
-        // written here, at the join, and covered by the execution hash.
+        // written here, at the join, and covered by its leaf of the tree.
         // Present exactly when an index request of the block failed.
         // (Where nothing indexes, a tool, no event is marked and a
         // block's section is taken as it came.)
@@ -1339,9 +1345,10 @@ impl BlockContext {
         let consensus_state = psibase::sha256(&psio::to_pssz(&status.consensus));
         current.header.consensusState = consensus_state;
         status.current.consensusState = consensus_state;
-        // Nothing of the body is hashed here: the two hashes were fed
-        // as each transaction joined the block. What is hashed is the two
-        // of them, 64 bytes.
+        // Nothing of the body is hashed here: the tree and the hash of
+        // the proofs were fed as each transaction joined the block. What
+        // is hashed is the nodes from the last leaf to the root, and the
+        // root with `proofHash`.
         current
             .check_sections()
             .map_err(|e| Error::msg(e.to_string()))?;
@@ -1352,6 +1359,9 @@ impl BlockContext {
             checked
         } else {
             let hashes = self.hashes.borrow();
+            let hashes = hashes
+                .as_ref()
+                .ok_or_else(|| Error::msg("block has not been started"))?;
             if current.proofs.is_some() {
                 let proof_hash = hashes.proof_hash();
                 // A received block says what the hash of its proofs is:
@@ -1366,10 +1376,11 @@ impl BlockContext {
             // (Without the section, `proofHash` is the one the block came
             // with: if it is not the hash the producer made the header
             // with, the id below is not the block's.)
-            // The section of failed events comes after the last
-            // transaction, and only now is it known (the join is above).
-            // The commits to delta sets come after it.
-            let execution_hash = if current.failedEvents.is_some() || current.deltaCommits.is_some()
+            // The leaf of the section of failed events comes after the
+            // last transaction's, and only now is the section known (the
+            // join is above). That of the commits to delta sets comes
+            // after it.
+            let execution_root = if current.failedEvents.is_some() || current.deltaCommits.is_some()
             {
                 let mut with_sections = hashes.clone();
                 if let Some(record) = &current.failedEvents {
@@ -1378,11 +1389,11 @@ impl BlockContext {
                 if let Some(commits) = &current.deltaCommits {
                     with_sections.push_delta_commits(&psio::to_pssz(commits));
                 }
-                with_sections.execution_hash()
+                with_sections.execution_root()
             } else {
-                hashes.execution_hash()
+                hashes.execution_root()
             };
-            psibase::trx_hash_of(&execution_hash, &current.proofHash)
+            psibase::trx_hash_of(execution_root.as_ref(), &current.proofHash)
         };
         current.header.trxHash = trx_hash;
         status.current.trxHash = trx_hash;
@@ -1430,6 +1441,20 @@ impl BlockContext {
         status.head = Some(head);
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
+
+        // The record of recent blocks (doc/consensus/claims-build.md, 2.2):
+        // the new head's id in each slot its number writes. A transaction
+        // of a later block names it by its slot (`Tapos::refBlockIndex`).
+        if let Some(head) = &status.head {
+            let (recent, old) = psibase::recent_block_slots(head.header.blockNum);
+            for slot in std::iter::once(recent).chain(old) {
+                let row = nt::RecentBlockRow {
+                    slot,
+                    blockId: head.blockId,
+                };
+                self.db.kv_put(nt::RecentBlockRow::DB, &row.key(), &row)?;
+            }
+        }
 
         // The block log holds the block in its stored form, written here
         // with every part as it is: this thread does not compress. The
@@ -1715,10 +1740,31 @@ impl BlockContext {
         )
     }
 
+    /// What the keys of the packed `transaction` signed (C++
+    /// `BlockContext::signedHashOf`): not its id but the hash over the id
+    /// of the block it names and its id ([`psibase::signed_hash`]). The
+    /// block's id is the row of the record of recent blocks at the slot
+    /// `tapos.refBlockIndex`, read from the state this check runs on. No
+    /// row there: the transaction names no block of this chain.
+    pub fn signed_hash_of(&self, transaction: &[u8], id: &Checksum256) -> Result<Checksum256> {
+        let slot = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+            .tapos
+            .refBlockIndex;
+        let Some(row) = self
+            .db
+            .kv_get::<nt::RecentBlockRow, _>(nt::RecentBlockRow::DB, &nt::recent_block_key(slot))?
+        else {
+            return Err(Error::msg(psibase::NAMES_NO_BLOCK));
+        };
+        Ok(psibase::signed_hash(&row.blockId, id))
+    }
+
     /// The same for a transaction that is in a block's sections: the
     /// packed transaction and its entry of the proofs section, borrowed.
-    /// The verify service is given the claim and the proof in its action;
-    /// nothing else of the transaction reaches it.
+    /// The verify service is given what the keys signed
+    /// ([`signed_hash_of`](Self::signed_hash_of)), the claim and the proof
+    /// in its action; nothing else of the transaction reaches it.
     pub fn verify_proof_of(
         &self,
         transaction: &[u8],
@@ -1736,7 +1782,8 @@ impl BlockContext {
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
-            let Some(act) = psibase::make_verify_of(transaction, proofs, &id, i) else {
+            let signed = self.signed_hash_of(transaction, &id)?;
+            let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
                 return Err(Error::msg("proofs and claims must have same size"));
             };
             if *token != [0u8; 32] {
@@ -1813,7 +1860,7 @@ impl BlockContext {
                 Some(trx),
             );
         }
-        let (trace, result) = self.exec(&trx, enable_undo, commit);
+        let (id, trace, result) = self.exec_with_id(&trx, enable_undo, commit);
         match result {
             Ok(subjective_data) => {
                 // The execution has let go of it; a caller that kept a
@@ -1822,7 +1869,7 @@ impl BlockContext {
                 trx.subjectiveData = Some(subjective_data);
                 self.transaction_bytes
                     .set(self.transaction_bytes.get() + Self::block_bytes(&trx));
-                self.append(trx);
+                self.append(trx, &id);
                 (trace, Ok(()), None)
             }
             Err(e) => (trace, Err(e), Some(trx)),
@@ -1830,17 +1877,20 @@ impl BlockContext {
     }
 
     /// The one place a transaction joins the block: its three parts are
-    /// moved to the ends of the three sections and fed to the header's
-    /// two hashes. Called when the transaction has been applied, so what
-    /// failed, was deferred or was undone is in neither.
-    fn append(&self, trx: SignedTransaction) {
+    /// moved to the ends of the three sections and fed to the tree of
+    /// the block's transactions and the hash of its proofs. Called when
+    /// the transaction has been applied, so what failed, was deferred or
+    /// was undone is in neither. `id` is the transaction's, which its
+    /// execution computed ([`Self::exec_with_id`]): the transaction is
+    /// not hashed again for its leaf.
+    fn append(&self, trx: SignedTransaction, id: &Checksum256) {
         let mut current = self.current.borrow_mut();
         if self.checked_trx_hash.get().is_none() {
             let mut hashes = self.hashes.borrow_mut();
-            hashes.push_transaction(
-                trx.transaction.bytes(),
-                trx.subjectiveData.as_deref().unwrap_or_default(),
-            );
+            let hashes = hashes
+                .as_mut()
+                .expect("a transaction was applied, so the block was started");
+            hashes.push_transaction_id(id, trx.subjectiveData.as_deref().unwrap_or_default());
             if current.proofs.is_some() {
                 hashes.push_proofs(&trx.proofs);
             }
@@ -1902,17 +1952,21 @@ impl BlockContext {
             );
         }
         let shared = Rc::new(trx);
-        let (trace, result) = self.exec(&shared, false, true);
+        let (id, trace, result) = self.exec_with_id(&shared, false, true);
         if result.is_ok() {
-            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
+            self.append(
+                Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()),
+                &id,
+            );
         }
         (trace, result.map(|_| ()))
     }
 
     /// Executes the transactions of a received block (`start_block`). The
     /// sections are taken apart, each transaction is executed where it is,
-    /// and applied it goes back into the sections and into the hashes:
-    /// the bytes of the body are read once, by SHA-256, and copied nowhere.
+    /// and applied it goes back into the sections and, by its id, into
+    /// the tree: the bytes of the body are read once, by SHA-256, and
+    /// copied nowhere.
     // TODO (C++): call callStartBlock() here? caller's responsibility?
     // TODO (C++): caller needs to verify proofs
     pub fn exec_all_in_block(&self) -> Result<()> {
@@ -1920,10 +1974,13 @@ impl BlockContext {
             self.current.borrow_mut().take_transactions().collect();
         for trx in transactions {
             let shared = Rc::new(trx);
-            let (trace, result) = self.exec(&shared, false, true);
+            let (id, trace, result) = self.exec_with_id(&shared, false, true);
             self.transaction_traces.borrow_mut().push(trace);
             result?;
-            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
+            self.append(
+                Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()),
+                &id,
+            );
         }
         Ok(())
     }
@@ -1937,6 +1994,19 @@ impl BlockContext {
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<Vec<Vec<u8>>>) {
+        let (_, trace, result) = self.exec_with_id(trx, enable_undo, commit);
+        (trace, result)
+    }
+
+    /// [`Self::exec`], and the transaction's id with it: the SHA-256 of
+    /// its packed bytes, computed once here for the services that are
+    /// told of the transaction and for its leaf in the block's tree.
+    fn exec_with_id(
+        &self,
+        trx: &Rc<SignedTransaction>,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (Checksum256, TransactionTrace, Result<Vec<Vec<u8>>>) {
         let id = psibase::sha256(trx.transaction.bytes());
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
@@ -2052,7 +2122,7 @@ impl BlockContext {
                 // Not a result of the transaction: no error in the trace,
                 // no report. Only asked for with enable_undo, so the block
                 // goes on. (The producer logs it: `ForkDb::push_transaction`.)
-                return (trace, Err(Error::Deferred(why)));
+                return (id, trace, Err(Error::Deferred(why)));
             }
         }
         if let Err(e) = &result {
@@ -2066,7 +2136,7 @@ impl BlockContext {
             crate::health::counters::node().transaction_failed();
             let _ = self.call_on_transaction(&id, &trace);
         }
-        (trace, result)
+        (id, trace, result)
     }
 
     /// One event of the transaction that began at `transaction_start`.

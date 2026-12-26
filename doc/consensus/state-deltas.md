@@ -256,7 +256,10 @@ block N and the header of block N + 1.
    what a write by a service gets in a block, without what needs the
    block (the row before, the sender): no block could have left any
    other row there. By the table in the key: 1 `StatusRow`, 2 `CodeRow`,
-   3 `CodeByHashRow` (its `codeHash` is the hash of its code), 5 and 6
+   3 `CodeByHashRow` (its `codeHash` is the hash of its code; the size it
+   states is within the limit for a module, and its code is one Brotli
+   stream that inflates to exactly that size: `claims.md`, section 5,
+   checks 2 to 6, with their texts), 5 and 6
    `WasmConfigRow` (with the limits of the write check), 7 `ConfigRow`
    (with its limits), 12 `ScheduledSnapshotRow`, 24 `IndexConfigRow`
    (with its limit), 25 `DeltaCommitRow`, 26 `DeltaAttestRow`: the bytes

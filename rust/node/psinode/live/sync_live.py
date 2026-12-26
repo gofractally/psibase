@@ -2164,7 +2164,8 @@ class Live(cc.Capture):
         over_unix = http_request(a.socketpath, 'GET', '/common/tapos/head', host=tapos_host)
         def tapos_ok(answer):
             try:
-                return answer[0] == 200 and 'refBlockSuffix' in json.loads(answer[2])
+                # (the packed head a signer reads: 67 bytes, the first its size)
+                return answer[0] == 200 and len(answer[2]) == 67 and answer[2][0] == 66
             except Exception:
                 return False
         self.check(tapos_ok(over_tls) and tapos_ok(over_unix),

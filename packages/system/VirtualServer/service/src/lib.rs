@@ -187,6 +187,11 @@ mod tx_cache;
 /// - `DELTA_ATTEST_TABLE` (26): the one row of what is revealed and attested
 ///   and of the blocks within a change of the producers, rewritten by
 ///   `noteBlock` at the start of a block (the same two places).
+/// - `RECENT_BLOCK_TABLE` (30): at most 256 slots, maintained by the node
+///   when it records the head at the end of a block.
+/// - `DEPLOYMENT_TABLE` (33): the node maintains the deployment tree at
+///   block end. N nonempty deployments need N leaves, N-1 branches and
+///   one root. The code and file rows remain subject to normal billing.
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
@@ -198,10 +203,12 @@ mod tx_cache;
 /// the producers' service writes the status row too, with the pending
 /// producers, through the counted write, so what the row grows by in that
 /// write is in "consumed" though the row is one of these.
-pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 3] = [
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 5] = [
     psibase::STATUS_TABLE,
     psibase::DELTA_COMMIT_TABLE,
     psibase::DELTA_ATTEST_TABLE,
+    psibase::RECENT_BLOCK_TABLE,
+    psibase::DEPLOYMENT_TABLE,
 ];
 
 /// The native table of a key of the native database (its first two bytes,

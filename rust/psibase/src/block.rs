@@ -106,7 +106,49 @@ pub struct GenesisService {
     pub flags: u64,
     pub vmType: u8,
     pub vmVersion: u8,
+    /// What `code` inflates to, in bytes: the first block's code is held
+    /// to the checks of any stored code (doc/consensus/claims.md,
+    /// section 5).
+    pub inflatedSize: u32,
+    /// The module, compressed: one Brotli stream
     pub code: Vec<u8>,
+}
+
+impl GenesisService {
+    /// A service of the first block whose code is given as it is stored:
+    /// one Brotli stream that inflates to `inflated_size` bytes. (A
+    /// package holds plain modules: [`GenesisService::of_module`] is for
+    /// those.)
+    pub fn of_code(
+        service: AccountNumber,
+        flags: u64,
+        vm_version: u8,
+        code: Vec<u8>,
+        inflated_size: u32,
+    ) -> Self {
+        GenesisService {
+            service,
+            flags,
+            vmType: 0,
+            vmVersion: vm_version,
+            inflatedSize: inflated_size,
+            code,
+        }
+    }
+
+    /// A service of the first block whose module is compressed here,
+    /// quickly ([`crate::compress_code_quick`]): whoever boots a chain
+    /// makes the first block's code where it is used.
+    pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
+        let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+        Self::of_code(
+            service,
+            flags,
+            vm_version,
+            crate::compress_code_quick(module),
+            size,
+        )
+    }
 }
 
 #[derive(
@@ -163,20 +205,18 @@ pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Che
     crate::sha256(&candidate_key_preimage(account, claim))
 }
 
-/// Rules for TAPOS:
-/// * Reference block's number must be either:
-///    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f
-///    * A multiple of 8192. For this case, refBlockIndex = (blockNum >> 13) | 0x80
-/// * refBlockSuffix = last 4 bytes of the block ID, bit-casted to u32     .
+/// A transaction's header: 13 bytes, fixed for good
+/// (`doc/consensus/claims.md`, gofractally/psibase#3275).
 ///
-/// Transact maintains block suffixes for:
-/// * The most-recent 128 blocks. This allows transactions to depend on other recent transactions.
-/// * The most-recent 128 blocks which have block numbers which are a multiple of 8192. This gives
-///   users which sign transactions offline plenty of time to do so.
-///
-/// If the blocks are all 1 second apart, then the second case allows up to 12 days to sign and execute
-/// a transaction. If the blocks have variable length, then the amount of available time will vary with
-/// network activity. If we assume a max sustained block rate of 4 per sec, then this still allows 3 days.
+/// * `refBlockIndex` names one block of this chain ([`crate::named_block`]):
+///   under 128, the newest block whose number has those low 7 bits; 128 or
+///   more, the newest multiple of 8,192 whose number / 8,192 has those low
+///   7 bits (a block a signer who is offline has days to sign for).
+/// * The block's whole id is not in the transaction. It is in what a key
+///   signs ([`crate::signed_hash`]): a signature made for one fork is no
+///   signature on another.
+/// * `claimBudget` states, in 16 bits, how much the checks of all its
+///   claims may use ([`crate::claim_gas`]); 0 where it has no claim.
 ///
 /// A transaction will be rejected if:
 /// * It is not sequenced and it is expired, or expires further ahead than
@@ -208,9 +248,9 @@ pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Che
 #[psio(definition_will_not_change)]
 pub struct Tapos {
     pub expiration: TimePointSec,
-    pub refBlockSuffix: u32,
     pub flags: u16,
     pub refBlockIndex: u8,
+    pub claimBudget: u16,
 }
 
 impl Tapos {
@@ -246,33 +286,36 @@ impl Tapos {
 
     /// The header of a HASH-MODE transaction (the default): it expires
     /// [`HASH_SIGN_AHEAD_SECONDS`](Self::HASH_SIGN_AHEAD_SECONDS) after
-    /// `head_time`, the time of the head block, whose reference is
-    /// `ref_block_index` and `ref_block_suffix`. The chain remembers its
-    /// id until it expires. For software that signs and sends at once, and
-    /// for accounts several parties send from at the same time.
-    pub fn hash(head_time: TimePointSec, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+    /// `head_time`, the time of the head block, and names the block of
+    /// `ref_block_index`. The chain remembers its id until it expires. For
+    /// software that signs and sends at once, and for accounts several
+    /// parties send from at the same time. The budget is 0 until the
+    /// transaction is signed ([`crate::sign_transaction`] states it).
+    pub fn hash(head_time: TimePointSec, ref_block_index: u8) -> Tapos {
         Tapos {
             expiration: Self::hash_expiration(head_time),
-            refBlockSuffix: ref_block_suffix,
             flags: 0,
             refBlockIndex: ref_block_index,
+            claimBudget: 0,
         }
     }
 
     /// The header of a SEQUENCED transaction: `sequence` is a number of
     /// the account that sends the first action, above the last one that
-    /// account used (see [`SequenceMemory`] for how to choose it), and the
-    /// transaction is valid for
-    /// [`SEQUENCED_LIFETIME_BLOCKS`](Self::SEQUENCED_LIFETIME_BLOCKS)
-    /// blocks after its reference block, which must be one of the last 128
-    /// (`ref_block_index` below 128). For anything a person or a device
-    /// confirms: no window of seconds can pass in the meantime.
-    pub fn sequenced(sequence: u32, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+    /// account used (see [`SequenceMemory`] for how to choose it). Naming
+    /// one of the last 128 blocks (`ref_block_index` below 128) it is
+    /// valid for [`SEQUENCED_LIFETIME_BLOCKS`](Self::SEQUENCED_LIFETIME_BLOCKS)
+    /// blocks after that block; naming a multiple of 8,192 (128 or more)
+    /// it is valid while that block is the one its index names. For
+    /// anything a person or a device confirms: no window of seconds can
+    /// pass in the meantime. The budget is 0 until the transaction is
+    /// signed.
+    pub fn sequenced(sequence: u32, ref_block_index: u8) -> Tapos {
         Tapos {
             expiration: TimePointSec::from_ticks(sequence as i64),
-            refBlockSuffix: ref_block_suffix,
             flags: Self::SEQUENCED_FLAG,
             refBlockIndex: ref_block_index,
+            claimBudget: 0,
         }
     }
 
@@ -704,14 +747,16 @@ pub struct BlockHeader {
     // Holds a sha256 of the current JointConsensus
     pub consensusState: Checksum256,
 
-    // The hash of the transactions in the block: of two hashes, one of
-    // what a node needs of the block's body to compute the state (the
-    // transactions and the subjective data recorded for them) and one of
-    // the proofs (doc/consensus/block-sections.md, [`crate::BlockHashes`]).
-    // It does not depend on execution, so it can be verified early. It is
-    // where `trxMerkleRoot` was and as long: a reader that knows the
-    // header as it was (a service compiled then) reads every member it
-    // knows.
+    // The hash of the transactions in the block: of the root of a tree
+    // over what a node needs of the block's body to compute the state
+    // (a leaf for each transaction with the subjective data recorded
+    // for it, and one for each section after the proofs) and of the hash
+    // of the proofs (doc/consensus/block-sections.md,
+    // [`crate::BlockHashes`]). One transaction can be shown to be in the
+    // block by a path of the tree, without the block's body. It does not
+    // depend on execution, so it can be verified early. It is where
+    // `trxMerkleRoot` was and as long: a reader that knows the header as
+    // it was (a service compiled then) reads every member it knows.
     pub trxHash: Checksum256,
 
     // The merkle root of events generated while processing the block.
@@ -868,9 +913,9 @@ pub struct StateDeltaRef {
 /// transactions were authorized. That section is the last member and
 /// optional: a block may travel and be stored without it, and is then
 /// still the same block, with the same id. `proofHash` stands for it: the
-/// header's `trxHash` is over the hash of the first two sections and
-/// `proofHash`, so a block without its proofs is verified against its
-/// header as a block with them is.
+/// header's `trxHash` is over the root of the tree of the first two
+/// sections and `proofHash`, so a block without its proofs is verified
+/// against its header as a block with them is.
 #[derive(
     Debug,
     Clone,
@@ -901,14 +946,14 @@ pub struct Block {
     /// service did not index): a section of its own, written when the
     /// index threads have finished the block. Present exactly when an
     /// index request of the block failed. The header's `trxHash` covers
-    /// it through the execution hash
+    /// it: it is a leaf of the tree, after the transactions'
     /// (doc/consensus/header-v2.md, section 10).
     pub failedEvents: Option<Vec<u8>>,
     /// The commits to delta sets this block includes
     /// (doc/consensus/delta-set-attestation.md, C2), in the order the
     /// block applies them. Present exactly when the block includes one.
-    /// The header's `trxHash` covers the section through the execution
-    /// hash, after the record of failed events.
+    /// The header's `trxHash` covers the section: it is a leaf of the
+    /// tree, after that of the record of failed events.
     pub deltaCommits: Option<Vec<DeltaCommit>>,
 }
 
@@ -1053,12 +1098,9 @@ mod replay_protection_tests {
     #[test]
     fn hash_mode_expires_eight_seconds_after_the_head() {
         let head = TimePointSec::from_ticks(1_800_000_000);
-        let tapos = Tapos::hash(head, 5, 0xdead_beef);
+        let tapos = Tapos::hash(head, 5);
         assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
-        assert_eq!(
-            (tapos.flags, tapos.refBlockIndex, tapos.refBlockSuffix),
-            (0, 5, 0xdead_beef)
-        );
+        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.claimBudget), (0, 5, 0));
         assert!(!tapos.is_sequenced());
         assert_eq!(
             tapos.replay_protection(),
@@ -1077,7 +1119,7 @@ mod replay_protection_tests {
 
     #[test]
     fn sequenced_mode_carries_the_sequence_and_the_flag() {
-        let tapos = Tapos::sequenced(1_800_000_000, 127, 7);
+        let tapos = Tapos::sequenced(1_800_000_000, 127);
         assert!(tapos.is_sequenced());
         assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
         assert_eq!(tapos.flags & !Tapos::VALID_FLAGS, 0);
@@ -1087,7 +1129,7 @@ mod replay_protection_tests {
                 sequence: 1_800_000_000
             }
         );
-        assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (127, 7));
+        assert_eq!((tapos.refBlockIndex, tapos.claimBudget), (127, 0));
         // The layout is the one a time has: the same 8 bytes.
         assert_eq!(
             psio::to_pssz(&tapos.expiration),

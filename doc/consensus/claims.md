@@ -1,0 +1,731 @@
+# Claims: what a key signs, the code that checks it, and its budget
+
+What a builder assumes on `bytemaster/next`. Design and reasons: gofractally/psibase#3275 (the
+set), #3274 (the block id). This text is the bytes. Section 9 says which of it is fixed and
+which may still move; `NEXT.md` at the top of the branch says how much of it a node already
+runs.
+
+Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
+says otherwise. "PSSZ" is the packed form every record of the chain uses.
+
+## 1. In one minute
+
+| | Before | Now |
+|---|---|---|
+| Header (`Tapos`) | 15 bytes, 4 from the named block's id | 13: the 4 leave, 2 of budget arrive |
+| A key signs | the transaction's id | a hash over a tag, the block's WHOLE id, the id |
+| A claim's checker is named by | an account with the producers' flag | 8 bytes of its code's hash |
+| Uploading a checker | waits for the producers; changes consensus | an ordinary `setCode` |
+| Code on the chain | stored as uploaded | compressed; known by the hash of the compressed bytes |
+| Cost of a proof | not metered, not billed | gas, stated in the header, billed |
+
+Nothing old is kept: a chain is booted anew with these bytes.
+
+## 2. A transaction
+
+```
+Tapos             expiration     i64   seconds (in the sequenced mode a sequence number, #2512)
+                  flags          u16   1 = do not broadcast, 2 = sequenced; other bits refused
+                  refBlockIndex  u8    which recent block is named (section 4)
+                  claimBudget    u16   the budget for this transaction's proofs (section 7)
+Action            sender, service, method (three 64-bit numbers), rawData      unchanged
+Claim             verifier       8 bytes: the id of the code that checks it (section 5)
+                  rawData        bytes: what is claimed, for a signature the public key
+Transaction       tapos, actions, claims
+SignedTransaction transaction (the packed Transaction), proofs, subjectiveData   unchanged
+```
+
+`Tapos` packs to 13 bytes with no heading, in the order above. A `Transaction` therefore begins
+`15000000` (21 bytes of fixed part: 13, and two 4-byte offsets); it began `17000000`. A `Claim`
+is `0c000000`, the 8 bytes, `0c000000`, then `rawData`: the same size as before.
+
+In JSON the members have the names above; `verifier` is the 8 bytes as 16 hex digits, the
+first 16 of the code's hash as it is written everywhere.
+
+**The transaction's id** is SHA-256 of the packed `Transaction`, as before. It needs no state
+and is the same on every node and every fork.
+
+## 3. What a key signs
+
+```
+signedHash = SHA-256( "psibase:transaction:v1" | blockId | id )
+             22 bytes of ASCII, no terminator; 32 bytes; 32 bytes: 86 bytes in all
+```
+
+`blockId` is the whole id of the block the transaction names. It is not sent and not stored:
+the signer reads it from a node (section 8), the checking node reads it from its own state. A
+signature made for a block that is not in a node's chain does not verify there, and that is
+the point: a signature cannot be moved to another fork or another chain.
+
+A sign-in is a transaction that is never put in a block. It names no block: `refBlockIndex` is
+0 and 32 zero bytes stand in place of `blockId`. No block has that id, so a sign-in can never
+be used as a transaction, nor a transaction as a sign-in. It carries flag 1 (do not
+broadcast); a node refuses a sign-in without it, and one whose `refBlockIndex` is not 0
+(the hash does not depend on the index, so there is one spelling of a sign-in). Its one
+action, `loginSys`, carries `rootHost` (text) and `nonce` (u32), in that order: a sign-in is
+accepted once and expires on a whole second, so the signer puts in `nonce` any number two
+sign-ins of that second do not share (the fraction of the second, or a count). Packed, that
+data is `08000000 | 08000000 | nonce | the text's bytes`; the action's method is `loginSys`
+(`000000801be8b212`).
+
+A proof is what it was: for a signature, the signature of `signedHash` under the claim's key.
+
+### Worked example (the first case of `vectors/signed-transaction.json`)
+
+```
+packed transaction, 142 bytes
+  15000000                    21 bytes of fixed part follow
+  08d2496b 00000000           expiration 1,800,000,008
+  0000                        flags
+  03                          refBlockIndex: block 387 (387 & 0x7f)
+  0020                        claimBudget 0x2000
+  15000000 3e000000           actions at 21, claims at 62
+  04000000                    one action
+    1c000000 00000000008f1709 00000000f46aa61f 000000000000483b 1c000000 00017f80ff
+  04000000                    one claim
+    0c000000 93a44bbb96c75121 0c000000 3036301006072a86...c2d1b7eb82
+             verifier                  rawData: the public key, 56 bytes
+id         = 460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc
+blockId    = 000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9   (block 387)
+signedHash = SHA-256( 707369626173653a7472616e73616374696f6e3a7631 | blockId | id )
+           = 410089b6751d5402f9d0357e878bfe2cca18833349cc4a11571602604e34e081
+```
+
+The same transaction on a fork with another block 387 has the same id and another
+`signedHash` (the second case of the file).
+
+## 4. The block a transaction names
+
+One byte names a block the node still remembers:
+
+- `refBlockIndex` under 128: the newest block whose number has those low 7 bits. That reaches
+  the 128 newest blocks.
+- `refBlockIndex` of 128 or more: the newest block whose number is a multiple of 8,192 and
+  whose number / 8,192 has those low 7 bits. That reaches 128 old blocks, about 12 days at a
+  block a second; it is for a transaction signed offline, in the sequenced mode. No block has
+  the number 0: the chain's first block stands in its place (index 128) until block 1,048,576
+  takes that slot, so a young chain has an old block to name from its first block on.
+
+A node keeps the whole id of each: 256 entries of 32 bytes in a table of its own, written by
+the node as a block becomes the head, read by services. A slot that was never written names
+nothing and the transaction is refused. The first block of a chain is block 2.
+(`namedBlock` in the vector file gives the block named for a head and an index.)
+
+A wallet names the newest block that is final, not the head: a final block cannot lose, so a
+refusal there is never a fork. The refusal names the block the node used, number and id, so a
+signer can tell "another block than I signed" from "a bad signature".
+
+## 5. Verify code is named by the hash of its code
+
+```
+code     = the WebAssembly module, compressed: one Brotli stream (below)
+codeHash = SHA-256( code )      the hash of the COMPRESSED bytes: how code is known and stored
+codeId   = the first 8 bytes of codeHash, in order
+```
+
+A claim's `verifier` is a `codeId`. The node runs that code, whichever account holds it: no
+account is named, and an account changing its code changes nothing for a claim.
+
+**An id is bound for good.** (The rule; it is NOT BUILT yet. The node's table and the check
+come with the next part of step 3. Today a node stores any code that passes the checks
+below, and the library function `bind_code_id`, which the vector file is run against, is
+called by no node.) The node keeps, in a table only it writes, the whole hash each id was
+first seen with. Storing code:
+
+- an id not seen before is bound to the code's hash;
+- an id bound to the same hash is accepted (the same code set again, by anyone);
+- an id bound to another hash is refused, for ever: two different codes never answer to one
+  id, even after the first one's bytes are gone;
+- 8 zero bytes are refused: a claim whose `verifier` is zero names no code (a producer
+  without a key has such a claim, with the empty proof).
+
+Removing the code's bytes does not remove the binding. A claim that names code whose bytes
+are not stored is refused until someone stores the same bytes again.
+(`vectors/code-id.json`.)
+
+**The key and its checker are a pair.** The auth service stores the `codeId` beside each key
+of an account and accepts a claim only if `verifier` and `rawData` are that pair. Moving a key
+to newer verify code is the account's own act; no upload by anyone else can reach an existing
+key.
+
+### The compressed form
+
+All code, of services and of checkers alike, is stored compressed. A node inflates it when
+its row is written, to check it, and again when it compiles it (a node that already holds
+the compiled form of a code does not read its row again: "Other ways", below).
+
+- `code` is exactly one complete Brotli stream as RFC 7932 defines it. Any encoder and any
+  quality; any window the RFC allows (up to 16 MiB). Not code: bytes after the end of the
+  stream, a stream that ends early, the "large window" extension.
+- **No dictionary is given to the decoder** beyond the one RFC 7932 itself defines. A stream
+  made with a custom or shared dictionary is read without it like any other bytes: it is
+  code only if it is still one stream of the stated size, and what runs is what it inflates
+  to without the dictionary.
+- **One decoder says what a stream is.** It is the Rust crate `brotli-decompressor`, version
+  4.0.3, with the large-window extension turned off, in both nodes. The whole rule of this
+  section's checks 5 and 6 is one small crate, `rust/psibase_code`, which pins that version
+  exactly. The Rust node runs it. The native node program written in C++ is to link the
+  same code through `rust/psibase_code_c` (a static library; its header is
+  `include/psibase_code.h`), as it already links the Rust engine: the interface is built and
+  held to the vector file from Rust; the C++ node program's use of it is not built yet, and
+  until it is that node has no rule for stored code. THAT C LIBRARY IS FOR NATIVE PROGRAMS
+  ONLY. No wasm links it: a wasm is of one language, and C++ that runs as a wasm and has to
+  form code does it with a few lines of its own ("Who compresses", below). NO SERVICE
+  DECIDES WHAT CODE IS: `setcode` compares hashes and sizes and inflates nothing, and the
+  node holds the row to the rule. (A service written in Rust can use the Rust crate, and
+  some services hold a Brotli decoder for data of their own, the file stores for one.
+  Nothing in this section rests on what a service makes of a stream.) The decoder's answer
+  for every corner found so far is in `vectors/stored-code.json`, in streams the vector
+  script makes bit by bit:
+  - taken: several meta-blocks; a metadata meta-block (bytes that give no output), empty or
+    full, before the module or after it; a last meta-block that is metadata of no bytes
+    (the bytes `1a`, and `df 00` with a window of 2^24); a stream that declares a window of
+    2^24 for a module of 16 bytes; the empty stream, which inflates to nothing;
+  - refused, as RFC 7932 has it: a metadata meta-block whose reserved bit is set; a metadata
+    length written in more bytes than it needs; a meta-block's length written in more
+    nibbles than it needs; fill bits that are not zero before bytes that are not compressed,
+    or in a metadata meta-block, also in a last one that has no bytes (`df f8`);
+  - taken, where RFC 7932 (section 9.2) has the stream rejected: bits left over in the last
+    byte after a last meta-block that is EMPTY, that are not zero. This decoder does not
+    look at them. (Nothing is ever left over after a last meta-block that is metadata: the
+    bits up to the byte boundary are its own fill bits, which are held to zero.)
+
+  The decoder's version is part of the rule. Another version is a change both nodes make
+  together, after the vectors were run against it.
+- The same module compressed two ways is two codes with two ids. That is accepted: what must
+  hold is that two different codes never answer to one id. So keep the compressed file that
+  was uploaded; compressing again may give another id.
+- **The limit.** A module inflates to at most 15 MiB (15,728,640 bytes). That is the ceiling
+  of the engine's `maxModuleBytes`: the most any chain can allow a module to be. It is a
+  constant of the node (`MAX_INFLATED_CODE`), the same on every chain, and no row holds it.
+  A chain's own `maxModuleBytes` (8 MiB unless the chain set another) is lower or equal, and
+  the admission rule applies it to code the chain runs. Two limits that were there before
+  hold as well: the row is a value like any other, so at most the chain's `maxValueSize`
+  (itself at most 15 MiB), and an upload has to fit in a transaction.
+- To compare deployed code with a build, inflate and compare the modules, never the ids: two
+  encoders, or two versions of one, may write different streams for the same module.
+
+### The code's row
+
+Code is stored in one row of the database `native`, under its hash:
+
+```
+key   (37 bytes) = 0003 | 00 | codeHash (32) | vmType (1) | vmVersion (1)
+                   the table (3, a u16) and the index (0), most significant byte first
+value            = 2a000000                    42 as a u32: the size of the fixed part
+                 | codeHash (32)               SHA-256 of `code`
+                 | vmType (1) | vmVersion (1)
+                 | inflatedSize (u32)          what `code` inflates to
+                 | 2a000000                    where `code` begins, from the fixed part's start
+                 | code                        the Brotli stream
+                 = 46 bytes and the stream
+```
+
+Numbers are least significant byte first unless said otherwise. (`row` of
+`vectors/stored-code.json` is the key and value of the smallest service, 41 bytes.)
+
+### What an upload states, and who checks it
+
+```
+setCode   ( service, vmType, vmVersion, inflatedSize, code )
+stageCode ( service, id, vmType, vmVersion, inflatedSize, code )
+
+code          the module, compressed: the one Brotli stream
+inflatedSize  u32: the number of bytes it inflates to
+```
+
+Whoever gives code to `setcode` states what it inflates to. `setcode` puts the number in the
+code's row and makes no check of the size or of the limit for code that is new. THE NODE
+holds the row to both, at the moment the row is written.
+
+**A write of a code row in a transaction** (`kvPut` to `native`) passes these in this order.
+The first that fails refuses the write, and with it the transaction:
+
+| # | Check | Refused with |
+|---|---|---|
+| 1 | the key is at most `maxKeySize`, the value at most `maxValueSize` | `key is too big`, `value is too big` |
+| 2 | the value is a code row and nothing else | `CodeByHashRow has invalid format` |
+| 3 | `codeHash` is the SHA-256 of `code` (the compressed bytes) | `CodeByHashRow has incorrect codeHash` |
+| 4 | the key is the row's own | `CodeByHashRow has incorrect key` |
+| 5 | `inflatedSize` is at most the limit | `the code states a size above the limit for a module` |
+| 6 | `code` is one stream that inflates to exactly `inflatedSize` | one of three texts, below |
+| 7 | where `vmType` is 0 (code the chain runs): the inflated module passes the chain's admission rule, as before | the admission rule's own texts |
+| 8 | the row is counted (below) | |
+
+Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
+of the vector file: rows that are wrong in one of them and hold code that is no stream, and
+one under a wrong key that also states a size above the limit: the key is what is told).
+Check 5 is made before anything is inflated. Check 6 is one function, the same in both
+nodes (`stored_module` of `rust/psibase_code`), with three texts:
+
+- `the code does not inflate to the size stated for it`: more comes out than was stated, or
+  the stream is complete, nothing follows it, and less came out;
+- `the code is not one complete Brotli stream`: the stream is damaged, or ends before it is
+  complete;
+- `bytes follow the end of the code's Brotli stream`: the stream is complete and bytes
+  follow it (also where less came out than was stated).
+
+THE RULE IS WHETHER THE CODE IS TAKEN: it is taken exactly when it is one stream that
+inflates to exactly the stated size. Which of the three texts a code gets that is wrong in
+more than one way is what that function gives, and is not part of the rule (a refused write
+refuses its transaction, which leaves no state). `stated` of the vector file has examples:
+for a stream cut short, or with a byte after its end, a stated size that is too small is
+what is told; for a stream that is damaged after its module, the damage is.
+
+**The work a wrong stream can cause.** The node takes the output in pieces of 32 KiB and
+stops with the piece that passes the stated size, so it never keeps more than the stated
+size. The decoder itself may fill its own window (as large as the stream declares, at most
+16 MiB) before it hands a piece out (so its source has it, in the version that is pinned).
+So the work is bounded by one window and the stated size, and the stated size by the limit:
+not by the stated size alone. It runs in the transaction's own time, as all of a write
+does. Check 6 comes before check 7: a module within the limit and above the chain's own,
+lower `maxModuleBytes` is inflated whole before admission refuses it. A node that inflates
+code again to compile it ("Code a node is about to compile", below) does so outside any
+transaction's time: that is the node's own cost.
+
+Rows of another `vmType` are held to checks 1 to 6 and counted; the chain does not run them
+and no admission rule is applied.
+
+**The count.** Storage billing counts a row by the lengths of its key and its value
+(`storage-billing.md`). A code row is counted as
+
+```
+counted = cost( 37 + max( value.len, 4 * inflatedSize ) )
+```
+
+- 4 times the inflated size, because the compiled form a node keeps is about 4 times the
+  module, whatever the compressed bytes come to;
+- or the value's own length where that is more. A stream can be longer than 4 times what it
+  inflates to (metadata gives no output), and such a row is counted as any stored bytes are.
+  Without this, a megabyte could be stored at the count of a 16-byte module.
+
+The row is checked before it is counted, so the size counted is one the node has checked.
+The count is 64 bits wide and cannot overflow (`storage-billing.md` has the largest).
+
+**Counted once, when it is written; never when it goes.** The count is added
+(`objectiveAdded`) when the row is written where there was none. A row written again with
+the same bytes adds nothing. NOTHING is counted as removed (`objectiveRemoved`) when a code
+row is removed, or when it is written over. Why: code is shared. An account that sets code
+another account already stored writes no row and is counted nothing ("Code that is already
+stored", below), so whoever let go of the code last would be counted the removal of what
+another account's upload was counted for, or of what nobody was: the code of the first
+block is counted to no one. (`counted` of the vector file: `removed` is 0 for every row.)
+
+The node reports nothing else for stored code and `setcode` adds no count of its own. What a
+count costs the account that pays is the billing service's rule, and not part of this text.
+
+**Other ways a code row comes to be**, and what each is held to:
+
+| Where | Held to | Counted |
+|---|---|---|
+| a put whose condition does not hold (nothing is written) | checks 1 to 4 | no |
+| `kvRemove`, and each row of a `kvRemoveRange` | nothing | no: a code row is never counted as removed |
+| the first block: the code of each service its first action names | checks 5 to 7 (below); the node writes the rows itself | no |
+| a node-local service's own `kvPut` (the node-local database) | checks 1 to 7, admission by the rule for the node's own code | never |
+| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; then the node compresses it and writes its row itself (no check 2 to 6 there); held to the last line of this table when first compiled | never |
+| a row in a state delta a node applies | checks 2 to 6 | no |
+| a row of a snapshot a node is started on | nothing row by row (below) | no |
+| verify code a block header carries | see "Headers" below | no |
+| code a node is about to compile | checks 5 and 6 again, then admission again (below) | |
+
+**The node's admin service** (`x-admin`, node-local; in the C++ half, not built yet).
+`PUT /services/<name>` takes a module as it was built (`application/wasm`): the service puts
+it in a stream without compressing it (below) and states the body's length as its size; the
+row is held to the fourth line of the table. `GET /services/<name>` answers the stored
+stream as it is, with `Content-Type: application/wasm` and `Content-Encoding: br`: the reply
+is the module, Brotli-coded, and whoever fetches it inflates it. The service holds no
+decoder and can give nothing else.
+
+**The first block.** Its transaction has exactly one action (`genesis transaction must
+have exactly 1 action`), whose data must be the action's form before anything else is done
+(`invalid genesis action data`). A node that already holds a debug setting from an earlier
+first-block record refuses one that differs (`the genesis records differ in debug`). The
+action names each service with its flags, `vmType`, `vmVersion`, `inflatedSize` and `code`
+(`GenesisService`: `inflatedSize` is the member after `vmVersion`). For each, in order: the
+account is not 0 (`account 0 is reserved`) and has no
+row yet (`account already created`); its row is written; the code is held to checks 5 and 6
+and, where `vmType` is 0, to check 7 by the chain's rule; then the account's row is given
+the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN (0 is not turned into the
+chain's default there: whoever makes the first block names the version), and the code's row
+is written unless a row with that key is there already (two services of the first block
+with the same code: the second keeps the first one's row).
+
+**A state delta.** A code row a delta brings is held to checks 2 to 6, as a write in a block
+is, without admission and without a count: every code row a node holds from a block or from
+a delta states the size of its code. The refusal is `state delta: native table 3: ` and the
+check's own text.
+
+**A snapshot.** A node that is started on a snapshot takes the snapshot's rows as they are:
+no row of it is checked by itself. What holds them is the state checksum the snapshot
+carries and the producers' signatures on it, which need only the lower of the chain's two
+thresholds (`vectors/snapshot-signature-threshold.json`). A code row in a signed state that
+no block could have written is therefore possible only if that many producers signed it.
+
+**Code a node is about to compile.** The first time a transaction uses a service, the node
+checks that the code's row IS THERE, whether it holds the code's compiled form or not
+(`service code record is missing` where it is not: a node that holds the compiled form and
+one that does not give the same answer). It is checked once for a service in a transaction:
+what the node made at the first use is kept to the transaction's end, so a service that was
+already used keeps running in that transaction after its code's row is removed in it.
+(Calls in a changed run mode, a callback or a subjective call, use a second set of
+instances, one for both modes, each made with the same check. A node that is not producing
+runs only the callbacks: a subjective call's answer is read from the transaction. That
+second set may be dropped before the transaction ends, after a failed callback or when no
+instance is left on such a node, and is then made again.) A node that holds the compiled
+form (in memory, or in its store of compiled modules, under the code's hash, its version
+and the limits it was compiled with) then runs it and does not read the row. Otherwise it
+reads the code's row, holds it to
+checks 5 and 6 again, and admits the module again before it compiles it: with the chain's
+limits as they are now, which may have changed since the row was written, and by the rule
+that also lets through what a node's own services import. The chain's own rule for imports
+was applied when the row was written in a block, by every node that ran that block. A node
+that got the row in a state delta or a snapshot never applies it: what holds such a row to
+the chain's rule is that the nodes which signed that state ran the block. Code whose stream
+or size is wrong does not compile, and so does not run on a node that has to compile it.
+
+**Code that is already stored.** Where the same bytes are stored already for the same
+`vmType` and `vmVersion` (another account holds them, or they are staged), no row is
+written: the node inflates nothing and counts nothing more. `setcode` keeps the size the
+code was stored with beside its count of the holders (`CodeRefCountRow`: `codeHash`,
+`vmType`, `vmVersion`, `inflatedSize`, `numRefs`), and refuses a stated size that differs:
+`the code is stored with another size than was stated`. The row is removed in the
+transaction of whichever holder lets go last, and nothing is counted for that. So the first
+holder's transaction is counted for the code, later holders' are counted nothing, and
+nobody is counted its removal. (Who is counted for shared code is a question of money and
+is with the owner; this is what is built until he says otherwise. Section 9.)
+
+**`setcode`'s own rules**, which stand beside the node's:
+
+`setCode` makes its checks in this order, and the first that fails aborts the action:
+
+1. `vmType` must be 0: `unsupported type or version`. `vmVersion` 0 means the chain's
+   default version (1 unless `setcode` was told another) and is stored as that number; a
+   version above 2 is refused with the same text (2 is version 1 with tail calls:
+   `tail-calls.md`, which says where that is built). Both hold for a removal too.
+2. Removing an account's code is `setCode` with `code` of no bytes and `inflatedSize` 0; any
+   other number is refused: `removing code states no size`. No row is written, so nothing is
+   inflated or checked. (No bytes are not a stream: as CODE they are refused, which is the
+   case "no bytes at all" of the vector file.)
+3. The sender is the account itself, or the account has consented to exactly this code,
+   type and version in this transaction with `authCode`, which names the hash of the
+   COMPRESSED bytes. A consent is given by the account itself or, for a numbered
+   sub-account, by its primary; it is used up by one `setCode`; and it cannot name the hash
+   of no code (`authCode names the hash of the code to be set`), so only the account itself
+   removes its code.
+4. Code that is stored already: the stated size is the stored one (above).
+
+Then: an account that already runs exactly this code under this type and version is left as
+it is (nothing is written and nothing is told). Otherwise, in this order:
+
+- the account lets go of the code it ran (`Missing reference count` where `setcode` holds
+  no count for that code, which happens only before `init`, below);
+- where the account is a verify service and a change of the producers is pending that was
+  not made in this same block, the action aborts: `Cannot update verify services while a
+  consensus update is pending`;
+- the account's row is written, or removed where the account then has neither code nor
+  flags, and the change is told;
+- the new code gains a holder (`Integer overflow` where the count would wrap), and the
+  code's row is written only where the code had no holder.
+
+An account with no row whose code is removed is not "left as it is" unless the version
+comes to 0: the version is the one named, or the chain's default where 0 is named, and the
+missing row's is 0. So with the default at 1 the change is told, and no row is written.
+
+- An action that names code already stored by its hash (`setCodeStaged`) is given no bytes
+  and states no size. A staged code counts as a holder. When the account takes it, the
+  staged row's hold becomes the account's; where the account already runs exactly that
+  code, the staged row's hold is given back (gofractally/psibase#3296).
+- `init` builds the holders' counts again: every account's code row (table 2 of `native`)
+  and every staged row is one holder of the code it names. The size beside a count is the
+  one in the code's own row (0 where no such row is stored, which is the case for the hash
+  of no code: accounts that have flags and no code are counted under it). `init` may be
+  called by anyone and gives the same counts each time.
+- **`init` has to run in the boot, before any transaction of a person.** The code of the
+  first block is stored by the node before `setcode` runs, so until `init` has run
+  `setcode` holds no count for it, and what it then does with that code is NOT what this
+  section says of code that has holders:
+  - an upload or a staging of the same bytes finds no count: the same row is written again
+    (checked again, counted nothing more), and one holder is counted where the first
+    block's services hold the code too;
+  - whoever uploaded or staged those bytes and then lets go of them (its own `setCode` to
+    other code or to none, or `unstageCode`) takes one from that count: where its hold was
+    the only one counted, the count comes to 0 and the code's row is removed from under the
+    first block's services. No first-block account has to act;
+  - a first-block account that changes or removes its code aborts with `Missing reference
+    count` where nobody has uploaded or staged the same bytes since. Where somebody has, it
+    takes one from THAT count, and at 0 the code's row is removed from under whoever still
+    runs it;
+  - a first-block account that takes staged code which is the code it runs, under the same
+    type and version, gives back the staged row's hold: where that was the only one
+    counted, the count comes to 0 and the row of the code it runs is removed. (The first
+    block stores a version as it was given; staged code is under the resolved one. Where
+    the two differ the account does not "run it already", and the bullet before applies.)
+
+  None of this can happen once `init` has run: it counts every account's row and every
+  staged row. The system's own package marks `setcode` to be initialised, so its boot runs
+  `init` in the boot's own transactions and no transaction of a person comes first.
+  `setcode` does not itself refuse to act before `init`: a boot that leaves `init` out is
+  not caught by it ("Built, and not yet").
+
+It does not matter which service writes the row or where the bytes came from: an action's
+own data, an action inside a proposal that runs days later, or a file. A stated size that
+is wrong fails the transaction as any failed action does: nothing is stored and nothing is
+counted.
+
+**Who compresses.** Whoever forms the upload. A package holds each service's module as it
+was built, not compressed: the tool that installs a package compresses each module (the
+encoder's highest quality) and states its length; whoever boots a chain does the same for
+the first block (quickly, at a low quality, so the same module booted and installed later
+is two codes with two ids). A package that holds its code already compressed would be a
+change of tooling, not of these rules, and is not part of this set.
+
+A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
+there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
+bytes before every 64 KiB and one byte at the end (`code_not_compressed` of
+`rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, with
+other bytes than a compressor gives and so another hash and id, and its row is counted the
+same (4 times the module). Two services do so today: the file store's `deploy`, which sets
+an app's code from the code file of its folder, and PowerPlay, whose miners compare the
+hash of the same form. Two plugins send that form in a transaction too, where a module
+comes from a file on the device: Accounts' (a file the person chose) and Workshop's. The
+hash an app's account consents to for a deploy is therefore of that stream
+(`app_deploy::deployed_code_hash`).
+C++ code that runs as a wasm and forms code (a test chain's first block and package
+install, the node's admin service installing a module) writes the same few lines in C++:
+no compressor, no decoder, and nothing of the other language. So that every writer of this
+form gives the same bytes, and so the same hash, the vector file has it (`notCompressed`:
+modules of 0 to 131,073 bytes). It is a form for tools, not a rule of the chain: a node
+takes any stream that is code.
+An app folder that holds its code compressed is the app half of gofractally/psibase#2480:
+not built, and no rule here changes when it is. Until it is, a deploy reads and hashes every
+code file of the folder each time, to find whether the account already runs it: the file
+store knows a file by the hash of its module, and the chain knows code by the hash of the
+stream.
+
+**Headers.** Verify code that a block header carries (the producers' list, section 9) is the
+code as it is stored: compressed. A header states no size. Whoever follows headers inflates
+only code that is newly listed, reads its size from the stream itself, within the limit,
+and writes the row with that size. The header is refused with `Wrong code` where it carries
+code its list of services does not name; with `Missing required code` where newly listed
+code is not carried; and with `Wrong code: ` and the stream's text where the code is not
+one stream (`the code is not one complete Brotli stream`, `bytes follow the end of the
+code's Brotli stream`) or inflates past the limit (`the code inflates to more than the
+limit`). The admission rule is not applied there. No byte of a header changes.
+
+A program that follows headers and runs as a wasm inside the tester (the two snapshot
+tools) links no decoder, as no wasm does. Where it forms a code row from a header's code it
+asks the tester for the size: `testerCodeInflatedSize(code, codeLen)`, a function of both
+testers (import module `psibase`), answered by the one decoder within the limit for a
+module. It returns the size, or -1 with the rule's text in the tester's result buffer. It
+names no chain and writes nothing. A chain service cannot ask: it is not a call of the node.
+
+Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
+a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB
+of module. A usual upload therefore gains under 1 ms on the main thread, beside a check of
+the same size that is there today.
+
+An earlier draft had the size checked off the main thread, by a standard checker reading the
+code out of the transaction through a claim. It is withdrawn: a checker sees only the
+transaction it runs for, so it cannot check code that a later transaction, a proposal or the
+file store brings; and the node needs the inflated module at the write in any case, for
+admission. Verify code reading its transaction is therefore not part of this set.
+
+**Built, and not yet** (this branch, step 3 of the build):
+
+| | Rust | C++ |
+|---|---|---|
+| the node's checks and the count; the first block; state deltas; headers | built | not yet |
+| `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
+| library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
+| Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
+| the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
+| vectors for a header that carries code and for a first block | not yet | not yet |
+| `setcode` refusing its other actions until `init` has run (what holds without it is said above) | not built | not built |
+| PowerPlay's page: a miner compares the hash of its program in the stored form | built (TypeScript); its tests are run with the pages' tests, not yet | |
+
+(`vectors/stored-code.json`: streams that are code and that are not; stated sizes that are
+accepted and refused; the limit; the data of a `setCode`; the row; rows wrong in their form,
+hash or key; what rows are counted as, written and removed.)
+
+### Uploading verify code
+
+Nothing special: `setCode` on any account the uploader controls, as for any service. No flag,
+nobody's approval, no change of consensus. The id is known before the upload (hash the
+compressed file).
+Claims can name it from the block after the one that stored it, for as long as some account
+holds those bytes.
+
+The standard checkers stay where they are (`verify-k1`, `verify-r1`, ...). The id of one is
+the first 8 bytes of the `codeHash` in that account's code row; a wallet reads it when a key
+is registered, and afterwards reads the pair the auth service stored. Never build an id into
+a program: it changes whenever the checker is rebuilt.
+
+**Who keeps the bytes.** The account of a standard checker always holds the newest version for
+its kind of key. Before a release replaces it, the release sets the old code on an archive
+account of the system, so the old bytes stay and every key registered with them keeps working.
+Moving a key to the newer checker is offered to its owner, never forced.
+
+## 6. What verify code is given and may do
+
+It is entered like any service, with the action
+
+```
+sender 0, service = its own codeId as a 64-bit number, method "verifySys",
+rawData = VerifyArgs { signedHash: 32 bytes, claim: Claim, proof: bytes }
+```
+
+and accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
+Returning nothing, returning anything else, or aborting refuses. So code that does not
+understand the call refuses: "did not refuse" can never be the result of "did not understand"
+(#3152), which matters now that a claim may name any code. The bytes of `VerifyArgs` are what
+they were (its first member was called `transactionHash`; it now holds `signedHash`).
+
+- No database, no clock, no randomness, no sockets: the answer depends on its arguments and
+  on the code it calls, nothing else.
+- It may call other verify code, and nothing else: `call` with `service` set to the callee's
+  `codeId` and `sender` to its own. The callee runs under the same rules and draws on the same
+  budget. Which id it calls is its own matter: a constant in its code, or part of the claim's
+  data. The depth limit is the chain's call depth.
+- It runs under one fixed profile of the engine (the strict, deterministic one), whatever
+  profile the account that holds the bytes was deployed with: one id, one behaviour.
+- It cannot learn or rely on an account name for itself: it has none.
+
+## 7. The budget
+
+A proof is paid for in gas: one unit for each WebAssembly operator the checker executes, 500
+for each call it makes to the node and 1 for each byte the call copies. Gas is counted the
+same on every node, so whether a proof is in budget does not depend on a machine's speed.
+
+A transaction states ONE budget for all its claims, in the 2 bytes of `claimBudget`. They are
+not an amount but a share of the chain's limit `L` for one transaction's proofs:
+
+```
+e = claimBudget >> 13          3 bits
+m = claimBudget & 0x1fff       13 bits
+value = m                      if e == 0
+value = (8192 + m) << (e - 1)  otherwise
+TOP   = 1,048,512              the value of 0xffff
+gas   = L * value / TOP        rounded down; the product needs more than 64 bits
+```
+
+Zero is nothing, `0xffff` is exactly `L`, every pattern is valid, a larger pattern is never
+less gas, and the step from one pattern to the next is never more than 1 part in 8,192.
+
+The rules, with `n` the number of claims and `setup` the chain's charge for making one
+instance of a checker ready:
+
+- A transaction with no claim states 0; anything else is refused.
+- `n * setup` over `gas`: refused before anything runs.
+- Each claim's run draws `setup`, then what it uses (a checker it calls draws `setup` too, the
+  first time). A run may use at most `gas - n * setup`, and so may all the runs together. Over
+  either: refused. So a node may check a transaction's proofs side by side and reach the same
+  verdict as one that checks them in turn.
+- Accepted, the sender is billed `gas`, the whole stated amount, as a second processor
+  resource. State what the proofs need, not more.
+
+`L` and `setup` are settings of the chain. A transaction is held to the pair in force at the
+block it names, which is the pair its signer read: the node keeps the current pair, the
+previous one and the number of the block where they changed. They may change again only once
+the last change is 1,048,576 blocks back, so that no transaction can name a block under a
+pair the node has forgotten; while the current and the previous pair are equal (a chain that
+never changed them) nothing can be forgotten and they may change in any block. A sign-in is
+held to the current pair.
+(`vectors/claim-gas.json`: the patterns, the pair in force, the change rule, the sums.)
+
+## 8. What a signer does, in order
+
+1. The person says yes. Nothing a person waits on comes after this.
+2. Read the head from the node, one answer from one state: the block to name (its index and
+   whole id), the head's time, and `L` and `setup` in force for that block. It is
+   `GET /common/tapos/head`, answered as one packed record, `SigningHead` (below).
+3. Build the transaction: `expiration` from the head's time, `refBlockIndex`, one claim for
+   each key (`verifier` and `rawData` as the auth service has them), and the smallest
+   `claimBudget` whose gas covers `setup` plus the proof's need for each claim.
+4. `id`, then `signedHash` with the block's id, then one proof for each claim.
+5. Push the `SignedTransaction` (the packed transaction, then the proofs; its bytes are the
+   cases `signedTransaction` of the vector file). The call is unchanged.
+6. On a refusal that names another block than was signed: do not sign again without the
+   person. A program run with a key file may, once.
+
+What one proof needs is published with each standard checker (to begin with as constants of
+the libraries, measured on the one engine that meters).
+
+### The head a signer reads
+
+```
+SigningHead   1 byte    66: the size of the members that follow (the record may gain members)
+              4 bytes   headNum        u32
+              8 bytes   headTime       i64, whole seconds: count an expiration from this
+              1 byte    refBlockIndex  the block to name
+              4 bytes   refBlockNum    u32
+              32 bytes  refBlockId     its whole id: what goes into signedHash
+              1 byte    isFinal        1 if the named block is final, else 0
+              8 bytes   claimGasLimit  u64   L for a transaction that names that block
+              8 bytes   claimGasSetup  u64   setup
+```
+
+67 bytes, `application/octet-stream`. The node names the newest final block while its record
+still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
+`isFinal` 0 unless the head is that final block: a signature for a block that is not final is
+no signature on a fork without it. The service Transact answers it (action `signingHead`) from
+the status row and the record; the cases `headNamed` of the vector file pin which block.
+It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
+
+## 9. Fixed, and what may still move
+
+**Fixed** (a change here would be a new decision, and would be announced on #3275):
+
+- the 13 bytes of `Tapos` and their order; the packing of `Claim` and `Transaction`;
+- the id of a transaction; the 86 bytes and the tag of `signedHash`; 32 zero bytes for a
+  sign-in;
+- how one byte names a block, and that whole ids are kept for 128 new and 128 old blocks;
+- code is one Brotli stream (RFC 7932, as one named decoder reads it) and is known by the
+  hash of the compressed bytes; `codeId` = the first 8 bytes of that hash; bound for good;
+  zero is no code;
+- the code's row and what an upload states (`inflatedSize`); the limit of 15 MiB; what a
+  code row is counted as when it is written;
+- the 16-bit pattern, `TOP`, the rounding; one budget for a transaction; billed as stated;
+- what verify code is given (`VerifyArgs`, the action), that it accepts only by returning
+  `true`, and that it has no database.
+
+**May still move** (none of it changes the bytes of a transaction):
+
+- the numbers: `L`, `setup`, the 500 and the 1, and what each standard checker needs. They
+  come from measurement before this lands on the integration head;
+- the form of the head's answer in step 2, and the names of the node's new calls (how a
+  service asks for a checker to be run, the numbers of the node's three new tables);
+- the member names in section 2 (`claimBudget`, `verifier`, `signedHash`), if review asks;
+- how a wallet learns what a proof needs (constants now, data on the chain later);
+- how the bytes a stored key depends on are kept: a rule of each release now; later the auth
+  service holds a reference to the code of every key it stores, so that no replacement of
+  code by anyone can remove bytes a key depends on.
+
+**Written down, not built yet** (section 5 says which):
+
+- the binding of an id to its hash (the node's table 31) and a claim naming code by its id;
+- stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
+  end of section 5.
+
+**Asked of the owner, and built as section 5 has it until he says otherwise:** who is
+counted for code that several accounts hold, and so whether anything is counted when code is
+removed (section 5, "Counted once" and "Code that is already stored"). Built: counted once,
+to the upload that wrote the row; nothing counted at removal.
+
+**Not in this set:** a call by which verify code reads the transaction its claim is of
+(nothing needs it). The producers' own signatures change only in that a producer's claim
+names its checker by `codeId`, which must be code of an account that carries the flag
+`isVerify`; that list stays in the consensus record, and it is the only verify code a header
+ever carries. Checks of producers' signatures are not metered.
+
+## 10. Vector files
+
+| File | What it pins |
+|---|---|
+| `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
+| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
+| `vectors/code-id.json` | the id of code; the binding rule |
+| `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
+
+They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
+node's code: a third reading of the rules. Both nodes' tests and the browser library read the
+files.

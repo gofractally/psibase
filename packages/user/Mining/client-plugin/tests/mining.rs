@@ -180,6 +180,7 @@ impl Host {
                                 number: 101,
                                 id: String::new(),
                             }),
+                            answers: None,
                         })
                     }
                     other => panic!("the plugin asked the host for {other}"),

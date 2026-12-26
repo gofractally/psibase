@@ -7,6 +7,7 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
@@ -363,7 +364,8 @@ namespace psibase
             indexRecordCount.reset();
             indexRecordFailed.clear();
          }
-         hashes          = {};
+         // (under this block's `previous`, which is set above)
+         hashes          = BlockHashes{current.header.previous};
          receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
@@ -1231,7 +1233,7 @@ namespace psibase
          // The record of failed events is a section of the block
          // (Block::failedEvents; doc/consensus/header-v2.md, section 10),
          // written here by the node that produces the block and covered
-         // by the execution hash. Present exactly when an index request
+         // by the transaction tree. Present exactly when an index request
          // of the block failed.
          if (isProducing)
          {
@@ -1326,7 +1328,7 @@ namespace psibase
          if (current.proofs)
             current.proofHash = Block::proofHashOf(*current.proofs);
          status->current.trxHash = current.header.trxHash =
-             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+             BlockHashes::trxHashOf(current.executionRoot(), current.proofHash);
       }
       else
       {
@@ -1374,6 +1376,21 @@ namespace psibase
       status->current.time     = secondAfter(status->head->header.time);
 
       db.kvPut(StatusRow::db, status->key(), *status);
+
+      // The record of recent blocks (doc/consensus/claims-build.md, 2.2):
+      // the new head's id in each slot its number writes. A transaction of
+      // a later block names it by its slot (Tapos::refBlockIndex).
+      {
+         const auto slots = recentBlockSlots(status->head->header.blockNum);
+         auto       put   = [&](std::uint8_t slot)
+         {
+            const RecentBlockRow row{slot, status->head->blockId};
+            db.kvPut(RecentBlockRow::db, row.key(), row);
+         };
+         put(slots.recent);
+         if (slots.old)
+            put(*slots.old);
+      }
 
       if (!storedRow)
          storedRow = std::make_shared<const std::vector<char>>(toStored(current));
@@ -1459,6 +1476,15 @@ namespace psibase
       deltaRef.size = ref.size;
    }
 
+   Checksum256 BlockContext::signedHashOf(const SignedTransaction& trx, const Checksum256& id)
+   {
+      const std::uint8_t slot = trx.transaction->tapos().refBlockIndex();
+      auto row = db.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+      if (!row)
+         throw std::runtime_error(std::string{namesNoBlock});
+      return signedHash(row->blockId, id);
+   }
+
    void BlockContext::verifyProof(const SignedTransaction&                 trx,
                                   TransactionTrace&                        trace,
                                   size_t                                   i,
@@ -1471,7 +1497,7 @@ namespace psibase
       try
       {
          checkActive();
-         auto act = makeVerify(trx, id, i);
+         auto act = makeVerify(trx, signedHashOf(trx, id), i);
          if (token != Checksum256{})
          {
             auto expectedToken =

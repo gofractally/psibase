@@ -115,13 +115,7 @@ fn genesis_with(transact: Vec<u8>) -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: psibase::TRANSACTION_SERVICE,
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 1,
-            code: transact,
-        }],
+        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &transact)],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -146,7 +140,7 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 fn transaction(n: u32) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: Vec::new(),

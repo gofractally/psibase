@@ -144,6 +144,22 @@ pub struct Submit {
     /// through against THAT app's list; a host that checks again asks for
     /// that app's.
     pub evidence_by: Option<Vec<String>>,
+    /// The positions in `actions` (what leads for fuel is counted) of the
+    /// actions the SUBMITTING plugin itself added, in the order it added
+    /// them (a trailing optional, added later; gofractally/psibase#3303).
+    /// For `submit`, `submit_under` and `submit_with`: every action after
+    /// the fuel. For `tx_submit`: the opener's own adds, those of a service
+    /// it is the front of included; never an action another plugin added
+    /// to the transaction, with or without its word that the user allowed
+    /// it, and never one added for fuel. The broker's word, by its record
+    /// of which module sent each `tx_add`: it is not read off an action's
+    /// service, and no plugin can say it.
+    ///
+    /// It is what a host goes by when it hands the submitting plugin what
+    /// its own actions answered (`Applied::answers`): the answer of the
+    /// action at each of these positions, and of no other. `None`: a
+    /// broker that does not say; a host given `None` hands on no answers.
+    pub own: Option<Vec<u32>>,
 }
 
 /// The host call (a notification) by which the broker asks a host that
@@ -338,6 +354,11 @@ struct Tx {
     allowed: Vec<Option<Allowed>>,
     /// What was attached with `tx_prove`: the app whose plugin attached it, and the piece.
     evidence: Vec<(String, Evidence)>,
+    /// For each action, whether THE OPENER'S OWN MODULE added it (`tx_add`
+    /// sent by the opener): what [`Submit::own`] is made from. False for
+    /// an action another plugin added, whatever service it is stamped
+    /// with. As long as `actions`.
+    by_opener: Vec<bool>,
 }
 
 /// A transaction that waits for the fuel app's plugin: what it was, and
@@ -345,6 +366,9 @@ struct Tx {
 struct FuelWait {
     call: HostCall,
     actions: Vec<TxAction>,
+    /// The positions in `actions` of the submitting plugin's own adds
+    /// ([`Submit::own`]), before anything leads them for fuel.
+    own: Vec<u32>,
     confirm: bool,
     handle: u64,
     evidence: Vec<Evidence>,
@@ -814,10 +838,20 @@ impl Broker {
             if !self.pending.contains_key(&wait.call.id) {
                 continue;
             }
-            if let Some(wait) =
-                self.ask_for_fuel(wait.call, wait.actions, wait.confirm, wait.evidence)
-            {
-                self.hand_out(wait.call, wait.actions, wait.confirm, wait.evidence);
+            if let Some(wait) = self.ask_for_fuel(
+                wait.call,
+                wait.actions,
+                wait.own,
+                wait.confirm,
+                wait.evidence,
+            ) {
+                self.hand_out(
+                    wait.call,
+                    wait.actions,
+                    wait.own,
+                    wait.confirm,
+                    wait.evidence,
+                );
             }
         }
     }
@@ -1996,7 +2030,8 @@ impl Broker {
                 let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
                 let actions =
                     stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
-                self.hand_to_driver(call, actions, false, Vec::new())
+                let own = all_own(&actions);
+                self.hand_to_driver(call, actions, own, false, Vec::new())
             }
             "submit_with" => {
                 // Evidence: claims and their proofs, on a transaction of
@@ -2089,7 +2124,8 @@ impl Broker {
                 // Every piece is this plugin's own.
                 let (id, by) = (call.id, vec![call.app.clone(); a.evidence.len()]);
                 self.evidence_by.insert(id, by);
-                let handed = self.hand_to_driver(call, actions, false, a.evidence);
+                let own = all_own(&actions);
+                let handed = self.hand_to_driver(call, actions, own, false, a.evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
                 }
@@ -2112,7 +2148,8 @@ impl Broker {
                 // as. Nothing here decides by them. (Those of a transaction
                 // that is refused here go with its call: `pump`.)
                 self.permissions.insert(call.id, a.permission);
-                self.hand_to_driver(call, actions, true, Vec::new())
+                let own = all_own(&actions);
+                self.hand_to_driver(call, actions, own, true, Vec::new())
             }
             "tx_open" => {
                 self.next_id += 1;
@@ -2127,6 +2164,7 @@ impl Broker {
                         actions: Vec::new(),
                         allowed: Vec::new(),
                         evidence: Vec::new(),
+                        by_opener: Vec::new(),
                     },
                 );
                 Ok(Some(psio::to_pssz(&handle)))
@@ -2155,6 +2193,11 @@ impl Broker {
                 if tx.actions.len() + stamped.len() > MAX_ACTIONS {
                     return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
                 }
+                // WHO ADDED IT, by the module that sent this (the first arm
+                // above: the opener's own, its fronted services' actions
+                // included; any other is a plugin that joined).
+                let by_opener = tx.opener == call.from;
+                tx.by_opener.extend(stamped.iter().map(|_| by_opener));
                 tx.allowed.extend(stamped.iter().map(|_| None));
                 tx.actions.extend(stamped);
                 Ok(Some(Vec::new()))
@@ -2220,6 +2263,8 @@ impl Broker {
                     call.app,
                     how.word(),
                 ));
+                // (Never the opener's: it is refused above.)
+                tx.by_opener.extend(stamped.iter().map(|_| false));
                 tx.allowed.extend(stamped.iter().map(|_| Some(how)));
                 tx.actions.extend(stamped);
                 Ok(Some(Vec::new()))
@@ -2393,7 +2438,7 @@ impl Broker {
                 }
                 let install = tx.actions.iter().any(|a|
                     a.service == "appstore" && a.method == "installBundle");
-                let actions = if install {
+                let (actions, own) = if install {
                     // This cannot ride another operation, use a standing grant,
                     // add evidence, or be approved by any other plugin.
                     if !evidence.is_empty() || tx.actions.len() != 1 ||
@@ -2404,11 +2449,20 @@ impl Broker {
                         self.evidence_by.remove(&id);
                         return Err("App Store installation needs its own one-time approval".into());
                     }
-                    crate::installation::expand(&self.user, &tx.actions[0].data)?
+                    // The App Store joined via tx_add_allowed. None of the
+                    // expanded actions belongs to the opener (Submit::own).
+                    (crate::installation::expand(&self.user, &tx.actions[0].data)?, Vec::new())
                 } else {
-                    tx.actions
+                    // THE OPENER'S OWN ADDS, by the record kept as each was added
+                    // ([`Submit::own`]): where they stand among the actions.
+                    let own: Vec<u32> = (0u32..)
+                        .zip(&tx.by_opener)
+                        .filter(|(_, by_opener)| **by_opener)
+                        .map(|(at, _)| at)
+                        .collect();
+                    (tx.actions, own)
                 };
-                let handed = self.hand_to_driver(call, actions, false, evidence);
+                let handed = self.hand_to_driver(call, actions, own, false, evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
                 }
@@ -2421,10 +2475,13 @@ impl Broker {
         }
     }
 
+    /// `own`: the positions in `actions` of the submitting plugin's own
+    /// adds ([`Submit::own`]).
     fn hand_to_driver(
         &mut self,
         mut call: HostCall,
         actions: Vec<TxAction>,
+        own: Vec<u32>,
         approved_before: bool,
         evidence: Vec<Evidence>,
     ) -> std::result::Result<Option<Vec<u8>>, String> {
@@ -2471,18 +2528,26 @@ impl Broker {
         // Said to the host only when the permission is WHY nobody is asked.
         call.under = (approved_before && crosses).then(|| call.app.clone());
         call.fuel = 0;
-        if let Some(wait) = self.ask_for_fuel(call, actions, confirm, evidence) {
-            self.hand_out(wait.call, wait.actions, wait.confirm, wait.evidence);
+        if let Some(wait) = self.ask_for_fuel(call, actions, own, confirm, evidence) {
+            self.hand_out(
+                wait.call,
+                wait.actions,
+                wait.own,
+                wait.confirm,
+                wait.evidence,
+            );
         }
         Ok(None)
     }
 
     /// The transaction, to the driver: signed (after the user's word, if
-    /// `confirm`) and pushed.
+    /// `confirm`) and pushed. `own`: the positions in `actions`, as they
+    /// are handed out here, of the submitting plugin's own adds.
     fn hand_out(
         &mut self,
         mut call: HostCall,
         actions: Vec<TxAction>,
+        own: Vec<u32>,
         confirm: bool,
         evidence: Vec<Evidence>,
     ) {
@@ -2497,6 +2562,7 @@ impl Broker {
             actions,
             evidence: Some(evidence).filter(|e| !e.is_empty()),
             evidence_by: by,
+            own: Some(own),
         });
         self.submits.insert(call.id, false);
         self.host_calls.push(call);
@@ -2510,12 +2576,14 @@ impl Broker {
         &mut self,
         call: HostCall,
         actions: Vec<TxAction>,
+        own: Vec<u32>,
         confirm: bool,
         evidence: Vec<Evidence>,
     ) -> Option<FuelWait> {
         let wait = FuelWait {
             call,
             actions,
+            own,
             confirm,
             handle: 0,
             evidence,
@@ -2586,6 +2654,7 @@ impl Broker {
                 actions: Vec::new(),
                 allowed: Vec::new(),
                 evidence: Vec::new(),
+                by_opener: Vec::new(),
             },
         );
         self.pending.insert(
@@ -2649,6 +2718,11 @@ impl Broker {
             // The host is told how many lead: they are the broker's own
             // (its transaction, its request), not the asking chain's.
             wait.call.fuel = added.len() as u32;
+            // The submitting plugin's own adds stand that many further on;
+            // none of what leads is among them, whatever it is stamped with.
+            for at in &mut wait.own {
+                *at += added.len() as u32;
+            }
             let mut all = added;
             all.append(&mut actions);
             actions = all;
@@ -2660,7 +2734,7 @@ impl Broker {
         }
         // Still wanted? (Its asker may have ended while the plugin was asked.)
         if self.pending.contains_key(&wait.call.id) {
-            self.hand_out(wait.call, actions, wait.confirm, wait.evidence);
+            self.hand_out(wait.call, actions, wait.own, wait.confirm, wait.evidence);
         }
     }
 
@@ -3397,6 +3471,13 @@ pub fn guarded_refusal(
     None
 }
 
+/// [`Submit::own`] of a transaction whose every action the submitting
+/// plugin added itself (`submit`, `submit_under`, `submit_with`): all of
+/// them, in order, before anything leads them for fuel.
+fn all_own(actions: &[TxAction]) -> Vec<u32> {
+    (0..actions.len() as u32).collect()
+}
+
 /// What separates the service from the method in an action a front's plugin
 /// adds for a service it fronts (`psibase_client_plugin::host::FRONTED`: one
 /// character that neither a method's name nor an account's has).
@@ -4076,7 +4157,8 @@ mod tests {
             Submit {
                 actions: submit.actions,
                 evidence: None,
-                evidence_by: None
+                evidence_by: None,
+                own: None
             }
         );
     }
@@ -6124,6 +6206,309 @@ mod tests {
             call.joined.is_empty(),
             "nothing is said of a transaction that is asked about"
         );
+    }
+
+    // ---- which actions the submitting plugin itself added: `Submit::own` (gofractally/psibase#3303) ----
+
+    /// The opener's adds with another plugin's actions between them: the
+    /// host is told the opener's positions only, in the order it added
+    /// them. What a plugin that joined added is not among them, with its
+    /// word that the user allowed it or without.
+    #[test]
+    fn the_host_is_told_which_actions_the_opener_itself_added_and_not_a_joiners() {
+        let mut p = purchase();
+        p.tokens.send_next(host_request(
+            "tx_add_allowed",
+            5,
+            allowed(p.handle, "credit", 1),
+            p.at_tokens,
+        ));
+        p.tokens.send_next(host_request(
+            "tx_add",
+            6,
+            psio::to_pssz(&(p.handle, action("accept"))),
+            p.at_tokens,
+        ));
+        poke(&mut p.broker, "tokens");
+        p.symbol.send_next(host_request(
+            "tx_add",
+            7,
+            psio::to_pssz(&(p.handle, action("name"))),
+            p.at_symbol,
+        ));
+        let call = handed_on(&mut p, 9);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(
+            (services(&submit), submit.own.clone()),
+            (
+                vec![
+                    ("symbol", "create"),
+                    ("tokens", "credit"),
+                    ("tokens", "accept"),
+                    ("symbol", "name")
+                ],
+                Some(vec![0, 3])
+            )
+        );
+    }
+
+    /// WHO ADDED an action is the broker's record of the module that sent
+    /// it, never read off the service it is stamped with. The opener is a
+    /// front (`accounts`, of `setcode`): its own action of the service it
+    /// fronts is its own; an action of that same service which ANOTHER
+    /// plugin added is not, though it is stamped alike.
+    #[test]
+    fn an_action_stamped_as_the_openers_fronted_service_is_the_openers_only_if_the_opener_added_it() {
+        let (mut broker, accounts, serving) = own_view("accounts");
+        let other = Fake::default();
+        broker.add_plugin("setcode", Box::new(other.clone()));
+        accounts.send_next(host_request("tx_open", 1, vec![], serving));
+        poke(&mut broker, "accounts");
+        let handle: u64 = psio::from_pssz(&answer_to(&accounts, 1).body).unwrap();
+        accounts.send_next(host_request(
+            "tx_add",
+            2,
+            psio::to_pssz(&(handle, action("setauth"))),
+            serving,
+        ));
+        accounts.send_next(host_request(
+            "tx_add",
+            3,
+            psio::to_pssz(&(handle, for_service("setcode", "setcode"))),
+            serving,
+        ));
+        accounts.send_next(Envelope {
+            on_behalf_of: Some(serving),
+            ..request("setcode", "join", 4)
+        });
+        poke(&mut broker, "accounts");
+        let at_other = other.last().request;
+        other.send_next(host_request(
+            "tx_add",
+            5,
+            psio::to_pssz(&(handle, action("setflags"))),
+            at_other,
+        ));
+        poke(&mut broker, "setcode");
+        accounts.send_next(host_request(
+            "tx_add",
+            6,
+            psio::to_pssz(&(handle, action("setkey"))),
+            serving,
+        ));
+        accounts.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(handle,)),
+            serving,
+        ));
+        let calls = poke(&mut broker, "accounts");
+        let call = calls
+            .iter()
+            .find(|call| call.method == SUBMIT)
+            .expect("handed to the driver");
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(
+            (services(&submit), submit.own.clone()),
+            (
+                vec![
+                    ("accounts", "setauth"),
+                    ("setcode", "setcode"),
+                    ("setcode", "setflags"),
+                    ("accounts", "setkey")
+                ],
+                Some(vec![0, 1, 3])
+            )
+        );
+    }
+
+    /// What leads for fuel moves every one of the opener's positions on by
+    /// its count and is never among them: not even an action the opener's
+    /// own module added to the broker's fuel transaction, stamped with the
+    /// opener's own service.
+    #[test]
+    fn fuel_in_front_moves_the_openers_positions_on_and_is_never_among_them() {
+        let mut p = purchase();
+        let vserver = Fake::default();
+        p.broker.add_plugin("vserver", Box::new(vserver.clone()));
+        p.broker.set_fuel_app("vserver");
+        p.tokens.send_next(host_request(
+            "tx_add",
+            5,
+            psio::to_pssz(&(p.handle, action("credit"))),
+            p.at_tokens,
+        ));
+        poke(&mut p.broker, "tokens");
+        p.symbol.send_next(host_request(
+            "tx_add",
+            7,
+            psio::to_pssz(&(p.handle, action("name"))),
+            p.at_symbol,
+        ));
+        p.symbol.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(p.handle,)),
+            p.at_symbol,
+        ));
+        poke(&mut p.broker, "symbol");
+        // The fuel app's plugin is asked first; it asks the opener's own
+        // plugin for an action, and adds one of its own.
+        let top_up = vserver
+            .seen()
+            .into_iter()
+            .find(|e| e.method == TOP_UP)
+            .expect("asked to top up");
+        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+        vserver.send_next(Envelope {
+            on_behalf_of: Some(top_up.request),
+            ..request("symbol", "refuel", 7)
+        });
+        poke(&mut p.broker, "vserver");
+        let for_fuel = p.symbol.last().request;
+        p.symbol.send_next(host_request(
+            "tx_add",
+            11,
+            psio::to_pssz(&(fuel_tx, action("refuel"))),
+            for_fuel,
+        ));
+        poke(&mut p.broker, "symbol");
+        vserver.send_next(host_request(
+            "tx_add",
+            8,
+            psio::to_pssz(&(fuel_tx, action("refresh_res"))),
+            top_up.request,
+        ));
+        vserver.send_next(Envelope {
+            in_reply_to: Some(top_up.request),
+            method: "ok".into(),
+            ..Envelope::default()
+        });
+        let calls = poke(&mut p.broker, "vserver");
+        let call = calls
+            .iter()
+            .find(|call| call.method == SUBMIT)
+            .expect("handed to the driver with its fuel");
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(
+            (services(&submit), call.fuel, submit.own.clone()),
+            (
+                vec![
+                    ("symbol", "refuel"),
+                    ("vserver", "refresh_res"),
+                    ("symbol", "create"),
+                    ("tokens", "credit"),
+                    ("symbol", "name")
+                ],
+                2,
+                Some(vec![2, 4])
+            )
+        );
+    }
+
+    fn two_actions() -> Vec<Action> {
+        [action("credit"), action("accept")].concat()
+    }
+
+    /// A plugin's own transaction with no fuel: every action is its own,
+    /// and the first stands at 0.
+    #[test]
+    fn with_no_fuel_a_plugins_own_transaction_is_all_its_own_from_position_0() {
+        let (mut broker, tokens, serving) = own_view("tokens");
+        tokens.send_next(host_request(
+            "submit",
+            4,
+            psio::to_pssz(&(two_actions(),)),
+            serving,
+        ));
+        let calls = poke(&mut broker, "tokens");
+        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        assert_eq!((calls[0].fuel, submit.own), (0, Some(vec![0, 1])));
+    }
+
+    /// `submit_under` and `submit_with` say of the plugin's actions what
+    /// `submit` says.
+    #[test]
+    fn a_transaction_under_a_permission_and_one_with_evidence_say_whose_as_a_plain_one_does() {
+        let (mut broker, tokens, serving) = own_view("tokens");
+        let own_of = |broker: &mut Broker, method: &str, local: u64, body: Vec<u8>| {
+            tokens.send_next(host_request(method, local, body, serving));
+            let calls = poke(broker, "tokens");
+            psio::from_pssz::<Submit>(&calls[0].body).unwrap().own
+        };
+        let plain = own_of(&mut broker, "submit", 4, psio::to_pssz(&(two_actions(),)));
+        let under = own_of(
+            &mut broker,
+            "submit_under",
+            5,
+            psio::to_pssz(&(two_actions(), "up to 5 a day".to_string())),
+        );
+        let with = own_of(
+            &mut broker,
+            "submit_with",
+            6,
+            psio::to_pssz(&(two_actions(), Vec::<Evidence>::new())),
+        );
+        assert_eq!([under, with], [plain.clone(), plain]);
+    }
+
+    /// What a host that reads JSON is handed (the browser's: `wasm.rs`
+    /// writes a submit's body with `psio::to_json`): the member is `own`,
+    /// an array of numbers.
+    #[test]
+    fn a_host_that_reads_json_is_handed_the_positions_as_the_member_own_an_array_of_numbers() {
+        let (mut broker, tokens, serving) = own_view("tokens");
+        tokens.send_next(host_request(
+            "submit",
+            4,
+            psio::to_pssz(&(two_actions(),)),
+            serving,
+        ));
+        let calls = poke(&mut broker, "tokens");
+        let json = psio::to_json(&psio::from_pssz::<Submit>(&calls[0].body).unwrap());
+        assert!(json.contains(r#""own":[0,1]"#), "{json}");
+    }
+
+    /// What the host answers a transaction with reaches its opener, and no
+    /// plugin that only joined: one that joined cannot have the transaction
+    /// handed out as its own, so there is nothing of it for a host to answer.
+    #[test]
+    fn what_the_host_answers_a_shared_transaction_with_reaches_its_opener_and_no_plugin_that_joined() {
+        let mut p = purchase();
+        p.tokens.send_next(host_request(
+            "tx_add",
+            5,
+            psio::to_pssz(&(p.handle, action("credit"))),
+            p.at_tokens,
+        ));
+        p.tokens.send_next(host_request(
+            "tx_submit",
+            6,
+            psio::to_pssz(&(p.handle,)),
+            p.at_tokens,
+        ));
+        let mut calls = poke(&mut p.broker, "tokens");
+        p.symbol.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(p.handle,)),
+            p.at_symbol,
+        ));
+        calls.extend(poke(&mut p.broker, "symbol"));
+        // The host answers every transaction it was handed.
+        let answer = b"what the actions answered".to_vec();
+        for call in calls.iter().filter(|call| call.method == SUBMIT) {
+            p.broker.host_reply(call.id, "ok", answer.clone());
+        }
+        let told = |module: &Fake| {
+            module
+                .seen()
+                .iter()
+                .filter(|e| e.body == answer)
+                .map(|e| e.in_reply_to)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((told(&p.tokens), told(&p.symbol)), (vec![], vec![Some(9)]));
     }
 
     // ---- a front: the plugin of `accounts` builds the actions of `setcode`, which has no plugin ----

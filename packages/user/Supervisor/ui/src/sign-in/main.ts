@@ -53,12 +53,14 @@ import {
 } from "./handover-request";
 import { APP_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { logInLink, logInWords } from "./login-link";
-import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
+import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
+import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
+import { noteTryAgain, onceMore, pressedAddress, refusedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -85,6 +87,7 @@ import {
     signedOutAccounts,
     loadDevice,
     loginFor,
+    tokenFor,
 } from "./device";
 import {
     Cancelled,
@@ -111,8 +114,12 @@ import {
     warmForLogIn,
     readPasskey,
     tellVaultChosen,
+    tellVaultEntered,
     vaultHoldsRequestFor,
     vaultEnterAs,
+    vaultKeyDrop,
+    vaultKeyFinish,
+    vaultKeyRequest,
 } from "./passkey";
 
 // ---------------------------------------------------------------- helpers
@@ -635,8 +642,21 @@ const signOutEverywhere = async () => {
  * `visitorOnly`: the app already holds an account's session, so only the
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
+ *
+ * `entry`: what kind of round this is and what became of the app's login in
+ * it (quiet-entry.ts), for the visit to the vault's own page and the way
+ * back from it. `owed`: the login could not be made for want of the key and
+ * is made when the visitor is back from the vault's page (enter.ts
+ * `owesLogin`), with the key that page hands the vault's frame here for
+ * `signer`, that frame's request.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
+const submitSession = async (
+    session: GuestSession,
+    visitorOnly = false,
+    account?: string,
+    grant?: SealedGrant,
+    entry?: { round: QuietEntry; login: Login; owed?: { signer: string } },
+) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
     // frame in this page does not see the vault's own storage (it keeps a
     // framed origin's storage apart per site: gofractally/psibase#2376).
@@ -684,7 +704,8 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         // grant is made anew. (If the sealed one-time key is no longer with
         // the node when the frame asks, the entering page sends the visitor
         // round once more, and that round goes by the vault's page too.)
-        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage()) {
+        // (Not where the app's login is owed: the session is not posted before the login is made.)
+        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage() && !entry?.owed) {
             await postSession(session, visitorOnly, grant.sealed);
             return;
         }
@@ -700,8 +721,9 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         // round: its request names nothing held, and it goes by the vault's
         // page. If that frame does not believe the statement, the entering
         // page sends the visitor round once more, and that round is one.
+        // (Nor where the app's login is owed: the frame here has no key to sign a statement with.)
         const request = query.get("enter");
-        if (request && fromEnteringPage() && !enteringAgain()) {
+        if (request && fromEnteringPage() && !enteringAgain() && !entry?.owed) {
             const statement = await vaultEnterAs(destination.app, account, request);
             if (statement) {
                 await postSession(session, visitorOnly, statement);
@@ -715,6 +737,14 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         // (With where the last step goes: the return from the vault's page makes it at once, last-step.ts.)
         const last = lastStep(await resolveAppOrigin(destination.app), query);
         rememberApp(destination.app);
+        // THE VAULT'S FRAME IN THIS PAGE MAY HAVE NO KEY OF THE ACCOUNT'S (gofractally/psibase#3252): the account was
+        // made on the vault's own page, which a sign-up reaches by none of these pages, or what the frame kept is
+        // gone. The frame is asked for a request of its own, and the vault's own page, where the visitor is going
+        // anyway, hands the account's signing key back sealed to it in the visit in which it gives the app's pages
+        // their keys (`resumeHandOver` hands it to the frame). Nothing where the frame keeps a key or shares the
+        // vault's storage, and not asked for an account from a key file, which has no vault to take a key from.
+        const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
+        const signer = entry?.owed?.signer ?? (keyFile ? undefined : await vaultKeyRequest(account));
         keepForVaultReturn({
             token: session.token,
             exp: session.exp,
@@ -726,7 +756,17 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             entering: fromEnteringPage(),
             again: last.again,
             back: back.href,
+            // (A login this round did not make is not taken back where the vault's page gives nothing: quiet-entry.ts.)
+            ...(entry && !takesLoginBack(entry.round, entry.login) ? { loginStays: true } : {}),
+            account,
+            ...(signer ? { keyAsked: true } : {}),
+            ...(entry?.owed ? { loginOwed: true } : {}),
         });
+        // THIS PAGE'S RECORD HAD THE APP ENTERED AS THE ACCOUNT, and nobody pressed for the round: the vault is told
+        // so for this one visit to its own page, which gives the app's pages again what they were given before,
+        // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts). The note's
+        // mark goes in the address below and nowhere else: the note is that visit's.
+        const entered = entry && tellsVault(entry.round) ? await tellVaultEntered(destination.app, account) : undefined;
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
@@ -737,8 +777,10 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
                 handle,
                 owner: record ? String(record.owner.seq) : undefined,
                 active: record ? String(record.active.seq) : undefined,
-                keyFile: loadDevice().accounts.find((a) => a.name === account)?.source === "imported",
+                keyFile,
                 quiet: isQuiet(),
+                entered,
+                signer,
             }),
         );
         return new Promise<void>(() => undefined);
@@ -764,20 +806,30 @@ const undoLogin = async () => {
     await logoutFor(destination.app).catch((e) => console.warn(e));
 };
 
+/** This tab came back from the vault's own page with `account`'s login owed and no key for it (`resumeHandOver`): noted for the one try that follows (`enterApp`). */
+const owedWithoutKey = (account: string) => `psibase.sign-in.owed-without-key.${account}`;
+
 /**
  * At page load: back from the vault's own page (`vg=1`). The marks and the
  * fragment are taken out of the address; if this tab was on its way into
  * this app a moment ago, the session is handed over now, with the sealed
  * grant the vault returned, if it returned one. True if that was done.
+ *
+ * FIRST, WHERE THE VAULT'S FRAME HERE WAS ASKED FOR A REQUEST ON THE WAY OUT
+ * (gofractally/psibase#3252): what the vault's page sealed for it (the
+ * fragment's `vk`) is handed to that frame, which keeps the account's
+ * signing key from it, and goes nowhere else: it is out of the address
+ * before anything is asked, and no address this page writes has it. THEN,
+ * where the app's login was owed, it is made, with that key. Only then is
+ * the session posted. Where the login is owed and no key came (the vault's page
+ * made no grant, or the frame could not take what it sealed), nothing is
+ * posted, and the account's passkey is asked for, as it was before.
  */
 const resumeHandOver = async (): Promise<boolean> => {
     if (query.get("vg") !== "1") return false;
-    const here = new URL(window.location.href);
-    const sealed = new URLSearchParams(here.hash.slice(1)).get("vg");
-    const error = here.searchParams.get("vg_error");
-    for (const name of ["vg", "vg_error"]) here.searchParams.delete(name);
-    here.hash = "";
-    window.history.replaceState(window.history.state, "", here.href);
+    // (What the address says, each text only in its own form, and the address without the marks: enter.ts `readReturn`.)
+    const { here, sealed, carried, error } = readReturn(window.location.href);
+    window.history.replaceState(window.history.state, "", here);
     let kept: HandOver | undefined;
     try {
         kept = JSON.parse(window.sessionStorage.getItem(HAND_OVER_KEY) ?? "null") as HandOver;
@@ -785,16 +837,32 @@ const resumeHandOver = async (): Promise<boolean> => {
         kept = undefined;
     }
     window.sessionStorage.removeItem(HAND_OVER_KEY);
-    // ONLY WHERE THIS TAB WAS ON ITS WAY INTO THIS APP A MOMENT AGO, by its own record of it: `vg` and `vg_error` are
-    // words in an address, which any page of any site can write, and what follows them takes the app's sign-in
-    // back. Without the record the marks are out of the address and the visit goes on as any other.
-    if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // ONLY WHERE THIS TAB WAS ON ITS WAY INTO THIS APP A MOMENT AGO, by its own record of it, KEPT FOR THIS VERY
+    // ADDRESS (enter.ts `returnsTo`): `vg`, `vg_error` and the fragment are words in an address, which any page
+    // that holds the window can write, and what follows them posts the session with what the fragment carried or
+    // takes the app's sign-in back. Without the record the marks are out of the address and the visit goes on as
+    // any other.
+    const ours = kept && returnsTo(kept, here, Date.now()) ? kept : undefined;
+    // THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING DOES NOT OUTLIVE THE ROUND (enter.ts `requestOnReturn`): it is
+    // handed its answer further down, which uses it up, or it is dropped now, before anything else is done: on
+    // "Not now", on a round nobody was there to answer, where the vault's page stopped or sealed nothing for the
+    // frame, and in a tab that has no record of this round.
+    const request = requestOnReturn(ours, { carried, error });
+    if (request === "drop") await vaultKeyDrop();
+    if (!ours) return false;
+    kept = ours;
+    // THE APP IS THE ONE THE ROUND SIGNED THE ACCOUNT IN TO, BY THE NAME THE RECORD HAS. This page has read the app's
+    // name out of its address and nothing more yet; the name the app is signed in under is found further on in
+    // `start` (a name whose host the node redirects to another app's; the network's own name, which is `www` for the
+    // plugins). What follows takes a login back, makes one, or posts the session: each for the app of the round.
+    if (typeof kept.app === "string" && APP_NAME.test(kept.app)) destination.app = kept.app;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
+        // (The app's login is taken back only where this round made it: `loginStays`, quiet-entry.ts.)
         window.sessionStorage.removeItem(BOUNCE_KEY);
         window.sessionStorage.removeItem(QUIET_KEY);
-        await undoLogin();
+        if (!kept.loginStays) await undoLogin();
         window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
         return true;
     }
@@ -803,11 +871,46 @@ const resumeHandOver = async (): Promise<boolean> => {
         // page could not): nobody is signed in to the app. The accounts are
         // shown, to choose again or not.
         window.sessionStorage.removeItem(BOUNCE_KEY);
-        await undoLogin();
+        if (!kept.loginStays) await undoLogin();
         go("account");
         return true;
     }
-    await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed ?? undefined);
+    const account = typeof kept.account === "string" ? kept.account : "";
+    const placed = request === "answer" && carried !== undefined && (await vaultKeyFinish(account, carried));
+    if (kept.loginOwed === true) {
+        if (!account) return false;
+        if (!placed) {
+            // NO KEY CAME, AND THE LOGIN IS STILL OWED: the account's passkey, as before. By the first screen's
+            // log-in for that name, on this page's own word, as the accounts' screen sends a visitor whose account
+            // has no key here (switch-sent.ts `noteRelogin`). And noted for this tab, so that the try that follows
+            // the passkey owes nothing again if it too finds no key (`enterApp`).
+            window.sessionStorage.removeItem(BOUNCE_KEY);
+            window.sessionStorage.setItem(owedWithoutKey(account), String(Date.now()));
+            noteRelogin(destination.explicit ? destination.app : "", account);
+            window.location.replace(
+                `${window.location.pathname}?${new URLSearchParams({
+                    ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
+                    relogin: account,
+                })}`,
+            );
+            return true;
+        }
+        working("Signing you in", `as ${account}`);
+        try {
+            // (The destination is the app the record was kept for: compared above. And this page's record is told of
+            // the login where it is made, as everywhere a sign-in page signs an app in.)
+            await loginFor(destination.app, account);
+            rememberChoice(destination.app, account);
+        } catch (e) {
+            // The key is here and the login was still not made (the account is paused or frozen, or the network
+            // refused): said, with the accounts to choose from, as for any login that fails.
+            console.warn(e);
+            window.sessionStorage.removeItem(BOUNCE_KEY);
+            go("account", { failed: account });
+            return true;
+        }
+    }
+    await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed);
     return true;
 };
 
@@ -904,21 +1007,28 @@ const retriedRecently = (): boolean => {
     return Date.now() - at < 4 * BOUNCE_WINDOW_MS;
 };
 
+// The person's own press of "Try again" on the screen below, for the one
+// load that follows it (once-more.ts).
+const TRY_AGAIN_KEY = tryAgainKey(destination.app);
+
 /**
- * The visitor is signed in and the app still sent them back. Nothing they
- * can do with a passkey changes that, so none is asked for: the page says
- * what happened and offers to try again or to go to their accounts.
+ * The visitor is signed in and the app still sent them back. The page says
+ * what happened and offers to try again or to go to their accounts; it ends
+ * nothing by itself. `keyKept`: whether the vault's frame here keeps a key
+ * of the account, which decides whether the passkey is said not to be
+ * needed (once-more.ts `refusedWords`). "TRY AGAIN" IS THE PERSON'S OWN
+ * PRESS: it is noted for the one load that follows, which is a round they
+ * pressed for and makes the app's login anew (`loginAnew`).
  */
-const showRefused = (account: string) => {
+const showRefused = (account: string, keyKept: boolean | undefined) => {
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = `You are signed in as ${account}`;
-    $("refused-detail").textContent =
-        `${servedAt}.${rootName} did not accept the sign-in and sent you back here. ` +
-        "Your passkey is not needed again.";
+    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept);
     $("btn-refused-retry").onclick = () => {
         window.sessionStorage.removeItem(BOUNCE_KEY);
         window.sessionStorage.removeItem(RETRY_KEY);
-        window.location.reload();
+        noteTryAgain(window.sessionStorage, TRY_AGAIN_KEY, Date.now());
+        window.location.replace(pressedAddress(window.location.pathname, window.location.search));
     };
     $("btn-refused-accounts").onclick = () => go("manage");
     show("refused");
@@ -941,12 +1051,57 @@ const enterApp = async (
         return;
     }
     window.sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
-    if (!signedIn) await loginFor(destination.app, account);
-    // This app, and no other: different apps may be different accounts,
-    // and each keeps its own until it is switched there
-    // (gofractally/psibase#2328).
-    rememberChoice(destination.app, account);
-    await submitSession(session, true, account, grant);
+    // WHAT KIND OF ROUND THIS IS (quiet-entry.ts): whether nobody pressed for it, and whether this page's own record
+    // has the app entered as the account, read AS IT STANDS, before the round's own choice is written below.
+    const round: QuietEntry = { quiet: isQuiet(), entered: choiceFor(destination.app) === account };
+    // (Whether the plugins here held the app's session as the account BEFORE the login below: asked only where the
+    // answer is used, in a round that would put back what was there. One that cannot be asked: not held.)
+    const held = !signedIn && tellsVault(round) && (await tokenFor(destination.app, account).catch(() => undefined)) !== undefined;
+    let login: Login = "none";
+    let owed: { signer: string } | undefined;
+    try {
+        if (!signedIn) await loginFor(destination.app, account);
+        // This app, and no other: different apps may be different accounts,
+        // and each keeps its own until it is switched there
+        // (gofractally/psibase#2328).
+        rememberChoice(destination.app, account);
+        if (!signedIn) {
+            login = held ? "held" : "made";
+            // (A key is here: what an earlier return without one left for this tab is over.)
+            window.sessionStorage.removeItem(owedWithoutKey(account));
+        }
+    } catch (e) {
+        // NO KEY HERE TO SIGN THE LOGIN WITH (the browser ended, and with it what the vault's frame in this page
+        // kept), in a round nobody pressed for, into an app this page's record has entered as the account: the
+        // round goes on without one, and the record stands as it is. The vault's own page decides what the app's
+        // pages are given. (Whether there is a vault's own page to go by is asked only for such a round.)
+        // (And for a login that failed for want of the key, in any round: see below.)
+        const apart = (tellsVault(round) || forWantOfKey(e)) && window.top === window && !(await vaultSharesStorage());
+        if (!goesOnWithoutLogin(round, apart, e)) {
+            // NO KEY HERE, IN A ROUND A PERSON PRESSED FOR (gofractally/psibase#3252): the account was made on the
+            // vault's own page, which no sign-up reaches by this one, so the vault's frame in this page never had
+            // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
+            // goes on to the vault's own page, which asks what it asks, and hands the frame here the account's
+            // signing key in the visit in which it gives the app's pages theirs. The login is made when the visitor
+            // is back (`resumeHandOver`). Where the frame gives no request to carry there (it keeps a key, which is
+            // then not the one the network takes), nothing is owed and the failure is the caller's, as before: the
+            // passkey.
+            let signer: string | undefined;
+            if (forWantOfKey(e)) {
+                const without = owedWithoutKey(account);
+                const cameBackWithout = Date.now() - Number(window.sessionStorage.getItem(without) ?? 0) < 10 * 60 * 1000;
+                window.sessionStorage.removeItem(without);
+                const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
+                if (owesLogin({ quiet: round.quiet, apart, keyFile, cameBackWithout }, e)) signer = await vaultKeyRequest(account);
+            }
+            if (!signer) throw e;
+            owed = { signer };
+            // (The account is this page's choice for the app from here on, as where the login is made at once: the
+            // round may first go by the app's entering page for a request, and comes back for this account.)
+            rememberChoice(destination.app, account);
+        }
+    }
+    await submitSession(session, true, account, grant, { round, login, ...(owed ? { owed } : {}) });
 };
 
 /**
@@ -970,6 +1125,26 @@ const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
     $<HTMLInputElement>("start-name").value = account;
     await signIn();
     return true;
+};
+
+/**
+ * THE APP'S SESSION IS ENDED AND ITS LOGIN MADE ANEW (once-more.ts): by the
+ * page itself only where a key of the account is kept (`onceMore`), and on
+ * the person's own press of "Try again". Where the login cannot be signed
+ * for want of the key, the account's passkey is asked for, once
+ * (`keyAgain`); where that does not help, the page says so.
+ */
+const loginAnew = async (session: GuestSession, account: string, keyKept: boolean | undefined) => {
+    working("Welcome back", `Opening ${destination.app}.${rootName}`);
+    await logoutFor(destination.app).catch((e) => console.warn(e));
+    try {
+        await enterApp(session, account);
+        return;
+    } catch (e) {
+        console.warn(e);
+        if (await keyAgain(e, account)) return;
+    }
+    showRefused(account, keyKept);
 };
 
 /**
@@ -2080,6 +2255,15 @@ const start = async () => {
         return;
     }
 
+    // NOBODY PRESSED FOR THIS ROUND, and this page holds no session of its own to go on with (quiet-entry.ts
+    // `goesStraightBack`): the visitor is sent back to the page they opened, as every quiet round that would take a
+    // question is. They are not left on the first screen, which they did not ask for. (The round is over: its note
+    // for this tab goes, so that what next brings the visitor here is taken for what it is.)
+    if (destination.explicit && goesStraightBack(isQuiet(), !!session)) {
+        window.sessionStorage.removeItem(QUIET_KEY);
+        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+        return;
+    }
     if (session) {
         const device = loadDevice();
         const who = device.current ?? "No account yet";
@@ -2142,6 +2326,18 @@ const start = async () => {
             await runAccountStep(pageContext(session));
             return;
         }
+        // THE PERSON PRESSED "TRY AGAIN" on this page's screen for an app that
+        // sent them back (once-more.ts): this is the one load that follows
+        // the press. Their word, where an address is not: the app's session
+        // is ended and its login made anew, with the passkey where no key is
+        // kept.
+        if (takeTryAgain(window.sessionStorage, TRY_AGAIN_KEY, Date.now())) {
+            const account = accountFor(destination.app) || undefined;
+            if (account && window.location.protocol !== "http:" && (await sessionAccepted(session))) {
+                await loginAnew(session, account, await vaultKeepsKey(account));
+                return;
+            }
+        }
         if (returnedRecently()) {
             // We sent them to the app and it sent them straight back: the
             // app's host did not take the sign-in. Whether this browser's
@@ -2149,36 +2345,39 @@ const start = async () => {
             // While the node honours it, a passkey would prove nothing new
             // and is not asked for (gofractally/psibase#2326).
             const account = accountFor(destination.app) || undefined;
-            if (window.location.protocol !== "http:" && (await sessionAccepted(session))) {
-                if (!account) {
-                    await toAccountStep(session);
-                    return;
-                }
-                if (!retriedRecently()) {
-                    // Once more, with a login made now: the one kept for
-                    // this app may be one the node no longer takes.
-                    window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
-                    working("Welcome back", `Opening ${destination.app}.${rootName}`);
-                    await logoutFor(destination.app).catch((e) => console.warn(e));
-                    try {
-                        await enterApp(session, account);
-                        return;
-                    } catch (e) {
-                        console.warn(e);
-                        if (await keyAgain(e, account)) return;
-                    }
-                }
-                showRefused(account);
+            if (window.location.protocol === "http:" || !(await sessionAccepted(session))) {
+                clearGuestSession();
+                renderWelcome();
+                setNotice(
+                    window.location.protocol === "http:"
+                        ? "This browser did not keep the sign-in for this app. Safari only keeps it over a secure (https) connection; over http, use Chrome."
+                        : "Your earlier sign-in is no longer valid here. Use your passkey to continue.",
+                );
                 return;
             }
-            clearGuestSession();
-            renderWelcome();
-            setNotice(
-                window.location.protocol === "http:"
-                    ? "This browser did not keep the sign-in for this app. Safari only keeps it over a secure (https) connection; over http, use Chrome."
-                    : "Your earlier sign-in is no longer valid here. Use your passkey to continue.",
-            );
-            return;
+            if (!account) {
+                await toAccountStep(session);
+                return;
+            }
+            // WHETHER A KEY OF THE ACCOUNT IS KEPT where a new login would be
+            // signed is asked BEFORE anything is ended (once-more.ts,
+            // gofractally/psibase#3237): an address that brings the tab here
+            // twice is not the person's word.
+            const keyKept = await vaultKeepsKey(account);
+            const what = onceMore(retriedRecently(), keyKept);
+            if (what === "stops") {
+                showRefused(account, keyKept);
+                return;
+            }
+            window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
+            if (what === "anew") {
+                // Once more, with a login made now: the one kept for this
+                // app may be one the node no longer takes.
+                await loginAnew(session, account, keyKept);
+                return;
+            }
+            // (NOTHING IS ENDED: the visit goes on below, by the ordinary
+            // road, with the session the app has.)
         }
         // An app sent the visitor here because the supervisor inside it
         // had no session, although this page has one. Find out which side

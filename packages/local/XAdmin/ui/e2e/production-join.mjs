@@ -40,7 +40,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { ask as askA, askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, step, walk } from "./production-walk.mjs";
+import { ask as askA, askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, signingHeadOf, step, walk } from "./production-walk.mjs";
 
 const T = 30000;
 
@@ -66,7 +66,7 @@ const main = async () => {
                 (reply) => {
                     const chunks = [];
                     reply.on("data", (c) => chunks.push(c));
-                    reply.on("end", () => resolve({ status: reply.statusCode, headers: reply.headers, text: Buffer.concat(chunks).toString() }));
+                    reply.on("end", () => resolve({ status: reply.statusCode, headers: reply.headers, text: Buffer.concat(chunks).toString(), bytes: Buffer.concat(chunks) }));
                 },
             );
             request.on("error", reject);
@@ -219,26 +219,29 @@ const main = async () => {
             const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
             expect(token, "node B gave its admin page no chain token");
             // (Node B takes node A's blocks from the first: until it has the block that installed a service, that service is not there to answer.)
+            // (The head is answered as 67 packed bytes, its time in seconds: production-walk.mjs `signingHeadOf`. `time` here is in milliseconds.)
+            const timed = (reply) => ({ time: signingHeadOf(reply).headTime * 1000 });
+            const said = (ms) => new Date(ms).toISOString();
             const headB = async () => {
-                const reply = await askB(`transact.${hostB}`, "/common/tapos/head", { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
-                return reply.status === 200 ? JSON.parse(reply.text) : { time: "1970-01-01T00:00:00Z", said: `${reply.status} ${reply.text.slice(0, 120)}` };
+                const reply = await askB(`transact.${hostB}`, "/common/tapos/head", { headers: { Accept: "application/octet-stream", Authorization: `Bearer ${token}` } });
+                return reply.status === 200 ? timed(reply) : { time: 0, said: `${reply.status} ${reply.text.slice(0, 120)}` };
             };
             const headA = async () => {
-                const reply = await askChain(`transact.${hostA}`, "/common/tapos/head", { headers: { Accept: "application/json" } });
+                const reply = await askChain(`transact.${hostA}`, "/common/tapos/head", { headers: { Accept: "application/octet-stream" } });
                 expect(reply.status === 200, `node A's head: ${reply.status} ${reply.text.slice(0, 120)}`);
-                return JSON.parse(reply.text);
+                return timed(reply);
             };
             // (The faults: a connection that carries no blocks; a node that stops at the block it joined at.)
             let a, b;
             for (let i = 0; i < 120; i += 1) {
                 [a, b] = [await headA(), await headB()];
-                if (Math.abs(Date.parse(a.time) - Date.parse(b.time)) <= 3000) break;
+                if (Math.abs(a.time - b.time) <= 3000) break;
                 await pause(500);
             }
-            expect(Math.abs(Date.parse(a.time) - Date.parse(b.time)) <= 3000, `node A's head is of ${a.time} and node B's of ${b.said ?? b.time}`);
+            expect(Math.abs(a.time - b.time) <= 3000, `node A's head is of ${said(a.time)} and node B's of ${b.said ?? said(b.time)}`);
             await pause(3000);
             const later = await headB();
-            expect(Date.parse(later.time) > Date.parse(b.time), `node B's head did not move in 3 s: ${b.time}, then ${later.time}`);
+            expect(later.time > b.time, `node B's head did not move in 3 s: ${said(b.time)}, then ${later.said ?? said(later.time)}`);
         });
 
         await step("at node B, which no admin has set anything on, a visitor must sign in, and its admin page reads that", async () => {

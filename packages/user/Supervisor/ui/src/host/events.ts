@@ -214,8 +214,8 @@ export type EventSocketHandlers = {
     events(sub: number, block: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
-    /** The node's reset notice (the chain switched forks), told once, before the subscriptions are ended for it. */
-    reset?(): void;
+    /** The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it. */
+    reset?(block: number): void;
 };
 
 /** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
@@ -448,7 +448,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 return;
             }
             case "reset":
-                on.reset?.();
+                on.reset?.(message.block);
                 // Events were lost: a listener that is heard is heard from the block the node names on.
                 for (const each of [...listeners]) if (each.hearing) each.listener.heard?.(message.block);
                 // The node goes on with the filters of the subscriptions that end here. Where one of them took

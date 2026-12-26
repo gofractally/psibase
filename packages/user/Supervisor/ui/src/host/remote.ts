@@ -87,7 +87,8 @@ export type ToHost =
     | { t: "proceed"; ch: string; hop: string }
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
     | { t: "background-answer"; ch: string; ask: number; answer: string }
-    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
+    /** `answers`: what every action of the pushed transaction answered, as the frame that signed read it from the node's reply (host.ts `Submitted.answers`); absent: not said. */
+    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number; answers?: Uint8Array[] }
     /** `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known. */
     | { t: "submitted"; n: number; ok: false; error: string; sent?: true }
     /** The HTTP response or public connection state. Never a Vault reply. */
@@ -547,7 +548,7 @@ export const serveHost = (
                 const asked = waiting.get(message.n);
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
-                if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
+                if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor, answers: message.answers });
                 else asked.reject(message.sent === true ? markSent(new Error(message.error)) : new Error(message.error));
                 return;
             }
@@ -772,7 +773,7 @@ export const remoteHost = (
         } else if (message.t === "submit") {
             const answer = (work: Promise<Submitted>) =>
                 work.then(
-                    ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),
+                    ({ id, block, floor, answers }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor, answers }),
                     (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}) }),
                 );
             // Signed only for a page this frame still has.

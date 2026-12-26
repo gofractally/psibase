@@ -4,6 +4,8 @@
 // reads (rust/node/psinode-net/tests/delta_attest_vectors.rs). Its
 // `messages` are held in libraries/net/test/test_delta_attest.cpp.
 
+#include "tree_by_hand.hpp"
+
 #include <psibase/block.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/nativeTables.hpp>
@@ -429,7 +431,7 @@ TEST_CASE("delta attest: the rows of native", "[delta-attest][native]")
 }
 
 // A block with commits to delta sets: the section is the last member, the
-// execution hash covers it after the record of failed events, and the
+// transaction tree covers it after the record of failed events, and the
 // stored block has it as a fifth part
 TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][stored]")
 {
@@ -460,32 +462,27 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       withCommits += block.deltaCommits.has_value();
       withRecord += block.failedEvents.has_value();
 
-      // The hashes: no transaction, then ff ff ff ff and the record, then
-      // fe ff ff ff and the packed list, each with its length
+      // The tree: no transaction, then a leaf for the record and a leaf
+      // for the packed list, each of its own kind
       {
-         std::vector<char> preimage;
-         BlockHashes       hashes;
+         std::vector<Checksum256> leaves;
+         BlockHashes              hashes{block.header.previous};
          if (block.failedEvents)
          {
-            preimage.insert(preimage.end(), 4, '\xff');
-            putLe32(preimage, block.failedEvents->size());
-            preimage.insert(preimage.end(), block.failedEvents->begin(), block.failedEvents->end());
+            leaves.push_back(tree_by_hand::failedEventsLeaf(*block.failedEvents));
             hashes.pushFailedEvents(*block.failedEvents);
          }
          if (block.deltaCommits)
          {
             auto list = unhex(c["deltaCommits"]);
-            preimage.push_back('\xfe');
-            preimage.insert(preimage.end(), 3, '\xff');
-            putLe32(preimage, list.size());
-            preimage.insert(preimage.end(), list.begin(), list.end());
+            leaves.push_back(tree_by_hand::deltaCommitsLeaf(list));
             hashes.pushDeltaCommits(list);
          }
-         CHECK(sha256(preimage.data(), preimage.size()) == checksum(c["executionHash"]));
-         CHECK(hashes.executionHash() == checksum(c["executionHash"]));
-         CHECK(block.executionHash() == checksum(c["executionHash"]));
-         CHECK(BlockHashes::trxHashOf(checksum(c["executionHash"]), block.proofHash) ==
-               checksum(c["trxHash"]));
+         const auto root = unhex(c["executionRoot"]);
+         CHECK(tree_by_hand::rootBytes(block.header.previous, leaves) == root);
+         CHECK(hashes.executionRoot() == tree_by_hand::treeHash(root));
+         CHECK(block.executionRoot() == tree_by_hand::treeHash(root));
+         CHECK(tree_by_hand::trxHash(root, block.proofHash) == checksum(c["trxHash"]));
          CHECK(block.header.trxHash == checksum(c["trxHash"]));
       }
       CHECK(block.bodyMatchesHeader());
@@ -585,8 +582,8 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
    CHECK(withCommits == 2);
    CHECK(withRecord == 2);
    {
-      auto a = unhex(blocks[0]["executionHash"]);
-      auto b = unhex(blocks[1]["executionHash"]);
+      auto a = unhex(blocks[0]["executionRoot"]);
+      auto b = unhex(blocks[1]["executionRoot"]);
       CHECK(a != b);
    }
 

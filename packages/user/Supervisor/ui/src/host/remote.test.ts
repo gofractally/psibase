@@ -3,7 +3,7 @@
 // the rule of who a transaction is signed for.
 import { describe, expect, it, vi } from "vitest";
 
-import { type Channel, type ClientHost, type Payload, type SubmitRequest, pageThatAsked, validApp } from "./host";
+import { type Channel, type ClientHost, type Payload, type SubmitRequest, type Submitted, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
@@ -82,7 +82,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     );
     const frame = (
         greeting: Extract<ToHost, { t: "hello" }>,
-        sign: (r: SubmitRequest) => Promise<{ id: string }> = async () => ({ id: "tx" }),
+        sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({ id: "tx" }),
         renew: () => Promise<string | undefined> = async () => undefined,
     ) => {
         const ports = pair();
@@ -202,6 +202,18 @@ describe("a shared host", () => {
         await turns();
         const stranger = { app: "tokens", send: () => undefined } as Channel;
         await expect(s.fake().services.submit(request(stranger))).rejects.toThrow(/is gone/);
+    });
+
+    it("carries what the transaction's actions answered from the frame that signed to the host that asked, with the block, bytes as bytes; where the frame said none there is none", async () => {
+        const s = setup();
+        const answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
+        let says: Submitted = { id: "tx", block: 9, floor: 9, answers };
+        const a = s.frame(hello("alice", "lock-a"), async () => says);
+        a.host.attach(s.page("tokens").channel);
+        await turns();
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 9, floor: 9, answers });
+        says = { id: "tx", block: 10, floor: 10 };
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 10, floor: 10 });
     });
 
     it("carries a refusal to sign back as the failure it is", async () => {

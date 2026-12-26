@@ -76,6 +76,11 @@ required-features = ["engine"]
 name = "signals"
 required-features = ["engine"]
 
+# Tail calls under code version 2: doc/consensus/vectors/tail-calls.json.
+[[test]]
+name = "tail_calls"
+required-features = ["engine"]
+
 # A process of its own: which thread gets a signal sent to the process
 # depends on the masks of all its threads.
 [[test]]

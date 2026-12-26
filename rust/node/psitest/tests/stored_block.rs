@@ -63,13 +63,7 @@ fn rows_and_last(
             let data = GenesisActionData {
                 debug: None,
                 memo: String::new(),
-                services: vec![GenesisService {
-                    service: psibase::TRANSACTION_SERVICE,
-                    flags: CodeRow::IS_PRIVILEGED,
-                    vmType: 0,
-                    vmVersion: 1,
-                    code: wat::parse_str(TRANSACT_WAT).unwrap(),
-                }],
+                services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT_WAT).unwrap())],
             };
             let transaction = Transaction {
                 tapos: Default::default(),

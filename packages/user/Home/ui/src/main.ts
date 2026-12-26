@@ -80,7 +80,7 @@ import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-sett
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -156,6 +156,11 @@ let device: string | undefined;
  * (desk.ts `parted`). Undefined: they agree, or it is not known yet.
  */
 let apart: string | undefined;
+/**
+ * THE TAB IS COMING BACK BY ITSELF (desk.ts `comesBack`): nobody on this device, and the quiet round is being
+ * started. Nothing is said meanwhile: the tab leaves, or, where no round is made after all, the note is drawn.
+ */
+let returning = false;
 let desk: Desk = { open: [], routes: {} };
 /**
  * THE ROLES ENTERED (roles-core.ts), outermost first; empty: the person acts as themselves. The account in use is
@@ -1040,8 +1045,10 @@ const showDesktop = (push: boolean) => {
     // (Settings is at the dock's own address with a fragment: a press that goes to the dock's first page leaves it.)
     if (push && (location.pathname !== "/" || settingsAt(location.pathname, location.hash))) history.pushState(null, "", "/");
     draw();
-    // THE DOCK'S OWN PAGE, and a welcome waited for it (the new account was taken where it was going first).
-    if (who && desk.welcome?.later) stepWelcome();
+    // THE DOCK'S OWN FIRST PAGE, and a welcome waited for it (the new account was taken where it was going first).
+    // (NOT SETTINGS, which is shown through here too, at the dock's own address with a fragment: a press on
+    // "Settings" opens Settings, and the welcome goes on waiting. desk.ts `waitingWelcomeFires`.)
+    if (who && waitingWelcomeFires(desk.welcome, { settings: !!settingsAt(location.pathname, location.hash) })) stepWelcome();
 };
 
 // ---------------------------------------------------------------------
@@ -1112,8 +1119,12 @@ const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
 // account's drop-down, which has one "Settings" row that opens it. THE ROWS ARE THE DOCK'S OWN, as they always were:
 // what a press in them changes is written where it always was (`putSettings`), for the account in use.
 
-/** What the dock's address asks of Settings now: only for somebody signed in, on this device as themselves, with no app in front and no welcome under way. */
-const settingsWanted = () => (who && apart === undefined && !active && !desk.welcome ? settingsAt(location.pathname, location.hash) : undefined);
+/**
+ * What the dock's address asks of Settings now: only for somebody signed in, on this device as themselves, with no app
+ * in front and no welcome under way. (A welcome that only WAITS is not under way, and does not keep Settings down:
+ * desk.ts `welcomeUnderWay`.)
+ */
+const settingsWanted = () => (who && apart === undefined && !active && !welcomeUnderWay(desk.welcome) ? settingsAt(location.pathname, location.hash) : undefined);
 
 /** A section's rows, as the dock draws them now. */
 const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
@@ -1267,11 +1278,12 @@ const draw = () => {
     // THIS DEVICE'S SUPERVISOR IS NOT ENTERED AS THE DOCK'S ACCOUNT: said over the whole stage, whichever app or
     // none is in front, with the press that makes it so. Nothing else is offered there meanwhile.
     if (who && apart !== undefined) {
+        // (On its way through the sign-in page by itself, `returning`: no line explains it.)
+        if (returning) return;
         const words = partedNote(who, apart);
         note.hidden = false;
         note.replaceChildren(
-            el("p", {}, words.said),
-            el("p", { class: "hint" }, words.hint),
+            ...noteLines(words).map((line) => el("p", line.hint ? { class: "hint" } : {}, line.text)),
             el("div", { class: "row" }, ...words.presses.map((press, i) => el("button", { class: `press${i ? " quiet" : ""}`, "data-continue": press.account }, press.label)), el("button", { class: "press quiet", "data-do": "sign-out" }, "Sign out")),
         );
         return;
@@ -5229,6 +5241,7 @@ const start = (account_: string | null) => {
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
     apart = undefined;
+    returning = false;
     unpublished = undefined;
     drawUnpublished();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
@@ -5385,12 +5398,15 @@ const start = (account_: string | null) => {
             // (No supervisor: nobody to ask, which is a no. What the plugin answered is held to `true` by `bornOut`.)
             const made = (id: number) => (carry ? hooks.madeMe(id) : Promise.resolve(false));
             void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
-                // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
+                // (Only if the account is still the one asked about.)
                 if (who !== account) return;
-                if (next && invited && !desk.welcome) {
+                // WHERE THE PERSON IS BY NOW decides what it does (desk.ts `borneOutWelcomeDoes`): on their way somewhere,
+                // or at Settings, it waits for the first page; at the first page it starts; with an app in front, nothing.
+                const does = invited ? borneOutWelcomeDoes({ kept: !!desk.welcome, next: !!next, active: !!active, pathname: location.pathname, settings: !!settingsAt(location.pathname, location.hash) }) : "nothing";
+                if (invited && does === "wait") {
                     desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));
                     save();
-                } else if (invited && !active && !desk.welcome && location.pathname === "/") {
+                } else if (invited && does === "start") {
                     desk.welcome = welcomeBorneOut(asked, invited.fromHost);
                     save();
                     stepWelcome();
@@ -5399,8 +5415,11 @@ const start = (account_: string | null) => {
                 welcomeDecided();
             });
         }
+        // (Where it was going first. Else a welcome under way goes on where it was; and one that WAITS is offered at
+        // the first page, not where the address is Settings': there Settings is shown and it goes on waiting.
+        // desk.ts `waitingWelcomeFires`.)
         if (next) show(next.app, nextPath, true);
-        else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
+        else if (!wanted && location.pathname === "/" && (welcomeUnderWay(desk.welcome) || waitingWelcomeFires(desk.welcome, { settings: !!settingsAt(location.pathname, location.hash) }))) stepWelcome();
         // (Nothing more to wait for, unless the invite's record is being read: decided there, above.)
         if (!asked?.inviter) welcomeDecided();
         watchFigures();
@@ -5427,6 +5446,9 @@ const onDevice = (user: string) => {
     const how = parted(who, device);
     if (how === "unknown") return;
     if (how === "agree") {
+        // (The frame says the dock's account: a quiet return made in this tab is settled, and a later one may be made.)
+        account.returnSettled();
+        returning = false;
         // (The supervisor's frame is this account's: the account's settings file can be read now, and the dock is
         // present at the node's introducer for the apps that may reach the account.)
         if (syncedAt === 0) syncSettings();
@@ -5457,10 +5479,28 @@ const onDevice = (user: string) => {
             if (at && who) show(at.app, at.path, false);
             return;
         }
-        if (parted(who, device) === "agree") return void (at && show(at.app, at.path, false));
+        const still = parted(who, device);
+        if (still === "agree") return void (at && show(at.app, at.path, false));
         apart = device;
         // (The two have parted: the figures are not asked for while they are, `watchFigures`.)
         stopFigures();
+        // NOBODY ON THIS DEVICE, and the node has just confirmed the account (it answered: `now`): the tab goes
+        // through the sign-in page by itself, once (desk.ts `comesBack`), and comes back to this place. Where no
+        // round is made after all (this browser is not signed in to the network by the supervisor's page), the note.
+        if (who && comesBack(still, now !== undefined, account.returnedQuietlyAs(), who) === "by-itself") {
+            returning = true;
+            draw();
+            const as = who;
+            void account
+                .returnQuietly({ path: placeForRound() })
+                .catch(() => false)
+                .then((leaving) => {
+                    if (leaving || who !== as) return;
+                    returning = false;
+                    draw();
+                });
+            return;
+        }
         draw();
     });
 };

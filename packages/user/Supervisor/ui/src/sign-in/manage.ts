@@ -126,8 +126,9 @@ export const runManageStep = async (ctx: PageContext) => {
         notice(message || undefined);
     };
 
-    const owner = (name: string, keys: AccountKeys, method: string, data: unknown) =>
-        pushAsOwnerToBlock(net, name, keys, [{ method, data }]);
+    // (`record`: the account's record read for this action; the claim's checker is the one it holds beside the owner key.)
+    const owner = (name: string, keys: AccountKeys, record: ChainRecord, method: string, data: unknown) =>
+        pushAsOwnerToBlock(net, name, keys, record, [{ method, data }]);
 
     // The auth service reads a key in an action's JSON as PEM text.
     const spec = (k: KeySpec) => ({ key: publicKeyPem(k.key), seq: k.seq });
@@ -138,7 +139,7 @@ export const runManageStep = async (ctx: PageContext) => {
         asOwner(name, "Replacing the key your devices sign with.", async (unlocked, keys, record) => {
             const seq = record.active.seq + 1n;
             const next = await accountKeys(unlocked, name, record.owner.seq, seq);
-            await owner(name, keys, "setActive", { active: spec(next.active) });
+            await owner(name, keys, record, "setActive", { active: spec(next.active) });
             await new Promise((r) => setTimeout(r, 1200));
             const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
             await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
@@ -148,27 +149,27 @@ export const runManageStep = async (ctx: PageContext) => {
 
     const pause = (name: string) =>
         asOwner(name, `Pausing ${name}.`, async (_u, keys, record) => {
-            await owner(name, keys, "pause", {});
+            await owner(name, keys, record, "pause", {});
             return `${name} is paused for ${duration(record.pauseSeconds)}. Nothing can be done as ${name} until then, unless its recovery partner ends the pause.`;
         }, "pause");
 
     const freeze = (name: string) =>
-        asOwner(name, `Freezing ${name}.`, async (_u, keys) => {
-            await owner(name, keys, "freeze", {});
+        asOwner(name, `Freezing ${name}.`, async (_u, keys, record) => {
+            await owner(name, keys, record, "freeze", {});
             dropHeld(name);
             return `${name} is frozen. Only its recovery partner can release it, with new keys.`;
         }, "freeze");
 
     const changePartner = (name: string, partner: string) =>
         asOwner(name, `Asking to make ${partner} the recovery partner.`, async (_u, keys, record) => {
-            await owner(name, keys, "requestPartnerChange", { partner });
+            await owner(name, keys, record, "requestPartnerChange", { partner });
             return `Requested. ${name} is paused until ${partnerName(record.partner)} approves, or for ${duration(record.pauseSeconds)} if they do not.`;
         }, "partner", partner);
 
     const proposeKeys = (name: string) =>
         asOwner(name, `Sending new keys for ${name} to its recovery partner.`, async (unlocked, keys, record) => {
             const fresh = await accountKeys(unlocked, name, record.owner.seq + 1n, 0n);
-            await owner(name, keys, "proposeRecovery", {
+            await owner(name, keys, record, "proposeRecovery", {
                 owner: spec(fresh.owner),
                 active: spec(fresh.active),
             });

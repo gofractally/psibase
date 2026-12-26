@@ -114,23 +114,15 @@ std::vector<psibase::AccountNumber> makeAccounts(
 auto makeBoot(const ConsensusData& producers, bool ec) -> std::vector<SignedTransaction>
 {
    std::vector<SignedTransaction> result;
-   std::vector<GenesisService>    services = {{
-       .service = Transact::service,
-       .flags   = Transact::serviceFlags,
-       .code    = readWholeFile("MockTransact.wasm"),
-   }};
+   // (each module is compressed here: code is stored as a stream)
+   std::vector<GenesisService> services = {genesisServiceOfModule(
+       Transact::service, Transact::serviceFlags, 0, readWholeFile("MockTransact.wasm"))};
    if (ec)
    {
-      services.push_back({
-          .service = VerifyK1::service,
-          .flags   = VerifyK1::serviceFlags,
-          .code    = readWholeFile("VerifyK1.wasm"),
-      });
-      services.push_back({
-          .service = VerifyR1::service,
-          .flags   = VerifyR1::serviceFlags,
-          .code    = readWholeFile("VerifyR1.wasm"),
-      });
+      services.push_back(genesisServiceOfModule(VerifyK1::service, VerifyK1::serviceFlags, 0,
+                                                readWholeFile("VerifyK1.wasm")));
+      services.push_back(genesisServiceOfModule(VerifyR1::service, VerifyR1::serviceFlags, 0,
+                                                readWholeFile("VerifyR1.wasm")));
    }
    result.push_back({psio::shared_pssz<Transaction>{Transaction{
        //
@@ -154,9 +146,6 @@ static Tapos getTapos(const BlockInfo& info)
 {
    Tapos result;
    result.expiration = std::chrono::time_point_cast<Seconds>(info.header.time) + Seconds(2);
-   std::memcpy(&result.refBlockSuffix,
-               info.blockId.data() + info.blockId.size() - sizeof(result.refBlockSuffix),
-               sizeof(result.refBlockSuffix));
    result.refBlockIndex = (info.header.blockNum) & 0x7f;
    return result;
 }
@@ -165,10 +154,6 @@ static Tapos getTapos(psibase::BlockContext* ctx)
 {
    Tapos result;
    result.expiration = std::chrono::time_point_cast<Seconds>(ctx->current.header.time) + Seconds(1);
-   std::memcpy(&result.refBlockSuffix,
-               ctx->current.header.previous.data() + ctx->current.header.previous.size() -
-                   sizeof(result.refBlockSuffix),
-               sizeof(result.refBlockSuffix));
    result.refBlockIndex = (ctx->current.header.blockNum - 1) & 0x7f;
    return result;
 }
@@ -269,7 +254,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
    newBlock.block.header.consensusState  = sha256(newState);
    // The three sections and their hashes (doc/consensus/block-sections.md)
    {
-      BlockHashes hashes;
+      BlockHashes hashes{newBlock.block.header.previous};
       newBlock.block.proofs.emplace();
       for (auto& trx : trxs)
       {
@@ -323,17 +308,31 @@ TestBlock makeBlock(const BlockArg&     info,
 TestBlock makeSibling(const TestBlock& block)
 {
    auto id = block.id();
-   for (int i = 1; i < 1000; ++i)
+   // A node holds back a block dated more than blockAheadBound after its
+   // clock, and the clock of these tests stands where the chain started:
+   // a sibling dated further on than that would wait and not be taken.
+   // Which second gives a greater id is the luck of the hash, so a block
+   // whose own id is high may have no such sibling.
+   const int within = static_cast<int>(blockAheadBound.count()) - 10;
+   for (int i = 1; i < within; ++i)
    {
-      SignedBlock copy = block.block.block->unpack();
-      // The time is not what makes a block valid here, and it is the one
-      // field that nothing else depends on.
-      copy.block.header.time = psibase::blockTimeFrom(copy.block.header.time + psibase::Seconds(i));
-      TestBlock result{BlockMessage{copy}, block.state};
+      TestBlock result = makeOtherBlock(block, i);
       if (result.id() > id)
          return result;
    }
-   throw std::runtime_error("no sibling with a greater id");
+   throw std::runtime_error(
+       "no sibling with a greater id is dated near enough to be taken at once: use "
+       "makeOtherBlock where the greater id is not what the test is about");
+}
+
+TestBlock makeOtherBlock(const TestBlock& block, int secondsLater)
+{
+   SignedBlock copy = block.block.block->unpack();
+   // The time is not what makes a block valid here, and it is the one
+   // field that nothing else depends on.
+   copy.block.header.time =
+       psibase::blockTimeFrom(copy.block.header.time + psibase::Seconds(secondsLater));
+   return TestBlock{BlockMessage{copy}, block.state};
 }
 
 std::vector<ProducerConfirm> makeProducerConfirms(const std::vector<std::string_view>& names)

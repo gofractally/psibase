@@ -1416,21 +1416,26 @@ fn with_wasm_config(mut consensus: Consensus, memories: u32) -> Consensus {
     consensus
 }
 
+/// A verify service a header announces and the code the header carries
+/// for it. A header carries code as it is stored, one Brotli stream
+/// (doc/consensus/claims.md, section 5): `module` is put in a stream, and
+/// the service's hash is the hash of that stream.
 fn verify_service(
     name: &str,
-    code: &[u8],
+    module: &[u8],
 ) -> (psibase::BlockHeaderAuthAccount, psibase::BlockHeaderCode) {
+    let code = psibase::code_not_compressed(module);
     (
         psibase::BlockHeaderAuthAccount {
             codeNum: account(name),
-            codeHash: psibase::sha256(code),
+            codeHash: psibase::sha256(&code),
             vmType: 0,
             vmVersion: 0,
         },
         psibase::BlockHeaderCode {
             vmType: 0,
             vmVersion: 0,
-            code: code.to_vec(),
+            code,
         },
     )
 }

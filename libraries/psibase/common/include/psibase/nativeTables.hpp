@@ -3,9 +3,13 @@
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SocketInfo.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/block.hpp>
 #include <psibase/db.hpp>
 #include <psibase/usage.hpp>
+
+#include <cstring>
+#include <optional>
 
 namespace psibase
 {
@@ -45,8 +49,12 @@ namespace psibase
    static constexpr NativeTableNum localBuildTable = 28;  // subjective
    // Whether the node hands marked UI events to x-notify (MarkedOutletRow)
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
+   // The record of recent blocks (RecentBlockRow): the node's alone
+   static constexpr NativeTableNum recentBlockTable = 30;  // objective
+   // 31 and 32 are reserved for the code ID and claim gas tables.
    // Node-owned deployment directory committed by the block header.
-   static constexpr NativeTableNum deploymentTable = 30;  // objective
+   static constexpr NativeTableNum deploymentTable = 33;  // objective
+   static_assert(deploymentTable != recentBlockTable);
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -377,14 +385,22 @@ namespace psibase
    auto codeByHashKey(const Checksum256& codeHash, uint8_t vmType, uint8_t vmVersion)
        -> CodeByHashKeyType;
 
-   /// where code is actually stored, duplicate services are reused
+   /// Where code is stored, under its hash: services that run the same
+   /// code share one row (doc/consensus/claims.md, section 5).
+   ///
+   /// `code` is the module compressed: one complete Brotli stream.
+   /// `codeHash` is the SHA-256 of those compressed bytes, and
+   /// `inflatedSize` the number of bytes they inflate to. The node holds
+   /// a row to all of it when the row is written.
    struct CodeByHashRow
    {
       Checksum256 codeHash  = {};
       uint8_t     vmType    = 0;
       uint8_t     vmVersion = 0;
+      // What `code` inflates to, as its uploader stated it
+      uint32_t    inflatedSize = 0;
 
-      std::vector<uint8_t> code = {};  // actual code, TODO: compressed
+      std::vector<uint8_t> code = {};  // the module, compressed
 
       // The code table is in native. The native code
       // verifies codeHash and the key. This prevents a poison block
@@ -392,7 +408,7 @@ namespace psibase
       // key->(jitted code) map or the key->(optimized code) map.
       static constexpr auto db = psibase::DbId::native;
       auto                  key() const -> CodeByHashKeyType;
-      PSIO_REFLECT(CodeByHashRow, codeHash, vmType, vmVersion, code)
+      PSIO_REFLECT(CodeByHashRow, codeHash, vmType, vmVersion, inflatedSize, code)
    };
    using CodeByHashTable = Table<
        CodeByHashRow,
@@ -1100,6 +1116,28 @@ namespace psibase
    };
    auto deltaAttestKey() -> KeyPrefixType;
 
+   // The record of recent blocks (doc/consensus/claims-build.md, 2.2): the
+   // id of the block a transaction names with `Tapos::refBlockIndex`, by
+   // slot. A block that becomes the head is written to each slot its
+   // number writes (psibase/claims.hpp, recentBlockSlots), where the
+   // status row is written at the end of the block. Written by the node,
+   // never by a service, and never removed.
+   using RecentBlockKeyType = std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>;
+   auto recentBlockKey(std::uint8_t slot) -> RecentBlockKeyType;
+   struct RecentBlockRow
+   {
+      std::uint8_t slot    = 0;
+      Checksum256  blockId = {};
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> RecentBlockKeyType;
+      // 33 bytes packed
+      PSIO_REFLECT(RecentBlockRow, definitionWillNotChange(), slot, blockId)
+      friend bool operator==(const RecentBlockRow&, const RecentBlockRow&) = default;
+   };
+   // (for a service that reads the record: it never writes it)
+   using RecentBlockTable = Table<RecentBlockRow, &RecentBlockRow::slot>;
+
    struct Native
    {
       using Tables = ExternTables<void,
@@ -1134,7 +1172,10 @@ namespace psibase
                                   AdminSocketTable,
                                   // 28 is the node's own
                                   void,
-                                  MarkedOutletTable>;
+                                  MarkedOutletTable,
+                                  // 30 is the node's own; a service
+                                  // reads it
+                                  RecentBlockTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};
@@ -1160,5 +1201,68 @@ namespace psibase
          return Tables{UniqueKvHandle{kvOpen(DbId::nativeSession, {}, mode)}, mode};
       }
    };
+
+   /// What the code stored under this hash, type and version states it
+   /// inflates to, or nothing where no such code is stored. `native`: the
+   /// tables the code's row is in (Native::tables, Native::subjective).
+   ///
+   /// Only the first bytes of the row are read, not the code: a service
+   /// that counts every code of a chain would otherwise hold all of it in
+   /// its memory at once. They are the size of the row's fixed part (4
+   /// bytes), codeHash (32), vmType, vmVersion and inflatedSize (4), as
+   /// `row` of vectors/stored-code.json shows them.
+   inline std::optional<std::uint32_t> storedCodeSize(const Native::Tables& native,
+                                                      const Checksum256&    codeHash,
+                                                      std::uint8_t          vmType,
+                                                      std::uint8_t          vmVersion)
+   {
+      constexpr std::size_t at = 4 + 32 + 1 + 1;
+      char                  head[at + sizeof(std::uint32_t)];
+      const auto key  = psio::encode(psio::key{}, codeByHashKey(codeHash, vmType, vmVersion));
+      const auto size = raw::kvGet(native.handle, key.data(), key.size(), head, sizeof(head), 0);
+      if (size < 0)
+         return std::nullopt;
+      check(static_cast<std::uint64_t>(size) >= sizeof(head), "CodeByHashRow has invalid format");
+      std::uint32_t inflatedSize;
+      std::memcpy(&inflatedSize, head + at, sizeof(inflatedSize));
+      return inflatedSize;
+   }
+
+#ifndef __wasm__
+   // FOR NATIVE PROGRAMS ONLY (compressCode, psibase/storedCode.hpp).
+
+   /// The row of a module that is compressed here, quickly: for a test's
+   /// service or a service of the node's own. (The Rust library's
+   /// `CodeByHashRow::of_module`: the same bytes, so the same hash.)
+   template <typename Module>
+   CodeByHashRow codeRowOfModule(const Module& module, std::uint8_t vmType, std::uint8_t vmVersion)
+   {
+      auto stated = compressCode(
+          {reinterpret_cast<const char*>(std::data(module)), std::size(module)}, true);
+      return {.codeHash     = sha256(stated.code.data(), stated.code.size()),
+              .vmType       = vmType,
+              .vmVersion    = vmVersion,
+              .inflatedSize = stated.inflatedSize,
+              .code         = {stated.code.begin(), stated.code.end()}};
+   }
+
+   /// A service of the first block from its module, compressed here,
+   /// quickly. (The Rust library's `GenesisService::of_module`.)
+   template <typename Module>
+   GenesisService genesisServiceOfModule(AccountNumber service,
+                                         std::uint64_t flags,
+                                         std::uint8_t  vmVersion,
+                                         const Module& module)
+   {
+      auto stated = compressCode(
+          {reinterpret_cast<const char*>(std::data(module)), std::size(module)}, true);
+      return {.service      = service,
+              .flags        = flags,
+              .vmType       = 0,
+              .vmVersion    = vmVersion,
+              .inflatedSize = stated.inflatedSize,
+              .code         = std::move(stated.code)};
+   }
+#endif
 
 }  // namespace psibase

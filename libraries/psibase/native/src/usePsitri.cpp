@@ -351,6 +351,11 @@ namespace psibase
          {
             auto loaded = loadRevision(*s, topRoot, *id);
             check(loaded != nullptr, "the head block has no entry in the fork database");
+            // The old deployment root key has no slot byte. Never interpret
+            // that directory as the new record of recent blocks.
+            constexpr char legacyRoot[] = {static_cast<char>(DbId::native), 0, 30, 0};
+            check(!s->get(loaded->roots[objectiveTree], legacyRoot, nullptr, nullptr),
+                  "Legacy deployment directory in native table 30; use a fresh chain directory");
             head = std::move(loaded);
          }
          else

@@ -143,8 +143,13 @@ fn includes<T: Ord>(a: &[T], b: &[T]) -> bool {
     true
 }
 
+/// The verify services a header (or a state's consensus) names, as code
+/// rows flagged for verify mode. These rows are held to the rule of every
+/// such row: verify code is stored without tail calls
+/// (doc/consensus/tail-calls.md, section 1).
 pub fn write_code(db: &Database, accounts: &[BlockHeaderAuthAccount]) -> Result<()> {
     for account in accounts {
+        crate::native_functions::check_verify_code_version(CodeRow::IS_VERIFY, account.vmVersion)?;
         let row = CodeRow {
             codeNum: account.codeNum,
             flags: CodeRow::IS_VERIFY,
@@ -222,11 +227,20 @@ pub fn update_code_by_hash(
         let Ok(at) = code.binary_search_by(|(key, _)| key.cmp(a)) else {
             return Err(Error::msg("Missing required code"));
         };
+        // A header carries the code as it is stored, compressed, and not
+        // the size it inflates to: that is read from the stream here, so
+        // the row is the one the chain's own state holds (which was held
+        // to its stated size when it was written). No header byte states
+        // a size that could be wrong.
+        let stream = &code[at].1.code;
+        let inflated = psibase::inflated_size(stream, u64::from(psibase::MAX_INFLATED_CODE))
+            .map_err(|why| Error::msg(format!("Wrong code: {why}")))?;
         let row = CodeByHashRow {
             codeHash: a.2,
             vmType: a.3,
             vmVersion: a.4,
-            code: code[at].1.code.clone(),
+            inflatedSize: inflated as u32,
+            code: stream.clone(),
         };
         db.kv_put(CodeByHashRow::DB, a, &row)?;
     }

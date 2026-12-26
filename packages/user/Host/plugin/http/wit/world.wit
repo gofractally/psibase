@@ -24,6 +24,14 @@ interface api {
     /// * `endpoint` - The subpath being requested (e.g. `/common/tapos/head` or `/api/some-request`)
     get-json: func(endpoint: string) -> result<string, error>;
 
+    /// Used to call a GET endpoint on the app's own http server to retrieve a
+    /// payload of bytes (`application/octet-stream`). It reaches what `get-json`
+    /// reaches and nothing else: only the type of the body differs.
+    ///
+    /// Parameters
+    /// * `endpoint` - The subpath being requested (e.g. `/common/tapos/head`)
+    get-bytes: func(endpoint: string) -> result<list<u8>, error>;
+
     /// Mint a single-use websocket ticket to `service` for the current user.
     /// Only callable by the active app.
     /// Request a new ticket for each connection and pass it as the

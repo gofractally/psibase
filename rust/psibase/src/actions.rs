@@ -118,20 +118,44 @@ pub fn set_auth_service_action(account: AccountNumber, auth_service: AccountNumb
     accounts::Wrapper::pack_from(account).setAuthServ(auth_service)
 }
 
+/// `setCode` of `account` with the module `wasm` as it was built: the
+/// module is compressed here and its length stated. (A package holds its
+/// modules as they were built: whoever forms the upload compresses.)
 pub fn set_code_action(account: AccountNumber, wasm: Vec<u8>) -> Action {
-    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, wasm.into())
+    let inflated_size = u32::try_from(wasm.len()).expect("a module is under 4 GiB");
+    setcode::Wrapper::pack_from(account).setCode(
+        account,
+        0,
+        0,
+        inflated_size,
+        crate::compress_code(&wasm).into(),
+    )
+}
+
+/// `setCode` of `account` that removes its code: no bytes, and no size.
+pub fn remove_code_action(account: AccountNumber) -> Action {
+    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, 0, Vec::new().into())
 }
 
 pub fn reg_server(service: AccountNumber, server_service: AccountNumber) -> Action {
     http_server::Wrapper::pack_from(service).registerServer(server_service)
 }
 
-pub fn login_action(user: AccountNumber, app: AccountNumber, root_host: &str) -> Action {
+/// The one action of a sign-in. `nonce` is any number that two sign-ins
+/// of one account made within the same second do not share (a sign-in is
+/// accepted once, and its expiration is a whole second): the fraction of
+/// the second it is made in, or a count.
+pub fn login_action(
+    user: AccountNumber,
+    app: AccountNumber,
+    root_host: &str,
+    nonce: u32,
+) -> Action {
     Action {
         sender: user,
         service: app,
         method: MethodNumber::new(method_raw!("loginSys")),
-        rawData: psio::to_pssz(&(root_host,)).into(),
+        rawData: psio::to_pssz(&(root_host, nonce)).into(),
     }
 }
 

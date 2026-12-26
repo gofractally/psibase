@@ -1,0 +1,76 @@
+{
+ "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes of its hash, and an id once bound to a hash is bound for good. Bytes are lower-case hex.",
+ "rule": [
+  "codeHash = SHA-256(the code's bytes as they are stored: the compressed module); the id does not look inside the bytes, and the `code` of the cases below is not compressed",
+  "codeId = the first 8 bytes of codeHash, in order",
+  "when code is stored: an id not bound yet is bound to the hash; an id bound to the same hash is accepted; an id bound to another hash is refused; 8 zero bytes are refused",
+  "removing the code's bytes does not remove the entry"
+ ],
+ "ids": [
+  {
+   "name": "the empty module",
+   "code": "0061736d01000000",
+   "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "codeId": "93a44bbb96c75121"
+  },
+  {
+   "name": "a module with one custom section",
+   "code": "0061736d010000000006046e6f74652a",
+   "codeHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+   "codeId": "98a79e4eef215b72"
+  },
+  {
+   "name": "not a module at all (the id is of the bytes, whatever they are)",
+   "code": "616e6f74686572207665726966696572",
+   "codeHash": "191c49b64864b6bae37c2a7fbb0251431b9f430d6b729697ef690b036898e7ad",
+   "codeId": "191c49b64864b6ba"
+  }
+ ],
+ "binding": [
+  {
+   "name": "an id that is free",
+   "bound": null,
+   "put": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "outcome": "accepted",
+   "after": {
+    "codeId": "93a44bbb96c75121",
+    "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+   }
+  },
+  {
+   "name": "the same code set again (its bytes were removed, or another account sets it)",
+   "bound": {
+    "codeId": "93a44bbb96c75121",
+    "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+   },
+   "put": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "outcome": "accepted",
+   "after": {
+    "codeId": "93a44bbb96c75121",
+    "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+   }
+  },
+  {
+   "name": "other code that meets a bound id",
+   "bound": {
+    "codeId": "93a44bbb96c75121",
+    "codeHash": "93a44bbb96c7512140a6e82742862ae2a600b5115a275e8c1cee6880d33425d9"
+   },
+   "put": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "outcome": "refused",
+   "after": {
+    "codeId": "93a44bbb96c75121",
+    "codeHash": "93a44bbb96c7512140a6e82742862ae2a600b5115a275e8c1cee6880d33425d9"
+   },
+   "note": "the hash in `bound` is made up: a test puts this entry in place and then sets the empty module"
+  },
+  {
+   "name": "code whose id is zero",
+   "bound": null,
+   "put": "00000000000000008e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "outcome": "refused",
+   "after": null,
+   "note": "the hash is made up: 8 zero bytes are a claim that names no code"
+  }
+ ]
+}

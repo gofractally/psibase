@@ -19,6 +19,7 @@ mod appkeys;
 mod apps;
 mod background;
 mod brokerd;
+mod checker;
 
 mod config;
 mod driver;
@@ -1390,10 +1391,15 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
     // which is the only thing the vault is reached through.
     let mut broker = psibase_broker::broker::Broker::new(account, &chain);
     let token = node
-        .login(user, |transaction| {
-            let (packed, digest) = vault.prepare(key, transaction)?;
-            let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
-            Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
+        .login(user, |transaction, sign_for, stored| {
+            let signing = vault.prepare(key, transaction, sign_for, stored)?;
+            let call = broker
+                .sign_in(signing.signed_hash.to_vec())
+                .map_err(|why| anyhow!("{why}"))?;
+            Ok(VaultClient::assemble(
+                signing.packed,
+                vault.sign_digest(key, &call.digest)?,
+            ))
         })
         .await
         .map_err(|error| match format!("{error:#}").contains(crate::node::KEY_REFUSED) {

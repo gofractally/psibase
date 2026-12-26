@@ -12,6 +12,7 @@
 from predicates import *
 from psibase import Transaction, Action
 from psinode import TransactionError
+from services import set_code_args
 import testutil
 import threading
 import unittest
@@ -58,8 +59,7 @@ def looping(times):
 
 class TestSequenceShare(unittest.TestCase):
     def install(self, node, account, times):
-        node.push_action(account, 'setcode', 'setCode',
-                         {'service': account, 'vmType': 0, 'vmVersion': 0, 'code': looping(times).hex().upper()})
+        node.push_action(account, 'setcode', 'setCode', set_code_args(account, looping(times)))
 
     def run_once(self, node, account):
         # (a new block, so that the same action is a new transaction)

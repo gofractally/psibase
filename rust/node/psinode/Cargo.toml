@@ -22,6 +22,9 @@ name = "psinode-rs"
 path = "src/main.rs"
 
 [features]
+# An embedded development UI can route an RFC 6761 test site to a
+# Unix-only node. Never enabled by normal node or production builds.
+local-test-site = []
 # The test-only crash points of consensus_record.rs in a release build
 # (live/sync_live.py kills a producer right after it signed).
 crash-points = ["psinode-http/test-faults", "psinode-native/test-faults"]

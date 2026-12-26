@@ -15,6 +15,8 @@ pub type NativeIndex = u8;
 /// multiply-add. Both are deterministic on every engine.
 pub const VM_VERSION_STRICT: u8 = 0;
 pub const VM_VERSION_PERFORMANCE: u8 = 1;
+/// Performance and the two tail-call instructions (doc/consensus/tail-calls.md).
+pub const VM_VERSION_TAIL_CALLS: u8 = 2;
 /// What genesis services get. SetCode stamps its own default on later
 /// deployments that do not ask for a version.
 pub const DEFAULT_VM_VERSION: u8 = VM_VERSION_PERFORMANCE;
@@ -56,10 +58,68 @@ pub const ADMIN_SOCKET_TABLE: NativeTable = 27;
 pub const LOCAL_BUILD_TABLE: NativeTable = 28;
 /// [`MarkedOutletRow`]: subjective, in `nativeSubjective`; x-notify's.
 pub const MARKED_OUTLET_TABLE: NativeTable = 29;
+/// The record of recent blocks ([`RecentBlockRow`]): the node's alone.
+pub const RECENT_BLOCK_TABLE: NativeTable = 30;
+// 31 and 32 are reserved for the code ID and claim gas tables.
 /// Node-owned deployment directory committed by the block header.
-pub const DEPLOYMENT_TABLE: NativeTable = 30;
+pub const DEPLOYMENT_TABLE: NativeTable = 33;
+const _: () = assert!(DEPLOYMENT_TABLE != RECENT_BLOCK_TABLE);
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
+
+/// The key of the row of one slot of the record of recent blocks: the
+/// table (2 bytes), the index (1 byte), the slot (1 byte).
+pub fn recent_block_key(slot: u8) -> (NativeTable, NativeIndex, u8) {
+    (RECENT_BLOCK_TABLE, NATIVE_TABLE_PRIMARY_INDEX, slot)
+}
+
+/// The record of recent blocks (`doc/consensus/claims-build.md`, 2.2): the
+/// id of the block a transaction names with `Tapos::refBlockIndex`, by
+/// slot. A block that becomes the head is written to each slot its number
+/// writes ([`crate::recent_block_slots`]), where the status row is written
+/// at the end of the block. Written by the node, never by a service, and
+/// never removed. 33 bytes packed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct RecentBlockRow {
+    pub slot: u8,
+    pub blockId: Checksum256,
+}
+
+impl RecentBlockRow {
+    pub const DB: crate::DbId = crate::DbId::Native;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex, u8) {
+        recent_block_key(self.slot)
+    }
+
+    /// Whether the block this row's id names is one that writes the row's
+    /// slot. An id begins with its block's number, most significant byte
+    /// first; no block has a number under the chain's first.
+    pub fn block_writes_its_slot(&self) -> bool {
+        let num = u32::from_be_bytes([
+            self.blockId[0],
+            self.blockId[1],
+            self.blockId[2],
+            self.blockId[3],
+        ]);
+        let (recent, old) = crate::recent_block_slots(num);
+        num >= crate::FIRST_BLOCK && (self.slot == recent || old == Some(self.slot))
+    }
+}
 
 /// The key of a producer's commit to the delta set at a checkpoint: the
 /// table (2 bytes), the index (1 byte), the checkpoint (4 bytes) and the
@@ -548,15 +608,52 @@ impl CodeRow {
     psio::Serde,
 )]
 pub struct CodeByHashRow {
+    /// SHA-256 of `code`, the COMPRESSED bytes
     pub codeHash: Checksum256,
     pub vmType: u8,
     pub vmVersion: u8,
+    /// What `code` inflates to, in bytes, as whoever stored it stated.
+    /// The node checks it when the row is written
+    /// (doc/consensus/claims.md, section 5).
+    pub inflatedSize: u32,
 
+    /// The module, compressed: one Brotli stream
     pub code: Vec<u8>,
 }
 
 impl CodeByHashRow {
     pub const DB: DbId = DbId::Native;
+
+    /// The row of `code`, which is a module already compressed and
+    /// inflates to `inflated_size` bytes. Nothing is checked here: the
+    /// node checks the row when it is written.
+    pub fn of_code(code: Vec<u8>, inflated_size: u32, vm_type: u8, vm_version: u8) -> Self {
+        CodeByHashRow {
+            codeHash: crate::sha256(&code),
+            vmType: vm_type,
+            vmVersion: vm_version,
+            inflatedSize: inflated_size,
+            code,
+        }
+    }
+
+    /// The row of a module that is compressed here, quickly
+    /// ([`crate::compress_code_quick`]): for NATIVE code, a test's service
+    /// or a service of the node's own. Published code is compressed once,
+    /// by its builder, and comes here through [`CodeByHashRow::of_code`].
+    /// A SERVICE does not call this (it would carry the whole compressor,
+    /// about 900 KB of a module): it puts a module in a stream with
+    /// [`crate::code_not_compressed`] and calls `of_code`.
+    pub fn of_module(module: &[u8], vm_type: u8, vm_version: u8) -> Self {
+        let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+        Self::of_code(crate::compress_code_quick(module), size, vm_type, vm_version)
+    }
+
+    /// The module the row holds: `code` inflated, which must come to
+    /// exactly `inflatedSize` bytes.
+    pub fn module(&self) -> Result<Vec<u8>, crate::NotCode> {
+        crate::stored_module(&self.code, self.inflatedSize)
+    }
     pub fn key(&self) -> (NativeTable, NativeIndex, Checksum256, u8, u8) {
         (
             CODE_BY_HASH_TABLE,

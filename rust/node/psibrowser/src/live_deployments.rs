@@ -189,12 +189,7 @@ impl Pages for Page<'_> {
         self.loaded.as_ref()?.1.policy.get(id)
     }
     fn service_file(&self, site: &Site, id: &str, body: &[u8]) -> Check<()> {
-        for (account, cid) in &site.binaries {
-            if cid == id && self.codes.get(account) != Some(&files::sha256(body)) {
-                return Err("Unsigned or mismatched service code".into());
-            }
-        }
-        Ok(())
+        site.verify_service(id, body, |account| self.codes.get(account).copied())
     }
 }
 impl Live {

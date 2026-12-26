@@ -42,6 +42,7 @@ N = 10000
 BATCH = 100
 PARALLEL = 4
 WARMUP = N + 1
+DEPLOYMENT_TABLE = 33  # psibase::DEPLOYMENT_TABLE, native keys start with the big-endian u16
 FLAGS = ["PSIBASE_DEPLOYMENT_GENESIS", "PSIBASE_DEPLOYMENT_METRICS",
          "PSIBASE_DEPLOYMENT_PROOFS"]
 
@@ -443,9 +444,10 @@ def audit_disk(folder, phases):
             ids[block["number"]] = phase, bytes.fromhex(block["id"])
     headers, blocks_by_number, signatures = {}, {}, {}
     rows, logical_bytes = 0, 0
+    prefix = DEPLOYMENT_TABLE.to_bytes(2, "big")
     for db, key, value in dump_rows(folder / "state.dump"):
         num = int.from_bytes(key, "big")
-        if db == 2 and key.startswith(bytes.fromhex("001e")):
+        if db == 2 and key.startswith(prefix):
             rows += 1
             logical_bytes += len(key) + len(value)
         if num in ids and db == 3:
@@ -460,7 +462,7 @@ def audit_disk(folder, phases):
     for n, (_, expected) in ids.items():
         require(block_id(headers[n]) == expected, f"block {n} does not match push result")
         verify_signature(folder, expected, signatures[n])
-    result = {"table30": {"rows": rows, "logicalBytes": logical_bytes}}
+    result = {f"table{DEPLOYMENT_TABLE}": {"rows": rows, "logicalBytes": logical_bytes}}
     for phase in phases:
         used = [n for n, (kind, _) in ids.items() if kind == phase]
         result[phase] = dict(signed=len(used), packedBlockBytes=sum(blocks_by_number[n] for n in used),
@@ -508,7 +510,7 @@ def run_chain(args, active):
                         "--insecure-test-mode"], cwd=folder, env=env, stdout=log, stderr=log,
                        timeout=120, check=True)
     result["storage"] = audit_disk(folder, phases)
-    require((result["storage"]["table30"]["rows"] > 0) == active,
+    require((result["storage"][f"table{DEPLOYMENT_TABLE}"]["rows"] > 0) == active,
             "unexpected state after stop")
     if active:
         wanted = {json.loads(line)["block"]["number"]

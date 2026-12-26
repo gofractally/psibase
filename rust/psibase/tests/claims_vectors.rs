@@ -1,0 +1,862 @@
+//! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
+//! to the four vector files a generator wrote that imports neither node's
+//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
+//! `stored-code.json`.
+
+use psibase::claim_gas::{self, Pair, Record};
+use psibase::{
+    account, bind_code_id, code_id, compress_code, inflate_code, inflated_size, method,
+    named_block,
+    recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256,
+    NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK,
+    MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
+};
+use serde_json::Value;
+
+fn vectors(name: &str) -> Value {
+    let path = format!("{}/../../doc/consensus/vectors/{name}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn hex(v: &Value) -> Vec<u8> {
+    let s = v.as_str().unwrap_or_else(|| panic!("not text: {v}"));
+    assert!(s.len() % 2 == 0 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{s}");
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+fn hash(v: &Value) -> Checksum256 {
+    hex(v).try_into().unwrap_or_else(|b: Vec<u8>| panic!("{} bytes, not 32", b.len()))
+}
+
+/// A 64-bit integer, which the files write as decimal text.
+fn n64(v: &Value) -> u64 {
+    v.as_str().unwrap_or_else(|| panic!("not text: {v}")).parse().unwrap()
+}
+
+fn n32(v: &Value) -> u32 {
+    u32::try_from(v.as_u64().unwrap_or_else(|| panic!("not a number: {v}"))).unwrap()
+}
+
+fn cases<'a>(file: &'a Value, member: &str) -> &'a Vec<Value> {
+    let list = file[member].as_array().unwrap_or_else(|| panic!("no list `{member}`"));
+    assert!(!list.is_empty(), "`{member}` is empty");
+    list
+}
+
+fn n16(v: &Value) -> u16 {
+    u16::try_from(n32(v)).unwrap()
+}
+
+fn n8(v: &Value) -> u8 {
+    u8::try_from(n32(v)).unwrap()
+}
+
+/// The header a case describes member by member.
+fn tapos_of(case: &Value) -> Tapos {
+    Tapos {
+        expiration: TimePointSec::from_ticks(case["expiration"].as_str().unwrap().parse().unwrap()),
+        flags: n16(&case["flags"]),
+        refBlockIndex: n8(&case["refBlockIndex"]),
+        claimBudget: n16(&case["claimBudget"]),
+    }
+}
+
+#[test]
+fn the_header_is_the_13_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut budgets = std::collections::BTreeSet::new();
+    for case in cases(&file, "header") {
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 13, "{case}");
+        let tapos = tapos_of(case);
+        assert_eq!(psio::to_pssz(&tapos), packed, "{case}: packed");
+        assert_eq!(psio::from_pssz::<Tapos>(&packed).unwrap(), tapos, "{case}: unpacked");
+        budgets.insert(tapos.claimBudget);
+    }
+    assert!(budgets.len() > 3, "the cases do not vary the budget");
+    // No 14th byte, and none missing
+    let packed = hex(&cases(&file, "header")[0]["packed"]);
+    assert!(psio::from_pssz::<Tapos>(&packed[..12]).is_err());
+    assert!(psio::validate_pssz::<Tapos>(&[&packed[..], &[0]].concat()).is_err());
+}
+
+#[test]
+fn every_transaction_of_the_vectors_unpacks_and_packs_back() {
+    let file = vectors("signed-transaction.json");
+    let mut claims = 0;
+    for case in cases(&file, "transactions") {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["transaction"]);
+        psio::validate_pssz::<Transaction>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: refused: {e:?}"));
+        let transaction = psio::from_pssz::<Transaction>(&packed).unwrap();
+        assert_eq!(transaction.tapos, tapos_of(&case["tapos"]), "{name}: the header");
+        assert_eq!(packed[4..17], psio::to_pssz(&transaction.tapos)[..], "{name}: bytes 4 to 16");
+        assert!(!transaction.actions.is_empty(), "{name}");
+        claims += transaction.claims.len();
+        assert_eq!(psio::to_pssz(&transaction), packed, "{name}: packed back");
+        assert_eq!(sha256(&psio::to_pssz(&transaction)), hash(&case["id"]), "{name}: the id");
+        // A sign-in (it names no block) carries "do not broadcast"
+        let sign_in = case["namedBlock"].is_null();
+        assert_eq!(
+            transaction.tapos.flags & Tapos::DO_NOT_BROADCAST_FLAG != 0,
+            sign_in,
+            "{name}: flag 1"
+        );
+        if sign_in {
+            assert_eq!(transaction.tapos.refBlockIndex, 0, "{name}");
+        }
+        // A transaction with no claim states the budget 0
+        if transaction.claims.is_empty() {
+            assert_eq!(transaction.tapos.claimBudget, 0, "{name}");
+        }
+    }
+    assert!(claims >= 5, "the cases hold {claims} claims");
+}
+
+#[test]
+fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut finals = std::collections::BTreeSet::new();
+    for case in cases(&file, "signingHead") {
+        let name = case["name"].as_str().unwrap();
+        let head = SigningHead {
+            headNum: n32(&case["headNum"]),
+            headTime: TimePointSec::from_ticks(case["headTime"].as_str().unwrap().parse().unwrap()),
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: n32(&case["refBlockNum"]),
+            refBlockId: hash(&case["refBlockId"]),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: n64(&case["claimGasLimit"]),
+            claimGasSetup: n64(&case["claimGasSetup"]),
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 67, "{name}");
+        assert_eq!(psio::to_pssz(&head), packed, "{name}: packed");
+        assert_eq!(SigningHead::of_packed(&packed), Ok(head), "{name}: unpacked");
+        // The index it gives names the block it gives
+        assert_eq!(named_block(head.headNum, head.refBlockIndex), Some(head.refBlockNum), "{name}");
+        assert_eq!(head.refBlockId[..4], head.refBlockNum.to_be_bytes(), "{name}");
+        finals.insert(head.isFinal);
+    }
+    assert_eq!(finals.len(), 2, "one head names a final block, one does not");
+}
+
+/// What a signer reads a head from is the whole record and nothing else,
+/// and the record names the block it says it names: the reader refuses
+/// every other body, and says which of the two it was.
+#[test]
+fn bytes_that_are_not_a_head_to_sign_for_are_refused() {
+    let file = vectors("signed-transaction.json");
+    let packed = hex(&cases(&file, "signingHead")[0]["packed"]);
+    let good = SigningHead::of_packed(&packed).unwrap();
+
+    // Not the record: nothing, one byte short, one byte more, other bytes
+    let mut longer = packed.clone();
+    longer.push(0);
+    for body in [&b""[..], &packed[..66], &longer[..], &b"<html>502</html>"[..]] {
+        assert_eq!(
+            SigningHead::of_packed(body),
+            Err(NoSigningHead::NotTheRecord { len: body.len() }),
+            "{} bytes",
+            body.len()
+        );
+    }
+    assert_eq!(
+        SigningHead::of_packed(&longer).unwrap_err().to_string(),
+        "its 68 bytes are not the record"
+    );
+
+    // The record, naming something else: the index of another block, a
+    // block of another number, a head below the block, another block's id
+    let mut other_id = good.refBlockId;
+    other_id[3] ^= 1;
+    for bad in [
+        SigningHead { refBlockIndex: good.refBlockIndex ^ 1, ..good },
+        SigningHead { refBlockNum: good.refBlockNum ^ 256, ..good },
+        SigningHead { headNum: good.refBlockNum - 1, ..good },
+        SigningHead { refBlockId: other_id, ..good },
+    ] {
+        assert_eq!(
+            SigningHead::of_packed(&psio::to_pssz(&bad)),
+            Err(NoSigningHead::NamesAnotherBlock {
+                headNum: bad.headNum,
+                refBlockIndex: bad.refBlockIndex,
+                refBlockNum: bad.refBlockNum,
+            }),
+            "{bad:?}"
+        );
+    }
+    let said = SigningHead::of_packed(&psio::to_pssz(&SigningHead { refBlockId: other_id, ..good }))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        said,
+        format!(
+            "with head {} its index {} does not name block {}, or the id is not that block's",
+            good.headNum, good.refBlockIndex, good.refBlockNum
+        )
+    );
+}
+
+/// The block a node names for a signer (doc/consensus/claims.md, section
+/// 8): the newest final block while the record still holds it, otherwise
+/// the head.
+#[test]
+fn a_node_names_the_newest_final_block_while_its_record_holds_it() {
+    let file = vectors("signed-transaction.json");
+    // (an id begins with its block's number; the rest is any bytes)
+    let id_of = |num: u32| -> Checksum256 {
+        let mut id = [0x5a_u8; 32];
+        id[..4].copy_from_slice(&num.to_be_bytes());
+        id[31] = num as u8;
+        id.into()
+    };
+    let pair = claim_gas::Pair { limit: 1_000_000_000, setup: 50_000 };
+    let time = TimePointSec::from_ticks(1_800_000_000);
+    let (mut named_final, mut named_head, mut head_final) = (0, 0, 0);
+    for case in cases(&file, "headNamed") {
+        let name = case["name"].as_str().unwrap();
+        let (head, final_num, from) =
+            (n32(&case["headNum"]), n32(&case["finalNum"]), n32(&case["heldFrom"]));
+        let mut asked = None;
+        let got = SigningHead::of_chain(head, &id_of(head), time, final_num, pair, |slot| {
+            asked = Some(slot);
+            named_block(head, slot).filter(|named| *named >= from).map(id_of)
+        });
+        let expected_num = n32(&case["refBlockNum"]);
+        let expected = SigningHead {
+            headNum: head,
+            headTime: time,
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: expected_num,
+            refBlockId: id_of(expected_num),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: pair.limit,
+            claimGasSetup: pair.setup,
+        };
+        assert_eq!(got, expected, "{name}");
+        // The one slot it reads, if any, is the final block's short slot
+        if let Some(slot) = asked {
+            assert_eq!(slot, (final_num & 0x7f) as u8, "{name}: the slot read");
+        }
+        assert_eq!(named_block(head, got.refBlockIndex), Some(got.refBlockNum), "{name}");
+        match (got.refBlockNum == head, got.isFinal) {
+            (false, true) => named_final += 1,
+            (true, false) => named_head += 1,
+            (true, true) => head_final += 1,
+            (false, false) => panic!("{name}: a block behind the head is named only if final"),
+        }
+    }
+    assert!(named_final >= 3 && named_head >= 3 && head_final >= 1);
+}
+
+#[test]
+fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
+    use psibase::{login_action, AccountNumber};
+    use std::str::FromStr;
+    let file = vectors("signed-transaction.json");
+    let (alice, transact) = (
+        AccountNumber::from_str("alice").unwrap(),
+        AccountNumber::from_str("transact").unwrap(),
+    );
+    let mut nonces = std::collections::BTreeSet::new();
+    for case in cases(&file, "loginData") {
+        let host = case["rootHost"].as_str().unwrap();
+        let nonce = n32(&case["nonce"]);
+        let action = login_action(alice, transact, host, nonce);
+        assert_eq!(
+            psio::to_pssz(&action.method),
+            hex(&case["method"]),
+            "the number of the method loginSys"
+        );
+        assert_eq!(Vec::<u8>::from(action.rawData.clone()), hex(&case["packed"]), "{case}");
+        let (read_host, read_nonce): (String, u32) = psio::from_pssz(&action.rawData).unwrap();
+        assert_eq!((read_host.as_str(), read_nonce), (host, nonce), "{case}");
+        nonces.insert(nonce);
+    }
+    assert!(nonces.len() >= 3);
+    // The sign-in among the transactions is one of these, whole.
+    let sign_in = cases(&file, "transactions")
+        .iter()
+        .find(|case| case["namedBlock"].is_null())
+        .expect("a sign-in case");
+    let transaction: Transaction = psio::from_pssz(&hex(&sign_in["transaction"])).unwrap();
+    assert_eq!(transaction.actions.len(), 1);
+    let expected = login_action(alice, transact, "psibase.io", 0x0102_0304);
+    assert_eq!(transaction.actions[0], expected);
+}
+
+/// The record as it is pushed: the packed transaction and its proofs, no
+/// subjectiveData.
+#[test]
+fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
+    use psibase::SignedTransaction;
+    let file = vectors("signed-transaction.json");
+    let mut counts = std::collections::BTreeSet::new();
+    let mut empty_proofs = 0;
+    for case in cases(&file, "signedTransaction") {
+        let name = case["name"].as_str().unwrap();
+        let transaction = hex(&case["transaction"]);
+        let proofs: Vec<Vec<u8>> = case["proofs"].as_array().unwrap().iter().map(hex).collect();
+        let signed = SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction.clone()),
+            proofs: proofs.clone(),
+            subjectiveData: None,
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(psio::to_pssz(&signed), packed, "{name}: packed");
+        let read: SignedTransaction = psio::from_pssz(&packed).unwrap();
+        assert_eq!(read, signed, "{name}: unpacked");
+        assert_eq!(read.transaction.bytes(), &transaction[..], "{name}");
+        // What is inside is a transaction with as many claims as proofs
+        let inner: Transaction = psio::from_pssz(read.transaction.bytes()).unwrap();
+        assert_eq!(inner.claims.len(), proofs.len(), "{name}");
+        counts.insert(proofs.len());
+        empty_proofs += proofs.iter().filter(|proof| proof.is_empty()).count();
+    }
+    assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    assert!(empty_proofs >= 2);
+}
+
+#[test]
+fn what_a_key_signs_is_as_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    assert_eq!(file["tag"], TRANSACTION_TAG);
+    assert_eq!(TRANSACTION_TAG.len(), 22);
+    let mut sign_ins = 0;
+    let mut ids = std::collections::BTreeMap::new();
+    for case in cases(&file, "transactions") {
+        let name = case["name"].as_str().unwrap();
+        let id = sha256(&hex(&case["transaction"]));
+        assert_eq!(id, hash(&case["id"]), "{name}: the id");
+        let block_id = hash(&case["blockId"]);
+        if case["namedBlock"].is_null() {
+            assert_eq!(block_id, NO_BLOCK_ID, "{name}: no block is 32 zero bytes");
+            sign_ins += 1;
+        } else {
+            // An id begins with its block's number, most significant
+            // byte first.
+            assert_eq!(block_id[..4], n32(&case["namedBlock"]).to_be_bytes(), "{name}");
+        }
+        assert_eq!(
+            signed_hash_preimage(&block_id, &id).to_vec(),
+            hex(&case["preimage"]),
+            "{name}: the 86 bytes"
+        );
+        assert_eq!(signed_hash(&block_id, &id), hash(&case["signedHash"]), "{name}");
+        ids.entry(id).or_insert_with(Vec::new).push(signed_hash(&block_id, &id));
+    }
+    assert_eq!(sign_ins, 1, "one case names no block");
+    // The file holds one transaction on two forks: one id, two things to sign.
+    assert!(
+        ids.values().any(|signed| signed.len() == 2 && signed[0] != signed[1]),
+        "no transaction is in the file under two block ids"
+    );
+}
+
+#[test]
+fn the_block_an_index_names_is_as_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let (mut named, mut nothing) = (0, 0);
+    for case in cases(&file, "namedBlock") {
+        let head = n32(&case["head"]);
+        let index = u8::try_from(n32(&case["refBlockIndex"])).unwrap();
+        let expected = (!case["names"].is_null()).then(|| n32(&case["names"]));
+        assert_eq!(named_block(head, index), expected, "head {head}, index {index}");
+        if expected.is_some() {
+            named += 1
+        } else {
+            nothing += 1
+        }
+    }
+    assert!(named > 0 && nothing > 0, "{named} named, {nothing} not");
+}
+
+/// The rule against a record kept slot by slot, as a node keeps it: after
+/// each block becomes the head, every index names what its slot holds.
+#[test]
+fn the_block_an_index_names_is_what_the_record_holds() {
+    let mut record = [None::<u32>; 256];
+    let last = 3 * 8192 + 300;
+    for head in FIRST_BLOCK..=last {
+        let (recent, old) = recent_block_slots(head);
+        record[recent as usize] = Some(head);
+        if let Some(old) = old {
+            record[old as usize] = Some(head);
+        }
+        if head < 400 || head % 8192 < 3 || head % 8192 > 8189 || head == last {
+            for index in 0..=255u8 {
+                assert_eq!(named_block(head, index), record[index as usize], "{head} {index}");
+            }
+        }
+    }
+    // A young chain has an old block to name: its first.
+    assert_eq!(named_block(FIRST_BLOCK, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block(8191, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block((1 << 20) - 1, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block(8191, 0x81), None);
+    // And far along, where the slots of old blocks have come round: the
+    // newest multiple of 8,192 whose quotient has the index's low 7 bits.
+    let head = (1 << 20) + 5 * 8192 + 17;
+    assert_eq!(named_block(head, 0x80), Some(1 << 20));
+    assert_eq!(named_block(head, 0x85), Some((1 << 20) + 5 * 8192));
+    assert_eq!(named_block(head, 0x86), Some(6 * 8192));
+    assert_eq!(named_block(head, 17), Some(head));
+    assert_eq!(named_block(head, 18), Some(head - 127));
+}
+
+#[test]
+fn the_budget_pattern_is_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    assert_eq!(file["top"].as_u64().unwrap(), claim_gas::TOP);
+    assert_eq!(n32(&file["reach"]), claim_gas::REACH);
+    assert_eq!(claim_gas::value(0xffff), claim_gas::TOP);
+    for case in cases(&file, "value") {
+        let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
+        assert_eq!(claim_gas::value(pattern), case["value"].as_u64().unwrap(), "{pattern:#x}");
+    }
+    for case in cases(&file, "gas") {
+        let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
+        let limit = n64(&case["limit"]);
+        assert_eq!(claim_gas::gas(limit, pattern), n64(&case["gas"]), "{limit} {pattern:#x}");
+    }
+    for case in cases(&file, "smallest") {
+        let (limit, needed) = (n64(&case["limit"]), n64(&case["needed"]));
+        let expected = (!case["pattern"].is_null()).then(|| n32(&case["pattern"]) as u16);
+        assert_eq!(claim_gas::smallest(limit, needed), expected, "{limit} {needed}");
+    }
+}
+
+/// Every pattern is a larger value than the one before it, and `smallest`
+/// gives the one pattern that is enough while the one before it is not.
+#[test]
+fn a_larger_pattern_is_never_less_gas_and_the_smallest_is_the_smallest() {
+    for pattern in 0..0xffffu16 {
+        assert!(claim_gas::value(pattern) < claim_gas::value(pattern + 1), "{pattern:#x}");
+    }
+    for limit in [1, 953, claim_gas::TOP, 1_000_000_000, u64::MAX] {
+        assert_eq!(claim_gas::gas(limit, 0xffff), limit);
+        assert_eq!(claim_gas::gas(limit, 0), 0);
+        for needed in [0, 1, limit / 3, limit - 1, limit] {
+            let pattern = claim_gas::smallest(limit, needed).unwrap();
+            assert!(claim_gas::gas(limit, pattern) >= needed, "{limit} {needed}");
+            if pattern > 0 {
+                assert!(claim_gas::gas(limit, pattern - 1) < needed, "{limit} {needed}");
+            }
+        }
+        if limit < u64::MAX {
+            assert_eq!(claim_gas::smallest(limit, limit + 1), None);
+        }
+    }
+}
+
+fn record(case: &Value) -> Record {
+    Record {
+        current: Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) },
+        previous: Pair { limit: n64(&case["previousLimit"]), setup: n64(&case["previousSetup"]) },
+        change_block: n32(&case["changeBlock"]),
+    }
+}
+
+#[test]
+fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    let (mut current, mut previous) = (0, 0);
+    for case in cases(&file, "inForce") {
+        let record = record(case);
+        let named = (!case["namedBlock"].is_null()).then(|| n32(&case["namedBlock"]));
+        let pair = claim_gas::in_force(&record, named);
+        let expected =
+            Pair { limit: n64(&case["limitInForce"]), setup: n64(&case["setupInForce"]) };
+        assert_eq!(pair, expected, "{} named {named:?}", case["record"]);
+        if record.current != record.previous {
+            if pair == record.current {
+                current += 1
+            } else {
+                previous += 1
+            }
+        }
+    }
+    assert!(current > 0 && previous > 0, "both pairs are in force in some case");
+    let (mut accepted, mut refused) = (0, 0);
+    for case in cases(&file, "change") {
+        let may = claim_gas::may_change(&record(case), n32(&case["block"]));
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert!(may, "{}", case["name"]);
+                accepted += 1
+            }
+            "refused" => {
+                assert!(!may, "{}", case["name"]);
+                refused += 1
+            }
+            other => panic!("{other}"),
+        }
+    }
+    assert!(accepted > 0 && refused > 0);
+    // A change keeps what was in force as the previous pair.
+    let first = Record {
+        current: Pair { limit: 10, setup: 1 },
+        previous: Pair { limit: 10, setup: 1 },
+        change_block: 0,
+    };
+    let second = claim_gas::changed(&first, 700, Pair { limit: 20, setup: 2 });
+    assert_eq!(claim_gas::in_force(&second, Some(699)), first.current);
+    assert_eq!(claim_gas::in_force(&second, Some(700)), Pair { limit: 20, setup: 2 });
+    assert_eq!(claim_gas::in_force(&second, None), Pair { limit: 20, setup: 2 });
+}
+
+#[test]
+fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in cases(&file, "budget") {
+        let name = case["name"].as_str().unwrap();
+        let pair = Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) };
+        let pattern = u16::try_from(n32(&case["claimBudget"])).unwrap();
+        let used: Vec<u64> = case["used"].as_array().unwrap().iter().map(n64).collect();
+        assert_eq!(claim_gas::gas(pair.limit, pattern), n64(&case["gas"]), "{name}");
+        let outcome = match claim_gas::settle(pair, pattern, &used) {
+            Ok(billed) => {
+                assert_eq!(billed, n64(&case["billed"]), "{name}: billed");
+                "accepted".to_string()
+            }
+            Err(refusal) => {
+                assert!(case["billed"].is_null(), "{name}");
+                format!("refused: {refusal}")
+            }
+        };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}");
+        outcomes.insert(outcome);
+    }
+    assert_eq!(outcomes.len(), 5, "accepted and each of the four refusals: {outcomes:?}");
+}
+
+#[test]
+fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
+    let file = vectors("code-id.json");
+    for case in cases(&file, "ids") {
+        let code_hash = sha256(&hex(&case["code"]));
+        assert_eq!(code_hash, hash(&case["codeHash"]), "{}", case["name"]);
+        assert_eq!(code_id(&code_hash).to_vec(), hex(&case["codeId"]), "{}", case["name"]);
+    }
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in cases(&file, "binding") {
+        let name = case["name"].as_str().unwrap();
+        let put = hash(&case["put"]);
+        let bound = (!case["bound"].is_null()).then(|| {
+            // The case is about ONE id: what is bound has the id of what is put.
+            assert_eq!(hex(&case["bound"]["codeId"]), code_id(&put).to_vec(), "{name}");
+            hash(&case["bound"]["codeHash"])
+        });
+        let result = bind_code_id(bound.as_ref(), &put);
+        let outcome = if result.is_ok() { "accepted" } else { "refused" };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}: {result:?}");
+        // What the id is bound to afterwards: the code put where it was
+        // accepted, what it was before where it was refused.
+        let after = if result.is_ok() { Some(put) } else { bound };
+        match after {
+            Some(h) => assert_eq!(hash(&case["after"]["codeHash"]), h, "{name}: after"),
+            None => assert!(case["after"].is_null(), "{name}: after"),
+        }
+        outcomes.insert(format!("{result:?}"));
+    }
+    assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
+}
+
+/// Code is one Brotli stream and nothing else (doc/consensus/claims.md,
+/// section 5): the one inflater takes the streams the vectors accept, to
+/// the bytes they say, and refuses the others.
+#[test]
+fn code_is_one_brotli_stream_as_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let (mut taken, mut refused) = (0, 0);
+    let mut wrongly_taken = Vec::new();
+    for case in cases(&file, "streams") {
+        let name = case["name"].as_str().unwrap();
+        let code = hex(&case["code"]);
+        let limit = MAX_INFLATED_CODE as u64;
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                let size = case["inflatedSize"].as_u64().unwrap();
+                let module = inflate_code(&code, limit).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(module.len() as u64, size, "{name}");
+                assert_eq!(sha256(&module), hash(&case["inflatedHash"]), "{name}");
+                // Counting without keeping gives the same, and the limit is
+                // the size itself: one byte less refuses
+                assert_eq!(inflated_size(&code, size), Ok(size), "{name}");
+                if size > 0 {
+                    assert_eq!(inflated_size(&code, size - 1), Err(NotCode::TooLarge), "{name}");
+                    assert_eq!(inflate_code(&code, size - 1), Err(NotCode::TooLarge), "{name}");
+                }
+                taken += 1;
+            }
+            "refused" => {
+                match inflate_code(&code, limit) {
+                    Err(why) => {
+                        assert_ne!(why, NotCode::TooLarge, "{name}");
+                        assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                    }
+                    Ok(module) => wrongly_taken.push(format!("{name} ({} bytes)", module.len())),
+                }
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(wrongly_taken.is_empty(), "taken, and the file says refused: {wrongly_taken:#?}");
+    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
+    // Which of the two refusals: bytes after the end are told from damage
+    let stored = hex(&cases(&file, "streams")[0]["code"]);
+    let mut longer = stored.clone();
+    longer.push(0);
+    assert_eq!(inflated_size(&longer, 1 << 20), Err(NotCode::BytesAfterTheEnd));
+    assert_eq!(inflated_size(&stored[..stored.len() - 1], 1 << 20), Err(NotCode::NotAStream));
+}
+
+/// What a node holds stored code to: one stream that inflates to exactly
+/// the size its uploader stated, and nothing is inflated past that size.
+#[test]
+fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
+    let file = vectors("stored-code.json");
+    let (mut taken, mut refused) = (0, 0);
+    for case in cases(&file, "stated") {
+        let name = case["name"].as_str().unwrap();
+        let code = hex(&case["code"]);
+        let stated = n32(&case["inflatedSize"]);
+        let got = stored_module(&code, stated);
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(got.map(|module| module.len()), Ok(stated as usize), "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                // The text is the file's: the same in both nodes.
+                let why = got.expect_err(name);
+                assert_eq!(Some(why.text()), case["why"].as_str(), "{name}");
+                assert_eq!(why.to_string(), why.text(), "{name}");
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+
+    // Which refusal: another size is told from bytes that are no code
+    let why = |name: &str| {
+        let case = cases(&file, "stated").iter().find(|c| c["name"] == name).expect(name);
+        stored_module(&hex(&case["code"]), n32(&case["inflatedSize"])).unwrap_err()
+    };
+    assert_eq!(why("one byte less than the module has"), NotCode::OtherSize);
+    assert_eq!(why("one byte more than the module has"), NotCode::OtherSize);
+    assert_eq!(why("the largest number, stated for a module"), NotCode::AboveTheLimit);
+    assert_eq!(why("nothing, stated for a module"), NotCode::OtherSize);
+    assert_eq!(
+        why("the right size for a stream with a byte after its end"),
+        NotCode::BytesAfterTheEnd
+    );
+    assert_eq!(why("the right size for a stream cut short"), NotCode::NotAStream);
+    assert_eq!(why("the size of a module that was not compressed"), NotCode::NotAStream);
+
+    // The example upload is of the first stream, with its hash and size
+    let (set, first) = (&file["setCode"], &cases(&file, "streams")[0]);
+    assert_eq!(set["code"], first["code"]);
+    assert_eq!(set["inflatedSize"], first["inflatedSize"]);
+    assert_eq!(sha256(&hex(&set["code"])), hash(&set["codeHash"]));
+    assert_eq!(account!("setcode").value.to_le_bytes()[..], hex(&set["service"]));
+    assert_eq!(method!("setCode").value.to_le_bytes()[..], hex(&set["method"]));
+}
+
+/// A `setCode` as a tool sends it: the library's wrapper packs the vector
+/// file's example to exactly its data (the account, the kind and version
+/// of the code, what it inflates to, the compressed code), for the
+/// service and method the file names, and the data reads back.
+#[test]
+fn the_library_packs_a_set_code_as_the_vectors_say() {
+    use psibase::services::setcode;
+    use psibase::ServiceWrapper;
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let number = |v: &Value| u64::from_le_bytes(hex(v).try_into().unwrap());
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let account = psibase::AccountNumber::new(number(&set["account"]));
+    let action = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]),
+        hex(&set["code"]).into(),
+    );
+    assert_eq!(action.sender, account);
+    assert_eq!(action.service.value, number(&set["service"]));
+    assert_eq!(action.method.value, number(&set["method"]));
+    let data: &[u8] = action.rawData.as_ref();
+    assert_eq!(data, hex(&set["data"]));
+    let read: setcode::action_structs::setCode = psio::from_pssz(data).unwrap();
+    assert_eq!(read.service, account);
+    assert_eq!(
+        (read.vmType, read.vmVersion, read.inflatedSize),
+        (
+            byte(&set["vmType"]),
+            byte(&set["vmVersion"]),
+            n32(&set["inflatedSize"])
+        )
+    );
+    let code: &[u8] = read.code.as_ref();
+    assert_eq!(code, hex(&set["code"]));
+    // The stated size is in the data, between the version and the code:
+    // another size is another data.
+    let other = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]) + 1,
+        hex(&set["code"]).into(),
+    );
+    let other: &[u8] = other.rawData.as_ref();
+    assert_ne!(other, data);
+    assert_eq!(other.len(), data.len());
+    // Where each member is (the example has 0 for both the kind and the
+    // version, which would not tell them apart): the account at 4, the
+    // kind at 12, the version at 13, the size at 14, the code at 22.
+    let placed = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        1,
+        2,
+        0x0403_0201,
+        vec![0xc0, 0xde].into(),
+    );
+    let mut expected = vec![0x12, 0, 0, 0];
+    expected.extend_from_slice(&account.value.to_le_bytes());
+    expected.extend_from_slice(&[1, 2, 0x01, 0x02, 0x03, 0x04, 0x12, 0, 0, 0, 0xc0, 0xde]);
+    assert_eq!(placed.rawData, expected);
+}
+
+/// The row a code is stored in, and what that row is counted as where
+/// storage is billed: its key and the larger of its value's length and 4
+/// times the size the code inflates to (doc/consensus/claims.md, section
+/// 5; storage-billing.md). The file's row is the first stream as code the
+/// chain runs, under version 1.
+#[test]
+fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let row = psibase::CodeByHashRow::of_code(
+        hex(&set["code"]),
+        n32(&set["inflatedSize"]),
+        byte(&file["row"]["vmType"]),
+        byte(&file["row"]["vmVersion"]),
+    );
+    let key = psio::to_key(&row.key());
+    assert_eq!(key, hex(&file["row"]["key"]));
+    assert_eq!(psio::to_pssz(&row), hex(&file["row"]["value"]));
+    let read: psibase::CodeByHashRow = psio::from_pssz(&hex(&file["row"]["value"])).unwrap();
+    assert_eq!(read, row);
+    assert_eq!(row.module().unwrap().len(), n32(&set["inflatedSize"]) as usize);
+
+    assert_eq!(n32(&file["limit"]), MAX_INFLATED_CODE);
+    let counted = cases(&file, "counted");
+    assert!(counted.len() >= 13);
+    let (mut by_value, mut by_size) = (0, 0);
+    for case in counted {
+        let size = case["inflatedSize"].as_u64().unwrap();
+        // the key's length does not depend on the code
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{case}");
+        let value_len = match case.get("code") {
+            // the stream is the file's: it is code, of the size stated, and
+            // the row's value is 46 bytes and the stream
+            Some(code) => {
+                let row = psibase::CodeByHashRow::of_code(hex(code), size as u32, 1, 1);
+                assert_eq!(row.module().map(|module| module.len() as u64), Ok(size), "{case}");
+                let len = psio::to_pssz(&row).len() as u64;
+                assert_eq!(case["valueLen"].as_u64(), Some(len), "{case}");
+                len
+            }
+            // a larger module, in any stream not longer than 4 times it
+            None => 0,
+        };
+        if value_len >= 4 * size {
+            by_value += 1;
+        } else {
+            by_size += 1;
+        }
+        assert_eq!(
+            case["counted"].as_u64(),
+            Some(psibase::storage_cost(key.len() as u64, value_len.max(4 * size))),
+            "{case}"
+        );
+    }
+    // Both sides of the rule are among the cases, a stream with bytes that
+    // give no output among them, and both arms of the cost, and the limit.
+    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // Nothing is counted when a row of code is removed.
+    assert!(counted.iter().all(|case| case["removed"].as_u64() == Some(0)));
+    let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
+    assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
+}
+
+/// A module put in a stream without compressing it has the bytes the
+/// vector file says: a service that does so in a transaction, and C++
+/// code that does so in a wasm, give the same code and the same hash.
+#[test]
+fn a_module_that_is_not_compressed_is_the_bytes_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let plain = cases(&file["notCompressed"], "cases");
+    assert!(plain.len() >= 8);
+    let (mut one_piece, mut more) = (0, 0);
+    for case in plain {
+        let length = n32(&case["length"]) as usize;
+        let module = vec![7u8; length];
+        let code = psibase::code_not_compressed(&module);
+        assert_eq!(code.len(), n32(&case["codeLength"]) as usize, "{length}");
+        assert_eq!(psibase::sha256(&code), hash(&case["codeHash"]), "{length}");
+        if let Some(whole) = case.get("code") {
+            assert_eq!(code, hex(whole), "{length}");
+        }
+        // It is code: it inflates to the module, of the size stated.
+        assert_eq!(
+            psibase::stored_module(&code, length as u32).as_deref(),
+            Ok(&module[..]),
+            "{length}"
+        );
+        if length <= 65536 {
+            one_piece += 1;
+        } else {
+            more += 1;
+        }
+    }
+    assert!(one_piece >= 5 && more >= 3, "{one_piece} of one piece, {more} of more");
+}
+
+/// What the library compresses, a node takes: the stream inflates back to
+/// the module at the module's own length, and to no other stated length;
+/// it does not ask for the large window; the same module gives the same
+/// bytes again.
+#[test]
+fn a_module_the_library_compresses_is_code_a_node_takes() {
+    let file = vectors("stored-code.json");
+    let mut modules: Vec<Vec<u8>> = cases(&file, "streams")
+        .iter()
+        .filter(|case| case["outcome"] == "accepted")
+        .map(|case| inflate_code(&hex(&case["code"]), MAX_INFLATED_CODE as u64).unwrap())
+        .collect();
+    // One that does not compress, and one larger than a window of 2^16
+    modules.push((0..5_000u32).flat_map(|n| sha256(&n.to_le_bytes())).collect());
+    modules.push(b"a larger module, mostly the same. ".repeat(40_000));
+    for module in &modules {
+        let code = compress_code(module);
+        assert_eq!(stored_module(&code, module.len() as u32).as_ref(), Ok(module));
+        assert_eq!(compress_code(module), code);
+        assert_ne!(code.first().map(|first| first & 0x7f), Some(0x11), "the large window");
+        if !module.is_empty() {
+            assert_eq!(stored_module(&code, module.len() as u32 - 1), Err(NotCode::OtherSize));
+        }
+        assert_eq!(stored_module(&code, module.len() as u32 + 1), Err(NotCode::OtherSize));
+    }
+    let (plain, repeated) = (&modules[modules.len() - 2], &modules[modules.len() - 1]);
+    assert!(compress_code(repeated).len() < repeated.len() / 100);
+    assert!(compress_code(plain).len() < plain.len() + plain.len() / 100 + 64);
+}

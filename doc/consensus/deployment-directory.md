@@ -8,6 +8,8 @@ A new Rust producer selects the protocol at genesis with `PSIBASE_DEPLOYMENT_GEN
 
 Use only on an isolated new chain whose producers and followers implement this protocol. The C++ header codec can read and hash the field. C++ block production does not maintain the tree. An existing chain needs a coordinated protocol upgrade with a deterministic initial build of the tree. Changing a running node's environment cannot activate it.
 
+This allocation requires a fresh chain. Earlier experimental deployments used the exact root key `00 1e 00` in native table 30. Both nodes reject a store with that root on open, before replacing the head cache. Table 30 now holds recent blocks, whose keys always include a slot byte. The deployment root is `00 21 00` in table 33. Renaming an old table would change committed state and historical deltas.
+
 ## Keys, values and hashing
 
 Use the unsigned 64-bit account number directly, including the subaccount. At each fork split the remaining keys on their most significant differing bit. Suppress unary nodes. All hashes use SHA-256, with the following preimages given in concatenation order. A prefix byte or bit index below is one byte.
@@ -20,7 +22,7 @@ Use the unsigned 64-bit account number directly, including the subaccount. At ea
 
 Index 0 is the least significant bit and 63 is the most significant. A zero bit goes left. A missing site or code has a zero digest and missing code uses zero VM fields. An account missing both is absent. Inserting a key splits the first divergent path. Removing its final deployment deletes the leaf and promotes its sibling over the old fork. No slot allocator, tombstones, secondary account index, or precomputed proof lists are needed.
 
-Native table 30 contains ordinary versioned database rows. The table prefix is a big-endian u16. Suffix 0 stores a 41-byte root reference in a nonempty tree. Suffix 1, prefix length and the big-endian 64-bit key prefix (unused bits zero) identify a node. Leaf length 64 is followed in the value by the two digests and VM bytes. A fork stores two references in left/right order. Each reference encodes the big-endian prefix, its length, and the hash. For N positive entries there are N leaves and N−1 forks plus one root row. Logical key and value bytes total `78*N + 94*(N-1) + 44`. Storage engine bookkeeping, retained history and block deltas are additional costs.
+Native table 33 contains ordinary versioned database rows. The table prefix is a big-endian u16. Suffix 0 stores a 41-byte root reference in a nonempty tree. Suffix 1, prefix length and the big-endian 64-bit key prefix (unused bits zero) identify a node. Leaf length 64 is followed in the value by the two digests and VM bytes. A fork stores two references in left/right order. Each reference encodes the big-endian prefix, its length, and the hash. For N positive entries there are N leaves and N−1 forks plus one root row. Logical key and value bytes total `78*N + 94*(N-1) + 44`. Storage engine bookkeeping, retained history and block deltas are additional costs.
 
 ## Block execution
 

@@ -1,4 +1,4 @@
-//! Native table 30. An account's unsigned 64-bit wire value is its radix key.
+//! Native table 33. An account's unsigned 64-bit wire value is its radix key.
 //! Only actual forks and present accounts have rows. A branch carries its
 //! two child references, so replacing a leaf never reads the sibling subtrees.
 //! Rows are ordinary objective revision data: undo, forks, snapshots and

@@ -818,8 +818,11 @@ impl TestChain {
             claims: keys.iter().map(|key| key.claim()).collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
+        trx.tapos.claimBudget = self.chain.signature_budget(keys.len());
         let packed = psio::to_pssz(&trx);
-        let hash = psibase::sha256(&packed);
+        // The keys sign for the block the header names (the head), by its
+        // whole id (gofractally/psibase#3275)
+        let hash = self.chain.signed_hash(&packed);
         self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(packed),
             proofs: keys.iter().map(|key| key.sign(&hash).into()).collect(),

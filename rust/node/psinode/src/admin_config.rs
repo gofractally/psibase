@@ -92,6 +92,13 @@ pub fn test_mode_refusal(
         Address::V4(a) => a[0] == 127,
         Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
     };
+    // An embedded WebKit view can use its own local proxy to keep app
+    // origins in one browser site. Allow exactly one reserved .test site
+    // only in that developer build, with no TCP listeners of any kind.
+    let private_site = cfg!(feature = "local-test-site")
+        && hosts.len() == 1
+        && !listen.is_empty()
+        && listen.iter().all(|s| matches!(s, ListenSpec::Local(_)));
     // A node behind a reverse proxy listens on this machine alone and is
     // reached by everybody: its host name says so. A name with a dot that
     // is not under `localhost` is a name others resolve.
@@ -100,7 +107,17 @@ pub fn test_mode_refusal(
         // `lvh.me` and the names under it are everybody's name for
         // 127.0.0.1: what a test chain is called for a browser that
         // keeps each name under `.localhost` apart (WebKit).
-        host.contains('.')
+        let private_name = private_site
+            && host.strip_suffix(".test").is_some_and(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        !private_name
+            && host.contains('.')
             && host != "localhost"
             && !host.ends_with(".localhost")
             && host != "lvh.me"
@@ -891,6 +908,28 @@ mod tests {
             node.check(document).unwrap();
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reserved_test_site_is_limited_to_private_development_sockets() {
+        use psinode_options::listen::ListenSpec;
+        let socket = ListenSpec::Local("/tmp/psinode-test.sock".into());
+        let local = ListenSpec::parse("127.0.0.1:8080").unwrap();
+        let external = ListenSpec::parse("0.0.0.0:8080").unwrap();
+        let name = ["workspace.test".to_string()];
+        let unix = std::slice::from_ref(&socket);
+        assert_eq!(
+            test_mode_refusal(&name, unix).is_none(),
+            cfg!(feature = "local-test-site")
+        );
+        assert!(test_mode_refusal(&name, &[]).is_some());
+        assert!(test_mode_refusal(&name, &[local.clone()]).is_some());
+        assert!(test_mode_refusal(&name, &[external]).is_some());
+        assert!(test_mode_refusal(&name, &[socket.clone(), local]).is_some());
+        for other in ["a.test.example", "example.org", "a.b.test", "-bad.test"] {
+            assert!(test_mode_refusal(&[other.into()], unix).is_some());
+        }
+        assert!(test_mode_refusal(&["a.test".into(), "b.test".into()], unix).is_some());
     }
 
     /// What the document owns and no longer has is commented out, as

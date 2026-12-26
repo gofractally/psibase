@@ -36,9 +36,9 @@ namespace
          ExecutionContext::registerHostFunctions();
          CodeRow row{.codeNum = service, .flags = CodeRow::isPrivileged};
          block.db.kvPut(row.db, row.key(), row);
-         setCode(block.db, service, 0, 0,
-                 std::span<const char>(reinterpret_cast<const char*>(timeoutService),
-                                    sizeof(timeoutService)));
+         const auto stated = compressCode(
+             {reinterpret_cast<const char*>(timeoutService), sizeof(timeoutService)}, true);
+         setCode(block.db, service, 0, 0, stated.inflatedSize, stated.code);
          // The guest traverses real populated storage rather than timing a
          // mocked host import or an empty tree.
          for (std::uint32_t key = 0; key < 1024; ++key)

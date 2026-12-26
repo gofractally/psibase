@@ -144,6 +144,49 @@ pub struct Applied {
     /// optional, added later). What a plugin changes of its own state
     /// because of this transaction is as of this block.
     pub block: Option<crate::stamp::Stamp>,
+    /// What the calling plugin's OWN actions answered: one entry for each
+    /// action this plugin itself added to the transaction, in the order it
+    /// added them (all of the actions of `submit`, `submit_under` and
+    /// `submit_with`; for `tx_submit` the opener's own, those of
+    /// [`Transaction::add_for`] included). An entry is the bytes the
+    /// action returned, as its service packed them, and is empty for an
+    /// action that returns nothing.
+    ///
+    /// NEVER an entry for an action another app's plugin added to a shared
+    /// transaction, nor for one the host added: a plugin learns nothing
+    /// here of any action but its own, not an answer, not how many there
+    /// were, not where they stood ("apps never see the whole transaction").
+    /// A plugin that only joined a transaction is told nothing afterwards.
+    ///
+    /// `None`: the node's reply did not carry the actions' answers (or
+    /// the host does not hand them on). It is never a part of the list:
+    /// a host gives every entry or none. A plugin that must know what an
+    /// action answered and is given `None` reads it from its service.
+    /// (A trailing optional, added later.)
+    pub answers: Option<Vec<Vec<u8>>>,
+}
+
+impl Applied {
+    /// What the plugin's `index`-th own action answered, unpacked as `T`:
+    /// `Ok(None)` where the host gave no answers, an error where the
+    /// bytes are not a `T` or the plugin added no such action.
+    pub fn answer<T>(&self, index: usize) -> Result<Option<T>>
+    where
+        T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+    {
+        let Some(answers) = &self.answers else {
+            return Ok(None);
+        };
+        let bytes = answers.get(index).ok_or_else(|| {
+            crate::Error::new(format!(
+                "the transaction has {} answers of this plugin's actions, and none numbered {index}",
+                answers.len()
+            ))
+        })?;
+        psio::from_pssz(bytes)
+            .map(Some)
+            .map_err(|why| crate::Error::new(format!("an action's answer could not be read: {why}")))
+    }
 }
 
 /// Evidence a transaction carries: a claim that a verify service of the
@@ -1753,5 +1796,83 @@ mod fronted_tests {
             );
         }
         assert!(!"abcdefghijklmnopqrstuvwxyz0123456789-_#ABCXYZ".contains(FRONTED));
+    }
+}
+
+#[cfg(test)]
+mod applied_tests {
+    use super::*;
+
+    /// `Applied` as a host that knows nothing of answers writes it: the
+    /// record of the two members that came before.
+    #[derive(Debug, PartialEq, PsszPack, PsszUnpack)]
+    struct AppliedBefore {
+        id: String,
+        block: Option<crate::stamp::Stamp>,
+    }
+
+    /// The answers are a trailing optional: a reply written without them
+    /// reads as "none given" (not as an empty list, which would say the
+    /// plugin added no action), a plugin built before them reads a reply
+    /// that has them, and a reply with them reads back entry for entry,
+    /// an empty answer among them.
+    #[test]
+    fn a_reply_without_answers_reads_as_none_given_and_one_with_them_reads_back() {
+        let block = Some(crate::stamp::Stamp {
+            number: 78,
+            id: "ab".repeat(32),
+        });
+        let before = AppliedBefore {
+            id: "cd".repeat(32),
+            block: block.clone(),
+        };
+        let read: Applied = psio::from_pssz(&psio::to_pssz(&before)).unwrap();
+        assert_eq!(
+            read,
+            Applied {
+                id: "cd".repeat(32),
+                block: block.clone(),
+                answers: None
+            }
+        );
+        let with = Applied {
+            id: "cd".repeat(32),
+            block,
+            answers: Some(vec![vec![], vec![7, 0, 0, 0], vec![]]),
+        };
+        let bytes = psio::to_pssz(&with);
+        assert_eq!(psio::from_pssz::<Applied>(&bytes).unwrap(), with);
+        assert_eq!(psio::from_pssz::<AppliedBefore>(&bytes).unwrap(), before);
+        // "no answers given" and "the plugin added no action" are two replies
+        let none_added = Applied {
+            answers: Some(Vec::new()),
+            ..with.clone()
+        };
+        let read: Applied = psio::from_pssz(&psio::to_pssz(&none_added)).unwrap();
+        assert_eq!(read.answers, Some(Vec::new()));
+    }
+
+    /// `Applied::answer` unpacks the plugin's own action's answer: nothing
+    /// where the host gave none, and a failure (never a default) for a
+    /// number the plugin added no action under and for bytes that are not
+    /// the type asked for.
+    #[test]
+    fn an_answer_is_read_by_the_number_of_the_plugins_own_action() {
+        let mut applied = Applied {
+            id: "cd".repeat(32),
+            block: None,
+            answers: None,
+        };
+        assert_eq!(applied.answer::<u32>(0).unwrap(), None);
+        applied.answers = Some(vec![
+            psio::to_pssz(&7u32),
+            psio::to_pssz(&(true, 64u16)),
+        ]);
+        assert_eq!(applied.answer::<u32>(0).unwrap(), Some(7));
+        assert_eq!(applied.answer::<(bool, u16)>(1).unwrap(), Some((true, 64)));
+        let none = applied.answer::<u32>(2).unwrap_err().to_string();
+        assert!(none.contains("2 answers") && none.contains("none numbered 2"), "{none}");
+        let other = applied.answer::<u64>(0).unwrap_err().to_string();
+        assert!(other.contains("could not be read"), "{other}");
     }
 }

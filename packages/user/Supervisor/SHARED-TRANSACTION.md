@@ -13,6 +13,24 @@ apps never see the whole transaction nor add actions from other apps"; and
 action, bridge tells supervisor to send; no other user interaction is
 required."
 
+**What the opener is handed afterwards.** Once the transaction is in a block,
+the plugin that submitted it is handed, with the block, what ITS OWN actions
+answered there (`Applied.answers`, `rust/psibase_client_plugin/src/host.rs`):
+one entry for each action that plugin itself added, in the order it added
+them, empty where an action returned nothing. Nothing of anybody else's is in
+it: no entry for an action another app's plugin added, none for what the
+broker or the host put in (fuel, the user's keys), and neither their number
+nor their place, so the list is the same whatever stood between or around the
+opener's actions. A plugin that only joined is told nothing, as before. Which
+actions are the submitting plugin's own is the broker's record (`Submit.own`:
+their places in the list it hands over) and is inferred by no host from an
+action's service. It is every entry or none: the answers are read from the
+node's reply for the execution in the block the receipt names, never the
+trial's, and where that reply does not say what every action of the pushed
+transaction answered, or the broker does not say which are the plugin's, the
+plugin is handed none; never a part of the list and never a shifted one.
+(Browser host: `ui/src/host/answers.ts`.)
+
 `A` is the asking app (the page the user is on), `O` the owning app, `u` the
 user.
 
@@ -93,7 +111,7 @@ say the word still lands. The terminal has one user for every app, so it
 checks nothing more.
 
 **Not done: the transaction's id in a browser.** A plugin's `submit` is answered
-`Applied { id, block }`. The terminal answers the id it computed from the
+`Applied { id, block, answers }`. The terminal answers the id it computed from the
 signed transaction it pushed (`rust/clpsi/src/driver.rs`). The browser host
 answers an EMPTY id: the key store's side, which signs and pushes, hands back
 the block and the floor and not the id. So a plugin that reports

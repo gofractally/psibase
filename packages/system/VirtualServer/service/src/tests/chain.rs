@@ -1150,6 +1150,24 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
+    // Exercise both deployment prefixes even on a chain whose genesis
+    // did not enable the directory. The code rows stay billable.
+    assert!(crate::is_node_own_row(&psio::to_key(
+        &psibase::recent_block_key(3)
+    )));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        0u8
+    ))));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        1u8,
+        64u8,
+        1u64
+    ))));
+    assert!(!crate::is_node_own_row(&psio::to_key(&psibase::code_key(
+        account!("vrfy-svc")
+    ))));
     let after_boot = check_disk_invariant("after boot", &chain);
 
     // Test a few actions that exercise edge-case paths in database writes, namely those
@@ -1175,7 +1193,30 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         psibase::CodeRow::IS_VERIFY,
     )?;
     chain.finish_block();
-    let after_isverify = check_disk_invariant("after isVerify service", &chain);
+    // A stored module is counted at max(stored bytes, 4 * inflated size).
+    // The scan sees only the stored bytes. Account for the exact difference
+    // including the storage cost cap, independently of the node-owned rows.
+    let code_over = {
+        let service: psibase::CodeRow = chain
+            .kv_get(DbId::Native, &psibase::code_key(account!("vrfy-svc")))
+            .unwrap()
+            .expect("the service's code row");
+        let key = psio::to_key(&psibase::code_by_hash_key(
+            &service.codeHash,
+            service.vmType,
+            service.vmVersion,
+        ));
+        let stored = chain
+            .kv_get_bytes(DbId::Native, &key)
+            .expect("the row of the service's code");
+        let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
+        let cost = |value: u64| psibase::storage_cost(key.len() as u64, value) as i128;
+        let length = stored.len() as u64;
+        cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
+    };
+    let isverify_delta = disk_invariant_delta("after isVerify service", &chain);
+    println!("the curve holds {} more than the code's row is long (it is counted {code_over} over its bytes)", -isverify_delta);
+    let after_isverify = code_over > 0 && isverify_delta == -code_over;
 
     // The status row is also written by the producer service when the producer set is changed
     let producers = psibase::services::producers::SERVICE;
@@ -1214,7 +1255,7 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         cost(written.len()) - cost(psio::to_pssz(&row).len())
     };
     chain.finish_block();
-    // THE ONE PLACE THE CURVE AND THE STORE COME APART
+    // THE OTHER PLACE THE CURVE AND THE STORE COME APART
     // (gofractally/psibase#2437). The status row is the node's own and
     // is outside "consumed" on both sides (`NODE_OWN_NATIVE_TABLES`);
     // but the producers' service writes it too, with the pending
@@ -1224,10 +1265,11 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // it off when the node shrinks the row again without a count.
     // (`skipBilling`, which hid that one write, is gone with the notices
     // it skipped.) So "consumed" is over the scan by exactly that
-    // growth, for each change of the producers.
+    // growth, for each change of the producers: here beside what the
+    // code's row above is counted over its bytes, which is still there.
     let producers_delta = disk_invariant_delta("after producer change", &chain);
-    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta);
-    let after_producers = status_grew > 0 && producers_delta == -status_grew;
+    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta - code_over);
+    let after_producers = status_grew > 0 && producers_delta == -(code_over + status_grew);
 
     // Verify invariant holds
     if !after_boot {
@@ -1337,11 +1379,14 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
         }],
     };
     chain.fill_tapos(&mut trx, 2);
+    trx.tapos.claimBudget = chain.signature_budget(1);
     let tx_packed = psio::to_pssz(&trx);
     let signing_key =
         SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;
+    // The key signs for the block the header names (the head), by its
+    // whole id (gofractally/psibase#3275)
     let signature: Signature = signing_key
-        .sign_prehash(&psibase::sha256(&tx_packed))
+        .sign_prehash(&chain.signed_hash(&tx_packed))
         .map_err(|e| psibase::Error::new(e))?;
     // The verifiers only accept the low-S form.
     let signature = signature.normalize_s().unwrap_or(signature);

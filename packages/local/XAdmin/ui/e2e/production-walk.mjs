@@ -195,7 +195,7 @@ const step = async (name, run) => {
     }
 };
 
-/** A request to the node's https port as a program on this machine makes it: `name` is the host asked for. */
+/** A request to the node's https port as a program on this machine makes it: `name` is the host asked for. The answer as text, and as the bytes it came in. */
 export const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
     new Promise((resolve, reject) => {
         const request = https.request(
@@ -203,7 +203,7 @@ export const ask = (name, target, { method = "GET", headers = {}, body } = {}) =
             (reply) => {
                 const chunks = [];
                 reply.on("data", (c) => chunks.push(c));
-                reply.on("end", () => resolve({ status: reply.statusCode, headers: reply.headers, text: Buffer.concat(chunks).toString() }));
+                reply.on("end", () => resolve({ status: reply.statusCode, headers: reply.headers, text: Buffer.concat(chunks).toString(), bytes: Buffer.concat(chunks) }));
             },
         );
         request.on("error", reject);
@@ -390,6 +390,18 @@ export const askChain = async (name, target, init = {}) => {
     // may have given way to a newer one. Asked once more with a new token; a second 401 is the answer.)
     delete W.tokens.chain;
     return asked();
+};
+/**
+ * THE CHAIN'S SIGNING HEAD, as `GET /common/tapos/head` answers it (doc/consensus/claims.md, section 8): 67 packed
+ * bytes, cut here by hand as a program that is not the page would. The first byte is the size of the rest (66);
+ * then, little-endian: the head's number (4 bytes), the head's time in seconds (8), the byte that names a block
+ * (1), that block's number (4) and its whole id (32), whether that block is final (1), and the pair a budget for
+ * proofs is counted in (8 and 8), which no walk reads. `reply`: an answer of `ask` or `askChain`.
+ */
+export const signingHeadOf = (reply) => {
+    const b = reply.bytes;
+    expect(b.length === 67 && b[0] === 66, `the chain's head is not the 67 packed bytes: ${b.length} byte(s), "${reply.text.slice(0, 120)}"`);
+    return { headNum: b.readUInt32LE(1), headTime: Number(b.readBigInt64LE(5)), refBlockIndex: b[13], refBlockNum: b.readUInt32LE(14), refBlockId: b.subarray(18, 50).toString("hex"), isFinal: b[50] === 1 };
 };
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
@@ -1605,10 +1617,11 @@ export const partOne = async (options = {}) => {
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
         // And blocks are produced
+        // (The head's own number: the byte that names a block for a signer may stay on one final block while the head moves.)
         const head = async () => {
-            const reply = await askChain(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/json" } });
+            const reply = await askChain(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/octet-stream" } });
             expect(reply.status === 200, `the chain's head: ${reply.status} ${reply.text.slice(0, 120)}`);
-            return JSON.parse(reply.text).refBlockIndex;
+            return signingHeadOf(reply).headNum;
         };
         const first = await head();
         await pause(2500);

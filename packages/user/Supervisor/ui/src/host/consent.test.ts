@@ -10,7 +10,7 @@ import { accountName as hashedText, accountNumber as encodeAccountName } from ".
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import writeIf from "./set-app-path-if.vectors.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packSignedTransaction, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -117,7 +117,8 @@ describe("OWN: a page's own app's actions, unasked", () => {
     });
     it("refused: bytes that are not a transaction, and one with no action", async () => {
         const { stores } = await world();
-        for (const bytes of [new Uint8Array(0), Uint8Array.of(1, 2, 3), fromHex(fixture.signed), fromHex(fixture.transfer)]) {
+        // (The third: a transaction that would be signed, inside the record that carries its proofs.)
+        for (const bytes of [new Uint8Array(0), Uint8Array.of(1, 2, 3), packSignedTransaction(packed([act("shop")]), [Uint8Array.of(0xcc, 0xdd)]), fromHex(fixture.transfer)]) {
             const r = await checkHostTransaction(bytes, claims([]), stores);
             expect(!r.ok && r.why).toMatch(/cannot be read/);
         }
@@ -868,7 +869,7 @@ describe("nothing is added after the check", () => {
         const { stores } = await world();
         const result = await checkHostTransaction(packed(actions), claims(actions, { fuel: 2 }), stores);
         if (!result.ok) throw new Error(result.why);
-        const tapos = { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 };
+        const tapos = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 3, claimBudget: 0x2000 };
         const signedAs = (list: Act[], user = "alice") => packTransaction(list.map((a) => ({ sender: user, ...a })), tapos);
         // The same actions with the signer's tapos: the one that was checked.
         expect(sameActions(signedAs(actions), result.checked)).toBe(true);

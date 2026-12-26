@@ -314,18 +314,37 @@ pub fn make_boot(producers: &ConsensusData) -> Vec<SignedTransaction> {
     make_boot_with(producers, mock_transact())
 }
 
+/// The verify service for secp256k1 keys, as the node's own tests have it
+/// (built from `packages/system/VerifyK1/service-rs`).
+pub fn verify_k1() -> Vec<u8> {
+    include_bytes!("../../../psinode-native/tests/data/verify-k1-service.wasm").to_vec()
+}
+
 /// [`make_boot`] of a chain whose `transact` is `transact`.
 pub fn make_boot_with(producers: &ConsensusData, transact: Vec<u8>) -> Vec<SignedTransaction> {
+    make_boot_of(producers, transact, false)
+}
+
+/// C++ `makeBoot(producers, true)`: the chain has the verify service
+/// `verify-k1` from its first block, so a transaction's claim can be
+/// checked.
+pub fn make_boot_keyed(producers: &ConsensusData) -> Vec<SignedTransaction> {
+    make_boot_of(producers, mock_transact(), true)
+}
+
+fn make_boot_of(
+    producers: &ConsensusData,
+    transact: Vec<u8>,
+    keyed: bool,
+) -> Vec<SignedTransaction> {
+    let mut services = vec![GenesisService::of_module(account("transact"), CodeRow::IS_PRIVILEGED, 0, &transact)];
+    if keyed {
+        services.push(GenesisService::of_module(psibase::VERIFY_K1, CodeRow::IS_VERIFY, 0, &verify_k1()));
+    }
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: account("transact"),
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 0,
-            code: transact,
-        }],
+        services,
     };
     vec![
         sign_trx(&Transaction {
@@ -370,12 +389,11 @@ pub fn invalid_trx() -> Transaction {
 }
 
 fn tapos_after(info: &BlockInfo) -> Tapos {
-    let id: &[u8] = info.blockId.as_ref();
     Tapos {
         expiration: TimePointSec::from_ticks(i64::from(info.header.time.ticks()) + 2),
-        refBlockSuffix: u32::from_le_bytes(id[id.len() - 4..].try_into().unwrap()),
         flags: 0,
-        refBlockIndex: (info.header.blockNum & 0x7f) as u8,
+        refBlockIndex: psibase::recent_block_slots(info.header.blockNum).0,
+        claimBudget: 0,
     }
 }
 
@@ -432,6 +450,9 @@ impl From<&BlockArg> for BlockArg {
 #[derive(Default)]
 pub struct BlockOptions {
     pub transactions: Vec<Transaction>,
+    /// Transactions put in as they are, header and proofs: after
+    /// `transactions`.
+    pub signed: Vec<SignedTransaction>,
     /// `None`: the `commitNum` of the block before.
     pub commit_num: Option<u32>,
     pub confirm: Option<BlockConfirm>,
@@ -493,6 +514,10 @@ pub fn make_block_with<'a>(
         signed.subjectiveData = Some(Vec::new());
         body.push(signed);
     }
+    for mut signed in options.signed {
+        signed.subjectiveData = Some(Vec::new());
+        body.push(signed);
+    }
     header.consensusState = psibase::sha256(&psio::to_pssz(&state));
     body.proofHash = psibase::proof_hash(body.proofs.as_ref().expect("made with proofs"));
     header.trxHash = psibase::trx_hash(&body).expect("sections of one length");
@@ -520,6 +545,25 @@ pub fn make_block_trx(
         view,
         BlockOptions {
             transactions: vec![trx],
+            ..Default::default()
+        },
+    )
+}
+
+/// A block that holds `signed` as it is: its header and its proofs are the
+/// test's.
+pub fn make_block_signed(
+    prev: impl Into<BlockArg>,
+    producer: &str,
+    view: TermNum,
+    signed: SignedTransaction,
+) -> TestBlock {
+    make_block_with(
+        prev,
+        producer,
+        view,
+        BlockOptions {
+            signed: vec![signed],
             ..Default::default()
         },
     )
@@ -1689,9 +1733,19 @@ impl Sim {
             Some(_) => mock_transact_marked(),
             None => mock_transact(),
         };
+        self.boot_of(index, make_boot_with(producers, transact));
+    }
+
+    /// [`Sim::boot`] of a chain that has `verify-k1` ([`make_boot_keyed`]).
+    pub fn boot_keyed(&mut self, index: usize, producers: &ConsensusData) {
+        set_host(&self.nodes[index].name.to_string());
+        self.boot_of(index, make_boot_keyed(producers));
+    }
+
+    fn boot_of(&mut self, index: usize, boot: Vec<SignedTransaction>) {
         let trace = self.nodes[index]
             .node_mut()
-            .push_boot(make_boot_with(producers, transact))
+            .push_boot(boot)
             .unwrap_or_else(|e| panic!("boot: {e}"));
         if let Some(error) = &trace.error {
             panic!("boot: {error}\n{trace}");
@@ -1748,14 +1802,11 @@ impl Sim {
             .clone();
         let tapos = {
             let current = bc.current.borrow();
-            let previous: &[u8] = current.header.previous.as_ref();
             Tapos {
                 expiration: TimePointSec::from_ticks(i64::from(current.header.time.ticks()) + 1),
-                refBlockSuffix: u32::from_le_bytes(
-                    previous[previous.len() - 4..].try_into().unwrap(),
-                ),
                 flags: 0,
-                refBlockIndex: ((current.header.blockNum - 1) & 0x7f) as u8,
+                refBlockIndex: psibase::recent_block_slots(current.header.blockNum - 1).0,
+                claimBudget: 0,
             }
         };
         let trx = sign_trx(&Transaction {
@@ -1999,12 +2050,26 @@ impl SingleNode {
     /// The same with another name for the node: one that is not among
     /// `producers` follows the chain it boots.
     pub fn named(name: &str, producers: &[&str]) -> SingleNode {
+        SingleNode::booted(name, producers, false)
+    }
+
+    /// C++ `KeyedNode`: node `a` on a chain that has the verify service
+    /// `verify-k1` from its first block.
+    pub fn keyed(producers: &[&str]) -> SingleNode {
+        SingleNode::booted("a", producers, true)
+    }
+
+    fn booted(name: &str, producers: &[&str], keyed: bool) -> SingleNode {
         let roles = ScriptedRoles::enter();
         let mut sim = Sim::new(seed_or(1));
         sim.add(name);
         let puppet = sim.add_puppet("main");
         let link = sim.connect_puppet(puppet, 0);
-        sim.boot(0, &bft(producers));
+        if keyed {
+            sim.boot_keyed(0, &bft(producers));
+        } else {
+            sim.boot(0, &bft(producers));
+        }
         sim.run_for(secs(1));
         SingleNode {
             sim,

@@ -39,7 +39,7 @@ The top-level keys are `control` and `candidate`. Compare the two `sites` object
 | `sites.blockBytes` | Stored row size reported by Explorer, subject to the node's compression timing. |
 | `sites.stateDeltaBytes` | Sum of the next headers' previousDelta.size for the blocks carrying the transactions. |
 | `sites.diskGrowth` | Allocated disk changes in bytes from st_blocks. Engine segment allocations happen in large steps. Compare both endpoints, not a per-key estimate from one allocation step. |
-| `directory.added_bytes` | Net index bytes added by the workload, counting the raw database keys and values. `storage.table30` also counts the pre-existing system apps and the warm-up. |
+| `directory.added_bytes` | Net index bytes added by the workload, counting the raw database keys and values. `storage.table33` also counts the pre-existing system apps and the warm-up. |
 | `directory.write_bytes` | Total logical key/value bytes written before coalescing repeated writes in a block. Reads and writes count index operations only. |
 | `directory.us` | Time inside instrumented directory finalization, in µs. Includes source-row lookups, excludes transaction execution. |
 | `proof`, `pssz`, `html` | Serial HTTP/1.1 Unix-socket requests. Timing excludes verification, optional gzip size calculation and remote-network costs. The gzip size is hypothetical. Header byte counts are estimates. |
