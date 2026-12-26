@@ -402,6 +402,76 @@ fn while_the_events_are_not_followed_nothing_is_read_and_following_that_begins_r
     assert!(host.read_since().is_empty());
 }
 
+/// What a host fails a guest's subscription with: the browser's host and
+/// the terminal's say the same words.
+const GUEST: &str =
+    "not-signed-in: sign in to follow this live: the network tells a guest of blocks only";
+
+/// A GUEST'S SUBSCRIPTION IS NOT SENT: the node tells a guest of blocks
+/// only and closes the socket of one that asks a service's query, so the
+/// host fails the subscription itself, as not signed in, before it said
+/// anything.
+///
+/// THE FAULTS THIS CATCHES: that subscription asked for again at once, in
+/// a loop, or after a pause of the plugin's own; the picture counted as
+/// followed; whoever waited for the subscription's answer left waiting for
+/// good, so that the own record is never read; and what the service
+/// refuses a guest (the two lists) told as two empty lists.
+#[test]
+fn a_subscription_the_host_fails_as_a_guests_is_not_asked_again_and_nothing_is_followed() {
+    let own = own_request("heidi");
+    let accounts = list_request(List::Accounts, "heidi");
+    let waiting = list_request(List::Waiting, "heidi");
+    let mut host = Host::held(
+        "heidi",
+        &[
+            answer(&own, own_answer("heidi")),
+            answer(&accounts, refusal_of(List::Accounts)),
+            answer(&waiting, refusal_of(List::Waiting)),
+        ],
+    );
+    assert_eq!(host.subscriptions.len(), 1);
+    // Whoever asks for the own record waits for the subscription's answer.
+    assert_eq!(host.ensure(&[Part::Own]), None);
+    assert!(host.read_since().is_empty());
+
+    host.fail_subscription(GUEST);
+    // It came to nothing: it is not asked for again, no pause is asked of
+    // the host, and nothing is followed.
+    assert_eq!((host.subscriptions.len(), host.pauses), (1, 0));
+    assert!(!picture::followed());
+    // Who waited for its answer reads the own record by its one request.
+    assert_eq!(host.read_since(), [now(&own)]);
+    let read = auth_sig_record::read_with_ids(number("heidi"), &own_answer("heidi"))
+        .expect("the file's answer");
+    assert!(read.is_some());
+    assert_eq!(picture::own(), Held::Read(read));
+    assert_eq!(host.ensure(&[Part::Own]), Some(false));
+    assert!(host.read_since().is_empty());
+
+    // The service answers a list to the partner's own session, and a guest
+    // has none: the refusal is what is held, and no list is empty.
+    assert_eq!(host.ensure(&[Part::Accounts, Part::Waiting]), Some(true));
+    assert_eq!(host.read_since(), [now(&accounts), now(&waiting)]);
+    for list in List::ALL {
+        let Held::Failed(why) = picture::list(list) else {
+            panic!("the refusal of {} is what is held", list.field());
+        };
+        assert_eq!(why.kind(), kind::NOT_SIGNED_IN);
+    }
+
+    // Following is asked for once more by what starts it (the host's
+    // sign-in, a query that is opened), and comes to nothing as before.
+    host.sign_in("heidi");
+    assert_eq!(host.subscriptions.len(), 2);
+    host.fail_subscription(GUEST);
+    assert_eq!((host.subscriptions.len(), host.pauses), (2, 0));
+    assert!(!picture::followed());
+    assert!(host.read_since().is_empty());
+    assert_eq!(host.ensure(&Part::ALL), Some(false));
+    assert!(host.read_since().is_empty());
+}
+
 /// THE FAULT THIS CATCHES: what is held kept after the chain went another
 /// way. It is of blocks that are no more, and the answers of the chain as
 /// it is now have LOWER block numbers than what is held: taken by their

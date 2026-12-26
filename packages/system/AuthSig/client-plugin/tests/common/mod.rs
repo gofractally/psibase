@@ -479,13 +479,14 @@ impl Host {
 
     /// The newest subscription ends, as the host says an end of `kind`.
     pub fn end_subscription(&mut self, kind: &str) {
+        self.fail_subscription(&psibase_client_plugin::failure(kind, "as the host says it"));
+    }
+
+    /// The newest subscription ends with `failure`, the host's own words
+    /// (`kind: sentence`).
+    pub fn fail_subscription(&mut self, failure: &str) {
         let request = self.subscriptions.last().expect("a subscription").0;
-        broker::reply(
-            plugin,
-            request,
-            ERROR,
-            psio::to_pssz(&psibase_client_plugin::failure(kind, "as the host says it")),
-        );
+        broker::reply(plugin, request, ERROR, psio::to_pssz(&failure.to_string()));
         self.serve();
     }
 
