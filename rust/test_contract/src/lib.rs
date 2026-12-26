@@ -620,6 +620,140 @@ fn a_row_written_between_blocks_is_kept_by_commit_state() {
     assert_eq!(read(&chain), Some(2));
 }
 
+/// The chain's head, as its own status row has it.
+#[cfg(test)]
+fn head_of(chain: &psibase::Chain) -> psibase::BlockInfo {
+    use psibase::*;
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("a status row")
+        .head
+        .expect("a head")
+}
+
+/// AFTER `finish_block` A TEST SIGNS FOR THE CHAIN'S HEAD. What a test
+/// signs a transaction for (`Chain::signing_head`) is the head of its
+/// chain: the block before the one being built while one is being built,
+/// and the block just finished once the test has finished it.
+///
+/// THE FAULT THIS CATCHES: the tester answering, after `finish_block`,
+/// the head it read when the block was started, which is one block behind
+/// the chain's.
+#[test]
+fn after_finish_block_the_signing_head_is_the_chains_head() {
+    use psibase::*;
+    let chain = bare_chain();
+    let signing = |chain: &Chain| chain.signing_head().expect("a head");
+    let of = |head: &BlockInfo| {
+        SigningHead::of_block(
+            head.header.blockNum,
+            &head.blockId,
+            seconds_of(head.header.time),
+            claim_gas::DEFAULT_PAIR,
+        )
+    };
+
+    // While a block is being built the head is the block before it.
+    let before = head_of(&chain);
+    assert_eq!(signing(&chain), of(&before));
+
+    // Finished, that block is the head.
+    chain.finish_block();
+    let head = head_of(&chain);
+    assert_eq!(head.header.blockNum, before.header.blockNum + 1);
+    assert_eq!(head.header.previous, before.blockId);
+    assert_eq!(signing(&chain), of(&head), "after finish_block");
+    // (finishing where no block is being built changes nothing)
+    chain.finish_block();
+    assert_eq!(signing(&chain), of(&head));
+
+    // The next block is built on it.
+    chain.start_block();
+    assert_eq!(head_of(&chain).blockId, head.blockId);
+    assert_eq!(signing(&chain), of(&head));
+}
+
+/// A bare chain of TWO PRODUCERS, and a block being built on it. On a
+/// chain of one producer the node writes what a block names as committed
+/// itself (the block's own number); only where there are more does a
+/// header carry the number the tester passes when it starts the block.
+/// The two are written into the status row between blocks: this chain has
+/// no service that could set them.
+#[cfg(test)]
+fn bare_chain_of_two_producers() -> psibase::Chain {
+    use psibase::*;
+    let mut chain = bare_chain();
+    chain.finish_block();
+    let mut status = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("a status row");
+    assert!(status.consensus.next.is_none());
+    let producer = |name| Producer {
+        name,
+        auth: Claim::default(),
+        finality: None,
+    };
+    status.consensus.current.data = ConsensusData::CftConsensus(CftConsensus {
+        producers: vec![
+            producer(account!("firstprod")),
+            producer(account!("secondprod")),
+        ],
+    });
+    chain.kv_put(StatusRow::DB, &status_key(), &status);
+    chain.commit_state();
+    chain.start_block();
+    chain
+}
+
+/// A BLOCK THE TEST FINISHES IS THE BLOCK THE NEXT START WOULD HAVE
+/// FINISHED. `start_block` finishes a block being built; a test that
+/// calls `finish_block` first gets the same blocks, header for header.
+/// In particular each names as committed the block it named before: the
+/// one before the head it was built on. (The chains are of two producers:
+/// a header of a chain of one does not carry the number the tester
+/// passes, so there this could not see it.)
+///
+/// THE FAULT THIS CATCHES: a `finish_block` that moves what the next
+/// block's header carries (its time, its producer, what it names as
+/// committed), so that tests which finish their blocks build other
+/// blocks than tests which do not.
+#[test]
+fn a_block_the_test_finishes_has_the_header_it_would_have_had() {
+    use psibase::*;
+    let plain = bare_chain_of_two_producers();
+    let finishing = bare_chain_of_two_producers();
+    // The first block started with two producers: the one being built.
+    let first = head_of(&plain).header.blockNum + 1;
+    for _ in 0..4 {
+        plain.start_block();
+        finishing.finish_block();
+        finishing.start_block();
+    }
+    let head = head_of(&plain);
+    assert_eq!(head.header.blockNum, first + 3);
+    assert_eq!(head_of(&finishing).blockId, head.blockId);
+    for number in 2..=head.header.blockNum {
+        let header = plain
+            .block_header_bytes(number)
+            .expect("a block of the log");
+        assert_eq!(
+            finishing.block_header_bytes(number),
+            Some(header),
+            "block {number}"
+        );
+    }
+    // What each names as committed: itself while the chain had one
+    // producer (the node's number), and from then on the block before the
+    // head it was built on (the tester's).
+    for number in 2..=head.header.blockNum {
+        let header = plain.block_header(number).unwrap();
+        let named = if number < first { number } else { number - 2 };
+        assert_eq!(header.commitNum, named, "block {number}");
+    }
+}
+
 #[test]
 fn dump_schema() {
     use psibase::*;
