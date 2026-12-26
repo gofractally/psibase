@@ -370,9 +370,12 @@ pub struct Grows {
     /// The grows it was asked to pay for: those the instance's limits and
     /// the memory's own maximum allow.
     pub asked: u64,
-    /// The 64 KiB pages of the grows it granted. (Those of a grant the
+    /// The 64 KiB pages of the grows it granted. Those of a grant the
     /// engine then did not map are taken out again when the gate is next
-    /// asked.)
+    /// asked; where the host draws before that
+    /// ([`Instance::grown_paid`]) the grant is forgotten and they STAY
+    /// COUNTED for good. Nothing a run ends with hangs on this number:
+    /// tests read it.
     pub granted: u64,
     /// It ended a run at a grow the run's gas did not cover.
     pub refused: bool,
@@ -384,14 +387,14 @@ pub struct Grows {
 /// anything is mapped.
 ///
 /// The engine asks its limiter at every grow and hands it no store, so
-/// the gas the run has left cannot be read there. The gate keeps a bound
-/// instead: `left` is what the run had left when the host last set or
-/// charged the instance's gas, less the price of the pages granted since
-/// that the host has not drawn yet (`unpaid`). While wasm runs the true
-/// remainder only falls, so the bound is never under it: A GROW THE BOUND
-/// DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends the run there. A
-/// grow the bound covers is granted and taken from the bound; the host
-/// draws its price from the real gas at its next chance
+/// the gas the run has left cannot be read there. The gate asks with a
+/// BOUND instead ([`GrowGate::left`]): what the run had left when the
+/// host last set or charged the instance's gas (`gas`), less the price of
+/// the pages granted that the host has not drawn yet (`unpaid`). While
+/// wasm runs the true remainder only falls, so the bound is never under
+/// it: A GROW THE BOUND DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends
+/// the run there. A grow the bound covers is granted and its price is
+/// unpaid; the host draws it from the real gas at its next chance
 /// ([`Instance::grown_paid`]).
 ///
 /// THE PRICE OF A GRANT IS TAKEN BEFORE THE ENGINE MAPS ANYTHING, and the
@@ -400,19 +403,35 @@ pub struct Grows {
 /// not owed, or the bound would be under what the run has. The gate goes
 /// by the one thing it is told for certain, the size of the memory at
 /// each grow: a memory does not shrink, so one that is smaller than the
-/// last grant made it was not grown by that grant, whose price goes back
-/// before the new grow is priced ([`GrowGate::not_mapped`]). (The engine
-/// also says when a grow failed, `memory_grow_failed`. The gate does not
-/// go by that: the engine says nothing when a grow is mapped, and it has
-/// a path that reports the failure of a grow it never asked its limiter
-/// about (a memory of 1-byte pages, which this engine's configuration
-/// does not admit). Were that path ever taken, a give-back there would
-/// hand back a grant that WAS mapped.)
+/// last grant made it was not grown by that grant, whose price is taken
+/// out of what is unpaid before the new grow is priced
+/// ([`GrowGate::not_mapped`]). (The engine also says when a grow failed,
+/// `memory_grow_failed`. The gate does not go by that: the engine says
+/// nothing when a grow is mapped, and it reports a failure also where it
+/// has not asked its limiter about the grow (`Memory::grow`, for a size
+/// the memory's type cannot hold, which only a memory of 1-byte pages
+/// has: not admitted by this engine's configuration). The last grant is
+/// then one the report says nothing of, and may be one that was mapped.)
+///
+/// THE TWO NUMBERS ARE KEPT APART, AND THE BOUND IS WORKED OUT AT EACH
+/// GROW. A host may set the gas under what is unpaid (after a grant that
+/// was not mapped, whose price is still counted until the next grow). A
+/// bound kept as one number is 0 then and has lost by how much; the price
+/// given back at the next grow would lift it over the gas the host set,
+/// and a run would be granted pages it never had the gas for. Kept apart,
+/// a price given back only lowers what is unpaid: THE BOUND IS NEVER OVER
+/// THE GAS THE HOST LAST SET, less what is granted, mapped and not drawn,
+/// in whatever order a host fails a grow, draws and sets the gas.
 #[derive(Default)]
 struct GrowGate {
     /// The price of a 64 KiB page, in gas.
     page_gas: u64,
-    left: u64,
+    /// What the run had left when the host last set or charged the
+    /// instance's gas.
+    gas: u64,
+    /// The price of the pages granted and not drawn by the host yet; that
+    /// of the last grant also where the engine did not map it, until the
+    /// next grow finds that out.
     unpaid: u64,
     grows: Grows,
     /// The last grant, while its price is in `unpaid`.
@@ -428,12 +447,18 @@ struct Granted {
 }
 
 impl GrowGate {
+    /// THE BOUND a grow is held to: what the run had when the host last
+    /// set its gas, less what is granted and not drawn. Nothing where the
+    /// host set the gas under what is unpaid.
+    fn left(&self) -> u64 {
+        self.gas.saturating_sub(self.unpaid)
+    }
+
     /// The memory has `current` bytes: a last grant that would have made
     /// it larger was not mapped, and is not owed.
     fn not_mapped(&mut self, current: usize) {
         if let Some(granted) = self.last.take() {
             if current < granted.to {
-                self.left = self.left.saturating_add(granted.price);
                 self.unpaid = self.unpaid.saturating_sub(granted.price);
                 self.grows.granted -= granted.pages;
             }
@@ -473,7 +498,7 @@ impl Limits {
     /// has left.
     fn gas_is(&mut self, fuel: u64) {
         if let Some(gate) = &mut self.gate {
-            gate.left = fuel.saturating_sub(gate.unpaid);
+            gate.gas = fuel;
         }
     }
 }
@@ -499,13 +524,13 @@ impl wasmtime::ResourceLimiter for Limits {
         let pages = (desired.saturating_sub(current) as u64).div_ceil(claim_draws::PAGE_BYTES);
         gate.grows.asked += 1;
         let price = u128::from(pages) * u128::from(gate.page_gas);
-        if price > u128::from(gate.left) {
+        if price > u128::from(gate.left()) {
             // NOT -1: code could see that and go another way. The run
             // ends here, and its host says what for (`Grows::refused`).
             gate.grows.refused = true;
             return Err(wasmtime::Error::new(GrowOverGas));
         }
-        gate.left -= price as u64;
+        // (within the bound, so within the gas: the sum fits)
         gate.unpaid += price as u64;
         gate.grows.granted += pages;
         gate.last = Some(Granted {
@@ -1011,10 +1036,10 @@ impl<T: 'static> Instance<T> {
     /// `refused`). Set after the instance is made: the pages a memory is
     /// made with are the host's to draw before.
     pub fn gate_grows(&mut self, page_gas: u64) {
-        let left = self.store.get_fuel().unwrap_or(0);
+        let gas = self.store.get_fuel().unwrap_or(0);
         self.store.data_mut().limits.gate = Some(GrowGate {
             page_gas,
-            left,
+            gas,
             ..GrowGate::default()
         });
     }
@@ -1497,6 +1522,8 @@ mod tests {
     use super::*;
     use wasmtime::ResourceLimiter;
 
+    const PAGE: usize = 65536;
+
     /// A GRANT THE HOST THEN DOES NOT MAP IS NOT OWED
     /// (doc/consensus/claims-build.md, 4.1, "Memory", "At the grow
     /// itself"). The gate takes the price of a grow when it grants it,
@@ -1507,18 +1534,17 @@ mod tests {
     /// 25.
     #[test]
     fn a_grant_the_host_did_not_map_is_not_owed() {
-        const PAGE: usize = 65536;
         let mut limits = Limits {
             store: StoreLimitsBuilder::new().build(),
             gate: Some(GrowGate {
                 page_gas: 10,
-                left: 25,
+                gas: 25,
                 ..GrowGate::default()
             }),
         };
         let gate = |limits: &Limits| {
             let gate = limits.gate.as_ref().unwrap();
-            (gate.left, gate.unpaid, gate.grows)
+            (gate.left(), gate.unpaid, gate.grows)
         };
         let asked = |asked: u64, granted: u64, refused: bool| Grows {
             asked,
@@ -1546,5 +1572,99 @@ mod tests {
             .unwrap();
         assert!(limits.memory_growing(3 * PAGE, 4 * PAGE, None).is_err());
         assert_eq!(gate(&limits), (5, 20, asked(3, 2, true)));
+    }
+
+    /// A gate where a page costs 10, of a run that has 25, after a grow by
+    /// two pages that was granted and that the host then did not map.
+    fn granted_and_not_mapped() -> Limits {
+        let mut limits = Limits {
+            store: StoreLimitsBuilder::new().build(),
+            gate: Some(GrowGate {
+                page_gas: 10,
+                gas: 25,
+                ..GrowGate::default()
+            }),
+        };
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        limits
+    }
+
+    /// What a gate has left, what is unpaid, and what it was asked.
+    fn state(limits: &Limits) -> (u64, u64, Grows) {
+        let gate = limits.gate.as_ref().unwrap();
+        (gate.left(), gate.unpaid, gate.grows)
+    }
+
+    /// THE BOUND OF A GATE IS NEVER OVER WHAT THE RUN HAD WHEN ITS HOST LAST
+    /// SET ITS GAS, less what is granted and not drawn
+    /// (doc/consensus/claims-build.md, 4.1, "At the grow itself"), also
+    /// where the host sets the gas between a grant it did not map and the
+    /// next grow. The run burned operators and called the node, whose draw
+    /// for grown pages found none and cleared nothing, and which left the
+    /// run 8. One page costs 10: the run cannot pay it, and ends there.
+    /// What the grant took is not owed, and it is not handed to the run on
+    /// top of the 8 either. And where the node left the run 12, the page
+    /// is granted and leaves 2: the price that is not owed is not held
+    /// against the run, which would end a run that can pay.
+    #[test]
+    fn a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set() {
+        let mut limits = granted_and_not_mapped();
+        limits.gas_is(8);
+        assert!(limits.memory_growing(PAGE, 2 * PAGE, None).is_err());
+        assert_eq!(
+            state(&limits),
+            (
+                8,
+                0,
+                Grows {
+                    asked: 2,
+                    granted: 0,
+                    refused: true
+                }
+            )
+        );
+        let mut limits = granted_and_not_mapped();
+        limits.gas_is(12);
+        assert!(limits.memory_growing(PAGE, 2 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                2,
+                10,
+                Grows {
+                    asked: 2,
+                    granted: 1,
+                    refused: false
+                }
+            )
+        );
+    }
+
+    /// A PRICE IS GIVEN BACK ONCE. The host draws between a grant it did
+    /// not map and the next grow: it drew for the pages the memory has,
+    /// which are no more than before, and the run has its 25. The same
+    /// grow is granted and leaves 5. (`granted` counts the two pages that
+    /// were not mapped, for good: the draw forgot the grant.)
+    #[test]
+    fn a_price_is_not_given_back_again_after_the_hosts_draw() {
+        let mut limits = granted_and_not_mapped();
+        limits.gate.as_mut().unwrap().paid();
+        limits.gas_is(25);
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                5,
+                20,
+                Grows {
+                    asked: 2,
+                    granted: 4,
+                    refused: false
+                }
+            )
+        );
     }
 }
