@@ -55,11 +55,11 @@ const SECOND: u64 = 1_000_000_000;
 
 /// THE LEAST CPU CAPACITY A BLOCK MAY HAVE, in nanoseconds, written out
 /// here and not read from the service: a figure changed there fails here.
-const LEAST: u64 = 10_000_000;
+const LEAST: u64 = 50_000_000;
 
 /// What a capacity under the least is refused as, where the variables are
 /// set and where the capacity is derived.
-const UNDER_LEAST: &str = "Block CPU capacity must be at least 10000000 ns";
+const UNDER_LEAST: &str = "Block CPU capacity must be at least 50000000 ns";
 
 /// What a share of the second that leaves a block nothing is refused as.
 const NONE_LEFT: &str = "per_block_sys_cpu_ns leaves the network no CPU time";
@@ -155,8 +155,8 @@ fn told_ns(chain: &Chain, payer: AccountNumber) -> u64 {
 //   second and the largest 64-bit number (the difference would be below
 //   zero), the second itself, a nanosecond under it, and the second less
 //   one fewer than the factor (each leaves 0);
-// * a share that leaves a capacity under the least, 10 ms, with `Block
-//   CPU capacity must be at least 10000000 ns`: the second less the
+// * a share that leaves a capacity under the least, 50 ms, with `Block
+//   CPU capacity must be at least 50000000 ns`: the second less the
 //   factor, which leaves 1 ns, and one over the largest share taken,
 //   which leaves the least less 1 ns;
 // * a replay factor that does the same at the share the chain has: one
@@ -178,7 +178,7 @@ fn told_ns(chain: &Chain, payer: AccountNumber) -> u64 {
 // of this file.
 // FAULT THIS CATCHES: a setter that takes such a share or factor; one
 // that refuses it in other words, or only where the capacity is derived;
-// a least capacity that is another figure than 10 ms, or held one
+// a least capacity that is another figure than 50 ms, or held one
 // nanosecond off; a setter anybody may send.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn the_systems_share_of_the_second_leaves_a_block_cpu_time(
@@ -421,7 +421,7 @@ fn a_replay_factor_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
 // block's CPU capacity (`cpu_limit` in the service), and a node that
 // makes blocks stops a transaction at its limit (`transaction timed out`).
 // The tester's node makes blocks: these transactions run under that
-// limit. Here the capacity is set to exactly the least, 10 ms; then
+// limit. Here the capacity is set to exactly the least, 50 ms; then
 // another payer's transaction runs, and the setter's own is sent again
 // and takes the capacity back to what it was.
 // THIS TEST IS ON THE CLOCK, and it is meant to be: it is red, with
