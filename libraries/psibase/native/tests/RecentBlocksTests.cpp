@@ -106,13 +106,9 @@ TEST_CASE("each block is written to its slots of the record of recent blocks", "
       if (num == 2)
       {
          GenesisActionData data;
-         data.services.push_back(
-             {.service   = transactionServiceNum,
-              .flags     = CodeRow::isPrivileged,
-              .vmType    = 0,
-              .vmVersion = 1,
-              .code      = {reinterpret_cast<const char*>(transactWasm),
-                            reinterpret_cast<const char*>(transactWasm) + sizeof(transactWasm)}});
+         data.services.push_back(genesisServiceOfModule(
+             transactionServiceNum, CodeRow::isPrivileged, 1,
+             std::span<const char>{reinterpret_cast<const char*>(transactWasm), sizeof(transactWasm)}));
          Transaction transaction;
          transaction.actions.push_back(Action{.rawData = psio::to_pssz(data)});
          SignedTransaction trx;

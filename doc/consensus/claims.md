@@ -518,6 +518,13 @@ one stream (`the code is not one complete Brotli stream`, `bytes follow the end 
 code's Brotli stream`) or inflates past the limit (`the code inflates to more than the
 limit`). The admission rule is not applied there. No byte of a header changes.
 
+A program that follows headers and runs as a wasm inside the tester (the two snapshot
+tools) links no decoder, as no wasm does. Where it forms a code row from a header's code it
+asks the tester for the size: `testerCodeInflatedSize(code, codeLen)`, a function of both
+testers (import module `psibase`), answered by the one decoder within the limit for a
+module. It returns the size, or -1 with the rule's text in the tester's result buffer. It
+names no chain and writes nothing. A chain service cannot ask: it is not a call of the node.
+
 Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
 a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB
 of module. A usual upload therefore gains under 1 ms on the main thread, beside a check of

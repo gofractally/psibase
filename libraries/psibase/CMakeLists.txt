@@ -299,6 +299,7 @@ function(add suffix)
             native/src/RunQueue.cpp
             native/src/Secrets.cpp
             native/src/Socket.cpp
+            native/src/storedCode.cpp
             native/src/SystemContext.cpp
             native/src/TestVault.cpp
             native/src/TransactionContext.cpp
@@ -310,6 +311,26 @@ function(add suffix)
             native/src/VerifyProver.cpp
             native/src/Watchdog.cpp
         )
+
+        # The one decoder of stored code (doc/consensus/claims.md, section 5):
+        # the Rust crate psibase_code behind its C interface, a static
+        # library that cargo builds in a target folder of its own. It is
+        # linked to the native library only: no wasm links it.
+        set(PSIBASE_CODE_C_TARGET ${ROOT_BINARY_DIR}/psibase-code-c-target)
+        set(PSIBASE_CODE_C_LIBRARY ${PSIBASE_CODE_C_TARGET}/release/libpsibase_code_c.a)
+        add_custom_target(psibase-code-c-build
+            COMMAND cargo build -r --locked -p psibase_code_c
+                    --manifest-path ${ROOT_SOURCE_DIR}/rust/Cargo.toml
+                    --target-dir ${PSIBASE_CODE_C_TARGET}
+            BYPRODUCTS ${PSIBASE_CODE_C_LIBRARY}
+            COMMENT "Building libpsibase_code_c.a (the decoder of stored code)"
+            VERBATIM)
+        add_library(psibase-code-c STATIC IMPORTED GLOBAL)
+        set_target_properties(psibase-code-c PROPERTIES
+            IMPORTED_LOCATION ${PSIBASE_CODE_C_LIBRARY}
+            INTERFACE_INCLUDE_DIRECTORIES ${ROOT_SOURCE_DIR}/rust/psibase_code_c/include)
+        add_dependencies(psibase-code-c psibase-code-c-build)
+        target_link_libraries(psibase${suffix} PUBLIC psibase-code-c)
 
         include(${ROOT_SOURCE_DIR}/cmake/psitri.cmake)
         psibase_add_psitri()

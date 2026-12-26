@@ -323,11 +323,7 @@ namespace
          // (a debug chain: the fixture service imports writeConsole)
          genesis.debug = true;
          genesis.services.push_back(
-             {.service   = transactionServiceNum,
-              .flags     = CodeRow::isPrivileged,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(code.data()),
-                            reinterpret_cast<const char*>(code.data()) + code.size()}});
+             genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 0, code));
          startBlock();
          Transaction transaction;
          transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
