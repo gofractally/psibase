@@ -1602,15 +1602,16 @@ cargo_psibase_package(
 # <target> in DEPENDS.
 #
 # - THE COMMAND RUNS IN THE CRATE'S DIRECTORY. That directory is taken from
-#   MANIFEST here and cannot be given apart from it. Such a crate is a
-#   workspace of its own with a .cargo/config.toml (the size of its stack,
-#   which decides how much memory the service starts with), and cargo looks
-#   for that file from the working directory, not from --manifest-path: run
-#   anywhere else, the service is linked with the default stack and nothing
-#   says so. For the same reason RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS are
-#   taken out of the command's environment: cargo takes rustflags from one
-#   place only, and with either variable set that place is not the crate's
-#   file (the stack is the default one again, as silently).
+#   MANIFEST here and cannot be given apart from it. The size of the
+#   service's stack, which decides how much memory the service starts with,
+#   does not hang on it: it is the crate's `[package.metadata.psibase]
+#   stack-size`, which cargo-psibase reads from the manifest and gives to
+#   the linker of the module. (It was a `rustflags` of a .cargo/config.toml
+#   in the crate, which cargo looks for from the working directory and not
+#   from --manifest-path: run anywhere else, the service was linked with
+#   the default stack and nothing said so.) RUSTFLAGS and
+#   CARGO_ENCODED_RUSTFLAGS are taken out of the command's environment all
+#   the same: what the module is built with is what the tree says.
 # - rustup starts from the working directory too: these crates are built by
 #   the toolchain packages/rust-toolchain.toml names (the toolchain of record
 #   for services), unless RUSTUP_TOOLCHAIN names one. The packages that
@@ -1632,7 +1633,7 @@ cargo_psibase_package(
 #   (blst is C). A crate with no C in it never starts it.
 # - What the module is built from is listed as cargo_psibase_package lists a
 #   package's (cargo-package-inputs.mjs, _psibase_crate_files): every file
-#   of the crate, its .cargo/config.toml among them, and of every crate it
+#   of the crate, its manifest among them, and of every crate it
 #   depends on by path (rust/psibase, psio, ...), with their workspaces'
 #   manifests and lock files; cargo-psibase; and the tester, which writes
 #   the schema. So a change in the SDK builds the service again.

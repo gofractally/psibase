@@ -1128,6 +1128,40 @@ fn what_the_stored_checkers_use() {
     }
 }
 
+/// The unsigned number at `at` of a module's bytes, in its coding of 7
+/// bits a byte; `at` is moved past it.
+fn leb(bytes: &[u8], at: &mut usize) -> u64 {
+    let (mut value, mut shift) = (0u64, 0);
+    loop {
+        let byte = bytes[*at];
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            return value;
+        }
+    }
+}
+
+/// The 64 KiB pages the one memory of `module` is made with.
+fn memory_pages(module: &[u8]) -> u64 {
+    assert_eq!(module[..8], *b"\0asm\x01\0\0\0");
+    let mut at = 8;
+    while at < module.len() {
+        let id = module[at];
+        at += 1;
+        let size = leb(module, &mut at) as usize;
+        if id == 5 {
+            assert_eq!(leb(module, &mut at), 1, "one memory");
+            // (its flags: whether it names a maximum)
+            at += 1;
+            return leb(module, &mut at);
+        }
+        at += size;
+    }
+    panic!("the module has no memory");
+}
+
 /// The global section of `module` (where it lies in the module, from its
 /// id to its end) and what its one global starts as.
 ///
@@ -1136,18 +1170,6 @@ fn what_the_stored_checkers_use() {
 /// The stack is first in the memory, the data after it: the stack's top is
 /// also its size. Anything else stops here.
 fn stack_pointer(module: &[u8]) -> (std::ops::Range<usize>, u32) {
-    fn leb(bytes: &[u8], at: &mut usize) -> u64 {
-        let (mut value, mut shift) = (0u64, 0);
-        loop {
-            let byte = bytes[*at];
-            *at += 1;
-            value |= u64::from(byte & 0x7f) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                return value;
-            }
-        }
-    }
     assert_eq!(module[..8], *b"\0asm\x01\0\0\0");
     let mut at = 8;
     while at < module.len() {
@@ -1602,7 +1624,61 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
 
 /// The 64 KiB pages the instance of each stored module holds: what its
 /// memory is made with (none of them grows it in a check).
-const PAGES: [(&str, u64); 4] = [("K1", 1), ("R1", 1), ("BLS", 1), ("P-384", 17)];
+const PAGES: [(&str, u64); 4] = [("K1", 1), ("R1", 1), ("BLS", 1), ("P-384", 1)];
+
+/// HOW EACH STORED CHECKER IS BUILT: the folder of its crate under
+/// `packages/system`, and the size of the stack its manifest names there
+/// (`[package.metadata.psibase] stack-size`, which cargo-psibase gives to
+/// the linker of the module): the smallest power of two that holds twice
+/// the deepest a check was measured to go
+/// (`measure_how_deep_each_checkers_stack_goes`).
+const STACKS: [(&str, &str, u32); 4] = [
+    ("K1", "VerifyK1/service-rs", 32_768),
+    ("R1", "VerifyR1/service-rs", 16_384),
+    ("BLS", "VerifyBls/service-rs", 32_768),
+    ("P-384", "VerifyP384/service", 16_384),
+];
+
+/// THE STORED CHECKERS ARE BUILT WITH THE STACKS THEIR MANIFESTS NAME, AND
+/// HOLD THE PAGES PINNED HERE. The stack lies first in a module's memory
+/// and the stack pointer starts at its top: where it starts is the size of
+/// the stack. A checker built without its key gets the linker's stack of
+/// 1 MiB and is made with 17 pages or more, which is more than the default
+/// limits for proofs give a claim's code (`claims-build.md`, 4.1,
+/// "Memory"); a manifest whose key was changed without the module being
+/// built and stored again fails here too.
+#[test]
+fn the_stored_checkers_have_the_stacks_their_manifests_name() {
+    let stored = [
+        VERIFY_K1_WASM,
+        VERIFY_R1_WASM,
+        VERIFY_BLS_WASM,
+        VERIFY_384_WASM,
+    ];
+    let system = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/system");
+    for (((name, folder, stack), (paged, pages)), module) in STACKS.iter().zip(&PAGES).zip(stored) {
+        assert_eq!(name, paged);
+        let manifest = system.join(folder).join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+        let named: Vec<u32> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("stack-size = "))
+            .map(|bytes| bytes.trim().parse().unwrap())
+            .collect();
+        assert_eq!(named, [*stack], "{name}: the stack its manifest names");
+        assert_eq!(
+            stack_pointer(module).1,
+            *stack,
+            "{name}: where the stored module's stack pointer starts"
+        );
+        assert_eq!(
+            memory_pages(module),
+            *pages,
+            "{name}: the pages its memory is made with"
+        );
+    }
+}
 
 /// What every kind of input counted when this was last measured, for each
 /// stored module: the kinds in the order they are given, each with the

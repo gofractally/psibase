@@ -1471,6 +1471,7 @@ async fn build_service(
     ui_events_file: &Path,
     query_file: &Path,
     dep_dirs: &HashSet<PathBuf>,
+    stack: Option<u64>,
 ) -> Result<(), Error> {
     // WHICH LIBRARY THE SERVICE WAS MADE FROM, not which file is newer.
     // Cargo keeps every build of a crate (one for each set of features
@@ -1481,17 +1482,19 @@ async fn build_service(
     // The hash of the library the service was made from is written beside
     // the service when the service and its schema are complete; the
     // service is made again when that is not the hash of `lib` (or there
-    // is none: a service made before this was recorded).
+    // is none: a service made before this was recorded). The stack the
+    // service names is in the record too (`made_from_record`).
     let made_from = service_made_from_path(output_file);
     let lib_hash = {
         let lib = lib.to_owned();
         spawn_blocking(move || file_sha256(&lib)).await??
     };
+    let record = made_from_record(&lib_hash, stack);
     if output_file.exists()
         && schema_file.exists()
         && ui_events_file.exists()
         && query_file.exists()
-        && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded.trim() == lib_hash)
+        && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded == record)
     {
         return Ok(());
     }
@@ -1508,18 +1511,8 @@ async fn build_service(
 
     let manifest = write_service_crate(tmp_crate.path())?;
 
-    let mut rustc_args = Vec::new();
-    rustc_args.push("--extern".into());
-    let mut dep = OsString::from("service=");
-    dep.push(lib);
-    rustc_args.push(dep);
-    for dir in dep_dirs {
-        rustc_args.push("-L".into());
-        let mut libpath = OsString::from("dependency=");
-        libpath.push(dir);
-        rustc_args.push(libpath);
-    }
-    let files = build_service_impl(&manifest, "--lib", &rustc_args).await?;
+    let rustc_args = wrapper_rustc_args(lib, dep_dirs, stack);
+    let files = build_service_impl(&manifest, "--lib", &rustc_args.module).await?;
     the_one_module(&files, "the service")?;
     let output_file_copy = output_file.to_owned();
     spawn_blocking(move || {
@@ -1531,7 +1524,7 @@ async fn build_service(
         )
     })
     .await??;
-    let schema_gen = build_service_impl(&manifest, "--bins", &rustc_args).await?;
+    let schema_gen = build_service_impl(&manifest, "--bins", &rustc_args.schema_generator).await?;
     the_one_module(&schema_gen, "its schema generator")?;
     let schema_gen_file = schema_gen[0].clone();
     spawn_blocking(move || process(&schema_gen_file, None, TESTER_EXPORTS, &schema_gen_file))
@@ -1555,7 +1548,7 @@ async fn build_service(
     .await?;
     // The same for the schema of its GraphQL queries: the third run.
     generated(&args.psitest, &schema_gen[0], &["query"], query_file).await?;
-    fs::write(&made_from, format!("{lib_hash}\n"))
+    fs::write(&made_from, record)
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
 }
@@ -1601,6 +1594,56 @@ fn the_one_module<'a>(files: &'a [PathBuf], what: &str) -> Result<&'a Path, Erro
     }
 }
 
+/// What a service is recorded to be made from (`<service>.wasm.from`):
+/// the hash of its library, and the stack it names where it names one
+/// (`[package.metadata.psibase] stack-size`), so that a service whose
+/// stack changed is made again. A service that names none is recorded as
+/// it was before there was such a key.
+fn made_from_record(lib_hash: &str, stack: Option<u64>) -> String {
+    match stack {
+        Some(bytes) => format!("{lib_hash} stack-size={bytes}\n"),
+        None => format!("{lib_hash}\n"),
+    }
+}
+
+/// The arguments the compiler of the crate generated around a service is
+/// given, for each of the two things built from it.
+struct WrapperArgs {
+    /// For the service's module
+    module: Vec<OsString>,
+    /// For the program that writes the service's schema
+    schema_generator: Vec<OsString>,
+}
+
+/// THE STACK A SERVICE NAMES IS GIVEN TO THE LINKER OF ITS MODULE, and to
+/// nothing else: `stack` is `[package.metadata.psibase] stack-size`, in
+/// bytes. The program that writes the schema runs in the tester and is
+/// linked as it was. (The flag is an argument of this one compiler, not a
+/// `rustflags` of the build: it reaches no other crate and hangs on no
+/// working directory.)
+fn wrapper_rustc_args(lib: &Path, dep_dirs: &HashSet<PathBuf>, stack: Option<u64>) -> WrapperArgs {
+    let mut rustc_args: Vec<OsString> = Vec::new();
+    rustc_args.push("--extern".into());
+    let mut dep = OsString::from("service=");
+    dep.push(lib);
+    rustc_args.push(dep);
+    for dir in dep_dirs {
+        rustc_args.push("-L".into());
+        let mut libpath = OsString::from("dependency=");
+        libpath.push(dir);
+        rustc_args.push(libpath);
+    }
+    let mut module = rustc_args.clone();
+    if let Some(bytes) = stack {
+        module.push("-C".into());
+        module.push(format!("link-arg=-zstack-size={bytes}").into());
+    }
+    WrapperArgs {
+        module,
+        schema_generator: rustc_args,
+    }
+}
+
 /// Where the hash of the library a service was made from is kept:
 /// `<service>.wasm.from`, beside the service.
 fn service_made_from_path(service: &Path) -> PathBuf {
@@ -1642,6 +1685,16 @@ async fn build(
     packages: &[&Package],
     extra: &[&PackageId],
 ) -> Result<Vec<ServiceArtifacts>, Error> {
+    // The stack each service names, read before anything is built: a
+    // manifest that names one that cannot be is refused here.
+    let mut stacks = Vec::new();
+    for package in packages {
+        stacks.push(
+            package::get_metadata(package)
+                .and_then(|metadata| metadata.stack_size())
+                .with_context(|| format!("package {}", package.name))?,
+        );
+    }
     let mut command = tokio::process::Command::new(get_cargo());
     service_rustflags(&mut command);
     command
@@ -1681,6 +1734,7 @@ async fn build(
             let ui_events = ui_events.clone();
             let query = query.clone();
             let files = &files;
+            let stack = stacks[f.package_index];
             running
                 .push(async move {
                     build_service(
@@ -1691,6 +1745,7 @@ async fn build(
                         &ui_events,
                         &query,
                         &files.dep_dirs,
+                        stack,
                     )
                     .await
                     .with_context(|| format!("Failed to build service {}", service.display()))
@@ -2446,6 +2501,59 @@ checksum = "abcdef01"
         let refusal = notices_outcome(&one, true).unwrap_err();
         assert!(refusal.contains(rustc_wrapper::STRICT), "{refusal}");
         assert!(refusal.contains("up to date"), "{refusal}");
+    }
+
+    /// THE STACK A SERVICE NAMES (`[package.metadata.psibase] stack-size`)
+    /// is given to the linker of its module, and to nothing else: the
+    /// program that writes its schema is linked as it was.
+    #[test]
+    fn the_stack_a_service_names_is_on_the_link_of_its_module_and_nowhere_else() {
+        let lib = Path::new("/t/release/libservice.rlib");
+        let dirs: HashSet<PathBuf> = [PathBuf::from("/t/release/deps")].into();
+        let names_a_stack = |args: &[OsString]| {
+            args.iter()
+                .any(|arg| arg.to_string_lossy().contains("stack-size"))
+        };
+        let without = wrapper_rustc_args(lib, &dirs, None);
+        assert!(!names_a_stack(&without.module));
+        assert!(!names_a_stack(&without.schema_generator));
+        assert_eq!(without.module, without.schema_generator);
+        for bytes in [16_384u64, 32_768, 262_144] {
+            let with = wrapper_rustc_args(lib, &dirs, Some(bytes));
+            // (the linker's argument, as one argument of the compiler's)
+            let link: [OsString; 2] =
+                ["-C".into(), format!("link-arg=-zstack-size={bytes}").into()];
+            assert_eq!(
+                with.module,
+                [without.module.as_slice(), link.as_slice()].concat(),
+                "{bytes}"
+            );
+            assert_eq!(with.schema_generator, without.schema_generator, "{bytes}");
+        }
+    }
+
+    /// A service is made again when the stack it names changed: the stack
+    /// is part of what it is recorded to be made from. A service that
+    /// names none is recorded as it was before there was such a key.
+    #[test]
+    fn a_changed_stack_is_a_changed_made_from() {
+        const LIB: &str = "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef";
+        assert_eq!(made_from_record(LIB, None), format!("{LIB}\n"));
+        assert_eq!(
+            made_from_record(LIB, Some(16_384)),
+            format!("{LIB} stack-size=16384\n")
+        );
+        let records =
+            [None, Some(16u64), Some(16_384), Some(32_768)].map(|s| made_from_record(LIB, s));
+        for (i, one) in records.iter().enumerate() {
+            for other in &records[i + 1..] {
+                assert_ne!(one, other);
+            }
+        }
+        assert_ne!(
+            made_from_record(LIB, Some(16_384)),
+            made_from_record(&LIB.replace('5', "6"), Some(16_384))
+        );
     }
 
     #[test]
