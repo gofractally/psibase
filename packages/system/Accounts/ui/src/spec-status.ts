@@ -191,7 +191,7 @@ export const SPEC: SpecRow[] = [
         where: SLOTS,
         needs: `${SLOTS_NEEDS} What can be shown before that (class b): ONE card for the account's one auth service, from the accounts plugin reading its own service's \`getAccount(account).authService\`.`,
         hooks: ["watchSlots"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:113-163 (the plugin's calls: none reads the accounts service)`],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
     },
     {
         id: "manager.card",
@@ -640,7 +640,7 @@ export const SPEC: SpecRow[] = [
         where: "a file chooser for an app's page; and the App Store has no upgrade",
         needs: "Not on the Accounts page in the design. Today it works in accounts' terminal view (choose a file, see it checked, confirm: the plugin's `choose_program` and `replace_program`), and the live page says in one sentence that it is done there. For the App Store to take it over: (1) the host shows its file chooser for a page in a browser (Home's frame, on the plugin's behalf: the page never holds the file); (2) the App Store's publisher page installs a version of a package (packages `postinstall` and setcode through accounts' plugin, which stays the guard: the \"Apps you always trust\" rows); (3) then accounts' terminal view drops its own replacing and points to the App Store.",
         hooks: [],
-        evidence: [`${ACCOUNTS_API}:141 (choose_program)`, `${ACCOUNTS_API}:148 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:134 (the terminal view: choose_program)"],
+        evidence: [`${ACCOUNTS_API}:206 (choose_program)`, `${ACCOUNTS_API}:213 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:150 (the terminal view: choose_program)"],
     },
     {
         id: "services.none",
@@ -665,12 +665,19 @@ export const SPEC: SpecRow[] = [
     {
         id: "services.requests",
         screen: "Services",
-        item: "Another app asks to update a service: Allow / Don't allow / Always trust",
+        item: "Another app asks to update a service, or to publish an account's pages or take them down: Allow / Don't allow / Always trust",
         class: "a",
         where: "",
         needs: "",
-        hooks: ["watchRequests", "answerRequest", "onPresent"],
-        evidence: [`${ACCOUNTS_API}:155 (live: the query "requests", answered from what the plugin holds and pushed again when a decision is written)`, `${ACCOUNTS_API}:159 (answer_request)`, "packages/system/Accounts/ui/src/queries/requests.graphql", `${ACCOUNTS_API}:84-86 (the question's words are the plugin's: "replace the program of")`],
+        hooks: ["watchRequests", "watchPageRequests", "answerRequest", "onPresent"],
+        evidence: [
+            `${ACCOUNTS_API}:220 (live: the queries "requests" and "pageRequests", answered from what the plugin holds and pushed again when a decision is written)`,
+            `${ACCOUNTS_API}:226 (answer_request: of either kind of request)`,
+            "packages/system/Accounts/ui/src/queries/requests.graphql",
+            "packages/system/Accounts/ui/src/queries/page-requests.graphql",
+            `${ACCOUNTS_API}:108-116 (the question's words are the plugin's: "replace the program of")`,
+            `${ACCOUNTS_API}:121-151 (and about pages: "publish the pages of", "take down the pages of", which has no "always")`,
+        ],
     },
     {
         id: "services.trusted",
@@ -679,8 +686,15 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["watchTrusted", "distrust"],
-        evidence: [`${ACCOUNTS_API}:155 (live: the query "trusted")`, `${ACCOUNTS_API}:161 (distrust)`, "packages/system/Accounts/ui/src/queries/trusted.graphql", "packages/system/Accounts/client-plugin/src/lib.rs:40-67 (the rows are the accounts plugin's own: Asked, Trusted)"],
+        hooks: ["watchTrusted", "distrust", "watchTrustedPages", "distrustEntry"],
+        evidence: [
+            `${ACCOUNTS_API}:220 (live: the queries "trusted" and "trustedPages": the apps trusted to publish pages are a list of their own)`,
+            `${ACCOUNTS_API}:229 (distrust)`,
+            `${ACCOUNTS_API}:250 (distrust_entry: the row's kind is handed back)`,
+            "packages/system/Accounts/ui/src/queries/trusted.graphql",
+            "packages/system/Accounts/ui/src/queries/trusted-pages.graphql",
+            "packages/system/Accounts/client-plugin/src/lib.rs:42-112 (the rows are the accounts plugin's own: Asked, Trusted, AskedEntry, TrustedEntry)",
+        ],
     },
 ];
 

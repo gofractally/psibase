@@ -4,11 +4,13 @@
 //! same steps and words: the tabs it can answer today (Profile, Services;
 //! `model::TABS` says why), replacing the account's program from a
 //! file the person chooses in the terminal's own chooser, the requests of
-//! other apps to replace it, and the apps always trusted to. What is shown
+//! other apps to replace it, and the apps always trusted to; and the same
+//! about the account's pages (the requests to publish them or to take them
+//! down, the apps always trusted to publish them). What is shown
 //! and what each key does is `model` (no terminal in it; tests/screen.rs).
 //! Here: the drawing, and accounts' client plugin behind the model.
 //!
-//! WHAT IT SHOWS OF THE PERSON'S DECISIONS it reads through TWO LIVE QUERIES
+//! WHAT IT SHOWS OF THE PERSON'S DECISIONS it reads through FOUR LIVE QUERIES
 //! on its own app's plugin (`queries`), kept open for as long as the view
 //! is: each is answered again when what it selects changes, and the view
 //! draws the answer. It reads nothing again itself, and takes no event to
@@ -30,7 +32,7 @@ use std::cell::RefCell;
 thread_local! {
     static MODEL: RefCell<Model> = RefCell::new(Model::default());
     static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
-    /// The two live queries, for as long as the view is open.
+    /// The live queries, for as long as the view is open.
     static WATCHES: RefCell<Vec<live::Watch>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -108,6 +110,12 @@ fn watch() {
     let trusted = queries::trusted::Variables {}
         .request()
         .expect("a query without parameters");
+    let page_requests = queries::page_requests::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let trusted_pages = queries::trusted_pages::Variables {}
+        .request()
+        .expect("a query without parameters");
     let watches = vec![
         live::watch(&app, requests, |item| {
             with(|m| m.requests_item(item.map_err(|e| e.text().to_string())));
@@ -115,6 +123,14 @@ fn watch() {
         }),
         live::watch(&app, trusted, |item| {
             with(|m| m.trusted_item(item.map_err(|e| e.text().to_string())));
+            redraw();
+        }),
+        live::watch(&app, page_requests, |item| {
+            with(|m| m.page_requests_item(item.map_err(|e| e.text().to_string())));
+            redraw();
+        }),
+        live::watch(&app, trusted_pages, |item| {
+            with(|m| m.trusted_pages_item(item.map_err(|e| e.text().to_string())));
             redraw();
         }),
     ];
@@ -151,6 +167,12 @@ async fn run(asks: Vec<Ask>) {
             Ask::Distrust { account, app } => {
                 Heard::Distrusted(plugin().distrust(account, app).await.map_err(words))
             }
+            Ask::DistrustEntry { account, app, kind } => Heard::Distrusted(
+                plugin()
+                    .distrust_entry(account, app, kind)
+                    .await
+                    .map_err(words),
+            ),
             Ask::Leave => {
                 term::client().quit();
                 continue;
