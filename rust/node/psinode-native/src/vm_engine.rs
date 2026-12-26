@@ -63,12 +63,22 @@ pub fn set_code(
     Ok(())
 }
 
-/// WHAT A NODE FAILS WITH THAT CANNOT MAKE ITS ENGINES: `why` is what
-/// making them said. One place for the three sets of engines below, and
-/// for a cache made to fail so by a test
+/// WHAT A NODE FAILS WITH THAT CANNOT MAKE ITS ENGINES: ITS OWN FAILURE
+/// ([`Error::Engine`]), with what making them said. It says nothing of
+/// the code that was to run, nor of the block that asked for it: a block
+/// whose check or execution ends with it is left untaken, to be tried
+/// again, and is never marked invalid (`ForkDb::execute_block`), and an
+/// index thread that fails so has failed as a node and not at an event
+/// (`index_threads::is_node_failure`). The failure is kept for the
+/// process, so every later block that needs the engines ends the same
+/// way: raised as a block's own failure, as it once was, it made a node
+/// refuse good blocks for a fault of its own.
+///
+/// One place for the three sets of engines below, and for a cache made
+/// to fail so by a test
 /// ([`WasmCache::new_without_claim_engines_for_test`]).
 fn engines_unmade(why: &str) -> Error {
-    Error::msg(why)
+    Error::Engine(why.to_string())
 }
 
 /// The engines of this process (C++ `runtimes(debug)`, a function-local

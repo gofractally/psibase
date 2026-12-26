@@ -9828,17 +9828,26 @@ fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
             &psio::to_pssz(&burner_row),
         )),
     );
-    let mut producer = Node::new("claim-engines-unmade-made");
-    let first = producer.produce(Vec::new(), Vec::new());
-    let second = producer.produce(vec![stores], Vec::new());
-    // (taken from the producer's queue: checked, its claim's code run)
-    let with_a_claim = claims_trx(
-        producer.head_slot(),
-        one,
-        &[burns(id_number(&burner_row), BURNER_FIXED)],
-        None,
-    );
-    let third = producer.produce(vec![with_a_claim], Vec::new());
+    // ONE NODE AT A TIME: a node's store reserves a great range of
+    // addresses for as long as it is open, the tests of this file run side
+    // by side in one process, and a process that has no addresses left
+    // for an instance's memory ends (`psizam::engine`, `node_failure`). So
+    // the producer's store is closed once its blocks are made, and each
+    // node's before the next is opened.
+    let (first, second, third) = {
+        let mut producer = Node::new("claim-engines-unmade-made");
+        let first = producer.produce(Vec::new(), Vec::new());
+        let second = producer.produce(vec![stores], Vec::new());
+        // (taken from the producer's queue: checked, its claim's code run)
+        let with_a_claim = claims_trx(
+            producer.head_slot(),
+            one,
+            &[burns(id_number(&burner_row), BURNER_FIXED)],
+            None,
+        );
+        let third = producer.produce(vec![with_a_claim], Vec::new());
+        (first, second, third)
+    };
     assert_eq!(third.block.transactions.len(), 1 + 1);
     let id = psibase::block_id(&third.block.header);
     // A node that holds the chain before the block, and is given it
@@ -9873,12 +9882,14 @@ fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
         );
         node
     };
-    let node = given("claim-engines-unmade-whole", true, false);
-    assert_eq!(*node.db.get_head_state().block_id(), id);
-    assert!(node.db.untaken().is_none());
-    let node = given("claim-engines-unmade-trusts", false, true);
-    assert_eq!(*node.db.get_head_state().block_id(), id);
-    assert!(node.db.untaken().is_none());
+    for (name, engines, trusts) in [
+        ("claim-engines-unmade-whole", true, false),
+        ("claim-engines-unmade-trusts", false, true),
+    ] {
+        let node = given(name, engines, trusts);
+        assert_eq!(*node.db.get_head_state().block_id(), id, "{name}");
+        assert!(node.db.untaken().is_none(), "{name}");
+    }
     let node = given("claim-engines-unmade-checks", false, false);
     assert_eq!(
         *node.db.get_head_state().block_id(),

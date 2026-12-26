@@ -4300,6 +4300,33 @@ node asks them is below ("What a check costs a node").
   | 26b | the same, with the stack at that floor or above: a function that is entered costs more stack than the run has left; an operator costs more than the gas the run has left | `stack overflow`; `a run is over the budget` | the code as it runs | (iii) |
 
   - A failure of the node's database may come from any read above. It is NODE.
+  - WHAT A BLOCK'S DOOR DOES WITH EACH `NODE` LINE. A failure that is the node's own
+    says nothing of the block: the block is left as it is and tried again, and is
+    NEVER marked invalid. A node that marked it would refuse a good block with
+    everything built on it, for a fault of its own. The door decides by the KIND of
+    the error it is handed, not by its words (`ForkDb::execute_block`): `Error::Other`
+    is the block's own failure and marks it invalid with what builds on it; every
+    other kind is the node's (`index_threads::is_node_failure`, the closed list). So
+    each NODE line is held to the kind it is raised with:
+    - a failure of the database: `Error::Storage`, or `Error::StorageFull` where the
+      store has no room. The block is not marked; the error goes back to the node,
+      which stops.
+    - line 9, a time limit: `Error::Timeout`. The block is left untaken. (A block that
+      is applied sets none.)
+    - line 14, the engines for claims cannot be made: `Error::Engine`. The block is
+      left untaken, and is the block the node holds to try again (`ForkDb::untaken`):
+      `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken`. AS FIRST
+      BUILT THIS WAS RAISED AS `Error::Other`. A node that could not make those
+      engines marked a good block with a claim invalid, and every later block with a
+      claim the same way, since the failure is kept for the process: it left its
+      chain for a fault of its own. Found by the second reading of this list, which
+      asked of the mark NODE what the door does with it. The engines of services and
+      of the index threads fail by the same function now (`vm_engine::engines_unmade`).
+    - line 15, a thread that does not load modules: `Error::Other`, with the node's
+      cause. IT IS NEVER RAISED AT A BLOCK'S DOOR: only a cache made for a thread that
+      answers requests puts a load off (`WasmCache::deferring`), and the thread that
+      executes blocks has none such. Were it raised there it would mark the block.
+    - line 24, no memory for an instance: the process ends, and no block is judged.
   - Lines 2 to 4 are entered only where a pre-check of this node left a token (4.5).
     Before the check is entered a node that checks asks its node-local services for
     such tokens (`call_preverify`); what a service fails with there refuses nothing: the
