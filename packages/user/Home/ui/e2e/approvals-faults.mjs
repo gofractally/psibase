@@ -11,6 +11,13 @@ const DOCK = "src/dock.css";
 const ROLES = "src/roles.css";
 const SAID = "src/background.css";
 const MOCK = "src/approvals-mock.ts";
+/** An app that asked again at once: what keeps the small bar's room over the window, and the dummy-hooks page's picture of it. */
+const ROOM = "src/bar-room.ts";
+const AGAIN = "src/second-ask-mock.ts";
+const UNDER = `#ask, body[data-width="narrow"] #ask { padding-top: var(--bar-room, 0px); }`;
+const WRITES = "ask.style.setProperty(BAR_ROOM, `${high}px`);";
+const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px);";
+const ENDS = "if (mine === moves) ask.toggleAttribute(MOVED, false);";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
 const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.forWhom} about what ${namedApp(at.asker.app, at.asker.name)} wants to send · ${at.path}`,";
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
@@ -50,6 +57,22 @@ const FAULTS = [
     { name: "the reason is not said to be anybody's", file: MADE, find: "by: `${name}'s sign-in service gave this reason:`", put: `by: ""` },
     { name: "the reason is not set apart as somebody else's", file: MADE, find: `el("blockquote", { class: "app-said", id: "ask-said-text" }, said.text)`, put: `el("blockquote", { id: "ask-said-text" }, said.text)` },
     { name: "the reason pushes Close out of the window", file: ROLES, find: "#ask-said { display: grid; gap: 6px; }", put: "#ask-said { display: grid; gap: 6px; padding-top: 100vh; }" },
+    // ---- an app asked again at once: the small bar has room of its own over the window (issue 3212) ----
+    { name: "asked again: the bar lies over the window's title bar, as it did", file: DOCK, find: UNDER, put: "" },
+    { name: "asked again: on a phone the bar lies over the title bar", file: DOCK, find: UNDER, put: "#ask { padding-top: var(--bar-room, 0px); }" },
+    { name: "asked again: on a wide window the bar lies over the title bar", file: DOCK, find: UNDER, put: `body[data-width="narrow"] #ask { padding-top: var(--bar-room, 0px); }` },
+    { name: "asked again: the window starts four pixels too high, under the bar's edge", file: ROOM, find: WRITES, put: "ask.style.setProperty(BAR_ROOM, `${high - 4}px`);" },
+    { name: "asked again: the bar's height is taken without its padding", file: ROOM, find: "?.borderBoxSize[0]?.blockSize", put: "?.contentBoxSize[0]?.blockSize" },
+    { name: "asked again: the bar's answers are pushed out of the window", file: DOCK, find: "#bar #block-offer b { font-weight: 600; }", put: "#bar #block-offer ~ button { position: relative; left: 100vw; }\n#bar #block-offer b { font-weight: 600; }" },
+    { name: "asked again: the page's body is too low for its first answer", file: DOCK, find: BODY, put: "#ask-body { position: relative; flex: 0 1 80px;" },
+    { name: "asked again: a page taller than the room does not give way", file: DOCK, find: BODY, put: "#ask-body { position: relative; flex: 0 0 calc(var(--ask-h) + 1px);" },
+    { name: "asked again: a window that was moved takes a press at once", file: DOCK, find: "#ask[data-moved] > * { pointer-events: none; }", put: "#ask[data-moved] > * { pointer-events: auto; }" },
+    { name: "asked again: a window that was moved is never marked as held", file: ROOM, find: "        ask.toggleAttribute(MOVED, true);\n", put: "" },
+    { name: "asked again: the moment a moved window is held for never ends", file: ROOM, find: ENDS, put: "if (mine !== moves) ask.toggleAttribute(MOVED, false);" },
+    { name: "asked again: the moment after the bar goes never ends", file: ROOM, find: ENDS, put: "if (mine === 1) ask.toggleAttribute(MOVED, false);" },
+    { name: "asked again: the room of a bar that is gone is kept", file: ROOM, find: WRITES, put: "if (high) ask.style.setProperty(BAR_ROOM, `${high}px`);" },
+    { name: "asked again: the dummy-hooks page does not keep the bar's room", file: AGAIN, find: "        barRoom(bar, ask, HOLD_MS, inPage);\n", put: "" },
+    { name: "asked again: an error is thrown whenever its picture is drawn", file: AGAIN, find: `        if (!named) return;\n`, put: `        if (!named) return;\n        queueMicrotask(() => {\n            throw new Error("planted");\n        });\n` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

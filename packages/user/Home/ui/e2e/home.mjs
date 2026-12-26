@@ -1470,7 +1470,8 @@ const windowUp = async () => {
  */
 const declineIt = async () => {
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.)
+    await page.waitForSelector("#ask:not(.hold):not([data-moved])", { timeout: T });
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
