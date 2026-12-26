@@ -283,15 +283,32 @@ def claim_gas_put(before, block, key, value):
     return None
 
 
-def claim_gas_changed_by(written, pattern, counted, called):
+PAGES_A_SETUP = 4
+
+
+def page(setup):
+    """What one 64 KiB page of memory that an instance of verify code holds costs: the setup
+    divided by 4, rounded down."""
+    return setup // PAGES_A_SETUP
+
+
+def run_used(setup, counted, called, pages):
+    """What a claim's run used under a pair: what it counted, the setup of each code it called,
+    and the charge of each page its instances held."""
+    return counted + called * setup + pages * page(setup)
+
+
+def claim_gas_changed_by(written, pattern, counted, called, pages):
     """What a put that CHANGES the pair to `written` is refused with for the transaction that
     makes it, or None: the transaction's own proofs have to be accepted under the pair it
     writes. `pattern` is its claimBudget; for each of its claims, `counted` is what the claim's
-    run used but for the setup of the codes it called, and `called` how many codes it called.
-    The runs are not made again: under `written` a run used counted + called * its setup."""
+    run used but for what hangs on the pair, `called` how many codes it called (each drew one
+    setup) and `pages` how many pages of memory its instances held (each drew a quarter of the
+    setup). The runs are not made again: under `written` a run used
+    counted + called * setup + pages * (setup // 4)."""
     if not counted:
         return ROW_NO_CLAIM
-    used = [c + k * written[1] for c, k in zip(counted, called)]
+    used = [run_used(written[1], c, k, g) for c, k, g in zip(counted, called, pages)]
     _, outcome = budget_outcome(written[0], written[1], pattern, used)
     if outcome != "accepted":
         return ROW_NOT_ACCEPTED + outcome[len("refused: "):]
@@ -672,53 +689,67 @@ def claim_gas_file():
     changed_by = []
     P = (1_000_000_000, 50_000)
 
-    def by(name, written, pattern, counted, called, why=None):
+    def by(name, written, pattern, counted, called, why=None, pages=None):
         """`why` is written by hand; the function above has to give the same. Every case is a
-        transaction the pair in force accepts: otherwise it never ran."""
-        in_force = [c + k * P[1] for c, k in zip(counted, called)]
+        transaction the pair in force accepts: otherwise it never ran. `pages`: one for each
+        claim where none is given (the least a checker's instance holds)."""
+        if pages is None:
+            pages = [1] * len(counted)
+        in_force = [run_used(P[1], c, k, g) for c, k, g in zip(counted, called, pages)]
         assert budget_outcome(P[0], P[1], pattern, in_force)[1] == "accepted", name
-        got = claim_gas_changed_by(written, pattern, counted, called)
+        got = claim_gas_changed_by(written, pattern, counted, called, pages)
         assert got == why, (name, got, why)
         case = {"name": name,
                 "inForce": {"limit": str(P[0]), "setup": str(P[1])},
                 "written": {"limit": str(written[0]), "setup": str(written[1])},
                 "claimBudget": pattern,
-                "counted": [str(c) for c in counted], "called": called,
+                "counted": [str(c) for c in counted], "called": called, "pages": pages,
                 "usedInForce": [str(u) for u in in_force],
-                "usedWritten": [str(c + k * written[1]) for c, k in zip(counted, called)],
+                "usedWritten": [str(run_used(written[1], c, k, g))
+                                for c, k, g in zip(counted, called, pages)],
                 "gasWritten": str(gas(written[0], pattern)),
                 "outcome": "refused" if why else "accepted"}
         if why:
             case["why"] = why
         changed_by.append(case)
 
+    # A claim's own instance holds a page, 12,500 under P: a run that counted 287,500 used
+    # 300,000.
     one = smallest(P[0], 1_000_000)      # one claim, with room: 50,000 and a run of 300,000
     two = smallest(P[0], 700_000)        # two claims: 100,000 and two runs of 300,000
     under_setup = ROW_NOT_ACCEPTED + "the budget is under the setup of its claims"
     run_over = ROW_NOT_ACCEPTED + "a run is over the budget"
     together_over = ROW_NOT_ACCEPTED + "the runs together are over the budget"
     by("a larger limit and another setup: the transaction fits under both", (2_000_000_000, 60_000),
-       one, [300_000], [0])
+       one, [287_500], [0])
     by("half the limit: the same budget is half the gas, and still covers it",
-       (500_000_000, 50_000), one, [300_000], [0])
+       (500_000_000, 50_000), one, [287_500], [0])
     by("a setup above the limit: nothing with a claim would pass again", (10, 11), one,
-       [300_000], [0], under_setup)
-    by("a setup the budget does not cover", (1_000_000_000, 2_000_000), one, [300_000], [0],
+       [287_500], [0], under_setup)
+    by("a setup the budget does not cover", (1_000_000_000, 2_000_000), one, [287_500], [0],
        under_setup)
     by("a limit under what the transaction's own run used, the whole limit stated",
        (299_999, 0), 0xFFFF, [300_000], [0], run_over)
     by("a limit that is exactly what the run used, the whole limit stated", (300_000, 0),
        0xFFFF, [300_000], [0])
     by("a tenth of the limit: the same budget no longer covers the run",
-       (100_000_000, 50_000), one, [300_000], [0], run_over)
+       (100_000_000, 50_000), one, [287_500], [0], run_over)
     by("two claims: each run inside the new pair, the two together over",
-       (1_000_000_000, 100_000), two, [300_000, 300_000], [0, 0], together_over)
-    by("two claims: the new pair covers both", (1_000_000_000, 50_001), two,
-       [300_000, 300_000], [0, 0])
-    by("a run that called two codes is counted with the new setup for each: over",
-       (1_000_000_000, 300_000), one, [200_000], [2], run_over)
+       (1_000_000_000, 100_000), two, [287_500, 287_500], [0, 0], together_over)
+    by("two claims: the new pair covers both (its setup is no multiple of 4: a page is the "
+       "quarter rounded down, 12,500)", (1_000_000_000, 50_001), two,
+       [287_500, 287_500], [0, 0])
+    by("a run that called two codes is counted with the new setup for each, and each of its "
+       "three instances with the new page: over",
+       (1_000_000_000, 300_000), one, [200_000], [2], run_over, pages=[3])
     by("a run that called two codes, a new setup it still fits under",
-       (1_000_000_000, 200_000), one, [200_000], [2])
+       (1_000_000_000, 200_000), one, [200_000], [2], pages=[3])
+    by("the pages alone: a run whose instance held 40 pages is over under a larger setup",
+       (1_000_000_000, 100_000), one, [200_000], [0], run_over, pages=[40])
+    by("the pages alone, under a setup the run still fits",
+       (1_000_000_000, 60_000), one, [200_000], [0], pages=[40])
+    by("a setup of 3: a page costs nothing (3 / 4 rounded down), and the run fits to the unit",
+       (300_003, 3), 0xFFFF, [300_000], [0], pages=[1000])
     by("no claim: a transaction that shows nothing changes no pair", (2_000_000_000, 60_000),
        0, [], [], ROW_NO_CLAIM)
     by("no claim, only the setup changed", (1_000_000_000, 50_001), 0, [], [], ROW_NO_CLAIM)
@@ -740,9 +771,12 @@ def claim_gas_file():
                 "to besides, by the transaction that makes it (written, and not built in any "
                 "node): the transaction has a claim, and its own proofs are accepted under the "
                 "pair it writes, `written`, as they were under the pair in force, `inForce`. "
-                "For each of its claims `counted` is what the claim's run used but for the "
-                "setup of the codes it called and `called` how many codes it called; a run "
-                "used counted + called * setup under a pair (`usedInForce`, `usedWritten`), "
+                "For each of its claims `counted` is what the claim's run used but for what "
+                "hangs on the pair, `called` how many codes it called (each drew one setup) "
+                "and `pages` how many 64 KiB pages of memory its instances held, its own and "
+                "those of the codes it called (each drew a quarter of the setup, rounded "
+                "down: `page`); a run used counted + called * setup + pages * (setup / 4) "
+                "under a pair (`usedInForce`, `usedWritten`), "
                 "and `gasWritten` is what its claimBudget states under the pair written. "
                 "`rows` is what a row of the table in a state delta is "
                 "held to, in the order form, key: a refusal reads `state delta: native table "
@@ -783,8 +817,12 @@ def claim_gas_file():
                  "pair that was in force as its previous pair, that block as changeBlock)",
                  "a put that changes the pair is made by a transaction that has a claim and "
                  "whose own proofs are accepted under the pair it writes, with what its runs "
-                 "used (the setup of each code a run called taken at the new setup): the runs "
-                 "are not made again (`table.changedBy`)"],
+                 "used (the setup of each code a run called and the charge of each page its "
+                 "instances held taken at the new setup): the runs are not made again "
+                 "(`table.changedBy`)",
+                 "a 64 KiB page of memory that an instance of verify code holds costs the "
+                 "setup divided by 4, rounded down (`page`); it is drawn from the run like "
+                 "what the run counts"],
         "top": TOP,
         "reach": REACH,
         "value": [{"pattern": p, "value": value(p)} for p in patterns],
@@ -793,6 +831,8 @@ def claim_gas_file():
         "smallest": [{"limit": str(l), "needed": str(n), "pattern": smallest(l, n)}
                      for l in (TOP, 1_000_000_000, 10**12, 2**64 - 1) for n in needs],
         "inForce": force,
+        "page": [{"setup": str(s), "page": str(page(s))}
+                 for s in (0, 1, 3, 4, 5, 7, 8, 50_000, 50_001, 50_003, 1_000_000, 2**64 - 1)],
         "change": change,
         "budget": budget,
         "table": table,

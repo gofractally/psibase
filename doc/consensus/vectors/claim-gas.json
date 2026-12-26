@@ -8,7 +8,8 @@
   "a transaction with no claim states the budget 0",
   "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`",
   "the record is kept in native table 32 (`table`): a put of its row that keeps the pair keeps the whole record; one that changes the pair is held to the rule above and has to be the record changed in the block it is put in (the pair that was in force as its previous pair, that block as changeBlock)",
-  "a put that changes the pair is made by a transaction that has a claim and whose own proofs are accepted under the pair it writes, with what its runs used (the setup of each code a run called taken at the new setup): the runs are not made again (`table.changedBy`)"
+  "a put that changes the pair is made by a transaction that has a claim and whose own proofs are accepted under the pair it writes, with what its runs used (the setup of each code a run called and the charge of each page its instances held taken at the new setup): the runs are not made again (`table.changedBy`)",
+  "a 64 KiB page of memory that an instance of verify code holds costs the setup divided by 4, rounded down (`page`); it is drawn from the run like what the run counts"
  ],
  "top": 1048512,
  "reach": 1048576,
@@ -774,6 +775,56 @@
    "setupInForce": "60000"
   }
  ],
+ "page": [
+  {
+   "setup": "0",
+   "page": "0"
+  },
+  {
+   "setup": "1",
+   "page": "0"
+  },
+  {
+   "setup": "3",
+   "page": "0"
+  },
+  {
+   "setup": "4",
+   "page": "1"
+  },
+  {
+   "setup": "5",
+   "page": "1"
+  },
+  {
+   "setup": "7",
+   "page": "1"
+  },
+  {
+   "setup": "8",
+   "page": "2"
+  },
+  {
+   "setup": "50000",
+   "page": "12500"
+  },
+  {
+   "setup": "50001",
+   "page": "12500"
+  },
+  {
+   "setup": "50003",
+   "page": "12500"
+  },
+  {
+   "setup": "1000000",
+   "page": "250000"
+  },
+  {
+   "setup": "18446744073709551615",
+   "page": "4611686018427387903"
+  }
+ ],
  "change": [
   {
    "name": "the first change, at any time",
@@ -1045,7 +1096,7 @@
   }
  ],
  "table": {
-  "note": "where a node keeps the record: native table 32 of the database `native`, one row. Its key is the table (2 bytes, most significant first) and the index (1 byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4), least significant byte first: 36 bytes. A chain with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below that have no row before are made with it). `puts` is what a service's put is held to, with `before` the row there (null: none) and `block` the number of the block the put is in, in the order form, key, the record. `changedBy` is what a put that CHANGES the pair is held to besides, by the transaction that makes it (written, and not built in any node): the transaction has a claim, and its own proofs are accepted under the pair it writes, `written`, as they were under the pair in force, `inForce`. For each of its claims `counted` is what the claim's run used but for the setup of the codes it called and `called` how many codes it called; a run used counted + called * setup under a pair (`usedInForce`, `usedWritten`), and `gasWritten` is what its claimBudget states under the pair written. `rows` is what a row of the table in a state delta is held to, in the order form, key: a refusal reads `state delta: native table 32: ` and the text. The row is never removed: a service's removal is refused with `removed`, a delta's with `state delta: native table 32: Unrecognized key in nativeConstrained`",
+  "note": "where a node keeps the record: native table 32 of the database `native`, one row. Its key is the table (2 bytes, most significant first) and the index (1 byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4), least significant byte first: 36 bytes. A chain with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below that have no row before are made with it). `puts` is what a service's put is held to, with `before` the row there (null: none) and `block` the number of the block the put is in, in the order form, key, the record. `changedBy` is what a put that CHANGES the pair is held to besides, by the transaction that makes it (written, and not built in any node): the transaction has a claim, and its own proofs are accepted under the pair it writes, `written`, as they were under the pair in force, `inForce`. For each of its claims `counted` is what the claim's run used but for what hangs on the pair, `called` how many codes it called (each drew one setup) and `pages` how many 64 KiB pages of memory its instances held, its own and those of the codes it called (each drew a quarter of the setup, rounded down: `page`); a run used counted + called * setup + pages * (setup / 4) under a pair (`usedInForce`, `usedWritten`), and `gasWritten` is what its claimBudget states under the pair written. `rows` is what a row of the table in a state delta is held to, in the order form, key: a refusal reads `state delta: native table 32: ` and the text. The row is never removed: a service's removal is refused with `removed`, a delta's with `state delta: native table 32: Unrecognized key in nativeConstrained`",
   "number": 32,
   "key": "002000",
   "default": {
@@ -1393,16 +1444,19 @@
     },
     "claimBudget": 1049,
     "counted": [
-     "300000"
+     "287500"
     ],
     "called": [
      0
+    ],
+    "pages": [
+     1
     ],
     "usedInForce": [
      "300000"
     ],
     "usedWritten": [
-     "300000"
+     "302500"
     ],
     "gasWritten": "2000930",
     "outcome": "accepted"
@@ -1419,10 +1473,13 @@
     },
     "claimBudget": 1049,
     "counted": [
-     "300000"
+     "287500"
     ],
     "called": [
      0
+    ],
+    "pages": [
+     1
     ],
     "usedInForce": [
      "300000"
@@ -1445,16 +1502,19 @@
     },
     "claimBudget": 1049,
     "counted": [
-     "300000"
+     "287500"
     ],
     "called": [
      0
+    ],
+    "pages": [
+     1
     ],
     "usedInForce": [
      "300000"
     ],
     "usedWritten": [
-     "300000"
+     "287502"
     ],
     "gasWritten": "0",
     "outcome": "refused",
@@ -1472,16 +1532,19 @@
     },
     "claimBudget": 1049,
     "counted": [
-     "300000"
+     "287500"
     ],
     "called": [
      0
+    ],
+    "pages": [
+     1
     ],
     "usedInForce": [
      "300000"
     ],
     "usedWritten": [
-     "300000"
+     "787500"
     ],
     "gasWritten": "1000465",
     "outcome": "refused",
@@ -1504,8 +1567,11 @@
     "called": [
      0
     ],
+    "pages": [
+     1
+    ],
     "usedInForce": [
-     "300000"
+     "312500"
     ],
     "usedWritten": [
      "300000"
@@ -1531,8 +1597,11 @@
     "called": [
      0
     ],
+    "pages": [
+     1
+    ],
     "usedInForce": [
-     "300000"
+     "312500"
     ],
     "usedWritten": [
      "300000"
@@ -1552,10 +1621,13 @@
     },
     "claimBudget": 1049,
     "counted": [
-     "300000"
+     "287500"
     ],
     "called": [
      0
+    ],
+    "pages": [
+     1
     ],
     "usedInForce": [
      "300000"
@@ -1579,27 +1651,31 @@
     },
     "claimBudget": 734,
     "counted": [
-     "300000",
-     "300000"
+     "287500",
+     "287500"
     ],
     "called": [
      0,
      0
+    ],
+    "pages": [
+     1,
+     1
     ],
     "usedInForce": [
      "300000",
      "300000"
     ],
     "usedWritten": [
-     "300000",
-     "300000"
+     "312500",
+     "312500"
     ],
     "gasWritten": "700039",
     "outcome": "refused",
     "why": "this transaction's proofs are not accepted under the claim gas pair it writes: the runs together are over the budget"
    },
    {
-    "name": "two claims: the new pair covers both",
+    "name": "two claims: the new pair covers both (its setup is no multiple of 4: a page is the quarter rounded down, 12,500)",
     "inForce": {
      "limit": "1000000000",
      "setup": "50000"
@@ -1610,12 +1686,16 @@
     },
     "claimBudget": 734,
     "counted": [
-     "300000",
-     "300000"
+     "287500",
+     "287500"
     ],
     "called": [
      0,
      0
+    ],
+    "pages": [
+     1,
+     1
     ],
     "usedInForce": [
      "300000",
@@ -1629,7 +1709,7 @@
     "outcome": "accepted"
    },
    {
-    "name": "a run that called two codes is counted with the new setup for each: over",
+    "name": "a run that called two codes is counted with the new setup for each, and each of its three instances with the new page: over",
     "inForce": {
      "limit": "1000000000",
      "setup": "50000"
@@ -1645,11 +1725,14 @@
     "called": [
      2
     ],
+    "pages": [
+     3
+    ],
     "usedInForce": [
-     "300000"
+     "337500"
     ],
     "usedWritten": [
-     "800000"
+     "1025000"
     ],
     "gasWritten": "1000465",
     "outcome": "refused",
@@ -1672,13 +1755,104 @@
     "called": [
      2
     ],
+    "pages": [
+     3
+    ],
     "usedInForce": [
-     "300000"
+     "337500"
     ],
     "usedWritten": [
-     "600000"
+     "750000"
     ],
     "gasWritten": "1000465",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the pages alone: a run whose instance held 40 pages is over under a larger setup",
+    "inForce": {
+     "limit": "1000000000",
+     "setup": "50000"
+    },
+    "written": {
+     "limit": "1000000000",
+     "setup": "100000"
+    },
+    "claimBudget": 1049,
+    "counted": [
+     "200000"
+    ],
+    "called": [
+     0
+    ],
+    "pages": [
+     40
+    ],
+    "usedInForce": [
+     "700000"
+    ],
+    "usedWritten": [
+     "1200000"
+    ],
+    "gasWritten": "1000465",
+    "outcome": "refused",
+    "why": "this transaction's proofs are not accepted under the claim gas pair it writes: a run is over the budget"
+   },
+   {
+    "name": "the pages alone, under a setup the run still fits",
+    "inForce": {
+     "limit": "1000000000",
+     "setup": "50000"
+    },
+    "written": {
+     "limit": "1000000000",
+     "setup": "60000"
+    },
+    "claimBudget": 1049,
+    "counted": [
+     "200000"
+    ],
+    "called": [
+     0
+    ],
+    "pages": [
+     40
+    ],
+    "usedInForce": [
+     "700000"
+    ],
+    "usedWritten": [
+     "800000"
+    ],
+    "gasWritten": "1000465",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a setup of 3: a page costs nothing (3 / 4 rounded down), and the run fits to the unit",
+    "inForce": {
+     "limit": "1000000000",
+     "setup": "50000"
+    },
+    "written": {
+     "limit": "300003",
+     "setup": "3"
+    },
+    "claimBudget": 65535,
+    "counted": [
+     "300000"
+    ],
+    "called": [
+     0
+    ],
+    "pages": [
+     1000
+    ],
+    "usedInForce": [
+     "12800000"
+    ],
+    "usedWritten": [
+     "300000"
+    ],
+    "gasWritten": "300003",
     "outcome": "accepted"
    },
    {
@@ -1694,6 +1868,7 @@
     "claimBudget": 0,
     "counted": [],
     "called": [],
+    "pages": [],
     "usedInForce": [],
     "usedWritten": [],
     "gasWritten": "0",
@@ -1713,6 +1888,7 @@
     "claimBudget": 0,
     "counted": [],
     "called": [],
+    "pages": [],
     "usedInForce": [],
     "usedWritten": [],
     "gasWritten": "0",

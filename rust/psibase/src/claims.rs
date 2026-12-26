@@ -179,7 +179,8 @@ pub mod claim_gas {
     /// by verify-r1 or 536 by verify-k1 as a signer states them
     /// ([`crate::check_need`]), each with its setup. The setup is what making an instance of the
     /// costliest of those three verifiers, starting it and ending it took,
-    /// in the units a run counts.
+    /// in the units a run counts; a quarter of it is what a run pays for
+    /// each 64 KiB page of memory its instances hold ([`page`]).
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
     pub const DEFAULT_SETUP: u64 = 1_000_000;
     pub const DEFAULT_PAIR: Pair = Pair { limit: DEFAULT_LIMIT, setup: DEFAULT_SETUP };
@@ -366,29 +367,62 @@ pub mod claim_gas {
     /// shows nothing of what the new pair lets through, and changes none.
     ///
     /// `pattern` is the transaction's `claimBudget`. `runs` has, for each
-    /// of its claims in their order, what the claim's run used but for the
-    /// `setup` of the codes it called, and how many codes it called (each
-    /// draws `setup` once). The runs are not made again: under `put` a run
-    /// used the first and the second times `put.setup`, and the budget
-    /// rules are those of every transaction ([`run_limit`], [`settle`]).
-    ///
-    /// WRITTEN, AND CALLED BY NOTHING YET: a node holds a put to it where
-    /// it judges the budget of the whole transaction, which is not built.
-    pub fn changed_by(put: Pair, pattern: u16, runs: &[(u64, u64)]) -> Result<(), NotWritten> {
+    /// of its claims in their order, what the check of 4.3 kept of its run
+    /// ([`Run`]). The runs are not made again: under `put` a run used what
+    /// [`Run::used`] says, and the budget rules are those of every
+    /// transaction ([`run_limit`], [`settle`]).
+    pub fn changed_by(put: Pair, pattern: u16, runs: &[Run]) -> Result<(), NotWritten> {
         if runs.is_empty() {
             return Err(NotWritten::NoClaim);
         }
         let limit = run_limit(put, pattern, runs.len()).map_err(NotWritten::NotAccepted)?;
-        let used =
-            |&(counted, called): &(u64, u64)| counted as u128 + called as u128 * put.setup as u128;
-        if runs.iter().any(|run| used(run) > limit as u128) {
+        if runs.iter().any(|run| run.used(put) > limit as u128) {
             return Err(NotWritten::NotAccepted(Refusal::RunOver));
         }
         // (No run is over the limit here, so the sum fits its 128 bits.)
-        if runs.iter().map(used).sum::<u128>() > limit as u128 {
+        if runs.iter().map(|run| run.used(put)).sum::<u128>() > limit as u128 {
             return Err(NotWritten::NotAccepted(Refusal::TogetherOver));
         }
         Ok(())
+    }
+
+    /// A PAGE OF MEMORY IS PAID FOR (`doc/consensus/claims-build.md`, 4.1,
+    /// "Memory"): each 64 KiB page that an instance of verify code holds,
+    /// those its memory is made with and those it grows by, costs the
+    /// chain's `setup` divided by this, ROUNDED DOWN. No third number in
+    /// the chain's record: a chain that sets its `setup` sets its page. A
+    /// `setup` under 4 makes a page free.
+    pub const PAGES_A_SETUP: u64 = 4;
+
+    /// What one page costs under a `setup` ([`PAGES_A_SETUP`]).
+    pub const fn page(setup: u64) -> u64 {
+        setup / PAGES_A_SETUP
+    }
+
+    /// What the check of one claim keeps of its run, apart from the pair
+    /// it was made under: so that what the run used can be said again
+    /// under another pair without making the run again ([`changed_by`]).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Run {
+        /// What the run used but for what hangs on the pair: the engine's
+        /// count and the node's charges for its calls.
+        pub counted: u64,
+        /// How many codes it called: each drew one `setup`.
+        pub called: u64,
+        /// How many 64 KiB pages of memory its instances held, its own
+        /// and those of the codes it called: each drew one [`page`].
+        pub pages: u64,
+    }
+
+    impl Run {
+        /// What the run used under `pair`, beyond the claim's own setup.
+        /// (Each product fits 128 bits; their sum is held at the largest
+        /// number where it does not, which is over every limit.)
+        pub fn used(&self, pair: Pair) -> u128 {
+            (self.counted as u128)
+                .saturating_add(self.called as u128 * pair.setup as u128)
+                .saturating_add(self.pages as u128 * page(pair.setup) as u128)
+        }
     }
 
     /// Why a transaction's proofs are not within its budget.

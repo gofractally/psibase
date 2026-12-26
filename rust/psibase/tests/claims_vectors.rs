@@ -667,28 +667,43 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
         let (in_force, written) = (pair(&case["inForce"]), pair(&case["written"]));
         assert_ne!(in_force, written, "{name}");
         let pattern = n16(&case["claimBudget"]);
-        let runs: Vec<(u64, u64)> = numbers(&case["counted"])
-            .into_iter()
-            .zip(
-                case["called"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_u64().unwrap()),
-            )
-            .collect();
-        assert_eq!(
-            runs.len(),
-            case["called"].as_array().unwrap().len(),
-            "{name}"
-        );
-        // What each run used under either pair: what it counted, and the
-        // setup of each code it called.
-        let used = |pair: Pair| -> Vec<u64> {
-            runs.iter()
-                .map(|(counted, called)| counted + called * pair.setup)
+        let plain = |v: &Value| -> Vec<u64> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
                 .collect()
         };
+        let (counted, called, pages) = (
+            numbers(&case["counted"]),
+            plain(&case["called"]),
+            plain(&case["pages"]),
+        );
+        assert!(
+            counted.len() == called.len() && counted.len() == pages.len(),
+            "{name}"
+        );
+        let runs: Vec<claim_gas::Run> = (0..counted.len())
+            .map(|i| claim_gas::Run {
+                counted: counted[i],
+                called: called[i],
+                pages: pages[i],
+            })
+            .collect();
+        // What each run used under either pair: what it counted, the
+        // setup of each code it called, and a quarter of the setup,
+        // rounded down, for each page its instances held. By hand here,
+        // and the library's `Run::used` has to give the same.
+        let used = |pair: Pair| -> Vec<u64> {
+            runs.iter()
+                .map(|run| run.counted + run.called * pair.setup + run.pages * (pair.setup / 4))
+                .collect()
+        };
+        for pair in [in_force, written] {
+            let by_the_library: Vec<u128> = runs.iter().map(|run| run.used(pair)).collect();
+            let by_hand: Vec<u128> = used(pair).into_iter().map(u128::from).collect();
+            assert_eq!(by_the_library, by_hand, "{name}");
+        }
         assert_eq!(used(in_force), numbers(&case["usedInForce"]), "{name}");
         assert_eq!(used(written), numbers(&case["usedWritten"]), "{name}");
         assert_eq!(
@@ -732,19 +747,64 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
         limit: u64::MAX,
         setup: u64::MAX,
     };
-    assert_eq!(claim_gas::changed_by(most, 0xffff, &[(0, 0)]), Ok(()));
-    assert_eq!(
-        claim_gas::changed_by(most, 0xffff, &[(0, 1)]),
-        Err(claim_gas::NotWritten::NotAccepted(
-            claim_gas::Refusal::RunOver
-        ))
-    );
-    assert_eq!(
-        claim_gas::changed_by(most, 0xffff, &[(u64::MAX, u64::MAX)]),
-        Err(claim_gas::NotWritten::NotAccepted(
-            claim_gas::Refusal::RunOver
-        ))
-    );
+    let run = |counted: u64, called: u64, pages: u64| claim_gas::Run {
+        counted,
+        called,
+        pages,
+    };
+    // (the one claim's own setup is the whole budget: a run of nothing is
+    // within what is left, and a unit, a page or a called code is over)
+    assert_eq!(claim_gas::changed_by(most, 0xffff, &[run(0, 0, 0)]), Ok(()));
+    let over = Err(claim_gas::NotWritten::NotAccepted(
+        claim_gas::Refusal::RunOver,
+    ));
+    for run in [
+        run(1, 0, 0),
+        run(0, 1, 0),
+        run(0, 0, 1),
+        run(u64::MAX, u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(claim_gas::changed_by(most, 0xffff, &[run]), over, "{run:?}");
+    }
+    // Half of it as the setup: 2^63 - 1, so that 2^63 is left for the run,
+    // and a page is 2^61 - 1 (the quarter, rounded down). A called code
+    // and one unit are exactly what is left; four pages are within it by
+    // four units, and five are over.
+    let half = Pair {
+        limit: u64::MAX,
+        setup: u64::MAX / 2,
+    };
+    assert_eq!(claim_gas::page(half.setup), (1 << 61) - 1);
+    for (run, accepted) in [
+        (run(0, 1, 0), true),
+        (run(1, 1, 0), true),
+        (run(2, 1, 0), false),
+        (run(0, 0, 4), true),
+        (run(4, 0, 4), true),
+        (run(5, 0, 4), false),
+        (run(0, 0, 5), false),
+        (run(0, 1, 1), false),
+    ] {
+        assert_eq!(
+            claim_gas::changed_by(half, 0xffff, &[run]),
+            if accepted { Ok(()) } else { over },
+            "{run:?}"
+        );
+    }
+
+    // WHAT A PAGE COSTS: the setup divided by 4, rounded down, case by
+    // case as the file says.
+    let pages = cases(&file, "page");
+    assert!(pages.len() >= 10);
+    for case in pages {
+        let setup = n64(&case["setup"]);
+        assert_eq!(
+            claim_gas::page(setup),
+            n64(&case["page"]),
+            "a setup of {setup}"
+        );
+    }
+    assert_eq!(claim_gas::page(claim_gas::DEFAULT_SETUP), 250_000);
 }
 
 #[test]
