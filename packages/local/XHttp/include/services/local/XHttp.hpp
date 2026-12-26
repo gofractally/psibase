@@ -112,6 +112,13 @@ namespace LocalService
       /// Sends a message to a socket
       ///
       /// HTTP sockets should use sendReply, instead.
+      ///
+      /// With `psibase::WebSocketFlags::close` nothing is sent as a
+      /// message: `data` is the payload of the socket's close frame
+      /// (`psibase::closePayload(code, reason)`, a code of 4000 to 4999),
+      /// and the socket is closed as `asyncClose` closes one. The client
+      /// is sent what the socket had accepted, then the close frame with
+      /// that code and reason.
       void send(std::int32_t socket, psio::pssz_view<std::vector<char>> data, std::uint32_t flags);
 
       /// Sends an HTTP request and returns the new socket
@@ -193,7 +200,8 @@ namespace LocalService
       ///
       /// The socket should be either a websocket
       /// or a pending http request. The regular close notification
-      /// will be called.
+      /// will be called. A websocket's client is told nothing but that it
+      /// closed (code 1000); to say why, see `send`.
       void asyncClose(std::int32_t socket);
 
       /// Writes a message to the server log

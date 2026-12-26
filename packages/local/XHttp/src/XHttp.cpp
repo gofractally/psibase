@@ -620,6 +620,26 @@ extern "C" [[clang::export_name("close")]] void closeSocket(const char*   argsPt
 
 #endif
 
+namespace
+{
+   // Has the node close `socket`, which is `sender`'s, when this run has
+   // ended. The one body of the two ways a service closes a socket:
+   // `asyncClose`, and a `send` of the close frame's payload.
+   void closeSocketOf(AccountNumber sender, std::int32_t socket)
+   {
+      auto requests = XHttp::Session{}.open<ResponseHandlerTable>();
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto row = requests.get(socket);
+         if (!row || row->service != sender)
+            abortMessage(sender.str() + " cannot close socket " + std::to_string(socket));
+         auto flags = SocketFlags::autoClose | SocketFlags::notifyClose;
+         // Ignore errors. This can fail if the socket is already closing.
+         socketSetFlags(socket, flags, flags);
+      }
+   }
+}  // namespace
+
 void XHttp::send(std::int32_t socket, psio::pssz_view<std::vector<char>> data, std::uint32_t flags)
 {
    if (socket == producer_multicast)
@@ -634,6 +654,12 @@ void XHttp::send(std::int32_t socket, psio::pssz_view<std::vector<char>> data, s
          abortMessage("Wrong sender");
    }
    check(psibase::socketSend(socket, data, flags) == 0, "socketSend failed");
+   // The payload of the socket's close frame (WebSocket.hpp) is given by
+   // the call that closes the socket: the node has taken the payload, and
+   // the socket is closed as `asyncClose` closes one. A caller cannot give
+   // the one and forget the other.
+   if (flags == WebSocketFlags::close)
+      closeSocketOf(getSender(), socket);
 }
 
 std::int32_t XHttp::sendRequest(HttpRequest                   request,
@@ -738,17 +764,7 @@ void XHttp::autoClose(std::int32_t socket, bool value)
 
 void XHttp::asyncClose(std::int32_t socket)
 {
-   auto sender   = getSender();
-   auto requests = Session{}.open<ResponseHandlerTable>();
-   PSIBASE_SUBJECTIVE_TX
-   {
-      auto row = requests.get(socket);
-      if (!row || row->service != sender)
-         abortMessage(sender.str() + " cannot close socket " + std::to_string(socket));
-      auto flags = SocketFlags::autoClose | SocketFlags::notifyClose;
-      // Ignore errors. This can fail if the socket is already closing.
-      socketSetFlags(socket, flags, flags);
-   }
+   closeSocketOf(getSender(), socket);
 }
 
 namespace
