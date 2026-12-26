@@ -519,6 +519,12 @@ impl TransactionContext {
                         .is_none(),
                     "account already created",
                 )?;
+                // Verify code is stored without tail calls, in the first
+                // block as in every other.
+                crate::native_functions::check_verify_code_version(
+                    service.flags,
+                    service.vmVersion,
+                )?;
                 let account = CodeRow {
                     codeNum: service.service,
                     flags: service.flags,

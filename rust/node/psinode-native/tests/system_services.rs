@@ -2194,6 +2194,147 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(chain.call("alice", "erin", "anything", Vec::new()), nothing);
 }
 
+/// Verify code is stored without tail calls (doc/consensus/tail-calls.md,
+/// section 1). The NODE refuses the write of an account's code row that is
+/// flagged for verify mode and names version 2, however `setcode` comes to
+/// write it: code set with a named 2, code set with no version on a chain
+/// whose default is 2, staged code taken, and the flag set on an account
+/// whose code is of version 2. Nothing of a refused action stays. On the
+/// chain whose default is 2, a flagged account's code that names version 1
+/// is taken.
+#[test]
+fn the_node_stores_no_verify_code_under_version_2() {
+    let mut chain = Chain::new("setcode-verify-version");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let refused: Result<Vec<u8>, String> =
+        Err("verify code is stored without tail calls: name version 1".into());
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    let (module_one, module_two) = (module(1), module(2));
+    let (size1, size2) = (module_one.len() as u32, module_two.len() as u32);
+    let one = psibase::compress_code(&module_one);
+    let two = psibase::compress_code(&module_two);
+    let h1 = psibase::sha256(&one);
+    let h2 = psibase::sha256(&two);
+    let set = |service: &str, version: u8, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, version, size, code.to_vec()))
+    };
+    let flag = |service: &str, flags: u64| psio::to_pssz(&(account(service), flags));
+    let default = |version: u8| psio::to_pssz(&(version,));
+    // an account's row: (flags, codeHash, vmVersion)
+    let row_of = |chain: &Chain, name: &str| {
+        code_of(chain, name).map(|row| (row.flags, row.codeHash, row.vmVersion))
+    };
+    let stored = |chain: &Chain, hash: &psibase::Checksum256, version: u8| {
+        chain
+            .block()
+            .db
+            .kv_get::<psibase::CodeByHashRow, _>(
+                DbId::Native,
+                &psibase::code_by_hash_key(hash, 0, version),
+            )
+            .unwrap()
+            .is_some()
+    };
+    const VERIFY: u64 = CodeRow::IS_VERIFY;
+    let staged_row = |chain: &Chain| {
+        setcode_row(
+            chain,
+            1,
+            &psio::to_key(&(account("carolina"), 9u64, account("alice"))),
+        )
+    };
+    // Every line is looked at; those that differ are named together.
+    let mut differing = Vec::new();
+    let mut hold = |what: &str, holds: bool| {
+        if !holds {
+            differing.push(what.to_string());
+        }
+    };
+    let unset = Some((VERIFY, [0u8; 32], 0));
+
+    // alice is flagged for verify mode and has no code
+    hold(
+        "the flag on an account without code",
+        sc(&mut chain, "setcode", "setFlags", flag("alice", VERIFY)) == nothing
+            && row_of(&chain, "alice") == unset,
+    );
+
+    // 1. a named 2
+    hold(
+        "a named 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 2, size1, &one)) == refused,
+    );
+    hold(
+        "a named 2: nothing stays",
+        row_of(&chain, "alice") == unset && !stored(&chain, &h1, 2),
+    );
+
+    // 2. no version named, on a chain whose default is 2
+    assert_eq!(
+        sc(&mut chain, "setcode", "setDefaultVmVersion", default(2)),
+        nothing
+    );
+    hold(
+        "no version named, the default 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 0, size1, &one)) == refused,
+    );
+    hold(
+        "no version named: nothing stays",
+        row_of(&chain, "alice") == unset && !stored(&chain, &h1, 2),
+    );
+
+    // 3. staged code (under 2, the default), taken by the flagged account
+    let stage = psio::to_pssz(&(account("alice"), 9u64, 0u8, 0u8, size1, one.clone()));
+    hold(
+        "code staged for the flagged account, under the default 2",
+        sc(&mut chain, "carolina", "stageCode", stage) == nothing
+            && stored(&chain, &h1, 2)
+            && staged_row(&chain).is_some(),
+    );
+    let take = psio::to_pssz(&(account("carolina"), 9u64, 0u8, 0u8, h1));
+    hold(
+        "staged code taken",
+        sc(&mut chain, "alice", "setCodeStaged", take) == refused,
+    );
+    hold(
+        "staged code taken: nothing changes",
+        row_of(&chain, "alice") == unset && staged_row(&chain).is_some(),
+    );
+
+    // 4. the flag set afterwards: erin's code is of version 2
+    hold(
+        "code of version 2 for an account without the flag",
+        sc(&mut chain, "erin", "setCode", set("erin", 0, size2, &two)) == nothing
+            && row_of(&chain, "erin") == Some((0, h2, 2)),
+    );
+    for flags in [VERIFY, VERIFY | 4] {
+        hold(
+            &format!("the flag set afterwards ({flags})"),
+            sc(&mut chain, "setcode", "setFlags", flag("erin", flags)) == refused,
+        );
+        hold(
+            &format!("the flag set afterwards ({flags}): nothing stays"),
+            row_of(&chain, "erin") == Some((0, h2, 2)),
+        );
+    }
+    // (any other flag is no obstacle)
+    hold(
+        "another flag on an account of version 2",
+        sc(&mut chain, "setcode", "setFlags", flag("erin", 4)) == nothing
+            && row_of(&chain, "erin") == Some((4, h2, 2)),
+    );
+
+    // 5. on the chain whose default is 2, a flagged account's code that
+    // names version 1 is taken
+    hold(
+        "a flagged account's code naming version 1, the default 2",
+        sc(&mut chain, "alice", "setCode", set("alice", 1, size1, &one)) == nothing
+            && row_of(&chain, "alice") == Some((VERIFY, h1, 1))
+            && stored(&chain, &h1, 1),
+    );
+    assert!(differing.is_empty(), "{differing:?}");
+}
+
 // ---------------------------------------------------------------------
 // producers
 
