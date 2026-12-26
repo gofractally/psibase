@@ -3987,6 +3987,36 @@ fn signing_head_under(
     (answered, expected)
 }
 
+/// A chain of the Rust Transact past its boot, with one account, `alice`,
+/// whose auth service asks nothing (`auth-any`).
+fn chain_of_alice(name: &str) -> Chain {
+    Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
 // A SIGNER IS ANSWERED THE PAIR ITS TRANSACTION IS HELD TO
 // (doc/consensus/claims-build.md, 4.2, "The head a signer reads"). The
 // node holds a transaction to the pair in force at the block it NAMES: a
@@ -4008,33 +4038,6 @@ fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
         setup: 2_500_000,
     };
     assert!(CHANGED.limit != DEFAULT_PAIR.limit && CHANGED.setup != DEFAULT_PAIR.setup);
-    let booted = |name: &str| {
-        Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
-            let boot = Tapos {
-                expiration: TimePointSec::from_ticks(3),
-                ..Default::default()
-            };
-            push(
-                bc,
-                boot,
-                vec![
-                    action("accounts", "accounts", "init", Vec::new()),
-                    action(
-                        "accounts",
-                        "accounts",
-                        "newAccount",
-                        psio::to_pssz(&(
-                            account("alice"),
-                            account("auth-any"),
-                            NewAccountMode::RequireNew,
-                        )),
-                    ),
-                    action("transact", "transact", "finishBoot", Vec::new()),
-                ],
-            )
-            .unwrap();
-        })
-    };
     // The record a chain holds whose pair changed in block `block`, as
     // the node holds a put to it (4.2, G5): the pair before is the
     // previous one, and `changeBlock` is the block of the put.
@@ -4046,7 +4049,7 @@ fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
     let head_num = |chain: &Chain| status(chain).head.unwrap().header.blockNum;
 
     // ONE PRODUCER: the head is named. No row: the default pair.
-    let mut chain = booted("signing-pair-one");
+    let mut chain = chain_of_alice("signing-pair-one");
     let (answered, expected) = signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
     assert_eq!(answered, expected);
     assert_eq!(answered.pair(), DEFAULT_PAIR);
@@ -4071,7 +4074,7 @@ fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
     );
 
     // MORE THAN ONE PRODUCER: the newest final block is named.
-    let mut chain = booted("signing-pair-two");
+    let mut chain = chain_of_alice("signing-pair-two");
     assert_eq!(
         chain.call_started(
             "producers",
@@ -4129,6 +4132,83 @@ fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
         (change, true, CHANGED)
     );
     assert!(answered.headNum > change);
+}
+
+// A TRANSACTION SIGNED FOR THE HEAD TRANSACT ANSWERS IS TAKEN ON A CHAIN
+// THAT CHANGED ITS PAIR. The node is the judge here, not a reading of its
+// rule: the answer of `signingHead` goes to the library's signer
+// (`psibase::sign_transaction`), which names the block the answer names,
+// states the budget of a K1 key's check under the pair the answer carries
+// and signs for that block; the node then checks the transaction's proofs
+// as it does before it runs one, and runs it. The pair written here is
+// half the default limit with a larger setup, so the budget the same
+// signer states under the default pair is less than this chain draws for
+// the check, and the node refuses it.
+// FAULT: `signingHead` answered the default pair, and the transaction the
+// library signed for its answer was refused on such a chain.
+#[test]
+fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_changed() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
+    use std::str::FromStr;
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let wif = psibase::wif_encode(&[21; 32], true, psibase::WifNetwork::Mainnet).unwrap();
+    let key = psibase::AnyPrivateKey::from_str(&wif).unwrap();
+    // (the claim names the code this chain's first block stored for
+    // `verify-k1`, by its id)
+    let keys = [key.checked_by(genesis_id(VERIFY_K1_WASM))];
+
+    let mut chain = chain_of_alice("signing-pair-taken");
+    let change = status(&chain).head.unwrap().header.blockNum + 1;
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    signing_head_under(&mut chain, 0, Some(&record), DEFAULT_PAIR);
+    // One block later the head is the block that changed the pair, and it
+    // is the block named.
+    let (answered, _) = signing_head_under(&mut chain, 0, None, CHANGED);
+    assert_eq!(answered.refBlockNum, change);
+
+    // What the node says of the proofs of alice's transaction signed for
+    // `head` by the library, in a block of its own; accepted, it is run.
+    let mut taken = |head: &psibase::SigningHead| -> Result<(), String> {
+        let transaction = Transaction {
+            tapos: head.hash_tapos(),
+            actions: vec![action(
+                "alice",
+                "transact",
+                "setWork",
+                psio::to_pssz(&(false,)),
+            )],
+            claims: Vec::new(),
+        };
+        let signed = Rc::new(psibase::sign_transaction(transaction, head, &keys).unwrap());
+        let bc = chain.block();
+        bc.call_start_block().unwrap();
+        let proofs = proofs_checked(&bc, &signed);
+        if proofs.is_ok() {
+            let (_, result, _) = bc.push_shared(signed, true, true);
+            result.map_err(|e| e.what()).unwrap();
+        }
+        chain.finish(bc);
+        proofs
+    };
+    assert_eq!(taken(&answered), Ok(()));
+    // The same head with the default pair in the place of the chain's:
+    // what the service answered before.
+    let by_default = psibase::SigningHead {
+        claimGasLimit: DEFAULT_PAIR.limit,
+        claimGasSetup: DEFAULT_PAIR.setup,
+        ..answered
+    };
+    assert_eq!(
+        taken(&by_default),
+        Err("a run is over the budget".to_string())
+    );
 }
 
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
