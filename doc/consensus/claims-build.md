@@ -304,7 +304,8 @@ the first that fails refusing the transaction:
   the top of these notes): the texts of V1 to V3 and of V5, of the table of calls below and
   of a call's checks are the ones the twin's tests are held to. Two things are outside
   that. The words of a refusal at V4 are the engine's own words for admission and
-  compiling; no vector here holds them. And where a caller aborts after code it called
+  compiling; no vector here holds them (one refusal at V4 has words of the node's own, a
+  tail call in the code: One profile, below). And where a caller aborts after code it called
   did, a node ends the run with the caller's text, or with the first abort's text where it
   is set to show where an abort began: either way the claim is refused. On a node so set,
   the text for a caller that goes on is `a service went on after it was told of an abort: `
@@ -313,7 +314,12 @@ the first that fails refusing the transaction:
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
   operator that an engine may compute in one step or in two (the relaxed multiply-add) is
-  computed: in two. What can refuse at V4 is the limits: a module that was stored under the
+  computed: in two. The rules of version 0 do refuse one kind of code that a chain runs:
+  code with a tail-call instruction in it, which a block stores under `vmVersion` 2 and
+  under no other. It refuses every claim that names it and every claim whose code calls it,
+  `code named by its id has a tail call: it is run by the rules of code version 0, which have none`
+  (`tail-calls.md`, section 1, CODE NAMED BY ITS ID: the rule and what it rests on). What
+  else can refuse at V4 is the limits: a module that was stored under the
   limits for transactions and that the limits for proofs do not admit (more pages of memory
   than their `max_pages`, and so on) refuses every claim that names it for as long as those
   limits stand.
