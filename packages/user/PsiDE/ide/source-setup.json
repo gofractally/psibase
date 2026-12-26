@@ -15,8 +15,8 @@
       "sha256": "3d168a7bc5ef6b8cc6ea278935b12297c3354cd5b5e3494725e6edaa7eb93a28"
     },
     "client/client-plugin.wasm": {
-      "bytes": 5465888,
-      "sha256": "294cf0a17354e63334ee921b15534349ec08442ca8fb08edc10f17f0d15b0391"
+      "bytes": 5535237,
+      "sha256": "5e4220540aa14308a9e0a4ba83f7da3efea56a7e8d1c85ade917699a0904b3bf"
     },
     "sdk/BROTLI-LICENSE.txt": {
       "bytes": 11357,
