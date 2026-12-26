@@ -76,7 +76,8 @@ import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
-import { HOST_IDENTITY_KEY } from "./storage-keys";
+import { HOST_IDENTITY_KEY, eraseHostKept } from "./storage-keys";
+import { type DockEraseRequest, dockEraseMessage, dockErasing, isDockEraseRequest } from "./erase-dock";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
@@ -1068,6 +1069,24 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         tell(await backgroundDock.answer({ origin: event.origin, source: from, data: event.data }, tell));
     };
 
+    /**
+     * "ERASE WHAT THIS BROWSER KEPT", AT THE DOCK'S WORD (./erase-dock.ts; gofractally/psibase#3342): what the person
+     * and their apps saved on this device is erased FROM THIS DOCUMENT'S OWN STORAGE, which is the storage every app
+     * under the dock reads through this frame. Who sent it is checked there with what only this document has, as for
+     * the switches above. The answer is posted when the erasing has ended, and says what it did: nothing here says
+     * "erased" before it is, and nothing runs on a clock.
+     */
+    const eraseDock = dockErasing({ ...dockTop(), erase: () => eraseHostKept() });
+    const dockEraseKept = async (event: MessageEvent<DockEraseRequest>) => {
+        const from = event.source as Window | null;
+        const answer = await eraseDock.answer({ origin: event.origin, source: from, data: event.data });
+        try {
+            from?.postMessage(dockEraseMessage(event.data.channel, answer), event.origin);
+        } catch {
+            /* a window with no origin to answer at: it was refused, and is not told */
+        }
+    };
+
     // THE STORE CHANGED (a `storage` event: another document of this origin
     // wrote; the writers are the sign-in pages and the legacy frame, never
     // this frame). The page's session is read again, fresh:
@@ -1160,7 +1179,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
         // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
-        // was sent, or nothing: an action that is none of them is dropped, on every channel.)
+        // was sent, or its word to erase what this browser kept, or nothing: an action that is none of them is
+        // dropped, on every channel.)
         handle: (event: MessageEvent) =>
             void (isClientPluginRequest(event.data)
                 ? handle(event)
@@ -1168,7 +1188,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                   ? dockOutsideList(event)
                   : isDockBackgroundRequest(event.data)
                     ? dockBackground(event)
-                    : isDockSignedRequest(event.data) && dockSignedLeave(event)),
+                    : isDockSignedRequest(event.data)
+                      ? dockSignedLeave(event)
+                      : isDockEraseRequest(event.data) && dockEraseKept(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

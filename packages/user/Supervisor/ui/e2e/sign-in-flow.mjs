@@ -92,7 +92,7 @@ const signOutEverywhere = async (p) => {
     // so that every sign-out in this script shows what signing out does with each. SIGNING OUT
     // REMOVES KEYS, NOT DATA: the old record of who was signed in goes (`forgetHostSession`), and
     // what the apps saved on the device, the client plugins' tables, is LEFT, with the row in it
-    // (erasing it is the person's own act: the sign-in page's "Erase what this browser kept").
+    // (erasing it is the person's own act: "Erase what this browser kept" in Home's settings).
     await p.page.evaluate(() => new Promise((resolve, reject) => {
         localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
         const open = indexedDB.open("psibase-client-plugin-tables", 1);

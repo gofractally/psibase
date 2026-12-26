@@ -45,6 +45,11 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // `signed-allow`, `signed-deny`). On its own channel too it asks what the person was not told of (`signed-missed`) and
 // says what they were shown (`signed-told`). WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT (`frameUp`): the
 // list and the switches only where it names `signed`, those two only where it names `signed-elsewhere`.
+// AND THE WORD THAT ERASES WHAT THIS BROWSER KEPT (Supervisor host/erase-dock.ts; `Carrier.eraseKept`): `erase-kept`, on
+// the dock's own channel, at the person's second press in Home's settings (erase-core.ts). The frame erases in its own
+// storage and answers when that has ended; nothing here ends the wait but that answer, or the frame's saying hello
+// again (its document was loaded anew: the erasing is ended as interrupted, `frameUp`). It is the dock's own word: no
+// page's `erase-kept` is carried (`CARRIED`), and it is sent only to a frame whose hello names it.
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -101,7 +106,8 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
-import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import { erasedOf } from "./erase-core";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ErasedSaid, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 
@@ -164,6 +170,11 @@ export const CARRIES: readonly string[] = ["seal", "peer", "live", "signed"];
  */
 const SIGNED = "signed";
 const SIGNED_ELSEWHERE = "signed-elsewhere";
+/**
+ * The dock's word to the frame to erase what this browser kept, and its name in the frame's hello (Supervisor
+ * host/erase-dock.ts `ERASE_KEPT`). The frame names it after the page library's list: it is no page's to ask.
+ */
+const ERASE_KEPT = "erase-kept";
 /** What a page is told of its reading of the record under a supervisor that has no such call (the page library's own words for it). */
 export const NO_SIGNED_CALL = "this supervisor has no call that reads the log of what was sent";
 /** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
@@ -383,11 +394,31 @@ export interface Carrier {
      */
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
     /**
+     * "ERASE WHAT THIS BROWSER KEPT": WHETHER THE FRAME TAKES THE DOCK'S WORD FOR IT, as its hello says (it names
+     * `erase-kept`). `then` is told ONCE: at once where the frame has come up, else when it does. Of a frame that has
+     * not come up nothing is said. Nothing is sent.
+     */
+    eraseTaken(then: (taken: boolean) => void): void;
+    /**
+     * `erase-kept`, on the dock's own channel: THE PERSON PRESSED "Erase" ON THE QUESTION in Home's settings
+     * (erase-core.ts). The frame erases what the person and their apps saved on this device, in its own storage, and
+     * answers when that has ended (Supervisor host/erase-dock.ts): resolves with what it said. Never rejects.
+     * SENT ONLY TO A FRAME THAT HAS COME UP AND WHOSE HELLO NAMES THE WORD: any other is answered for here, at once
+     * (`not-taken`), and nothing is sent, now or when one comes up. NOTHING HERE RUNS ON A CLOCK: nothing ends the wait
+     * but the frame's answer, taken only on the dock's own channel with the id the word went with; or the frame's
+     * saying hello again (`frameUp`), which ends it as `interrupted`. Who is signed in is not looked at: the erasing is
+     * of every account's.
+     */
+    eraseKept(): Promise<ErasedSaid>;
+    /**
      * THE SUPERVISOR'S FRAME CAME UP, and said which questions of its own it answers (its hello's `answers`). A page's
      * request for one it did not name (`signed`, under a supervisor that has no such call yet) is answered here, at
      * once, that there is none: it is not sent, and the page does not wait for an answer nobody gives. What of the
      * dock's own waited for the hello (`signedList`, `signedSet`, `signedMissed`, `signedTold`) is sent now where it
      * is named, and answered here where it is not.
+     * SAID AGAIN, the frame's document was loaded anew: an erasing that waits (`eraseKept`) was sent to the document
+     * that is gone, and is ended here as `interrupted`. WHAT THAT DOES NOT MEND: the document loaded anew has none of
+     * the dock's channels open, so what else the dock asks on a channel it opened before stays unanswered there.
      */
     frameUp(answers: unknown): void;
 }
@@ -725,6 +756,17 @@ export const carrier = (deps: {
         signedUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask, app: channel.app });
         tellSigned(asked);
     };
+    // ---- THE WORD THAT ERASES WHAT THIS BROWSER KEPT (`Carrier.eraseKept` says the rule) ----
+    /** Each word the frame was sent and has not answered, by its id: the way to say what it answered. No time is set for any. */
+    const eraseWaits = new Map<number, (said: ErasedSaid) => void>();
+    /** The frame's word with the id `id` on the dock's own channel, if an erasing waits for it. False: it is not that. */
+    const erasedWord = (id: number, payload: unknown): boolean => {
+        const said = eraseWaits.get(id);
+        if (!said) return false;
+        eraseWaits.delete(id);
+        said(erasedOf(payload));
+        return true;
+    };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     type Own = {
         app: string;
@@ -975,7 +1017,28 @@ export const carrier = (deps: {
                 }),
             ).then((said) => not(sent.length, said));
         },
+        eraseTaken(then) {
+            whenNamed(ERASE_KEPT, then);
+        },
+        eraseKept() {
+            // (A frame that has not come up, or whose hello does not name the word: answered for at once. Nothing is
+            // sent, and nothing is kept to send when one comes up: an erasing happens at the press or not at all.)
+            if (!frameAnswers?.includes(ERASE_KEPT)) return Promise.resolve({ ok: false, why: "not-taken" });
+            return new Promise((said) => {
+                own();
+                const id = ++askId;
+                eraseWaits.set(id, said);
+                deps.post({ type: REQUEST, channel: OWN, action: ERASE_KEPT, id });
+            });
+        },
         frameUp(answers) {
+            // (AN ERASING THAT WAITS when the frame says hello was sent to a document that is gone: this hello is of
+            // one loaded anew, which was asked nothing. Ended here, and what that document erased is not known. None
+            // waits at the first hello: before it the word is not sent.)
+            for (const [id, said] of [...eraseWaits]) {
+                eraseWaits.delete(id);
+                said({ ok: false, why: "interrupted" });
+            }
             const names = (frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : []);
             for (const told of awaitsHello.splice(0)) told(names);
         },
@@ -1164,9 +1227,9 @@ export const carrier = (deps: {
             }
             if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
-                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`. Or on the list of who may read the record, or on a line of it: `signedWord`.)
+                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`. Or on the list of who may read the record, or on a line of it: `signedWord`. Or its answer to the word that erases what this browser kept: `erasedWord`.)
                 const word = m.payload as { kind?: unknown; id?: unknown };
-                if (word.kind === "reply" && typeof word.id === "number") return void (backgroundWord(OWN, word.id, m.payload) || signedWord(OWN, word.id, m.payload));
+                if (word.kind === "reply" && typeof word.id === "number") return void (backgroundWord(OWN, word.id, m.payload) || signedWord(OWN, word.id, m.payload) || erasedWord(word.id, m.payload));
                 const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
                 if (said.kind === "network-name") {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
@@ -1425,7 +1488,11 @@ export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrie
         if (event.source !== element.contentWindow || event.origin !== origin || !event.data) return;
         const data = event.data as { type?: unknown; protocol?: unknown };
         if (data.type === READY) {
-            if (data.protocol !== PROTOCOL || ready) return;
+            if (data.protocol !== PROTOCOL) return;
+            // A LATER HELLO: the frame's document was loaded anew. The carrier is told, and ends what cannot be
+            // answered any more (`frameUp`: an erasing that waits). NOTHING ELSE OF THE FIRST HELLO IS DONE AGAIN:
+            // nothing waits to be sent, and what this page's library reads of the frame stays as it was.
+            if (ready) return carry.frameUp((data as { answers?: unknown }).answers);
             ready = true;
             // (For the page library on this page: the frame is up, and which of its own questions it answers.)
             element.dataset.answers = JSON.stringify(Array.isArray((data as { answers?: unknown }).answers) ? (data as { answers: unknown[] }).answers : []);

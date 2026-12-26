@@ -67,6 +67,8 @@ import { mountLauncher } from "./launcher-mount";
 import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
+import { erasing } from "./erase-core";
+import { ERASE_ASK, ERASE_NO, ERASE_YES, eraseRows } from "./erase-settings";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -77,11 +79,11 @@ import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
-import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysNotHere, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -96,7 +98,7 @@ import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
-import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
+import { allowStep, domainOf, hasLine, hostOf, linesKept, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -395,6 +397,8 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
         silentOwn.delete(app);
         return;
     }
+    // ("Account & keys": the dock's own line over its place goes when it is shown, and says so when it did not come up.)
+    if (app === KEYS_APP) drawKeysLine();
     if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
 };
 /**
@@ -766,6 +770,50 @@ window.addEventListener("pageshow", (event) => {
 });
 
 /**
+ * "ACCOUNT & KEYS" WHOSE KEYS ARE NOT IN THE DOCK'S FRAME (gofractally/psibase#3338; desk.ts `keysElsewhere`): a
+ * browser that keeps a framed origin's storage apart shows the sign-in page, framed here, no session of its own, and
+ * that page then says so (`keys-not-here`) and draws nothing. THE TAB GOES TO THAT PAGE'S OWN KEYS, by the dock's own
+ * round (`account.manage`, as "Account & keys" starts it where this device's supervisor is not the dock's account).
+ *
+ * `keysFrom`: the dock's address from which the view was last opened by a press (the place before it); none where
+ * the address itself named the view. `keysGoing`: the tab is on its way; the dock's line says so (`drawKeysLine`).
+ *
+ * BEFORE THE TAB LEAVES, NOTHING OF THE VIEW IS LEFT IN THIS PAGE: its frame is taken away, the tab's entry for it
+ * becomes the place before (`back`), and the stage is what that address says. So the way back the sign-in page is
+ * given is that place, Back from the sign-in page is that place, and a browser that kept this page and shows it again
+ * shows that place: never the view, whose frame would say the same and send the tab away again.
+ */
+let keysFrom: string | undefined;
+let keysGoing = false;
+const dropKeys = () => {
+    // (As a close does, open-apps.ts: what is on top of the stage for it goes first, and the desk keeps no place of it.)
+    dropOnTop((app) => app === KEYS_APP);
+    opens.drop(KEYS_APP);
+    closed(desk, KEYS_APP);
+    save();
+};
+const keysToTab = (back: string): void => {
+    if (keysGoing) return;
+    dropKeys();
+    keysFrom = undefined;
+    keysGoing = true;
+    history.replaceState(null, "", back);
+    byAddress();
+    // (The round did not leave: the line goes, and the person is where they were.)
+    void account.manage({ path: placeForRound() }).catch(() => {
+        keysGoing = false;
+        draw();
+    });
+};
+// (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING: Back from the sign-in page, in a browser that kept this
+// page. It is at the place before already; the line goes.)
+window.addEventListener("pageshow", (event) => {
+    if (!event.persisted || !keysGoing) return;
+    keysGoing = false;
+    draw();
+});
+
+/**
  * NOBODY IS SIGNED IN, and an address (or the welcome's own press, or the page in front) names an app: ITS PAGE IS
  * FRAMED IN A SLOT AS ANY APP'S IS, under the same rule (slot.ts: not drawn, and told nothing, until it says hello
  * with the word of its load), AND IT IS TOLD THAT NOBODY IS SIGNED IN. Which apps a visitor sees is not the dock's
@@ -963,7 +1011,12 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     const url = placeOf(app, route);
-    if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
+    const before = `${location.pathname}${location.search}${location.hash}`;
+    if (push && url !== before) {
+        history.pushState(null, "", url);
+        // ("Account & keys": the place the person was at, for the way back if its keys are not in the frame. `keysToTab`.)
+        if (keys) keysFrom = before;
+    }
     opened(desk, app, route);
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
@@ -1111,10 +1164,12 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
+            // (THE LAST CARD: erasing what this browser kept, for every account. It asks first; the supervisor's frame does it: erase-core.ts.)
+            ...eraseRows(el, eraseModel.shown()),
         ];
     if (section === "apps") {
         // (The hosts each app may contact are the supervisor's list: read for the apps the dock has now.)
-        if (hostLinesFor !== who || hostLinesOf !== apps.length) readLines();
+        hostLinesKept.due();
         // (Which apps may submit transactions in the background is the supervisor's list too, watched while Settings is up: `drawBackground`.)
         const switches = backgroundSwitches.now();
         // (And which apps may read the record of what this browser sent: its list as well. An app's switch for that
@@ -1180,6 +1235,28 @@ const openSettingsPage = () => {
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
 
+/**
+ * THE DOCK'S LINE WHILE "ACCOUNT & KEYS" IS NOT YET SHOWN (desk.ts `keysLine`): "Opening Account & keys" with the
+ * browser's own bar that moves, from the making of its frame until the page has answered, and while the tab is on its
+ * way to that page's own keys; or, where the frame's page never answered, that it could not be opened here, with the
+ * press that takes the tab to the same keys and the one that makes the frame anew. Every other app's place is as it
+ * was: the stage's own ground while it loads. (Not drawn anew while it says the same: the bar goes on moving.)
+ */
+const drawKeysLine = () => {
+    const line = $("opening");
+    const words = who && apart === undefined ? keysLine({ inFront: active === KEYS_APP, going: keysGoing, cover: slots.get(KEYS_APP)?.cover, framed: frames.has(KEYS_APP) }) : undefined;
+    line.hidden = !words;
+    const is = words?.is ?? "";
+    if (line.dataset.is === is) return;
+    line.dataset.is = is;
+    if (!words) return void line.replaceChildren();
+    if (words.is === "opening") return void line.replaceChildren(el("p", {}, words.said), el("progress", { "aria-label": words.said }));
+    line.replaceChildren(
+        el("p", {}, words.said),
+        el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "keys-tab" }, words.press), el("button", { class: "press quiet", type: "button", "data-do": "slot-again" }, words.again)),
+    );
+};
+
 const draw = () => {
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
@@ -1200,6 +1277,8 @@ const draw = () => {
     // (And the switches "Can see your activity", the supervisor's live list too. How long each row has been in view is counted from here: `signedRowsSeen`.)
     signedSwitches.show(switchesFor);
     signedRowsSeen();
+    // (What was asked or said of erasing what this browser kept stays only while its section is in view: erase-core.ts `seen`.)
+    eraseModel.seen(eraseInView());
     // (The open apps are listed by which was in front last: open-apps.ts.)
     opens.seen(active);
     drawTop();
@@ -1230,10 +1309,12 @@ const draw = () => {
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
     drawBackground();
+    drawKeysLine();
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
+    // (Not "Account & keys": the dock's own line says that of it, with the way to the same keys. `drawKeysLine`.)
     const note = $("note");
-    const mute = active !== undefined && silent.has(active);
+    const mute = active !== undefined && active !== KEYS_APP && silent.has(active);
     const gone = active !== undefined && left.has(active);
     // (A VISITOR'S APP WHOSE FRAME HOLDS THE SIGN-IN PAGE, `signInAsked`: the dock speaks over its place at once.
     // `going`: the dock is taking them there. `told`: it is not, and says its line without waiting to hear nothing.)
@@ -1247,6 +1328,8 @@ const draw = () => {
     // (THE COVER: the dock's own ground over the whole place of an app nothing of whose frame may be shown; the
     // note is on it. The frame under it is not drawn and takes no press, and this is what a press there meets.)
     $("cover").hidden = !mute && !gone && !going && !told;
+    // (And while the tab is on its way to the keys' own page, `keysToTab`: nothing under the dock's line takes a press.)
+    if (keysGoing) $("cover").hidden = false;
     // THIS DEVICE'S SUPERVISOR IS NOT ENTERED AS THE DOCK'S ACCOUNT: said over the whole stage, whichever app or
     // none is in front, with the press that makes it so. Nothing else is offered there meanwhile.
     if (who && apart !== undefined) {
@@ -3342,26 +3425,20 @@ const askRows = (): Node[] => {
 
 /**
  * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT: the lines of each of the account's apps, read from the supervisor when
- * Settings opens and after a line is taken back (`readLines`). The dock keeps no list of its own: this is what was
- * last read, for drawing, and is nothing an app is answered from.
+ * Settings draws the section, after a line is taken back, and anew once the supervisor's records were erased (the
+ * rules: hosts-core.ts `linesKept`). The dock keeps no list of its own: this is what was last read, for drawing, and
+ * is nothing an app is answered from.
  */
-let hostLines: OutsideLine[] = [];
-let hostLinesFor = "";
-/** How many apps the list was last asked for: asked again when the dock's apps are read. */
-let hostLinesOf = -1;
-const readLines = () => {
-    const as = who;
-    if (!as || !carry) return;
-    if (hostLinesFor !== as) hostLines = [];
-    hostLinesFor = as;
-    hostLinesOf = apps.length;
-    const asked = apps.map((a) => a.app);
-    void Promise.all(asked.map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
-        if (who !== as) return;
-        hostLines = all.flat();
-        drawPanels();
-    });
-};
+const hostLinesKept = linesKept({
+    who: () => who,
+    apps: () => apps.map((a) => a.app),
+    list: (asked) => {
+        const door = carry;
+        if (!door) return undefined;
+        return Promise.all(asked.map((app) => door.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => all.flat());
+    },
+    changed: () => drawPanels(),
+});
 
 /**
  * "MAY CONTACT THESE HOSTS": each line of the supervisor's list for the account's apps, with the way to take it back;
@@ -3378,7 +3455,7 @@ const hostRows = (): Node[] => {
                 return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
             }),
         );
-    const lines = hostLinesFor === who ? hostLines : [];
+    const lines = hostLinesKept.shown();
     return [
         ...(lines.length
             ? [
@@ -3645,6 +3722,23 @@ document.addEventListener("click", (event) => {
             save();
             forgot = true;
             return drawPanels();
+        case ERASE_ASK:
+            // "ERASE WHAT THIS BROWSER KEPT", THE FIRST PRESS: it asks, and erases nothing (erase-core.ts). The keyboard
+            // goes to "Cancel": a key pressed twice does not erase.
+            eraseModel.ask();
+            return focusOnceDrawn(`#settings [data-do="${ERASE_NO}"]`);
+        case ERASE_NO:
+            eraseModel.cancel();
+            return focusOnceDrawn(`#settings [data-do="${ERASE_ASK}"]`);
+        case ERASE_YES:
+            // THE PERSON'S OWN SECOND PRESS, as the browser says it: the one thing that sends the word. It runs until
+            // the supervisor's frame answers; then the keyboard is back on the first press, under which the answer
+            // is said, unless the person has gone on to something else meanwhile.
+            if (event.isTrusted !== true) return;
+            return void eraseModel.yes()?.then(() => {
+                const at = document.activeElement;
+                if (!at || at === document.body || $("settings").contains(at)) document.querySelector<HTMLElement>(`#settings [data-do="${ERASE_ASK}"]`)?.focus({ preventScroll: true });
+            });
         case "ask-close":
             return endAsking(true);
         case "role-approve":
@@ -3670,7 +3764,7 @@ document.addEventListener("click", (event) => {
             // request there is refused by the supervisor.
             const { app, via, host } = t.dataset;
             if (!who || !carry || !app || !via || !host) return;
-            return void carry.outside(app, "outside-remove", { via, host }).then(readLines);
+            return void carry.outside(app, "outside-remove", { via, host }).then(() => hostLinesKept.read());
         }
         case "host-forget": {
             // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
@@ -3750,6 +3844,11 @@ document.addEventListener("click", (event) => {
             drawDesktop();
             return show(app, path, false);
         }
+        case "keys-tab":
+            // (The person's own press on the dock's line where "Account & keys" did not come up in its frame: the
+            // same keys on the sign-in page, and back to where they were. `keysToTab`.)
+            if (active !== KEYS_APP || !silent.has(KEYS_APP)) return;
+            return keysToTab(keysBack(keysFrom));
         case "slot-again": {
             // (The person's own press on the dock's note: the frame of the app that did not come up is made anew.)
             if (!active || !silent.has(active)) return;
@@ -3845,6 +3944,22 @@ window.addEventListener("message", (event: MessageEvent) => {
                 if (slot) slotIs(app, page.frame, slotKeysReady(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word));
             }
             return void keyboardTo(app);
+        case "keys-not-here": {
+            // ("Account & keys" answers the dock's `keys-open`, or says later, that ITS KEYS ARE NOT IN THIS FRAME, and
+            // drew nothing. Taken only from the slot the dock opened as its keys view, at that page's origin, with the
+            // word of that `keys-open` (slot.ts `slotKeysNotHere`): from any other slot or origin it is nothing. Then
+            // the tab goes to that page's own keys, with the place the person was at as the way back; or, if they
+            // have gone elsewhere meanwhile, only the frame is taken away. desk.ts `keysElsewhere`.)
+            const slot = slots.get(app);
+            const taken = app === KEYS_APP && !!slot && slotKeysNotHere(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word);
+            const ruling = keysElsewhere({ taken, inFront: app === active, from: keysFrom });
+            if (ruling.does === "round") return keysToTab(ruling.back);
+            if (ruling.does === "drop") {
+                dropKeys();
+                draw();
+            }
+            return;
+        }
         case "ask-word": {
             // THE PAGE ASKS FOR THE WORD OF ITS LOAD (its library, as it starts; or one that started after the load
             // and never heard the post). Answered to this slot's own frame window, for the app's origin, only while
@@ -4038,7 +4153,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
 });
 
-window.addEventListener("popstate", () => {
+/** THE ADDRESS DECIDES WHAT IS IN FRONT: Back and Forward, and the dock's own return from a view it could not show (`keysToTab`). */
+const byAddress = () => {
     const at = parse(location.pathname, location.search, location.hash);
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
@@ -4058,7 +4174,8 @@ window.addEventListener("popstate", () => {
         drawDesktop();
         showDesktop(false);
     }
-});
+};
+window.addEventListener("popstate", () => byAddress());
 
 let resizing = 0;
 window.addEventListener("resize", () => {
@@ -4654,6 +4771,25 @@ const signedSwitches = signedSwitchesWhileShown(hooks, () => drawPanels(), () =>
  */
 const signedRowsSeen = () => void signedSwitches.now()?.seen(settingsPage.up && document.visibilityState === "visible" && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === BACKGROUND_SECTION);
 document.addEventListener("visibilitychange", signedRowsSeen);
+/**
+ * "ERASE WHAT THIS BROWSER KEPT", the last card of Settings' "General" (the rules: erase-core.ts; the rows:
+ * erase-settings.ts). The supervisor's frame does it, at the dock's word, and answers; "Erased" is said on that answer
+ * only. ONCE ALL OF IT IS GONE what Settings last read of the supervisor's list of hosts holds no longer
+ * (`hostLinesKept.unread`); its two live lists above say themselves.
+ */
+const eraseModel = erasing(
+    hooks,
+    () => drawPanels(),
+    () => hostLinesKept.unread(),
+);
+/** Whether Settings shows the section that card is in. */
+const eraseInView = () => settingsPage.up && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === "general";
+/**
+ * The keyboard goes to `selector` ONCE THE PRESS'S OWN CLICK HAS REACHED THE WINDOW: a pane's draw that waited for the
+ * press to be over is made there (press-hold.ts), before this is heard, so the control is the one that was drawn. No
+ * clock: the same click.
+ */
+const focusOnceDrawn = (selector: string) => window.addEventListener("click", () => document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }), { once: true });
 /** Which of the dock's own sheets is up. */
 const sheetUp = { background: false, signed: false };
 /** What is under a sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */

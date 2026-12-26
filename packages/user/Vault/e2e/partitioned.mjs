@@ -41,9 +41,17 @@
 //   what its pages no longer use after every few page loads: see
 //   `collectingGarbage`, below, for why a Chromium that plays Safari needs it.
 //
-// It has to be beside a `node_modules` that holds the same `playwright-core`
-// the suite uses.
-import { chromium } from "playwright-core";
+// It changes how the suite's browser is launched, so it has to take the SAME
+// `playwright-core` the suite uses. PLAYWRIGHT_CORE: a directory that holds
+// node_modules/playwright-core, for a suite that takes that variable too
+// (nothing is installed or downloaded). Not set: found from this file's own
+// folder upwards, so the file is then beside the `node_modules` the suite
+// uses. Required, not imported: the one object, whoever asks for it and
+// however (a suite that imports the package gets the same one).
+import { createRequire } from "node:module";
+import path from "node:path";
+
+const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const on = (name) => process.env[name] === "1";

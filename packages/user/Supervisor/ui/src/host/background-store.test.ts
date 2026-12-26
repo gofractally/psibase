@@ -8,7 +8,7 @@ import { REASON_MAX } from "./background";
 import { type BackgroundStore, type Told, idbBackground, memoryBackground } from "./background-store";
 import { fakeIndexedDb } from "./idb-fake";
 import { idbOutside } from "./outside-store";
-import { HOST_BACKGROUND_DB, HOST_BACKGROUND_STORE, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
+import { HOST_BACKGROUND_DB, HOST_BACKGROUND_STORE, HOST_OUTSIDE_DB, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 const CHAIN = "c0ffee";
 const WHY = "To cancel an order at its time.";
@@ -171,10 +171,31 @@ describe("signing out, erasing, and the background switch (storage-keys.ts, on t
 
     it('"ERASE WHAT THIS BROWSER KEPT" REMOVES IT, of every account, with the list of outside hosts', async () => {
         const { fake, switches } = await browser();
-        await eraseHostKept();
+        // (And it says that nothing of them was left.)
+        expect(await eraseHostKept()).toEqual([]);
         expect(await switches()).toEqual([]);
         expect(fake.keys(HOST_BACKGROUND_DB, HOST_BACKGROUND_STORE)).toEqual([]);
         expect(await idbOutside(fake.idb).list(CHAIN, "alice1")).toEqual([]);
+    });
+
+    it.each([
+        ["the switches' database", HOST_BACKGROUND_DB, "client host: the background switches could not be emptied:"],
+        ["the database of the list of outside hosts", HOST_OUTSIDE_DB, "client host: the list of outside hosts could not be emptied:"],
+    ])("AN ERASING ALWAYS ENDS: %s that cannot give its store is said to be left (the person's settings), in the console too, and the erasing ends", async (_what, database, line) => {
+        const fake = fakeIndexedDb();
+        // (A database of this name and version that some other code made, without the store: `transaction` throws inside the browser's callback.)
+        await new Promise<void>((resolve) => {
+            const open = fake.idb.open(database, 1);
+            open.onsuccess = () => resolve();
+        });
+        vi.stubGlobal("indexedDB", fake.idb);
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            expect(await eraseHostKept()).toEqual(["outside"]);
+            expect(said.mock.calls.map((call) => call[0])).toEqual([line]);
+        } finally {
+            said.mockRestore();
+        }
     });
 
     it("a network that is another chain now removes it too", async () => {
