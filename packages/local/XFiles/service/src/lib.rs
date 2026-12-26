@@ -666,19 +666,23 @@ mod files {
     /// removed, continued or committed what the other wrote, and a file
     /// that is not the block came to stand under the block's name
     /// (gofractally/psibase#3353). Now each writes a file that no other
-    /// attempt names; the first to commit gives the block its file, and
-    /// the node drops the file of a commit that finds the block there.
+    /// attempt names. A commit that finds the block's file there has its
+    /// own file dropped by the node and is answered yes; two commits in
+    /// the same instant may both rename, the second replacing the first's
+    /// file with the same bytes.
     /// (Two attempts on one block draw the same bits with a chance of 1 in
     /// 2^128. Nothing is kept to make the names differ, so they differ
     /// across threads and across a restart of the node alike.)
     ///
     /// When this is dropped the file is removed from the node's store,
     /// unless it was committed under its final name: whichever way `store`
-    /// returns, it leaves no pending file behind
+    /// returns, it leaves no pending file behind, unless the removal
+    /// itself fails (its answer is not looked at)
     /// (gofractally/psibase#3346).
     ///
-    /// NOT SO when the node ends the request between the append and the
-    /// commit (the node stops there, say): nothing is dropped, and the
+    /// NOT SO when the node ends the request during the append, between
+    /// it and the commit, or during the commit (the node stops there,
+    /// say): nothing is dropped, and the
     /// file stays in the node's pending folder. No later attempt has its
     /// name, and a service has no call that lists the folder: nothing in
     /// this service removes that file.
