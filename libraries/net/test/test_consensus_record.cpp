@@ -1027,8 +1027,9 @@ TEST_CASE("bft: a prepared block is kept across a restart", "[bft][record]")
    TEST_START(logger);
    BftRestart node;
 
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
@@ -1053,8 +1054,9 @@ TEST_CASE("bft: a committed block is kept across a restart", "[bft][record]")
    TEST_START(logger);
    BftRestart node;
 
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    node.send(makePrepare(block1, "b"));
@@ -1299,8 +1301,9 @@ TEST_CASE("bft: a producer whose record is lost signs nothing at first", "[bft][
    TEST_START(logger);
    BftRestart node;
 
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
@@ -1512,8 +1515,9 @@ TEST_CASE("a producer that learns its chain from peers waits", "[cft][bft][recor
 {
    TEST_START(logger);
    BftRestart node;
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
@@ -1803,8 +1807,9 @@ TEST_CASE("bft: a confirmed block behind the irreversible block binds nothing", 
    TEST_START(logger);
    BftRestart node;
 
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
@@ -2094,13 +2099,14 @@ TEST_CASE("bft: a producer that has its record takes nothing from its own old me
    TEST_START(logger);
    BftRestart node;
    auto       root   = node.headState();
-   auto       block1 = makeBlock(root, "b", 5);
+   auto       two    = makeSiblings(makeBlock(root, "b", 5));
+   auto       block1 = two.lesser;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
    // A block of a later view, and one beside block1, that the node has
    auto later   = makeBlock(root, "b", 9);
-   auto sibling = makeSibling(block1);
+   auto sibling = two.greater;
    node.send(later);
    node.send(sibling);
    REQUIRE(node.a().chain().get_state(later.id()) != nullptr);
@@ -2222,8 +2228,9 @@ TEST_CASE("bft: a producer without a record is bound by its own prepare and comm
    // (a node that has the chain and none of the view changes to come)
    node.addSpare();
 
-   auto block1 = makeBlock(node.headState(), "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    node.send(makePrepare(block1, "b"));
@@ -2357,8 +2364,9 @@ TEST_CASE("bft: an own prepare for an abandoned fork does not stop the producer"
    node.addSpare();
 
    auto root   = node.headState();
-   auto block1 = makeBlock(root, "b", 5);
-   auto block2 = makeSibling(block1);
+   auto two    = makeSiblings(makeBlock(root, "b", 5));
+   auto block1 = two.lesser;
+   auto block2 = two.greater;
    node.enterView(5);
    node.send(block1);
    REQUIRE(node.prepared(block1.id()));
@@ -2498,8 +2506,9 @@ TEST_CASE("bft: the first signature waits for the block the producer's view chan
 {
    TEST_START(logger);
    BftRestart node;
-   auto       block1  = makeBlock(node.headState(), "b", 5);
-   auto       sibling = makeSibling(block1);
+   auto       two     = makeSiblings(makeBlock(node.headState(), "b", 5));
+   auto       block1  = two.lesser;
+   auto       sibling = two.greater;
    node.enterView(5);
    node.send(block1);
    node.send(makePrepare(block1, "b"));
@@ -2692,8 +2701,9 @@ namespace
       explicit PreparedBlockLost(bool parentPreferred)
       {
          addSpare();
-         auto first  = makeBlock(headState(), "b", 5);
-         auto second = makeSibling(first);
+         auto two    = makeSiblings(makeBlock(headState(), "b", 5));
+         auto first  = two.lesser;
+         auto second = two.greater;
          parent      = parentPreferred ? second : first;
          beside      = parentPreferred ? first : second;
          enterView(5);

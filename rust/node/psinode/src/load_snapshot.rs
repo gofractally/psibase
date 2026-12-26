@@ -597,6 +597,10 @@ fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) ->
         let Some(info) = header_of(num)? else {
             return refuse(format!("Missing block {num}"));
         };
+        // Every header has the root of the deployment tree.
+        native(psinode_native::header_validation::deployment_root(
+            &info.header,
+        ))?;
         if let Some(before) = num.checked_sub(1).map(header_of).transpose()?.flatten() {
             if before.blockId != info.header.previous {
                 return refuse(format!("{HEADER_DOES_NOT_LINK}{}", num - 1));
@@ -829,6 +833,9 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
         consensus_state_hash(&status.consensus) == head.header.consensusState,
         "Consensus state does not match block header",
     )?;
+    native(psinode_native::fork_db::check_deployment_head(
+        database, head,
+    ))?;
     let auth_services = get_auth_services(database)?;
     let expected = match &status.consensus.next {
         Some(next) => &next.consensus.services,

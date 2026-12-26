@@ -73,6 +73,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio_tungstenite::tungstenite::Bytes;
 
 /// How many messages of the peer manager may wait to be written to one
 /// peer. The C++ queue has no bound; a peer that falls this far behind is
@@ -138,8 +139,10 @@ pub enum WsCommand {
     },
     /// A binary message of the node's event hub. When it has been written
     /// the connection says so ([`CommandReceiver::ui_written`]).
+    // Share an encoded broadcast across subscribers, including any pending
+    // writes, while charging each connection for the full length.
     Event {
-        data: Vec<u8>,
+        data: Bytes,
     },
     /// The message in hand was taken: read the next one.
     ReadNext,
@@ -310,7 +313,9 @@ impl WsSink {
             self.commands.ui_bytes.fetch_sub(bytes, Ordering::SeqCst);
             return true;
         }
-        state.queue.push_back(WsCommand::Event { data });
+        state
+            .queue
+            .push_back(WsCommand::Event { data: data.into() });
         drop(state);
         if let Some(usage) = &self.usage {
             usage.add(UsageField::BytesOut, bytes as u64);
@@ -389,7 +394,11 @@ pub struct HealthSink {
 }
 
 impl HealthSink {
-    fn frame_at(&self, data: Vec<u8>, now: u64) -> bool {
+    pub(crate) fn broadcast(&self, data: Bytes) -> bool {
+        self.frame_at(data, clock_ms())
+    }
+
+    fn frame_at(&self, data: Bytes, now: u64) -> bool {
         if self.closed.load(Ordering::Relaxed) {
             return false;
         }
@@ -420,7 +429,7 @@ impl HealthSink {
 
 impl psinode_native::health::Sink for HealthSink {
     fn frame(&self, data: Vec<u8>) -> bool {
-        self.frame_at(data, clock_ms())
+        self.broadcast(data.into())
     }
 
     fn close(&self, reason: &'static str) {
@@ -449,14 +458,18 @@ impl psinode_native::health::Sink for HealthSink {
     }
 }
 
-/// The two ends of a health stream's connection: the sampler's sink and
+/// The two ends of a native stream (health or deployments): the sink and
 /// the connection's link. The link's key names no socket of the node's
 /// socket set (the stream is the node's own, not a service's): what the
 /// connection reports to the node thread under it is ignored, and a
 /// message the client sends is read and dropped.
-pub(crate) fn health_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<HealthSink>, WsLink) {
+pub(crate) fn stream_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<HealthSink>, WsLink) {
     let key = node.next_websocket.get();
     node.next_websocket.set(key + 1);
+    native_link(key, max_bytes, max_ms)
+}
+
+pub(crate) fn native_link(key: u64, max_bytes: usize, max_ms: u64) -> (Arc<HealthSink>, WsLink) {
     let (tx, rx) = commands();
     (
         Arc::new(HealthSink {
@@ -1002,6 +1015,7 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
 pub fn on_closed(node: &Rc<Node>, key: u64) {
     node.work.count(crate::node::Work::SocketCloses);
     let Some(socket) = find(node, key) else {
+        node.deployment_feed.borrow_mut().disconnected(key);
         return;
     };
     let was_normal = socket.normal.replace(false);

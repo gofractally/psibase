@@ -51,12 +51,18 @@ psibase::define_trust! {
         ",
     }
     functions {
-        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key, get_status],
+        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key],
         Low => [import_key],
         Medium => [create_account],
-        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery, get_partner_accounts, get_partner_requests],
+        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery],
     }
 }
+// NOT UNDER A TRUST LEVEL: the three reads of auth-sig's own page
+// (`queries.get-status`, `get-partner-accounts`, `get-partner-requests`).
+// They are answered to that page and to no other app, whatever trust the
+// person gave it (`helpers::read_for_page`, gofractally/psibase#3383): no
+// level opens them, so none is declared for them and no prompt is raised by
+// asking for one.
 
 struct AuthSig;
 
@@ -276,7 +282,8 @@ fn account_number(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error
     )
 }
 
-/// Only this plugin's own app may call.
+/// What a recovery partner DOES (the five actions below): this plugin's own
+/// app, and an app the person gave the trust they are declared under.
 fn partner_callers() -> Vec<String> {
     vec!["auth-sig".into()]
 }
@@ -366,18 +373,18 @@ impl Queries for AuthSig {
         helpers::get_accounts_with_key(&public_key)
     }
 
+    // The three reads of auth-sig's own page: who is answered is decided
+    // where the records are read (`statuses`, `helpers::read_for_page`).
+
     fn get_status(account: String) -> Result<Option<AccountStatus>, HostTypes::Error> {
-        assert_authorized(FunctionName::get_status)?;
         Ok(statuses(Asked::Account(&account))?.pop())
     }
 
     fn get_partner_accounts(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
-        assert_authorized_with_whitelist(FunctionName::get_partner_accounts, partner_callers())?;
         statuses(Asked::PartnerOf(&partner))
     }
 
     fn get_partner_requests(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
-        assert_authorized_with_whitelist(FunctionName::get_partner_requests, partner_callers())?;
         statuses(Asked::WaitingOn(&partner))
     }
 }
@@ -387,8 +394,12 @@ impl Queries for AuthSig {
 /// holds that code now. The node's list of checkers is read only where
 /// there is a record; where it cannot be read nothing is answered, so that
 /// no key is shown as if no account held its code.
+///
+/// AUTH-SIG'S OWN PAGE, AND NO OTHER APP: the read refuses any other caller
+/// in words, first of all (`helpers::read_for_page`). It is the only read
+/// of records this file can reach.
 fn statuses(asked: Asked<'_>) -> Result<Vec<AccountStatus>, HostTypes::Error> {
-    let records = read_records(asked)?;
+    let records = read_for_page(asked)?;
     if records.is_empty() {
         return Ok(Vec::new());
     }

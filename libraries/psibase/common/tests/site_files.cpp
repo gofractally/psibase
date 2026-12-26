@@ -223,23 +223,52 @@ TEST_CASE("a site's actions: chunks, trees, folders, then the switch")
    }
    CHECK(buildFolders(links).back().cid == plan.id);
 
-   std::vector<Action> actions;
-   plan.actions(actions);
+   std::vector<Action>      actions;
+   auto                     switched = plan.actions(actions);
    std::vector<std::string> methods;
+   std::vector<std::string> services;
    for (const auto& act : actions)
    {
       CHECK(act.sender == AccountNumber{"app"});
-      CHECK(act.service == AccountNumber{"ipfs"});
+      services.push_back(act.service.str());
       methods.push_back(act.method.str());
    }
-   // (A method's name is read back in lower case.)
+   // (A method's name is read back in lower case.) THE SWITCH is the last
+   // three, in the order of the Rust tools (SitePlan::switch_actions in
+   // rust/psibase/src/site_files.rs): the path, the app's own code entry,
+   // the file store's follow.
    CHECK(methods == std::vector<std::string>{"putchunks", "putchunks", "mknode", "putfolder",
-                                             "putfolder", "putfolder", "setpath"});
+                                             "putfolder", "putfolder", "setpath", "setentry",
+                                             "followentry"});
+   CHECK(services == std::vector<std::string>{"ipfs", "ipfs", "ipfs", "ipfs", "ipfs", "ipfs",
+                                              "ipfs", "setcode", "ipfs"});
+   CHECK(switched == 3);
    CHECK(actions[0].method == MethodNumber{"putChunks"});
-   auto [path, id] =
-       psio::from_pssz<std::tuple<std::string, std::string>>(actions.back().rawData);
+   auto n = actions.size();
+   CHECK(actions[n - 2].method == MethodNumber{"setEntry"});
+   CHECK(actions[n - 1].method == MethodNumber{"followEntry"});
+   auto [path, id] = psio::from_pssz<std::tuple<std::string, std::string>>(actions[n - 3].rawData);
    CHECK(path == "/site");
    CHECK(id == cidToString(plan.id));
+   // The entry is the app's own, of the kind of an account's pages, and its
+   // hash is the digest of the folder's id: read as the id of a folder it
+   // is, in text, the id the path was given.
+   auto [of, kind, digest] = psio::from_pssz<std::tuple<AccountNumber, std::uint8_t, Checksum256>>(
+       actions[n - 2].rawData);
+   CHECK(of == AccountNumber{"app"});
+   CHECK(kind == siteKind);
+   CHECK(cidToString(Cid{codecDagPb, digest}) == id);
+   auto [followed] = psio::from_pssz<std::tuple<AccountNumber>>(actions[n - 1].rawData);
+   CHECK(followed == AccountNumber{"app"});
+   // The switch by itself, and what publishes by itself, are those actions.
+   auto whole = plan.switchActions();
+   CHECK(whole.size() == 3);
+   for (std::size_t i = 0; i < whole.size(); ++i)
+      CHECK(whole[i] == actions[n - 3 + i]);
+   auto publish = publishActions(AccountNumber{"app"}, plan.id);
+   CHECK(publish.size() == 2);
+   for (std::size_t i = 0; i < publish.size(); ++i)
+      CHECK(publish[i] == actions[n - 2 + i]);
    auto [hash, depth, children] = psio::from_pssz<
        std::tuple<Checksum256, std::uint8_t, std::vector<Checksum256>>>(actions[2].rawData);
    CHECK(Cid{codecDagPb, hash} == fileLink(big).first);

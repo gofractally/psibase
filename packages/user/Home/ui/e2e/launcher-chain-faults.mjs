@@ -17,10 +17,21 @@
 // `own`: the walk skips the steps it shares with the dummy page (LAUNCHER_ONLY=own: launcher.mjs says what is left),
 // which the fault does not touch. The others are walked whole and stop at the first check that fails (WALK_STOP=1).
 // AT THE END Home is built once more with nothing planted and put on the chain.
+//
+// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT: FAULT_PUT is run by the build step of every fault run here
+// (fault-build.mjs). Ended with anything but 0, ended by a signal, not started, WHETHER OR NOT IT SAID ANYTHING: the
+// fault is said by name (NOT BUILT, and how the command ended), nothing is walked for it, and the run ends with 1.
+// WHAT IS ON THE CHAIN is not looked at here: that the walk walks what this fault's command put there rests on that
+// command's own exit. Held by mock-faults.selftest.mjs (FAULT_STAND_INS, below).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { buildStep, standIns } from "./fault-build.mjs";
+
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults. A run that
+// is handed one SAYS SO IN ITS FIRST LINE: asked here, before anything is printed.)
+const STAND = standIns();
 const tree = process.env.FAULT_TREE;
 const lacking = ["FAULT_TREE", "FAULT_PUT", "FAULT_WALK"].filter((name) => !process.env[name]);
 if (lacking.length || !existsSync(path.join(tree, "src", "main.ts"))) {
@@ -31,7 +42,7 @@ const only = process.argv[2];
 const MAIN = "src/main.ts", TSX = "src/launcher.tsx";
 
 /** `find` stands exactly once in `file`; `more`: further places of the same fault. `own`: see above. */
-const FAULTS = [
+const OWN = [
     // ---- what is shown: the account's apps as the store says them, now ----
     // (NOT AMONG THESE: where the App Store's icon stands when the store does not name it among the account's apps.
     // On a chain the store adds itself for every new account and its icon has no "Remove": no walk comes there, and
@@ -116,6 +127,7 @@ const FAULTS = [
     },
 ];
 
+const FAULTS = STAND ? JSON.parse(readFileSync(path.join(STAND, "faults.json"), "utf8")) : OWN;
 // (Several parts of names: "a|b".)
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {
@@ -129,13 +141,18 @@ const putBack = () => {
     for (const [file, text] of planted) writeFileSync(file, text);
     planted = [];
 };
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (putBack(), process.exit(130)));
+/** The build that is running now, if one is. */
+const running = new Set();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+    process.on(signal, () => {
+        for (const child of running) child.kill("SIGKILL");
+        putBack();
+        process.exit(130);
+    });
 
 const run = (command, env = {}) => spawnSync("bash", ["-c", command], { encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
-const put = () => {
-    const made = run(process.env.FAULT_PUT);
-    return made.status === 0 ? null : `${made.stdout}${made.stderr}`.trim().split("\n").slice(-8).join(" | ").slice(0, 1200) || `it ended with ${made.status ?? made.signal} and said nothing`;
-};
+/** Home built and put on the chain, by THE BUILD STEP (fault-build.mjs). Null: done; else why it is not taken as built. */
+const put = () => buildStep({ command: "bash", argv: ["-c", process.env.FAULT_PUT], running });
 const walk = (fault) => {
     const ran = run(process.env.FAULT_WALK, { LAUNCHER_ONLY: fault?.own === false ? "" : fault?.own || !fault ? "own" : "", WALK_STOP: fault && !fault.own ? "1" : "" });
     const lines = `${ran.stdout}`.split("\n");
@@ -152,8 +169,8 @@ try {
         }
     }
     // ---- no fault planted: the walk is green ----
-    let failed = put();
-    if (failed) throw new Error(`Home could not be built and put on the chain with nothing planted: ${failed}`);
+    let failed = await put();
+    if (failed !== null) throw new Error(`Home could not be built and put on the chain with nothing planted: ${failed}`);
     const whole = walk();
     console.log(whole.red.length || !whole.ended ? `no fault planted: NOT GREEN\n   ${whole.red.join("\n   ") || whole.tail}` : `no fault planted: every check green (${whole.ok}; the walk's own steps)`);
     if (whole.red.length || !whole.ended) throw new Error("the walk is not green with no fault planted: nothing below would say anything");
@@ -165,8 +182,8 @@ try {
         for (const edit of [fault, ...(fault.more ?? [])]) next = next.replace(edit.find, () => edit.put);
         writeFileSync(file, next);
         try {
-            failed = put();
-            if (failed) {
+            failed = await put();
+            if (failed !== null) {
                 wrong++;
                 console.log(`NOT BUILT     ${fault.name}: ${failed}`);
                 continue;
@@ -189,8 +206,8 @@ try {
 } finally {
     putBack();
     // ---- as it was: Home with nothing planted is on the chain again ----
-    const failed = put();
-    console.log(failed ? `HOME WITH NOTHING PLANTED COULD NOT BE PUT BACK ON THE CHAIN: ${failed}` : "Home with nothing planted is on the chain again");
-    if (failed) wrong++;
+    const failed = await put();
+    console.log(failed !== null ? `HOME WITH NOTHING PLANTED COULD NOT BE PUT BACK ON THE CHAIN: ${failed}` : "Home with nothing planted is on the chain again");
+    if (failed !== null) wrong++;
 }
 process.exit(wrong ? 1 : 0);

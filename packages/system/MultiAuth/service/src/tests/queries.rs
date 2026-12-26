@@ -351,12 +351,23 @@ fn a_member_keys_checker_is_answered_as_the_8_bytes_stored_with_it(
         ),
         "record",
     );
-    let key_hex: String = public(&safe).iter().map(|b| format!("{b:02x}")).collect();
+    // `key` is the key's own bytes, and the BYTES are what is compared: they
+    // arrive as hex text, which is read as bytes here. The case of its
+    // letters is not held: the query service writes upper case
+    // (`psio::to_hex`), and what reads the text takes either case
+    // (`psio::from_hex`, the plugins' `unhex`).
+    let mut members = record["members"].clone();
+    let text = members[1]["key"]
+        .as_str()
+        .expect("a key's own bytes arrive as hex text");
+    let seen = psio::from_hex(text).expect("a key's own bytes arrive as hex text");
+    members[1]["key"] = json!(seen);
+    let key = public(&safe);
     assert_eq!(
-        record["members"],
+        members,
         json!([
             {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
-            {"account": null, "checker": id, "key": key_hex, "level": "approve", "label": "safe"},
+            {"account": null, "checker": id, "key": key, "level": "approve", "label": "safe"},
         ])
     );
     // 8 numbers that are bytes, and not the number of the checker's account:

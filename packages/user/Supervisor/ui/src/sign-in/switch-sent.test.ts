@@ -1,9 +1,9 @@
 // What the switching page leaves for the sign-in page when it sends a
 // visit on (sign-in/switch-sent.ts; gofractally/psibase#2390): good once,
 // for the app and account it names, for a short while.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { noteSent, noteTakeover, takeSent, takeTakeover } from "./switch-sent";
+import { RELOGIN_STATE, noteSent, noteTakeover, reloginParams, takeRelogin, takeSent, takeTakeover } from "./switch-sent";
 
 describe("a visit the switching page sent on to the sign-in page", () => {
     beforeEach(() => window.sessionStorage.clear());
@@ -44,17 +44,83 @@ describe("a visit the switching page sent on to the sign-in page", () => {
     });
 });
 
-describe("the note that this page sends itself to log an account in again", () => {
-    it("stands once, for the app and the account it names", async () => {
-        const { noteRelogin, takeRelogin } = await import("./switch-sent");
-        noteRelogin("tokens", "alice-name");
-        expect(takeRelogin("tokens", "alice-name")).toBe(true);
-        expect(takeRelogin("tokens", "alice-name")).toBe(false);
-        noteRelogin("tokens", "alice-name");
-        expect(takeRelogin("tokens", "mallory1")).toBe(false);
-        noteRelogin("tokens", "alice-name");
-        expect(takeRelogin("exchange", "alice-name")).toBe(false);
-        expect(takeRelogin("tokens", "alice-name")).toBe(false);
+// (gofractally/psibase#3359: which arrival the note is for is decided by a value the address carries, and by no clock.)
+describe("the note that this page sends itself to log an account in again, and the value its address carries", () => {
+    const KEY = "psibase.sign-in.relogin.v1";
+    /** The page sends itself to log alice in again, into tokens: the note is left; the value its address carries. */
+    const sent = (): string => reloginParams("tokens", "alice-name")[RELOGIN_STATE] ?? "";
+
+    beforeEach(() => window.sessionStorage.clear());
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    it("THE ADDRESS IS GIVEN the account and the note's value (`relogin_state`): 16 bytes of the browser's own making in hex, a new one for each note", () => {
+        const made = vi.spyOn(crypto, "getRandomValues");
+        const given = Array.from({ length: 8 }, () => reloginParams("tokens", "alice-name"));
+        expect(given.map((params) => [Object.keys(params), params.relogin, /^[0-9a-f]{32}$/.test(params.relogin_state ?? "")])).toEqual(Array(8).fill([["relogin", "relogin_state"], "alice-name", true]));
+        expect(new Set(given.map((params) => params.relogin_state)).size).toBe(8);
+        expect(made.mock.calls.map(([into]) => (into as Uint8Array).length)).toEqual(Array(8).fill(16));
+    });
+
+    it("THE ARRIVAL THAT CARRIES THE NOTE'S VALUE is this page's own, ONCE: the note is taken out", () => {
+        const value = sent();
+        expect([takeRelogin("tokens", "alice-name", value), takeRelogin("tokens", "alice-name", value), window.sessionStorage.getItem(KEY)]).toEqual([true, false, null]);
+    });
+
+    it("AN ADDRESS ANYBODY ELSE WROTE, for the same app and account, is NOT this page's own although the note waits: it carries no value, an earlier note's, a made-up one, or what is no value. And the note is gone all the same", () => {
+        const earlier = sent();
+        for (const said of [undefined, null, "", earlier, "0".repeat(32), 7, true]) {
+            const value = sent();
+            expect([takeRelogin("tokens", "alice-name", said), takeRelogin("tokens", "alice-name", value)], String(said)).toEqual([false, false]);
+        }
+        // (And the note's own value with one character less, one more, its last one another, or as a list of one.)
+        for (const change of [(value: string) => value.slice(1), (value: string) => `${value}0`, (value: string) => value.replace(/.$/, (last) => (last === "0" ? "1" : "0")), (value: string) => [value]]) {
+            const value = sent();
+            expect(takeRelogin("tokens", "alice-name", change(value)), String(change)).toBe(false);
+        }
+    });
+
+    it("is for the app and the account it names: its value does not stand for another app or another account", () => {
+        const forAccount = takeRelogin("tokens", "mallory1", sent());
+        const forApp = takeRelogin("exchange", "alice-name", sent());
+        expect([forAccount, forApp]).toEqual([false, false]);
+    });
+
+    it("NO CLOCK DECIDES IT: the note stands for its own arrival however long that takes", () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const value = sent();
+        vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+        expect(takeRelogin("tokens", "alice-name", value)).toBe(true);
+    });
+
+    it("A NOTE THAT HOLDS NO VALUE (one left before notes had them, or something else under its name) is nobody's: no address is honoured by it", () => {
+        const at = Date.now();
+        const tries: [unknown, unknown][] = [
+            [{ app: "tokens", account: "alice-name", at }, undefined],
+            [{ app: "tokens", account: "alice-name", at }, ""],
+            [{ app: "tokens", account: "alice-name", value: "" }, ""],
+            [{ app: "tokens", account: "alice-name", value: "tokens" }, "tokens"],
+            [{ app: "tokens", account: "alice-name", value: 7 }, 7],
+            ["tokens", "tokens"],
+            [null, null],
+        ];
+        for (const [held, said] of tries) {
+            window.sessionStorage.setItem(KEY, JSON.stringify(held));
+            expect([takeRelogin("tokens", "alice-name", said), window.sessionStorage.getItem(KEY)], JSON.stringify(held)).toEqual([false, null]);
+        }
+        window.sessionStorage.setItem(KEY, "not json");
+        expect(takeRelogin("tokens", "alice-name", "0".repeat(32))).toBe(false);
+    });
+
+    it("WHERE THE TAB KEEPS NOTHING the address is given the name alone: the page still goes, and that arrival is nobody's", () => {
+        const no = () => {
+            throw new Error("no storage");
+        };
+        vi.stubGlobal("sessionStorage", { getItem: no, setItem: no, removeItem: no });
+        expect([reloginParams("tokens", "alice-name"), takeRelogin("tokens", "alice-name", undefined)]).toEqual([{ relogin: "alice-name" }, false]);
     });
 });
 

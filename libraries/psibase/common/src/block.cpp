@@ -14,9 +14,9 @@ namespace psibase
       static_assert(headerFixedMembers ==
                     32 + 4 + sizeof(BlockTime::rep) + 8 + 4 + 4 + 32 + 32 + 32);
       // newConsensus is place 0, authCode place 1, previousDelta place 2,
-      // deltaSet place 3
+      // deltaSet place 3, deploymentRoot place 4
       constexpr std::size_t authCodePlace = 1;
-      constexpr std::size_t knownPlaces   = 4;
+      constexpr std::size_t knownPlaces   = 5;
 
       [[noreturn]] void notAHeader(const char* why)
       {

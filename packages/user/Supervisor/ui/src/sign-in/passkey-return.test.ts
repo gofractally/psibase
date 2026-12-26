@@ -4,6 +4,8 @@
 // once, whether or not the address also carries a `pk_state`.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { renewedLogIn } from "./once-more";
+
 const asked: { op: string; handle?: string }[] = [];
 vi.mock("../vault-client", () => ({
     shareVaultFrame: () => undefined,
@@ -98,5 +100,51 @@ describe("a handle in the sign-in page's address", () => {
         expect(await takeReturn()).toBeUndefined();
         expect(window.location.href).toBe(`${PAGE}?app=tokens&path=%2F`);
         expect(asked).toEqual([]);
+    });
+});
+
+// THE WORD OF A LOG-IN PRESSED ON THE SCREEN THAT SAYS THE ACCOUNT'S KEYS WERE REPLACED (`Resume.renewed`; once-more.ts
+// `renewedLogIn`, gofractally/psibase#3369): after such a log-in the app's kept login is given up. Where the passkey
+// was asked for on the vault's own page the word comes back as the name does: in what this tab left for that visit,
+// for the visit's own state, once. Nothing else says it.
+describe("the word that a log-in was pressed on the replaced-keys screen, back from the vault's page", () => {
+    beforeEach(() => {
+        asked.length = 0;
+        window.sessionStorage.clear();
+    });
+
+    it("WHAT THIS TAB LEFT FOR THE VISIT comes back with it, the word beside the name: that log-in gives up the app's kept login", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        const back = await takeReturn();
+        expect(back?.resume).toEqual({ kind: "signin", name: "alice", renewed: true });
+        expect(renewedLogIn("alice", undefined, back?.resume)).toBe(true);
+    });
+
+    it("TAKEN ONCE: the same address loaded again carries nothing on, and so gives up no login", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        await takeReturn();
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        expect(await takeReturn()).toBeUndefined();
+    });
+
+    it("NOT THIS TAB'S OWN (the address carries another state than the tab left): nothing carries on, whatever word was kept, and what was kept is gone", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=other`);
+        expect(await takeReturn()).toBeUndefined();
+        expect(window.sessionStorage.getItem(HOP_KEY)).toBeNull();
+    });
+
+    it("AN ADDRESS CANNOT SAY IT: where the tab left no such word, none comes back, whatever the address carries and whatever this document shows", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s3", resume: { kind: "signin", name: "alice" } }));
+        at(`${PAGE}?app=tokens&renewed=true&pk_error=cancelled&pk_state=s3`);
+        const back = await takeReturn();
+        expect(back?.resume).toEqual({ kind: "signin", name: "alice" });
+        expect(renewedLogIn("alice", "alice", back?.resume)).toBe(false);
     });
 });

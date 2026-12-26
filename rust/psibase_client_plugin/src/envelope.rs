@@ -56,7 +56,9 @@ pub const HELD: &str = "held";
 /// body is that request's number, as the sender gave it.
 pub const CANCEL: &str = "cancel";
 
-/// The first message of an instance's life, from the broker.
+/// The first message of an instance's life, from the broker. A message of
+/// this name from anybody else never reaches a module's own code
+/// ([`crate::rt::LOGIN_IS_THE_HOSTS`]).
 pub const LOGIN: &str = "login";
 
 /// The address of an app's view, as the broker stamps it in `from`.

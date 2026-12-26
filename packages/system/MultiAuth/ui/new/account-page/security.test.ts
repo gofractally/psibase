@@ -57,8 +57,6 @@ const details = async (card: string) => {
 };
 
 beforeAll(async () => {
-    // (The page asks nothing by the clock in a test.)
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     document.body.innerHTML = `<div class="frame"><div class="acct-page tabbed" id="page"></div></div>`;
     world.hooks = { nameOf: (account: string) => account };
     serve();

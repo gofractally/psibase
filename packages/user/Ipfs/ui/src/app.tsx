@@ -474,7 +474,7 @@ export const App = ({ plugin, hosts }: { plugin: FilesPlugin; hosts?: { plugin: 
                                 {!mine
                                     ? "This folder is empty."
                                     : path === "/"
-                                      ? 'Nothing here yet. Upload files or make a folder. A folder named "site" is your website.'
+                                      ? 'Nothing here yet. Upload files or make a folder. A folder named "site" keeps the files of your website.'
                                       : "This folder is empty."}
                             </p>
                         )}

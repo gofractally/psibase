@@ -235,10 +235,18 @@ pub struct KeyOf {
     /// chain holds now; empty where it holds none.
     pub first_contact: Vec<u8>,
     /// The block this device first read that published key at (0: the
-    /// node did not say).
+    /// node did not say). ANSWERED TO THE DIRECTORY'S OWN VIEW ONLY: an
+    /// app's plugin or view is answered 0. (The account's key is
+    /// remembered once for every app, so the block would tell an app
+    /// that the person dealt with the account in another app, and since
+    /// when.)
     pub block: u32,
     /// [`key_state::CHANGED`] only: the key this device used before (the
-    /// account's, 65 bytes; or the app's row's).
+    /// account's, 65 bytes; or the app's row's). ANSWERED TO THE
+    /// DIRECTORY'S OWN VIEW ONLY: an app's plugin or view is answered
+    /// none (empty). It is told `changed` and which key changed, which
+    /// is what stops it sealing; the person sees both fingerprints in
+    /// their account's panel.
     pub was: Vec<u8>,
     /// THE KEY IS THE CHAIN'S AND THIS DEVICE DID NOT REMEMBER IT: the
     /// asking app has made the device remember as many keys as one app
@@ -303,8 +311,9 @@ pub struct ChangedSeen {
 psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// HOW MANY KEYS ONE APP'S PLUGIN HAS MADE THIS DEVICE REMEMBER. `key_of`
-/// is open to every app's plugin for any account, and remembers what it
-/// first reads; this bounds what one app can make it keep.
+/// answers every app's plugin about its own app, for any account, and
+/// remembers what it first reads; this bounds what one app can make it
+/// keep.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct AskedBy {
     pub app: String,
@@ -924,8 +933,13 @@ interface! {
         /// published first-contact key, which needs nobody online and no
         /// row of the app's. The device remembers the published keys it
         /// used (the account's, the app's); one that differs is answered
-        /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
-        /// the signed-in account; asks nobody anything.
+        /// [`key_state::CHANGED`] with no key. For ANY app's plugin ABOUT
+        /// ITS OWN APP (`app` must be the app whose plugin or view calls,
+        /// as for [`key_reply`]), and for the directory's own view about
+        /// any app. Anybody else is refused, before anything is read or
+        /// remembered: what this device holds for an app is told to no
+        /// other app's plugin. As the signed-in account; asks nobody
+        /// anything.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM
@@ -957,6 +971,11 @@ interface! {
         /// remembered from now on. False: they did not, or nothing had
         /// changed. A client that cannot ask answers its own refusal, and
         /// nothing is adopted: no plugin can adopt a key by itself.
+        /// ASKED BY THE APP ITSELF (`app` must be the app whose plugin or
+        /// view calls) and by the directory's own view, and by nobody
+        /// else: no plugin has the person asked about a key in another
+        /// app's name. (The ACCOUNT's own key, which every app seals by,
+        /// is asked about by whichever of them finds it changed.)
         fn review_key(account: String, app: String) -> bool;
 
         /// FOR THE ACCOUNT'S OWN PANEL (the dock, as this directory's

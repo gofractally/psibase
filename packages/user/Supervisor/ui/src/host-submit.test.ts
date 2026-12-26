@@ -11,8 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { transactionBytes } from "@psibase/common-lib";
 
 import * as psio from "../../../../../external/psio/js/src/index";
+import { recordRequest } from "./auth-record";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
+import { keyNeededOf } from "./host/failure";
 import { fakeIndexedDb } from "./host/idb-fake";
 import { idNumber } from "./host/key-ids";
 import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
@@ -782,8 +784,9 @@ describe("Supervisor.hostSubmit", () => {
          * with each of the list's requests while the check waits for it. `validators`: the
          * SUB-ACCOUNTS that are accounts (no other is), each with its code row at `setcode`.
          * `world`: what the node answers otherwise than the usual: the code row of an account (`codes`; null: none),
-         * the packed list of key checkers (`listed`), and the checker the sender's record holds beside its keys
-         * (`recorded`): the last two are read only by a case that has the frame's own reader of the key ids.
+         * the packed list of key checkers (`listed`), and the sender's record as the auth service answers the frame's
+         * prepared question (`recorded`: the answer's bytes; `unanswered`: the reply is a failure, whatever its body
+         * holds): these are read only by a case that has the frame's own reader of the key ids.
          */
         type CodeRow = { codeHash: string; vmType: number; flags: string[] };
         /** The hash of the code an account of these tests holds (as `setcode` writes one), and the id of that code as a claim's 8 bytes. */
@@ -798,7 +801,7 @@ describe("Supervisor.hostSubmit", () => {
             reachable = true,
             during?: (query: string) => void,
             validators: Record<string, CodeRow> = {},
-            world: { codes?: Record<string, CodeRow | null>; listed?: Uint8Array; recorded?: string } = {},
+            world: { codes?: Record<string, CodeRow | null>; listed?: Uint8Array; recorded?: Uint8Array; unanswered?: boolean } = {},
         ) => {
             const asked: string[] = [];
             const codes: Record<string, CodeRow | null> = { bridgev: codeRow("bridgev"), bridge: codeRow("bridge"), ...validators, ...world.codes };
@@ -809,10 +812,7 @@ describe("Supervisor.hostSubmit", () => {
                     // (For the frame's own reader of the key ids: the network's list, as bytes, and the sender's record.)
                     if (String(url).endsWith("/common/checkers"))
                         return { status: 200, headers: new Headers({ "Content-Type": "application/octet-stream" }), arrayBuffer: async () => (world.listed ?? new Uint8Array(0)).slice().buffer };
-                    if (body.includes("account(name:")) {
-                        const beside = { verifier: world.recorded ?? "verify-sig" };
-                        return { ok: true, text: async () => JSON.stringify({ data: { account: { owner: beside, active: beside } } }) };
-                    }
+                    if (String(url).endsWith("/pql")) return { ok: !world.unanswered, arrayBuffer: async () => (world.recorded ?? new Uint8Array(0)).slice().buffer };
                     // (The supervisor asks other things of the node too: only these are the list's and the code's.)
                     const ofTheList = body.includes("installed(") || body.includes("owner(account:") || body.includes("getAccount(") || body.includes("code(account:");
                     if (!ofTheList) return { ok: true, json: async () => ({ data: { depsFor: null } }), text: async () => "{}" };
@@ -901,24 +901,32 @@ describe("Supervisor.hostSubmit", () => {
 
         it("EVIDENCE NEVER NAMES A KEY CHECKER, BY ID, as the frame's own readers say it: an account that holds a copy of the code a checker account holds today, or of the code the sender's record holds beside a key, is refused before anything is started; any other code is signed for", async () => {
             keyIds.real = true;
-            // The network's list: one checker account, and the id of the code it holds now. The sender's record: its
-            // keys are checked by `verify-sig` (today's form of the record: the claim's 8 bytes are that account's number).
+            // The network's list: two checker accounts and the id of the code each holds now, the second the id the
+            // signer of these tests claims for its key (`transactionFor`). The sender's record: as the auth service
+            // answers the frame's prepared question (the bytes of its own vector file, read, not copied:
+            // packages/system/AuthSig/test/vectors/record-pql.json), each key with the 8 bytes of its checker's id,
+            // an id the list does not hold.
             const listedId = "2151c796bb4ba493";
-            const packedList = new Uint8Array(16);
+            const packedList = new Uint8Array(32);
             new DataView(packedList.buffer).setBigUint64(0, n("verify-k1"), true);
             packedList.set(idBytes(listedId), 8);
-            const recordedId = new Uint8Array(8);
-            new DataView(recordedId.buffer).setBigUint64(0, n("verify-sig"), true);
+            new DataView(packedList.buffer).setBigUint64(16, n("verify-sig"), true);
+            new DataView(packedList.buffer).setBigUint64(24, n("verify-sig"), true);
+            const vector = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: { owner: { checker: string } } | null }[] }).cases.find((c) => c.account === "alice")!;
+            const recorded = Uint8Array.from(vector.answer.match(/../g)!, (b) => parseInt(b, 16));
+            const recordedId = vector.record!.owner.checker;
             const tail = hashOf("bridgev").slice(16);
             const copies: [string, string][] = [
                 ["the code a checker account holds today", listedId.toUpperCase() + tail],
-                ["the code the sender's record holds beside a key", Array.from(recordedId, (b) => b.toString(16).padStart(2, "0")).join("") + tail],
+                ["the code the sender's record holds beside a key", recordedId + tail],
                 ["code of its own", hashOf("bridgev")],
             ];
             const got: unknown[] = [];
             for (const [what, codeHash] of copies) {
-                chain(true, undefined, {}, { listed: packedList, recorded: "verify-sig", codes: { bridgev: codeRow("bridgev", codeHash) } });
+                chain(true, undefined, {}, { listed: packedList, recorded, codes: { bridgev: codeRow("bridgev", codeHash) } });
                 const { supervisor, calls, pushed } = supervisorWith("alice");
+                // (The token the frame holds for the person's queries, which its questions to the node carry.)
+                vi.spyOn(supervisor as unknown as { getActiveQueryToken: () => string | undefined }, "getActiveQueryToken").mockReturnValue("t0k");
                 const ended = await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: [piece()] })).then(
                     () => "sent",
                     (e: Error) => e.message,
@@ -931,6 +939,35 @@ describe("Supervisor.hostSubmit", () => {
                 ["the code the sender's record holds beside a key", refused, false, 0],
                 ["code of its own", "sent", true, 1],
             ]);
+            // WHAT THE FRAME ASKED FOR THE RECORD (of the last world): the prepared question for the sender and nobody
+            // else, POSTed to the auth service's `/pql` with the person's token, never out of a cache; every round's
+            // check asks the same.
+            const asked = (vi.mocked(fetch).mock.calls as unknown as [string, { method: string; cache: string; headers: Record<string, string>; body: Uint8Array }][])
+                .filter(([url]) => String(url).endsWith("/pql"))
+                .map(([url, init]) => [new URL(url).hostname.split(".")[0], new URL(url).pathname, init.method, init.cache, init.headers["Content-Type"], init.headers.Authorization, Array.from(init.body, (b) => b.toString(16).padStart(2, "0")).join("")].join(" | "));
+            expect([...new Set(asked)]).toEqual([["auth-sig", "/pql", "POST", "no-store", "application/x-pql", "Bearer t0k", Array.from(recordRequest("alice"), (b) => b.toString(16).padStart(2, "0")).join("")].join(" | ")]);
+        });
+
+        it("WHERE THE SENDER'S RECORD DID NOT COME NOTHING IS SIGNED, by the frame's own reader: a node that does not answer the prepared question is not 'an account with no record'; the same node answering it, the transaction leaves", async () => {
+            keyIds.real = true;
+            // (The network's list: the id the signer of these tests claims for its key. The record: the vector file's, as above.)
+            const packedList = new Uint8Array(16);
+            new DataView(packedList.buffer).setBigUint64(0, n("verify-sig"), true);
+            new DataView(packedList.buffer).setBigUint64(8, n("verify-sig"), true);
+            const vector = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string }[] }).cases.find((c) => c.account === "alice")!;
+            const recorded = Uint8Array.from(vector.answer.match(/../g)!, (b) => parseInt(b, 16));
+            const got: unknown[] = [];
+            // (The failed reply carries the same bytes: what a failure holds is not read as a record.)
+            for (const unanswered of [true, false]) {
+                chain(true, undefined, {}, { listed: packedList, recorded, unanswered });
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                const ended = await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit)).then(
+                    () => "sent",
+                    (e: Error) => e.message,
+                );
+                got.push([ended, txCalls(calls).length > 0, pushed.length]);
+            }
+            expect(got).toEqual([[expect.stringMatching(/the account's record could not be read/), false, 0], ["sent", true, 1]]);
         });
 
         it("NO KEPT ID, NO SECOND SIGNATURE: a transaction the node refuses because the code its evidence named is gone or has changed is shown as refused, and is not made again", async () => {
@@ -1546,25 +1583,76 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(vault.request).not.toHaveBeenCalled();
     });
 
-    it("a locked vault: the visitor is sent to unlock it, and the transaction ends as one that needs the user", async () => {
+    // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905). The note for the sign-in page is left, the
+    // failure's text for the plugin is as it was, and the failure carries a MARK that says which refusal it was
+    // (host/failure.ts): the host that asked answers the page and tells the dock (host/host-key-needed.test.ts).
+    // THIS FRAME ASKS NO PAGE ABOVE IT FOR A SIGN-IN: `requestSignIn` is not called from here.
+    /** What a submit failed with: the failure itself. */
+    const failureOf = (submit: Promise<unknown>) => submit.then(() => undefined, (e: Error) => e);
+
+    it("a locked vault: the note is left, the failure says `locked` by its mark, and the page above is asked nothing", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "locked", detail: { account: "alice" } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: alice's vault is locked/);
+        const failed = await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
+        expect(failed?.message).toMatch(/^needs-user: alice's vault is locked/);
+        expect(keyNeededOf(failed)).toEqual({ why: "locked" });
         expect(vault.noteLocked).toHaveBeenCalledWith("alice");
-        expect(vault.signIn).toHaveBeenCalledTimes(1);
+        expect(vault.signIn).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
     });
 
-    it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the visitor is sent to log in to it with its passkey, as for a locked vault", async () => {
+    it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the note is left, the failure says `no-key` by its mark, and the page above is asked nothing", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY) } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        const failed = await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
+        expect(failed?.message).toMatch(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        expect(keyNeededOf(failed)).toEqual({ why: "no-key" });
         expect(vault.noteMissing).toHaveBeenCalledWith("alice");
-        expect(vault.signIn).toHaveBeenCalledTimes(1);
+        expect(vault.signIn).not.toHaveBeenCalled();
         expect(vault.noteLocked).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
+    });
+
+    it("no key, where the browser keeps the vault's frame apart under these pages: the vault's request for its own page goes WITH THE MARK, and only where the vault said it is kept apart", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), partition: true, request: "rq.A_b~c-9" } });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toEqual({ why: "no-key", enter: "rq.A_b~c-9" });
+        // (A request beside an answer that does not say the frame is kept apart is not the vault's to pass on.)
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), request: "rq.A_b~c-9" } });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toEqual({ why: "no-key" });
+        // (And a refusal of the vault that is neither carries no mark.)
+        vault.request.mockResolvedValue({ ok: false, code: "failed", message: "the vault could not be reached" });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toBeUndefined();
+        expect(vault.signIn).not.toHaveBeenCalled();
+    });
+
+    it("A REFUSED SUBMIT POSTS NOTHING TO THE PARENT WINDOW, locked or with no key: the vault's request for its own page is not handed to whatever page frames this one", async () => {
+        // (Here the frame HAS a page above it, and the function that would ask that page is the real one.)
+        const actual = await vi.importActual<typeof import("./guest-session")>("./guest-session");
+        const posted = vi.fn();
+        const was = Object.getOwnPropertyDescriptor(window, "parent");
+        Object.defineProperty(window, "parent", { configurable: true, value: { postMessage: posted } });
+        vault.signIn.mockImplementation(actual.requestSignIn);
+        try {
+            const { supervisor } = signingSupervisor("alice");
+            for (const answer of [
+                { ok: false, code: "locked", detail: { account: "alice" } },
+                { ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), partition: true, request: "rq.A_b~c-9" } },
+            ]) {
+                vault.request.mockResolvedValue(answer);
+                expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))?.why).toBe(answer.code);
+                expect(posted.mock.calls, answer.code).toEqual([]);
+            }
+            // (The stand-in hears what IS posted: the function itself, called here as the legacy `sign` still calls it.)
+            actual.requestSignIn("rq.A_b~c-9");
+            expect(posted.mock.calls).toEqual([[{ type: "PSIBASE_SIGN_IN_REQUIRED", enter: "rq.A_b~c-9" }, "*"]]);
+        } finally {
+            vault.signIn.mockReset();
+            if (was) Object.defineProperty(window, "parent", was);
+            else delete (window as { parent?: unknown }).parent;
+        }
     });
 
     it("QUEUE: the turns that ask who is signed in, the feed's turn and the turn before fetching ahead, issued while the vault is asked, run only after the submit", async () => {

@@ -81,6 +81,40 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets one of `account`'s further code entries
+    /// (gofractally/psibase#3374): the entry of the kind `kind` is `hash`
+    /// from here on, in the account's row of native table 34
+    /// (`CodeEntriesRow`). A `hash` of 32 zero bytes removes the entry of
+    /// that kind; removing an account's last entry removes its row. Kind 0
+    /// is refused: an account's own program is set with `setCode`. Kind 1
+    /// (`SITE_KIND`) is the folder of an app's pages and plugins. The node
+    /// stores the hash and never opens what it names.
+    ///
+    /// The sender is the account itself, or the account consented to
+    /// exactly this write in this transaction (`authEntry`). A write that
+    /// leaves the row as it is writes nothing. An account whose primary is
+    /// 0 (account 0, and the numbers 1 to 255) is no account: refused
+    /// before anything else is looked at, whoever sends it.
+    #[action]
+    fn setEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        unimplemented!()
+    }
+
+    /// The sender's consent, for the rest of this transaction, to one
+    /// `setEntry` of exactly this `account` (the sender, or one of its
+    /// numbered sub-accounts), `kind` and `hash` by any sender. Held in
+    /// the service's memory, as `authCode`'s consent is.
+    ///
+    /// A consent is used up only by a matching `setEntry` whose sender is
+    /// NOT the account, whether or not that write changes the row. The
+    /// account's own `setEntry` leaves a consent it gave earlier standing
+    /// until the transaction ends. No consent is taken for an account
+    /// whose primary is 0.
+    #[action]
+    fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        unimplemented!()
+    }
+
     #[action]
     fn setFlags(service: crate::AccountNumber, flags: u64) {
         unimplemented!()

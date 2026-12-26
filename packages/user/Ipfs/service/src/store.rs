@@ -1126,6 +1126,99 @@ pub fn ensure_folder(sender: AccountNumber, path: &str) {
     }
 }
 
+// ---- what is published: the folder an account's code entry names ----
+
+/// The folder `account`'s code entry of the kind `psibase::SITE_KIND`
+/// names: the hash of that entry in the node's row of the account's code
+/// entries (native table 34), read by the account's key, one read. None:
+/// the account has no such entry. A row that is there is held to its
+/// canonical form by the one check there is (`CodeEntriesRow::canonical`);
+/// nothing is built on a row that is not in it, and the words are the
+/// rule's.
+pub fn site_entry(account: AccountNumber) -> Option<Checksum256> {
+    let key = psio::to_key(&psibase::code_entries_key(account));
+    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+    let row = psibase::kv_get_bytes(&native, &key)?;
+    match psibase::CodeEntriesRow::canonical(&key, &row) {
+        Ok(row) => row.entry(psibase::SITE_KIND).copied(),
+        Err(why) => fail(&why.to_string()),
+    }
+}
+
+/// The folder the store holds as `account`'s published pages (its
+/// `Published` row): one read.
+pub fn published_of(service: AccountNumber, account: AccountNumber) -> Option<Checksum256> {
+    PublishedTable::with_service(service)
+        .get_index_pk()
+        .get(&account)
+        .map(|row| row.folder)
+}
+
+/// What an account's own address is answered from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Site {
+    /// The account has no entry of pages and the store holds nothing for
+    /// it: it has no pages here.
+    None,
+    /// The store holds as published exactly the folder the account's
+    /// entry names: this folder, and no other, is served.
+    Folder(Checksum256),
+    /// The entry and what the store holds differ: nothing is published,
+    /// and this is why (`crate::NOT_PUBLISHED` goes before it).
+    Differs(&'static str),
+}
+
+/// THE RULE OF WHAT IS SERVED AS AN ACCOUNT'S PAGES (lib.rs, "WHAT IS
+/// PUBLISHED"), the one place it is decided: from the account's entry and
+/// the store's `Published` row, both read here, two reads. No path of the
+/// account's files is looked at.
+pub fn site_of(service: AccountNumber, account: AccountNumber) -> Site {
+    match (site_entry(account), published_of(service, account)) {
+        (None, None) => Site::None,
+        (Some(named), Some(held)) if named == held => Site::Folder(named),
+        (Some(_), _) => Site::Differs(crate::ENTRY_FOLDER_NOT_HELD),
+        (None, Some(_)) => Site::Differs(crate::ENTRY_NAMES_NO_PAGES),
+    }
+}
+
+/// `followEntry`: the store agrees with the account's entry, or refuses
+/// and changes nothing.
+pub fn follow_entry(account: AccountNumber) {
+    let named = site_entry(account);
+    let table = PublishedTable::new();
+    let held = table.get_index_pk().get(&account).map(|row| row.folder);
+    if named == held {
+        return;
+    }
+    match named {
+        Some(folder) => {
+            // One more holder of the folder the entry names, which must be
+            // a folder the store has whole: its row, with no release begun
+            // (one that only waits to be released is whole, and is taken
+            // back). The hash of a file's node, or of nothing stored, is no
+            // such folder.
+            let folders = FolderTable::new();
+            let Some(mut row) = folders
+                .get_index_pk()
+                .get(&folder)
+                .filter(|row| !row.releasing)
+            else {
+                fail(crate::ENTRY_FOLDER_NOT_HELD)
+            };
+            row.refs += 1;
+            folders.put(&row).unwrap();
+            table.put(&Published { account, folder }).unwrap();
+        }
+        None => table.erase(&account),
+    }
+    // The folder held before: this one hold ends. It is released only if
+    // nothing else names it.
+    if let Some(old) = held {
+        drop_ref(&Cid::node(old));
+        collect(INLINE_STEPS);
+    }
+}
+
 // ---- an app: a folder's code files and its site, in one action ----
 
 /// The hash of the code `account` runs; all zeros: none.
