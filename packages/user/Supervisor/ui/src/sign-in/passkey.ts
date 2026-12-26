@@ -151,8 +151,10 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
 
 /**
  * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
- * has the app entered as that account (quiet-entry.ts `tellsVault`). Never
- * called for a press: that is `tellVaultChosen`. The vault's own page gives
+ * has the app entered as that account (quiet-entry.ts `leavesNote`: a round
+ * nobody pressed for, or the dock's own round that came with the vault's
+ * request). Never called for a choice made on this page: that is
+ * `tellVaultChosen`. The vault's own page gives
  * the app's pages again what they were given before, where its own records
  * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
  * vault could not be told, its page asks as ever. Answers the mark of the

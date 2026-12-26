@@ -60,7 +60,7 @@ import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
+import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
 import { noteTryAgain, onceMore, pressedAddress, refusedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import type { GuestSigner } from "./signup";
 import {
@@ -765,7 +765,11 @@ const submitSession = async (
         // so for this one visit to its own page, which gives the app's pages again what they were given before,
         // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts). The note's
         // mark goes in the address below and nowhere else: the note is that visit's.
-        const entered = entry && tellsVault(entry.round) ? await tellVaultEntered(destination.app, account) : undefined;
+        // ALSO IN THE DOCK'S OWN ROUND THAT CAME WITH THE VAULT'S REQUEST (quiet-entry.ts rule 5, `leavesNote`;
+        // gofractally/psibase#3359): the keys under the dock's pages are placed again with no question where the
+        // vault's own two conditions hold, and with its question where they do not. Nothing else of a quiet round is
+        // that round's: `quiet` below is as the address says.
+        const entered = entry && leavesNote(entry.round, { dock: isDockRound(query, destination.app), withRequest: fromEnteringPage() }) ? await tellVaultEntered(destination.app, account) : undefined;
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
