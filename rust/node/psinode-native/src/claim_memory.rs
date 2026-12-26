@@ -148,7 +148,13 @@ impl ClaimMemory {
     ///
     /// Where this run would be one more than [`MAX_RUNS`], or would take
     /// the bytes over [`MAX_BYTES`], everything remembered so far is
-    /// dropped first. A token remembered again stands for the later run.
+    /// dropped first.
+    ///
+    /// ONE TOKEN, ONE RUN: a token remembered again is the same run made
+    /// again, since a token is made over the action that was run and all
+    /// of the chain's state the run hangs on ([`calling_context`]). The
+    /// later one is kept; a build with debug assertions asks, before
+    /// anything is changed, that the two are one run.
     pub fn remember(&mut self, token: &Checksum256, run: Run, called: Option<&[Called]>) {
         let called = called.map(|called| {
             let mut called = called.to_vec();
@@ -156,6 +162,19 @@ impl ClaimMemory {
             called.dedup();
             called.into_boxed_slice()
         });
+        if let Some(before) = self.runs.get(token) {
+            // A run that is not the same twice would be priced, where it
+            // is taken, as a run the block's state does not make.
+            debug_assert!(
+                before.run == run && before.called == called,
+                "two runs under one token are not the same run: {:?} that called {:?}, \
+                 then {:?} that called {:?}",
+                before.run,
+                before.called,
+                run,
+                called
+            );
+        }
         if let Some(before) = self.runs.remove(token) {
             self.bytes -= before.bytes();
         }
@@ -660,8 +679,8 @@ mod tests {
     }
 
     /// The bytes counted are the token, the run and each called code; a
-    /// token remembered again stands for the later run and is counted
-    /// once; forgetting leaves nothing.
+    /// token remembered again (the same run, its codes in another order)
+    /// is counted once; forgetting leaves nothing.
     #[test]
     fn what_is_held_is_counted_run_by_run() {
         let mut memory = ClaimMemory::new();
@@ -675,24 +694,57 @@ mod tests {
                 bytes: 56 + (56 + 3 * 40)
             }
         );
-        memory.remember(&token(2), run(900, 1), Some(&[code(4)]));
+        memory.remember(&token(2), run(700, 3), Some(&[code(3), code(1), code(2)]));
         assert_eq!(
             memory.holds(),
             Holds {
                 runs: 2,
-                bytes: 56 + (56 + 40)
+                bytes: 56 + (56 + 3 * 40)
             }
         );
+        let held = [code(1), code(2), code(3)];
         assert_eq!(
-            memory.recall(&token(2), state(&[code(4)])).unwrap(),
+            memory.recall(&token(2), state(&held)).unwrap(),
             Some(Remembered {
-                run: run(900, 1),
-                called: Some(vec![code(4)]),
+                run: run(700, 3),
+                called: Some(held.to_vec()),
             })
         );
         memory.forget();
         assert_eq!(memory.holds(), Holds::default());
         assert_eq!(memory.recall(&token(1), state(&[])).unwrap(), None);
+    }
+
+    /// ONE TOKEN, ONE RUN. A token is made over the action that was run
+    /// and everything of the chain's state the run hangs on, so a run
+    /// remembered under a token that is held already is that run made
+    /// again: it used the same and called the same, and is kept as it was.
+    /// A run under a held token that is NOT the run that is held (another
+    /// count, other codes, a call where there was none) is a fault of what
+    /// the token commits to, and a build that asserts stops at it.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn another_run_under_a_held_token_is_caught_where_assertions_are_on() {
+        let stopped = |later: Run, called: Option<&[Called]>| {
+            std::panic::catch_unwind(|| {
+                let mut memory = ClaimMemory::new();
+                memory.remember(&token(1), run(700, 1), Some(&[code(1)]));
+                memory.remember(&token(1), later, called);
+                memory.holds()
+            })
+            .map_err(|_| "stopped")
+        };
+        let one = Holds {
+            runs: 1,
+            bytes: bytes_of(1),
+        };
+        // the same run again, and its code given twice
+        assert_eq!(stopped(run(700, 1), Some(&[code(1)])), Ok(one));
+        assert_eq!(stopped(run(700, 1), Some(&[code(1), code(1)])), Ok(one));
+        // another count; other code; a run that made no call
+        assert_eq!(stopped(run(701, 1), Some(&[code(1)])), Err("stopped"));
+        assert_eq!(stopped(run(700, 1), Some(&[code(2)])), Err("stopped"));
+        assert_eq!(stopped(run(700, 1), None), Err("stopped"));
     }
 
     /// THE BOUND IN COUNT, for runs that called nothing: as many as the
