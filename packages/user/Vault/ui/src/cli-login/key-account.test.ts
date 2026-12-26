@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "../derive";
 import { fakeDatabase } from "../fake-database";
-import { rootFrom, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
+import { rootFrom, seedOf, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
 import { namedPasskey } from "../passkey/named-passkey";
 import { exportedSecretKey, inPlaceOfPasskey, secretKeyOf } from "../passkey/secret-key";
 import { secretForTerminal } from "./terminal-secret";
@@ -59,17 +59,19 @@ describe("which of the two the page's button asks for, by the vault's record as 
 describe("WHAT THE TERMINAL IS HANDED IS THE SAME ON BOTH WAYS (handed.ts)", () => {
     const EXPIRES = 1_800_000_000;
     const hand = (unlocked: import("../passkey/passkey").Unlocked) => handed.handedOver(unlocked, "kay", { owner: 0n, active: 0n }, bytesToHex(CHAIN), EXPIRES, secretForTerminal);
+    /** A passkey's answer, as a device gives one: 32 bytes. */
+    const answer = () => new Uint8Array(32).fill(0x22);
     /** A passkey's use, as the page has it once the device answered. */
-    const byPasskey = () => passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: new Uint8Array(64).fill(0x22), secretIs: "passkey", userId: new Uint8Array(8).fill(1) });
-    /** The same account's secret key (what "show my secret key" shows of that passkey on this network), typed in the passkey's place. */
-    const byTypedKey = async () => passkey.unlockWith(inPlaceOfPasskey(secretKeyOf(exportedSecretKey((await byPasskey()).root))!));
+    const byPasskey = () => passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: answer(), secretIs: "answer", userId: new Uint8Array(8).fill(1) });
+    /** The same account's secret key (this network's seed of that passkey's answer, as a secret key is written: 52 characters), typed in the passkey's place. */
+    const byTypedKey = async () => passkey.unlockWith(inPlaceOfPasskey(secretKeyOf(exportedSecretKey(seedOf(CHAIN, answer())))!));
 
     it("the account's secret key, typed, hands over the very bytes its passkey hands over: the signing key and the account's secret", async () => {
         expect(hand(await byTypedKey())).toEqual(hand(await byPasskey()));
     });
     it("and they are that key's own: another key hands another signing key and another secret", async () => {
         const mine = hand(await byTypedKey()).handOff;
-        const other = hand(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(64).fill(0x33)))).handOff;
+        const other = hand(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(32).fill(0x33)))).handOff;
         expect([other.privateKey === mine.privateKey, other.secret === mine.secret]).toEqual([false, false]);
     });
     it("the secret in it is the account's own on this network, as the page writes it out, and nothing wider than that", async () => {

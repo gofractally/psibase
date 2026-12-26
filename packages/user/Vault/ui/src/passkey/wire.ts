@@ -102,7 +102,11 @@ export type PasskeyOp =
      * when a transaction found no key the network takes.
      */
     | { op: "pk/keeps-account-key"; account: string }
-    /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
+    /**
+     * The account is signed out of this browser: the vault forgets what it kept for it here (its vault's kept secret,
+     * its signing key, whichever it is, its grants), ends every hold of what a passkey unlocked, and raises the
+     * account's epoch. The account's passkey is what brings them back.
+     */
     | { op: "pk/forget-account"; account: string }
     /**
      * Whether this frame sees the vault's own page's storage (`shared`), or

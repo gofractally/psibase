@@ -26,7 +26,8 @@ import {
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
 import { pushAsOwnerToBlock } from "./owner-tx";
-import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
+import { leaveBrowser } from "./leave-browser";
+import { type AccountKeys, type Unlocked, accountKeys, forgetVaultKey, terminalNote, toExportKeyPage } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
 // measures by connection identity: the account a login token names,
@@ -205,7 +206,8 @@ export const runManageStep = async (ctx: PageContext) => {
 
     const remove = async (name: string) => {
         ctx.working("Removing " + name, "from this browser");
-        await forgetAccount(name).catch((e) => console.warn(e));
+        // (The host's plugins' part, and the vault told whatever came of it: leave-browser.ts.)
+        await leaveBrowser(name, { forgetAccount, forgetVaultKey });
         dropFromDevice(name);
         selected = loadDevice().current ?? "";
         await render();

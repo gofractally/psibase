@@ -151,33 +151,29 @@ let asking = "";
 let passwordWasUsed = false;
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf, looksLikePassword } = await import("../passkey/fallback");
+    const { secretWithoutPrf, whyNotPassword } = await import("../passkey/fallback");
+    const { gatedForm } = await import("../passkey/secret-key");
     return secretWithoutPrf(evidence, {
         keep: () => Promise.reject(new Error("This page does not make passkeys.")),
         ask: () =>
             new Promise<string>((resolve, reject) => {
                 passwordWasUsed = true;
-                const form = $<HTMLFormElement>("pw-form");
                 const input = $<HTMLInputElement>("pw-input");
-                const lede = $("pw-lede");
                 $<HTMLInputElement>("pw-name").value = asking;
                 input.value = "";
-                lede.textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
-                lede.classList.remove("notice");
-                form.onsubmit = (e) => {
-                    e.preventDefault();
-                    const text = input.value;
-                    if (!looksLikePassword(text)) {
-                        lede.textContent = `That is not the password this site made for ${asking}. Check the entry for ${asking} in your password manager.`;
-                        lede.classList.add("notice");
-                        input.focus();
-                        input.select();
-                        return;
-                    }
-                    input.value = "";
-                    working("Preparing the key", "Sealing it on this device.");
-                    resolve(text);
-                };
+                $("pw-lede").textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
+                // The button is off, and why is said beside it, while the
+                // field does not hold the password (secret-key.ts
+                // `gatedForm`).
+                gatedForm(
+                    { form: $<HTMLFormElement>("pw-form"), field: input, go: $("pw-go"), why: $("pw-why") },
+                    (text) => whyNotPassword(text, asking, asking),
+                    (text) => {
+                        input.value = "";
+                        working("Preparing the key", "Sealing it on this device.");
+                        resolve(text);
+                    },
+                );
                 $("pw-cancel").onclick = () => reject(new Cancelled());
                 show("password");
                 input.focus();
@@ -205,9 +201,12 @@ let busy = false;
 class WentBack extends Error {}
 
 /**
- * THE SCREEN THAT ASKS FOR THE ACCOUNT'S SECRET KEY, in a passkey's place: what is being handed, and the one field
- * (../passkey/secret-key.ts `secretKeyForm`: made on the vault's own page only, a quiet field, emptied as it is
- * read). Its 64 bytes, for `unlockWith`, which wipes them. `WentBack` where the person leaves the screen.
+ * THE SCREEN THAT ASKS FOR THE ACCOUNT'S SECRET KEY, in a passkey's place: what is being handed, and the key's form
+ * (../passkey/secret-key.ts `secretKeyForm`: made on the vault's own page only; the account's name and its key as a
+ * username and a password, the button off with the reason beside it while what is typed is no key). Its 32 bytes,
+ * for `unlockWith`, which wipes them. The field is emptied here as they are given, as this page empties a passkey's
+ * password: nothing is made on this page that a password manager has yet to save. `WentBack` where the person
+ * leaves the screen.
  */
 const typedKey = (name: string) =>
     new Promise<Uint8Array>((resolve, reject) => {
@@ -218,7 +217,11 @@ const typedKey = (name: string) =>
         const form = secretKeyForm(
             here(),
             document,
+            // (The account named on the first screen: the username a password manager keeps the key under.)
+            name,
             (secret) => {
+                const field = form?.querySelector<HTMLInputElement>("#sk-field");
+                if (field) field.value = "";
                 working("Preparing the key", "Sealing it on this device.");
                 resolve(secret);
             },
@@ -229,7 +232,7 @@ const typedKey = (name: string) =>
         if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
         $("cl-sk").replaceChildren(form);
         show("key");
-        form.querySelector("input")?.focus();
+        form.querySelector<HTMLInputElement>("#sk-field")?.focus();
     });
 
 /** Why nothing was handed over, in words; `signIn` when signing in to the account here is the way on. */

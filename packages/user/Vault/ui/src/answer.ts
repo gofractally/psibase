@@ -38,7 +38,6 @@ export type Op =
               | { kind: "schnorr"; key: WireRef; message: string }
           )[];
       }
-    | { op: "derive-secret"; seed: string; label: string; length: number }
     /** Asks that the vault's own page show one of the caller's phrases. */
     | { op: "export-ticket"; seed: string }
     /** Asks that the vault's own page take a phrase in, under a name of the imported kind. */
@@ -232,10 +231,6 @@ const withKeys = (keys: Keys, service: string, request: Op): unknown => {
             return { names: keys.listErasable(service) };
         case "list-imported":
             return { names: keys.listImported(service) };
-        case "derive-secret":
-            return {
-                secret: bytesToHex(keys.deriveSecret(service, request.seed, request.label, request.length)),
-            };
         default:
             throw new VaultError("invalid-input", "unknown operation");
     }

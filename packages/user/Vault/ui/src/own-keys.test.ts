@@ -130,15 +130,13 @@ describe("an app's own sub-seed keys, asked by the host for the app's client plu
     });
 
     // FAULT CAUGHT: the wrapper is a way round to everything the vault does for whoever is named: the account's
-    // own signing key (`ks/sign`, by naming the app `host`), a secret handed out (`derive-secret`), a sub-seed
-    // made or destroyed.
-    it("carries an app's wallet requests and no other: a key-store request, a derived secret, an erasable seed inside it are refused, whatever app is named", async () => {
+    // own signing key (`ks/sign`, by naming the app `host`), a sub-seed made or destroyed.
+    it("carries an app's wallet requests and no other: a key-store request, an erasable seed inside it are refused, whatever app is named", async () => {
         for (const app of ["btc", "host"])
             for (const request of [
                 { op: "ks/sign", digest: DIGEST, publicKey: "00" },
                 { op: "ks/own", account: "bob", app: "btc", request: { op: "status" } },
                 { op: "ks/roots", account: "bob" },
-                { op: "derive-secret", seed: "bitcoin", label: "x", length: 32 },
                 { op: "create-erasable", seed: "erasable/x" },
                 { op: "destroy-ticket", seed: "erasable/x" },
                 { op: "public-key", key: ref(CHILD) },

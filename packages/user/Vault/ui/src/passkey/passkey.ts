@@ -1,17 +1,16 @@
 // The passkey, and what is derived from it for the length of one action.
 //
 // Only the vault's origin may use the passkey: it is made for this host
-// (gofractally/psibase#2334, section 8). Its secret, the root derived from
-// it and every owner key exist in memory while one action is carried out
-// and are wiped afterwards. Between pages the root is kept only as held.ts
-// says, under a key the browser will not export.
+// (gofractally/psibase#2334, section 8). Its answer, the seed and the root
+// derived from it and every owner key exist in memory while one action is
+// carried out and are wiped afterwards. Between pages the root is kept only
+// as held.ts says, under a key the browser will not export.
 import {
     guestSecret,
     prfInput,
     publicKeyHex,
-    rootFrom,
-    rootFromSecretKey,
-    widened,
+    rootOfSeed,
+    seedOf,
 } from "./account-keys";
 
 import { chainId } from "../session";
@@ -26,6 +25,7 @@ import {
     userIdFor,
     accountOfUserId,
 } from "./labels";
+import { standInId } from "./secret-key";
 
 export {
     type PasskeyLabel,
@@ -42,7 +42,7 @@ export class Unsupported extends Error {}
 
 // What to do with a passkey that signs but gives no secret (no PRF). The
 // page installs this; without it such a passkey is refused. What it gives
-// is the passkey's password: this network's root itself (fallback.ts).
+// is the passkey's password: this network's seed itself (fallback.ts).
 let noPrf: ((evidence: NoPrfEvidence) => Promise<Uint8Array>) | undefined;
 export const onPasskeyWithoutSecret = (handler: typeof noPrf) => {
     noPrf = handler;
@@ -60,18 +60,17 @@ type PrfOutputs = { first?: BufferSource; second?: BufferSource };
 const bytesOf = (out: BufferSource): Uint8Array => (out instanceof ArrayBuffer ? new Uint8Array(out.slice(0)) : new Uint8Array(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)));
 
 /**
- * THE PASSKEY'S SECRET W: its answer to the one input it is asked (32 bytes), made 64 (account-keys.ts `widened`).
- * Nothing, where the passkey gave no such answer (it gives no secret at all, or gives one only when it is used and
- * not when it is made: the callers' cases). Only `first` is read: whatever else a device reports is not looked at.
+ * THE PASSKEY'S ANSWER to the one input it is asked: 32 bytes, a copy of them. No network is in it: each network's
+ * seed is made of it where the network is known (`unlockWith`; account-keys.ts `seedOf`). Nothing, where the passkey
+ * gave no such answer (it gives no secret at all, or gives one only when it is used and not when it is made: the
+ * callers' cases). Only `first` is read: whatever else a device reports is not looked at.
  */
-export const passkeySecret = (results: PrfOutputs | undefined): Uint8Array | undefined => {
+export const passkeyAnswer = (results: PrfOutputs | undefined): Uint8Array | undefined => {
     if (!results?.first) return undefined;
     const first = bytesOf(results.first);
-    try {
-        return first.length === 32 ? widened(first) : undefined;
-    } finally {
-        first.fill(0);
-    }
+    if (first.length === 32) return first;
+    first.fill(0);
+    return undefined;
 };
 
 const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -147,14 +146,14 @@ const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined =>
 
 export interface PrfResult {
     credentialId: Uint8Array;
-    /** 64 bytes: what `secretIs` says they are. Wiped when the root is made of them (`unlockWith`). */
+    /** 32 bytes: what `secretIs` says they are. Wiped when the root is made of them (`unlockWith`). */
     secret: Uint8Array;
     /**
-     * WHAT `secret` IS. `"passkey"`: W, a passkey's answer made 64 bytes (`passkeySecret`), of which each network
-     * has a root of its own. `"root"`: this network's root itself, which is what a secret key typed in place of a
-     * passkey is (secret-key.ts) and what a passkey's password is (fallback.ts).
+     * WHAT `secret` IS. `"answer"`: a passkey's answer (`passkeyAnswer`), of which each network has a seed of its
+     * own. `"seed"`: this network's seed itself, which is what a secret key typed in place of a passkey holds
+     * (secret-key.ts) and what a passkey's password holds (fallback.ts).
      */
-    secretIs: "passkey" | "root";
+    secretIs: "answer" | "seed";
     /** The passkey's fixed user id, which the password manager knows it by. */
     userId?: Uint8Array;
     /** What the passkey carries, if it carries anything. */
@@ -200,15 +199,15 @@ export const readPasskey = async (
         ).catch(asCancelled)) as PublicKeyCredential | null;
     if (!credential) throw new Cancelled();
     const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const own = passkeySecret(ext.prf?.results);
+    const own = passkeyAnswer(ext.prf?.results);
     const response = credential.response as AuthenticatorAssertionResponse;
     let secret: Uint8Array;
-    let secretIs: PrfResult["secretIs"] = "passkey";
+    let secretIs: PrfResult["secretIs"] = "answer";
     if (own) {
         secret = own;
     } else if (noPrf) {
         secret = await noPrf({ credentialId: new Uint8Array(credential.rawId) });
-        secretIs = "root";
+        secretIs = "seed";
     } else {
         throw new Unsupported(
             "That passkey can't produce the secret this network derives your keys from.",
@@ -266,8 +265,8 @@ export const createPasskey = async (
 
     const ext = credential.getClientExtensionResults() as ExtensionResults;
     const credentialId = new Uint8Array(credential.rawId);
-    const own = passkeySecret(ext.prf?.results);
-    if (own) return { credentialId, secret: own, secretIs: "passkey", userId };
+    const own = passkeyAnswer(ext.prf?.results);
+    if (own) return { credentialId, secret: own, secretIs: "answer", userId };
     if (ext.prf?.enabled === false || !ext.prf) {
         if (!noPrf) {
             throw new Unsupported(
@@ -276,7 +275,7 @@ export const createPasskey = async (
         }
         try {
             const secret = await noPrf({ credentialId, made: { label: label.name } });
-            return { credentialId, secret, secretIs: "root", userId };
+            return { credentialId, secret, secretIs: "seed", userId };
         } catch (e) {
             // No password was kept for this passkey, so nothing could
             // ever be opened with it. Leaving it in the password manager
@@ -371,6 +370,14 @@ export interface Unlocked {
     guest: { publicKey: string; secret: Uint8Array };
     /** Base64url id of the passkey that was used. */
     credentialId: string;
+    /**
+     * WHAT WAS GIVEN WAS THE ACCOUNT'S SECRET KEY, TYPED IN A PASSKEY'S PLACE, and no passkey: `credentialId` is then
+     * what stands in for a passkey's (secret-key.ts `standInId`). SAID WHERE THE SEED STILL IS (`unlockWith`), and
+     * kept with the root from then on (held.ts): the root is one way from the seed, so nothing that holds the root
+     * can work this out again. Absent: a passkey, also one that gives no secret and works with a password. One
+     * writer (`unlockWith`), one reader (ops.ts `openedByKey`).
+     */
+    byKey?: true;
     /** Base64url user id of the passkey, when the browser reported it. */
     userId?: string;
     /** What the passkey carried when it was read. */
@@ -382,19 +389,33 @@ export interface Unlocked {
 
 /**
  * WHAT A USE OF A PASSKEY, OR A SECRET KEY TYPED IN ITS PLACE, UNLOCKS (secret-key.ts `inPlaceOfPasskey` makes `prf`
- * of a typed key). The root is this network's root of the passkey's W, or the typed key or the password, which IS
- * the root; everything after is one way. The 64 bytes given are wiped here.
+ * of a typed key). The seed is this network's seed of the passkey's answer, or what the typed key or the password
+ * holds, which IS the seed; the root is the seed's root here, and everything after is one way. The 32 bytes given
+ * and the seed are wiped here.
+ *
+ * WHICH OF THE TWO IT WAS is said here too (`byKey`), the one moment it can be: a typed key's id is the stand-in
+ * made of that very seed (secret-key.ts `standInId`), and no passkey's id is that. A passkey's password holds a
+ * seed too, under the passkey's own id: a passkey.
  */
 export const unlockWith = async (prf: PrfResult): Promise<Unlocked> => {
     const chainId = await fetchChainId();
-    const root = prf.secretIs === "root" ? rootFromSecretKey(prf.secret) : rootFrom(chainId, prf.secret);
+    const seed = prf.secretIs === "seed" ? prf.secret.slice() : seedOf(chainId, prf.secret);
     prf.secret.fill(0);
+    let root: Uint8Array;
+    let byKey: boolean;
+    try {
+        byKey = prf.secretIs === "seed" && toB64Url(standInId(seed)) === toB64Url(prf.credentialId);
+        root = rootOfSeed(chainId, seed);
+    } finally {
+        seed.fill(0);
+    }
     const secret = guestSecret(chainId, root);
     return {
         chainId,
         root,
         guest: { publicKey: publicKeyHex(secret), secret },
         credentialId: toB64Url(prf.credentialId),
+        ...(byKey ? { byKey: true as const } : {}),
         userId: prf.userId ? toB64Url(prf.userId) : undefined,
         notes: prf.notes,
         notesWritten: prf.notesWritten,

@@ -43,7 +43,7 @@ b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9U
   `--vector` prints the vector above.
 - `CLPSI_TEST_SIGN_IN=1 clpsi sign-in --test-key <file> --port <n> --account <name>
 [--machine <name>] [--nonce <N>] [--chain <id>] [--root <host>] --json`: the REAL listener and unsealing with a GIVEN one-time key (a PKCS #8
-  PEM file or 64 hex digits) and port. It prints one JSON line with the link and the code,
+  PEM file) and port. It prints one JSON line with the link and the code,
   then one with the record that arrived (`chain`, `account`, `keyType`, `publicKey` of the
   private key, `expires`) or why it was refused; it answers the tab as the real one does. It
   touches no vault and no node, and refuses to run without the environment variable.

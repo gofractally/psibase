@@ -290,7 +290,7 @@ const walk = async (view) => {
         await pressInView(p.page.locator("#act"), '"Unlock with your secret key"');
         await keyAskedAtOnce("unlocking the vault");
         // ANOTHER KEY: it opens nothing here, the page says so of a secret key, and the key is asked for again.
-        const said = await typeSecretKey(p.page, root, newSecretKey(), { touch });
+        const said = await typeSecretKey(p.page, root, A, newSecretKey(), { touch });
         check(said.title === "Use your secret key", `the key's screen is headed "${said.title}"`);
         const refused = await p.page
             .waitForFunction(() => document.getElementById("title")?.textContent === "The vault was not opened" && !!document.getElementById("act")?.getClientRects().length, null, { timeout: T })
@@ -306,7 +306,7 @@ const walk = async (view) => {
         await pressInView(p.page.locator("#act"), '"Use your secret key"');
         await keyAskedAtOnce("unlocking the vault, the second time");
         // THE ACCOUNT'S KEY.
-        await typeSecretKey(p.page, root, secret, { touch });
+        await typeSecretKey(p.page, root, A, secret, { touch });
         await p.page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/", { timeout: T });
         await stateIs("unlocked");
         check((await text("#opened-with")) === "secret key", `unlocked again, the page says the keys are unlocked by the "${await text("#opened-with")}"`);
@@ -320,7 +320,7 @@ const walk = async (view) => {
         await lock();
         await pressInView(p.page.locator("#show-backup"), '"Save a backup file…"');
         await keyAskedAtOnce("saving a backup file");
-        await typeSecretKey(p.page, root, secret, { touch });
+        await typeSecretKey(p.page, root, A, secret, { touch });
         await p.page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/", { timeout: T });
         const form = await p.page.waitForSelector("#backup:not([hidden])", { timeout: T }).then(
             () => true,
@@ -377,7 +377,8 @@ const walk = async (view) => {
             await namesNoPasskey("the terminal's page, with the name typed", WAY_ROUND);
             await page.fill("#cl-code", t.code);
             await pressInView(page.locator("#cl-approve"), '"Approve with secret key"', page);
-            // THE KEY, ON THIS PAGE: one field, one button, dead until the key is whole.
+            // THE KEY, ON THIS PAGE: the account's name and the key as a username and its password, one button, off
+            // with the reason beside it until the key is whole (Vault ui passkey/secret-key.ts `secretKeyForm`).
             await page.waitForSelector("#view-key:not([hidden]) #sk-field", { state: "visible", timeout: T });
             check(new URL(page.url()).host === `vault.${root}` && (await page.evaluate(() => window.top === window)), `the key is asked for at ${page.url().slice(0, 120)}`);
             const title = await text("#key-title");
@@ -386,13 +387,31 @@ const walk = async (view) => {
             check(detail.includes(`Handing the signing key of ${A}, and ${A}'s vault secret `), `the key's screen says: "${detail}"`);
             check((await text("#sk-back")) === "Back", `the key's screen's way back reads "${await text("#sk-back")}"`);
             await namesNoPasskey("the terminal's page, the key's screen", undefined, page);
-            const form = await page.evaluate(() => {
-                const up = (el) => el.getClientRects().length > 0;
-                return { fields: [...document.querySelectorAll("input")].filter(up).length, primary: [...document.querySelectorAll("button.primary")].filter(up).map((b) => b.textContent.trim()), dead: document.getElementById("sk-go").disabled };
-            });
-            check(form.fields === 1 && form.primary.length === 1 && form.dead, `the key's screen shows ${form.fields} fields, the primary buttons ${JSON.stringify(form.primary)}, and its button is ${form.dead ? "dead" : "live"} before a key is typed`);
+            const drawnKey = () =>
+                page.evaluate(() => {
+                    const up = (el) => el.getClientRects().length > 0;
+                    const why = document.getElementById("sk-why");
+                    return {
+                        fields: [...document.querySelectorAll("input")].filter(up).map((el) => el.id),
+                        primary: [...document.querySelectorAll("button.primary")].filter(up).map((b) => b.textContent.trim()),
+                        off: document.getElementById("sk-go").getAttribute("aria-disabled") === "true",
+                        why: up(why) ? why.textContent.trim() : "",
+                        account: document.getElementById("sk-name").value,
+                        hidden: document.getElementById("sk-field").type === "password",
+                    };
+                });
+            const form = await drawnKey();
+            check(form.fields.join() === "sk-name,sk-field" && form.primary.length === 1, `the key's screen shows the fields ${JSON.stringify(form.fields)} and the primary buttons ${JSON.stringify(form.primary)}: the account's name, the key, and one button`);
+            check(form.account === A, `the key's screen names "${form.account}" as the account: ${A}`);
+            check(form.off && !form.why && form.hidden, `before a key is typed, the key's button is ${form.off ? "off" : "on"}, beside it: "${form.why}", and the key's field ${form.hidden ? "hides" : "shows"} what is typed`);
+            // (Part of the key, as it stands while a person types: the button stays off, and the count is beside it.)
+            await page.locator("#sk-field").fill(secret.slice(0, 20));
+            const part = await drawnKey();
+            check(part.off && part.why === `Too short: 20 of ${secret.length} characters.`, `with 20 characters typed, the key's button is ${part.off ? "off" : "on"} and beside it: "${part.why}"`);
             await page.locator("#sk-field").fill(secret);
-            await page.waitForSelector("#sk-go:not([disabled])", { timeout: T });
+            await page.waitForSelector('#sk-go[aria-disabled="false"]', { timeout: T });
+            const whole = await drawnKey();
+            check(!whole.off && !whole.why, `with the whole key in the field, the key's button is ${whole.off ? "off" : "on"} and beside it: "${whole.why}"`);
             await pressInView(page.locator("#sk-go"), `the key's "${form.primary[0]}"`, page);
             // WHAT ARRIVED AT THE TERMINAL. (A browser opens the terminal's tab only for a press it still counts:
             // where it does not, the page asks for one more, and it is given.)
@@ -450,7 +469,7 @@ const walk = async (view) => {
         await p.page.fill("#restore-pass", PASSWORD);
         await pressInView(p.page.locator('#restore button[type="submit"]'), '"Restore the vault"');
         await keyAskedAtOnce("after the restore");
-        await typeSecretKey(p.page, root, secret, { touch });
+        await typeSecretKey(p.page, root, A, secret, { touch });
         const back = await p.page.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/", { timeout: T }).then(
             () => true,
             () => false,

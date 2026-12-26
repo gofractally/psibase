@@ -41,6 +41,7 @@ import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
 import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { releaseAll } from "./passkey/held";
 import * as store from "./store";
 
 interface Kept {
@@ -150,8 +151,9 @@ export const keptStands = (keptAt: number | undefined, now: number | undefined):
 
 /**
  * FORGETS EVERY ACCOUNT'S SIGNING KEY KEPT HERE THAT NO LONGER STANDS (`keptStands`, by `epochs`: each account's
- * present epoch as the caller read it), AND LOCKS THAT ACCOUNT'S VAULT HERE: the passkey is what brings both back.
- * The accounts whose key went.
+ * present epoch as the caller read it), AND LOCKS THAT ACCOUNT'S VAULT HERE as a sign-out does (store.ts `signedOut`:
+ * its kept secret goes, and it is not the holder's lock): the passkey is what brings both back. The accounts whose
+ * key went.
  *
  * FOR EVERY PAGE OF THE VAULT, AS IT STARTS (own-page.ts), and for the page that hands an account's keys on, at the
  * moment it does (enter/page.ts). Why every page (gofractally/psibase#3190): where a browser keeps the vault's frames
@@ -172,10 +174,35 @@ export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
         if (typeof kept?.account !== "string" || kept.chain !== chain) continue;
         if (keptStands(kept.epoch, epochs[kept.account])) continue;
         await store.deleteRecord(id);
-        await store.lock(store.vaultId(chain, kept.account), false);
+        await store.signedOut(store.vaultId(chain, kept.account));
         if (!gone.includes(kept.account)) gone.push(kept.account);
     }
     return gone;
+};
+
+/**
+ * THE ACCOUNT IS SIGNED OUT OF THIS DEVICE (the owner, 2026-12-22: what a device keeps between sign-in and sign-out
+ * is the account's vault secret, encrypted; sign-out removes it, and the passkey is what makes it again). EVERYTHING
+ * THIS STORAGE KEEPS THAT SIGNS OR OPENS AS `account` ON THIS CHAIN GOES, whichever way the vault was told
+ * (`ks/left` from the dock, `pk/forget-account` from the sign-in page, `ks/delete` of the account's own key):
+ * - its vault's kept secret (store.ts `signedOut`), and a vault of its own that waits to be restored
+ *   (`dropRestore`): from then on what needs the secret is answered as where the account was never signed in
+ *   (`locked`), and nobody is asked;
+ * - its signing key, and the grants kept here for it;
+ * - EVERY ROOT A PASSKEY UNLOCKED THAT IS STILL HELD HERE (passkey/held.ts `releaseAll`): one held for some minutes
+ *   would bring the account's keys back with no passkey.
+ * WHAT STAYS: another account's, all of it; and what only the passkey opens (the vault's wrappers and state), so the
+ * same passkey brings the same vault back. Storage this code does not see (a browser that keeps a frame's apart) is
+ * not reached from here: the account's epoch, raised by whoever passed the sign-out on, is what makes copies there
+ * stop standing (enter/epoch.ts).
+ */
+export const signOutAccount = async (account: string): Promise<void> => {
+    const id = store.vaultId(bytesToHex(await chainId()), account);
+    await store.signedOut(id);
+    await store.dropRestore(id);
+    await forgetAccountKey(account);
+    await dropGrant(account);
+    await releaseAll();
 };
 
 /**
@@ -275,8 +302,17 @@ export const keepGivenKey = async (pem: string): Promise<string> => {
     }
 };
 
+/**
+ * Forgets the key kept for a public key (`ks/delete`: the host's own plugins, where an account is removed from this
+ * device). WHERE IT IS AN ACCOUNT'S OWN SIGNING KEY, kept under its vault, that account is signed out of this
+ * device, all of it (`signOutAccount`): its key is not all that was kept for it. A key a caller handed in is deleted
+ * alone.
+ */
 export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {
-    await store.deleteRecord(recordId(idOfPublic(publicKeyDer)));
+    const id = recordId(idOfPublic(publicKeyDer));
+    const kept = await store.getRecord<Kept>(id);
+    await store.deleteRecord(id);
+    if (kept?.account !== undefined && kept.chain === bytesToHex(await chainId())) await signOutAccount(kept.account);
 };
 
 /**
@@ -456,15 +492,21 @@ export type KeyStoreOp =
     | { op: "ks/app-xpub"; account: string; app: string; label: string }
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
-    /** A key the caller holds, to be kept from now on. */
     /**
      * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
      * deleted. `account`, FOR THE DOCK ONLY: the person signed out of the dock as that account, and what this storage
-     * keeps that signs as it goes too (its kept signing key, its grants): the passkey is what brings them back.
+     * keeps that signs or opens as it goes too (`signOutAccount`: its vault's kept secret, its signing key, its
+     * grants, and every root a passkey unlocked that is still held): the passkey is what brings them back.
      * (The frame's page raises the account's epoch as it passes this on, frame.ts: copies kept elsewhere stop standing.)
      */
     | { op: "ks/left"; app: string; account?: string }
+    /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
+    /**
+     * The key kept for a public key is forgotten (the host's own plugins only, where an account is removed from this
+     * device). Where it is an account's own signing key, that account is signed out of this device as by the dock's
+     * sign-out (`signOutAccount`).
+     */
     | { op: "ks/delete"; publicKey: string };
 
 /** A key of the account's in an app, as a request names it: `child` is a decimal number. */
@@ -636,14 +678,14 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const app = appOf(request.app);
             const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
-            // passkey. Its signing key kept here goes, and every grant kept here for it. Another account's are not
-            // touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
+            // passkey. Its vault's kept secret goes, its signing key kept here, every grant kept here for it, and
+            // what a passkey unlocked that is still held (`signOutAccount`). Another account's are not touched, and
+            // another app's "Log out" forgets nothing: it leaves that app, not the person.
             if (request.account === undefined || app !== DOCK_APP) return { dropped };
             // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
             // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
             if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
-            await forgetAccountKey(request.account);
-            await dropGrant(request.account);
+            await signOutAccount(request.account);
             return { dropped, forgot: request.account };
         }
         case "ks/entered": {

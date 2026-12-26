@@ -76,6 +76,89 @@ switch only its own origin can set (`localStorage` `psibase-vault.test.partition
 origin. `e2e/partitioned.mjs` runs any browser suite that way;
 `Supervisor/ui/e2e/partition.mjs` is the suite about it.
 
+## What a device keeps, and what signing out removes (2026-12-22)
+
+There are two levels of key. What needs the passkey each time is not kept:
+the root a passkey unlocks (an owner key is made from it when it signs, and
+is stored nowhere) rests for at most ten minutes while one sign-in is
+carried from page to page (`ui/src/passkey/held.ts`). What a device keeps
+between sign-in and sign-out is the account's vault secret, encrypted under
+a key the browser will not export (`ui/src/store.ts`), and the account's
+signing key (`ui/src/keystore.ts`).
+
+**Signing out removes them** (`keystore.ts signOutAccount`), whichever way
+the vault is told that the account left this device: the dock's "Sign out"
+(`ks/left` with the account), "Sign out" on the sign-in page
+(`pk/forget-account`), or the account removed from the browser there
+(`ks/delete`, where the key it names is the account's own signing key kept
+here). In the storage that code sees, for that account on that network, what
+goes is: the kept vault secret, and a vault read from a backup file that
+still waits for the passkey; the signing key; the grants; and every root a
+passkey unlocked that is still held (a root makes the keys of every account
+of its passkey, so none is left). From then on what needs the secret is
+answered `locked`, exactly as where the account was never signed in, and
+nobody is asked anything. Another account's secret and key are not touched.
+
+**What stays** is what only the passkey opens: the vault's wrappers and its
+encrypted state. Nothing that was sealed is deleted. Signing in again with
+the same passkey gives the same vault secret, and what was sealed opens.
+
+**What that code cannot reach.** In a browser that keeps this origin's
+storage apart under each site, the frame that is told of the sign-out sees
+only its own storage. The account's epoch is raised (`enter/epoch.ts`), so
+the grants and signing keys kept under other pages stop standing and are
+deleted when a frame there starts or is next asked anything. The vault
+secret kept in the vault's own storage there is answered from by no frame;
+it is removed when the vault's own page on the way into an app next runs for
+the account (`enter/page.ts`), and a root held there lapses at its ten
+minutes. A vault read from a backup file that waits there for the passkey is
+left: that page cannot tell one read before the sign-out from one read
+since, for the passkey it is about to ask for.
+
+**Tests.** `ui/src/sign-out.test.ts`.
+
+## The seed, and the secret key that writes it
+
+Everything of one person on one network comes from 32 bytes, the seed, and a
+seed comes from one of three places:
+
+- **A passkey that answers** (PRF): the leading 32 bytes of `H(11, answer)`
+  of its one answer of 32 bytes (`passkey/account-keys.ts` `seedOf`; `H` is
+  SHA-512 over the suite's number, a purpose's number, the network's id and
+  the fields). The network's id is in `H`, so a passkey's seed is of one
+  network, and a seed that leaks exposes that network and no other.
+- **A secret key typed in a passkey's place** ("Other options",
+  `passkey/secret-key.ts`): the key IS the seed. It is typed as the account's
+  password, with the account's name as its username, so that a password
+  manager fills and saves the pair.
+- **A passkey that gives no secret** (no PRF): a seed the vault makes at
+  random and shows once as the passkey's password, for a password manager to
+  keep (`passkey/fallback.ts`).
+
+A seed is written in one form, the wallet import format (WIF) of a secp256k1
+key: the 32 bytes with four check bytes, in base58, 52 characters of which
+the first is K or L. The check shows a typo before anything is asked of the
+network. Nothing a person types or reads as a key is hex. The codec is
+common-lib's (`src/wif.ts`; in the terminal's module, `rust/psibase/src/wif.rs`).
+What is read: the 52 characters, and the older form of 51 that starts with
+5; what is no character of a key (the spaces and line ends of a paste) is
+dropped, and no letter's case is changed. A key written for a test network
+is not taken, and the page says so. While the field holds no whole key the screen's button is off and the
+reason is beside it. What is written is always the 52 characters. 32 bytes
+that are no key number (zero, or not below the group's order) become one by
+the rule the signers have, `(bytes mod (n - 1)) + 1` (`asSeed`).
+
+The derivation, the secret keys that are read and the texts that are
+refused, each with its reason, are in `vectors/derivation-v3.json`, written
+whole by `vectors/make_vectors.py` (Python's standard library and its own
+base58 and curve arithmetic; nothing of the page's). The page
+(`ui/src/passkey/derivation-v3.test.ts`, `secret-key.test.ts`) and the
+terminal's module (`rust/psibase_vault/tests/derivation_v3.rs`) are held to
+that one file.
+
+No screen shows a person their secret key today. The root that comes of a
+seed, and what comes of the root, are in the next section.
+
 ## V comes from the passkey (decided 2026-12-10)
 
 **What the design said, and what replaced it.** gofractally/psibase#2334
@@ -93,14 +176,9 @@ portable across devices, everything must derive from it."
 **What is so now.** `P = H(8, root, account)`, its leading 32 bytes
 (`passkey/account-keys.ts` `vaultSecretOf`; suite 3, gofractally/psibase#2554:
 `H` is SHA-512 with the network's id in it, and the root is the 64 bytes
-everything of one person on one network is made of: for a passkey,
-`H(1, W)`, where W is
-`SHA-512("psibase/vault/passkey-secret/v1\n" || answer)` of its one PRF
-answer of 32 bytes, with no network in W; a secret key typed in a passkey's
-place is the root itself as it is, 128 hex characters, so a secret key is of
-one network, and the secret key shown for a passkey is its root here; and a
-passkey without PRF works with a password of 64 random bytes that is the
-root as it is, `passkey/fallback.ts`).
+everything of one person on one network is made of: `H(1, W)`, where W is
+`SHA-512("psibase/vault/passkey-secret/v1\n" || seed)` and the seed is 32
+bytes, `passkey/account-keys.ts` `rootOfSeed`).
 P is made where the wrap key is made, while the passkey's prompt is up, and
 wiped with it: there is no prompt more than there was.
 
@@ -245,7 +323,6 @@ written the first time the key is there.
 |---|---|---|
 | The grant: the account's signing key, the app's `V_S`, its settings key and its entries of the state (`enter/grant.ts`, `make-grant.ts`) | The vault's OWN frame under an app's pages, in a browser that keeps storage apart; sealed to a one-time key of that frame, kept under a key the browser will not export | It does not leave the vault's origin, only its own page's storage. The settings key in it is used by the frame to seal and open there; under the new rule it could carry less (the frame needs the settings key, and `V_S` only for the app's signing sub-seeds) |
 | What a passkey just unlocked, from `/passkey.html` to the frame in Supervisor's sign-in page (`passkey/held.ts`) | The vault's own frame, the same way | The same |
-| `derive-secret` (`answer.ts`): bytes derived from one of an app's sub-seeds | THE APP'S PLUGIN, through Supervisor | An existing call for an app that needs a secret of its own. It is a key crossing out of the vault's origin and is against the new rule in spirit: to be decided, not changed here |
 | The account's signing key, sealed, on `/cli-login.html` | A terminal client on this computer | A terminal signs for itself; the person asked for it, after the passkey |
 | A recovery phrase shown; the backup file (V under a password) | The person | Theirs to keep; each after the passkey |
 

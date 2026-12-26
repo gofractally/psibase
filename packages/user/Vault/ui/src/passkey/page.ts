@@ -95,7 +95,7 @@ import {
     readPasskey,
     unlockWith,
 } from "./passkey";
-import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
+import { WORDS as KEY_WORDS, gatedForm, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
 import { notMadeWords, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
@@ -130,15 +130,15 @@ const screen = (title: string, lede: string, busy = false) => {
     $("title").textContent = title;
     $("lede").textContent = lede;
     $("busy").hidden = !busy;
-    $("notice").hidden = true;
     $("act").hidden = true;
     $("cancel").hidden = true;
     $("fb-keep").hidden = true;
     $("fb-ask").hidden = true;
     $("export").hidden = true;
     $("other").hidden = true;
+    // (Out of view, and still in the page: a password manager that reads a form late finds the key's form as it was
+    // sent. Its field is emptied a little after: `submittedToPasswordManager`.)
     $("sk").hidden = true;
-    $("sk").replaceChildren();
     $("wait").hidden = true;
     $("why").hidden = true;
 };
@@ -174,11 +174,6 @@ const stuck = (title: string, lede: string) => {
     void button(on.label).then(() => location.replace(on.href));
 };
 
-const say = (message: string) => {
-    $("notice").textContent = message;
-    $("notice").hidden = !message;
-};
-
 // ------------------------------------------ passkeys that give no secret
 //
 // Some passkey providers sign but derive no secret (fallback.ts). The vault
@@ -198,7 +193,7 @@ const submittedToPasswordManager = (field: HTMLInputElement) => {
 };
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf, looksLikePassword } = await import("./fallback");
+    const { secretWithoutPrf, whyNotPassword } = await import("./fallback");
     passwordUsed = true;
     return secretWithoutPrf(evidence, {
         keep: ({ password, account: name }) =>
@@ -242,32 +237,26 @@ onPasskeyWithoutSecret(async (evidence) => {
             new Promise<string>((resolve, reject) => {
                 const lede = `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${location.hostname} under your name.`;
                 screen("Enter your passkey's password", lede);
-                const form = $<HTMLFormElement>("fb-form");
                 const input = $<HTMLInputElement>("fb-input");
                 const name = $<HTMLInputElement>("fb-name");
                 // Filled in when it is known, so a password manager matches
                 // its entry and never saves one without a name.
                 name.value = ACCOUNT_NAME.test(account) ? account : "";
                 input.value = "";
-                form.onsubmit = (e) => {
-                    e.preventDefault();
-                    const text = input.value;
-                    // The password is one that was made here. Anything
-                    // else is a slip (a wrong entry filled in, part of it
-                    // lost in a copy), said here, where another entry can
-                    // be chosen.
-                    if (!looksLikePassword(text)) {
-                        say(
-                            `That is not the password this site made for ${name.value || "this passkey"}. Check the entry for ${name.value || location.hostname} in your password manager.`,
-                        );
-                        input.focus();
-                        input.select();
-                        return;
-                    }
-                    submittedToPasswordManager(input);
-                    screen("One moment", "Making your keys.", true);
-                    resolve(text);
-                };
+                // The password is one that was made here. Anything else is
+                // a slip (a wrong entry filled in, part of it lost in a
+                // copy): the button is off and why is said beside it, here,
+                // where another entry can be chosen (secret-key.ts
+                // `gatedForm`).
+                gatedForm(
+                    { form: $<HTMLFormElement>("fb-form"), field: input, go: $("fb-go"), why: $("fb-why") },
+                    (text) => whyNotPassword(text, name.value || "this passkey", name.value || location.hostname),
+                    (text) => {
+                        submittedToPasswordManager(input);
+                        screen("One moment", "Making your keys.", true);
+                        resolve(text);
+                    },
+                );
                 $("fb-cancel").onclick = () => reject(new Cancelled());
                 $("fb-ask").hidden = false;
                 (name.value ? input : name).focus();
@@ -372,8 +361,8 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
 //
 // THE ACCOUNT'S SECRET KEY, TYPED (secret-key.ts): behind a small "Other options" link wherever this page waits for
 // a passkey, and asked for at once where whoever sent the visitor says they chose it there (`other=1`). What is
-// typed is this network's root itself (account-keys.ts) and everything after is the same. A visitor who never presses the
-// link is asked for their passkey exactly as before.
+// typed is this network's seed itself (account-keys.ts), and everything made from it is the same. A visitor who
+// never presses the link is asked for their passkey exactly as before.
 
 /** A secret key was typed in place of a passkey in this visit: no passkey was made, and none is spoken of. */
 let keyUsed = false;
@@ -402,7 +391,7 @@ const offerOther = (onPress: () => void) => {
     $("other").hidden = false;
 };
 
-/** The screen that asks for the key. The 64 bytes, or nothing where the visitor goes back to the passkey. */
+/** The screen that asks for the key. Its 32 bytes, or nothing where the visitor goes back to the passkey. */
 const askSecretKey = () =>
     new Promise<Uint8Array | undefined>((resolve, reject) => {
         // (Its title and its way back: "instead" only where a passkey was what this visit asked for first.)
@@ -410,10 +399,15 @@ const askSecretKey = () =>
         screen(words.title, KEY_WORDS.lede(location.hostname));
         // (What the page's list says of a passkey is not said while the key is asked for, nor once it was used.)
         $("about-passkey").hidden = true;
+        // (The account's name where it is known: the username a password manager keeps the key under.)
+        const named = ACCOUNT_NAME.test(account) ? account : "";
         const form = secretKeyForm(
             here(),
             document,
+            named,
             (secret) => {
+                const field = form?.querySelector<HTMLInputElement>("#sk-field");
+                if (field) submittedToPasswordManager(field);
                 screen("One moment", "Making your keys.", true);
                 resolve(secret);
             },
@@ -424,9 +418,9 @@ const askSecretKey = () =>
             words.back,
         );
         if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
-        $("sk").append(form);
+        $("sk").replaceChildren(form);
         $("sk").hidden = false;
-        form.querySelector("input")?.focus();
+        form.querySelector<HTMLInputElement>(named ? "#sk-field" : "#sk-name")?.focus();
     });
 
 /**

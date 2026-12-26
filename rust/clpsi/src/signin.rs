@@ -463,12 +463,12 @@ impl SignIn {
             // one-time key and nonce, so that a response can be made
             // beforehand. Refused unless the test switch is on.
             if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() == Ok("1") {
-                if let Ok(hex) = std::env::var("CLPSI_SIGNIN_TEST_KEY") {
-                    let bytes: Vec<u8> = (0..hex.len() / 2)
-                        .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
-                        .collect();
-                    offer.secret = p256::SecretKey::from_slice(&bytes)
-                        .map_err(|_| anyhow::anyhow!("CLPSI_SIGNIN_TEST_KEY is not a P-256 key"))?;
+                if let Ok(key) = std::env::var("CLPSI_SIGNIN_TEST_KEY") {
+                    offer.secret = handoff::given_secret(&key).map_err(|_| {
+                        anyhow::anyhow!(
+                            "CLPSI_SIGNIN_TEST_KEY is not a P-256 key: its 32 bytes in base64url"
+                        )
+                    })?;
                 }
                 if let Ok(nonce) = std::env::var("CLPSI_SIGNIN_TEST_NONCE") {
                     offer.nonce = handoff::unb64(&nonce)?;

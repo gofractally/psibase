@@ -137,11 +137,11 @@ describe("the one rule of the person's keys in a role, by kind", () => {
 });
 
 describe("the vault for an app in a role", () => {
-    const ops = ["public-key", "extended-public", "sign", "export-ticket", "import-ticket", "list-imported", "create-erasable", "list-erasable", "destroy-ticket", "derive-secret"];
+    const ops = ["public-key", "extended-public", "sign", "export-ticket", "import-ticket", "list-imported", "create-erasable", "list-erasable", "destroy-ticket"];
     it("EVERY OPERATION THAT READS OR USES THE PERSON'S SECRETS IS REFUSED IN PLAIN WORDS, and only the status is asked", () => {
         for (const op of ops) expect(vaultRefusal("profiles", op, { as: "team" })).toBe("Keys are not available while acting as team");
         expect(vaultRefusal("profiles", "an-operation-added-later", { as: "team" })).toBeDefined();
-        expect(vaultRefusal("profiles", "derive-secret", { as: undefined })).toBe("Keys are not available while acting as another account");
+        expect(vaultRefusal("profiles", "sign", { as: undefined })).toBe("Keys are not available while acting as another account");
         expect(vaultRefusal("profiles", "status", { as: "team" })).toBeUndefined();
     });
     it("with no role nothing is refused, nor for the supervisor's, the host's and the transaction's own callers", () => {

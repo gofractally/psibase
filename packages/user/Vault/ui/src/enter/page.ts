@@ -258,11 +258,12 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     let v = record ? await store.recall(id) : undefined;
     // A signing key kept before the account was signed out of this browser
     // (its epoch has moved since, or cannot be read, or the key was kept
-    // with none) is not handed on: it goes, the vault is locked, and the
-    // passkey is what brings both back. The rule is the one every page of
-    // the vault applies as it starts (keystore.ts `forgetStaleKeys`), made
-    // again here, at the moment the keys would be handed on: the account
-    // may have been signed out in another tab since this page was opened.
+    // with none) is not handed on: it goes, the vault's kept secret goes
+    // (store.ts `signedOut`), and the passkey is what brings both back. The
+    // rule is the one every page of the vault applies as it starts
+    // (keystore.ts `forgetStaleKeys`), made again here, at the moment the
+    // keys would be handed on: the account may have been signed out in
+    // another tab since this page was opened.
     if ((await forgetStaleKeys(epochs())).includes(account)) {
         record = await store.load(id);
         v?.fill(0);
