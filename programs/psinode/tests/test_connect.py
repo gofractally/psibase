@@ -101,5 +101,32 @@ class TestConnect(unittest.TestCase):
         # host's own page either
         self.assertEqual(await refused({**cookie, 'Origin': 'null'}), 401)
 
+    @testutil.psinode_test
+    def test_p2p_asked_without_a_handshake_is_told_so_first(self, cluster):
+        # /p2p is a socket's address. A request there that is no socket's
+        # handshake can open nothing, and is told so (426) before anything
+        # is asked about who sent it: no session is read for it, and its
+        # answer does not depend on one (gofractally/psibase#3386, second
+        # reading).
+        #
+        # Fails if who sent the request is looked at first: on a node that
+        # takes no peer it does not know, a plain request is then answered
+        # 401 where it names nobody and 403 where it names an account that
+        # is no peer. Every answer that is not the 426 is listed.
+        a = cluster.make_node('a', p2p=False)
+        a.boot(packages=['Minimal', 'Explorer'])
+        token = Transact(a).login('a')
+        page = {'Origin': 'https://explorer.' + a.hostname}
+        senders = [('nobody', {}),
+                   ('a token', {'Authorization': 'Bearer ' + token}),
+                   ('a cookie', {'Cookie': '__Host-SESSION=' + token}),
+                   ("a cookie, from another host's page", {'Cookie': '__Host-SESSION=' + token, **page})]
+        told = []
+        for who, headers in senders:
+            with a.get('/p2p', 'x-peers', headers=headers) as reply:
+                if reply.status_code != 426:
+                    told.append((who, reply.status_code, reply.text[:60]))
+        self.assertEqual(told, [])
+
 if __name__ == '__main__':
     testutil.main()
