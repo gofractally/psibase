@@ -64,8 +64,12 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
             .unwrap(),
         home.clone(),
     );
+    // THE WAIT IS BY THE PROCESS'S `vault.pid` FILE, which it writes once its socket is bound, listening and the
+    // user's alone; NOT by trying whether the socket answers. A probe that connects is itself a peer that is
+    // not clpsi: Linux still says whose program it was after it closed, and the vault turns it away by name,
+    // a refusal more in the log than this test draws below. This program connects EXACTLY ONCE.
     let end = Instant::now() + Duration::from_secs(60);
-    while UnixStream::connect(&socket).is_err() {
+    while !home.join("vault.pid").exists() {
         assert!(
             Instant::now() < end,
             "the vault process did not open its socket"
@@ -161,6 +165,18 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
     assert!(
         logged.lines().any(|line| line == "vault: unlock_vault was refused: that is not the vault's password"),
         "an operation's refusal is not in the log: {logged}"
+    );
+    // THIS PROGRAM CONNECTED ONCE AND WAS TURNED AWAY ONCE: the vault looks at a connection's peer one time.
+    // FAULT CAUGHT (planted, seen to fail here, taken out): a second connection of this program's, kept open
+    // until the vault had looked at it. (NOT shown on macOS: the probe by connecting, which this test made
+    // before. A peer gone before the vault looks at it is no refusal there; on Linux it is one.)
+    let turned_away = logged
+        .lines()
+        .filter(|line| line.starts_with("vault: a peer that is not this clpsi was turned away"))
+        .count();
+    assert_eq!(
+        turned_away, 1,
+        "this program connected once, and each connection is turned away once: {logged}"
     );
     // What was answered is not there, and neither password is.
     assert!(
