@@ -2928,35 +2928,27 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         (0..count).map(|i| account(&sender_name(i))).collect()
     };
     let id_of = |trx: &SignedTransaction| psibase::sha256(trx.transaction.bytes());
-    // IN THE BOOT, before finishBoot: no authority is checked there, so
-    // the transactions are transact's alone. (After it, a transaction of
-    // some 62 actions is refused on this chain for another reason: the
-    // Rust `accounts` keeps a database handle open for every call of
-    // getAuthOf, and a transaction has 64, "Too many database handles".)
-    let boot = Tapos {
-        expiration: TimePointSec::from_ticks(3),
-        ..Default::default()
-    };
-    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+    // Transactions of 3, 64, 65 and 130 senders, applied in this block
+    let every_sender_is_told = |bc: &Rc<BlockContext>, tapos: &Tapos, place: &str| {
         let mut told_so_far = applied_events(bc).len();
         for count in [3usize, 64, 65, 130] {
             let mut actions: Vec<Action> = (0..count).map(nothing).collect();
             // (one of them twice: it is told once)
             actions.push(nothing(0));
-            let trx = signed(boot.clone(), actions);
+            let trx = signed(tapos.clone(), actions);
             let id = id_of(&trx);
             let (_, result) = bc.push_transaction(trx, true, true);
             if let Err(e) = result {
-                panic!("{count} senders: {}", e.what());
+                panic!("{place}, {count} senders: {}", e.what());
             }
             let applied = applied_events(bc).split_off(told_so_far);
             told_so_far += applied.len();
             let mut told = Vec::new();
             for (event_id, audience) in &applied {
-                assert_eq!(*event_id, id, "{count} senders");
+                assert_eq!(*event_id, id, "{place}, {count} senders");
                 assert!(
                     !audience.is_empty() && audience.len() <= 64,
-                    "{count} senders: an event names {}",
+                    "{place}, {count} senders: an event names {}",
                     audience.len()
                 );
                 told.extend(audience.iter().copied());
@@ -2964,12 +2956,26 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
             // Every sender in exactly one event, none twice, none left out
             assert!(
                 told == senders(count),
-                "{count} senders: {} were told in {} event(s)",
+                "{place}, {count} senders: {} were told in {} event(s)",
                 told.len(),
                 applied.len()
             );
-            assert_eq!(applied.len(), count.div_ceil(64), "{count} senders");
+            assert_eq!(
+                applied.len(),
+                count.div_ceil(64),
+                "{place}, {count} senders"
+            );
         }
+    };
+    // IN THE BOOT, before finishBoot: no authority is checked there, so
+    // the transactions are transact's alone.
+    let boot = Tapos {
+        expiration: TimePointSec::from_ticks(3),
+        ..Default::default()
+    };
+    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+        every_sender_is_told(bc, &boot, "in the boot");
+        let told_so_far = applied_events(bc).len();
 
         // A transaction that fails is in no block: nobody is told
         let mut actions: Vec<Action> = (0..65).map(nothing).collect();
@@ -2981,20 +2987,9 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         ));
         push(bc, boot.clone(), actions).unwrap_err();
         assert_eq!(applied_events(bc).len(), told_so_far);
-        // (three accounts, for the trial below)
+        // (the senders' accounts, for the blocks after the boot)
         let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
-        for i in 0..3 {
-            actions.push(action(
-                "accounts",
-                "accounts",
-                "newAccount",
-                psio::to_pssz(&(
-                    account(&sender_name(i)),
-                    account("auth-any"),
-                    NewAccountMode::RequireNew,
-                )),
-            ));
-        }
+        actions.extend(new_senders(0..130));
         actions.push(action("transact", "transact", "finishBoot", Vec::new()));
         push(bc, boot.clone(), actions).unwrap();
     });
@@ -3031,6 +3026,10 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
     let (_, result) = bc.push_transaction(trx, true, true);
     result.map_err(|e| e.what()).unwrap();
     assert_eq!(applied_events(&bc), vec![(id, senders(3))]);
+
+    // IN AN ORDINARY BLOCK, where transact asks every sender's auth
+    // service: the same transactions are announced in the same way
+    every_sender_is_told(&bc, &tapos_of(&chain, 6), "after the boot");
     chain.finish(bc);
 }
 
