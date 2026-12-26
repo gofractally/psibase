@@ -13,13 +13,15 @@ its twin. If this page and the code differ, the page is wrong: open an issue.
 
 ## On this branch now
 
-One piece is listed: a rule for a node that applies a block, which the Rust node program
-has and the node program written in C++ does not have yet. Every other rule of consensus
-on this branch is in both node programs.
+One piece is listed: a rule for a node that applies a block. The Rust node program has
+it. For the node program written in C++ the rule is written on this branch and is NOT yet
+compiled or run: no build has compiled the change, and its test has never run. Until a
+build has compiled it and its test has passed, read the piece as lacking. Every other rule
+of consensus on this branch is in both node programs.
 
 | Piece | Rust side landed | What the C++ side lacks | Tests that fail there meanwhile | Issue | Twin landed |
 |---|---|---|---|---|---|
-| On a node applying a block, a callback's dropped failure leaves no abort marks | this pull request (commit cede04f7ac) | `libraries/psibase/native/src/TransactionContext.cpp:649-662` keeps `serviceAbort`, `abortError`, `aborting` and `firstAbort` after the dropped failure, so `NativeFunctions.cpp:1688` then fails the caller and the node refuses a block its producer made. To build: the four set aside before the `try` and put back on every way out by a guard declared BEFORE the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`, `:155-161`); `failIfAborting()` called after `execCalledAction` inside the `try`; `atrace.error` set for a callee that was told of an abort and returned | none: none of the C++ test programs drives the case | gofractally/psibase#3326 | |
+| On a node applying a block, a callback's dropped failure leaves no abort marks | pull request 3335 (commit cede04f7ac) | Written on this branch, NOT yet compiled or run. In `libraries/psibase/native/src/TransactionContext.cpp` the four marks (`serviceAbort`, `abortError`, `aborting`, `firstAbort`) are set aside before the dropped run and put back on every way out by a guard, `AbortMarksAside`, declared before the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`); `failIfAborting()` is called after `execCalledAction` inside the `try`; `atrace.error` is set for a callee that was told of an abort and returned. What it lacks: a build that compiles the change, and a run in which its test passes. Until then take the fault as still there: after the dropped failure `NativeFunctions.cpp:1688` fails the caller and the node refuses a block its producer made | none is marked. `CallbackAbortMarksTests` (`libraries/psibase/native/tests/`: the four cases of the Rust node's tests) is written with the change and has NOT been compiled or run. It is written to fail without the change and to pass with it (neither has been seen), so it carries no `[!shouldfail]` mark | gofractally/psibase#3326 | |
 
 What is being built ahead of this branch, with what the C++ side lacks there, is in
 `NEXT.md` on the branch `bytemaster/next`.
