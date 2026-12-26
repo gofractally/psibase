@@ -34,7 +34,7 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       Permissions screens, a token made by its form, an icon from a file
   C6  clpsi as a shell: the home screen, apps live in the background, a
       notice on the frame, `clpsi apps`, switching account
-  C7  a query the node refuses: said, reads fail, asked again on a schedule
+  C7  a query the node refuses: said, reads fail, the next one held for the person's next moment
   C8  a running module that changed is started again
   C9  the landing page is an app (www): signed out, the network and its
       head ticking; signing in on the client's own screen (a key in the
@@ -1565,12 +1565,22 @@ def v2_key_types(alice):
 
 
 def c7_refused(alice):
-    print('C7: a query the node refuses is said, not waited on forever; it is asked again on the client\'s schedule')
+    print('C7: a query the node refuses is said, not waited on forever; the plugin\'s next one is held for the person\'s next moment in the app, and no timer asks for it')
     env = alice.env
+    HELD = 'tokens: its subscription is held until the person\'s next moment in it'
+    PASSED = 'tokens: its held subscription is passed on'
+
+    def nobody_acts(s, seconds, what):
+        """`seconds` with no command of the person's: the plugin says nothing new, and nothing held is asked for."""
+        passed = log_of(alice).count(PASSED)
+        quiet = s.line('wait synced %d' % seconds, timeout=seconds + 10)
+        check('error' in quiet and log_of(alice).count(PASSED) == passed, what)
+
     # The next two subscriptions of tokens are sent with a query its
     # service does not answer (a hook of clpsi's, for this).
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2')
     try:
+        held, passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         summary = s.call('summary')
@@ -1579,41 +1589,71 @@ def c7_refused(alice):
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:'), 'a read that needs the first answer fails, with the kind `refused`')
         check(time.time() - started < 20, 'at once, not after a timeout')
+        # THE PLUGIN ASKED AGAIN AT ONCE, AND THAT ONE IS HELD: no timer asks for it. The first wait is 2 s;
+        # five seconds on, with nobody acting, the node was not asked again.
+        check(log_of(alice).count(HELD) == held + 1 and log_of(alice).count(PASSED) == passed,
+              'the plugin\'s next subscription is held, once: no spin')
+        nobody_acts(s, 5, 'with nobody acting it is not asked for, though the wait (2 s) is long over: no timer')
+        # THE PERSON'S NEXT COMMAND IN THE APP is a moment: the one held is asked for with it. It is the second
+        # of the two the service refuses, so the plugin's next is held again, for twice as long (4 s).
+        s.call('summary')
+        end = time.time() + 20
+        while log_of(alice).count(HELD) < held + 2 and time.time() < end:
+            time.sleep(0.2)
+        check(log_of(alice).count(PASSED) == passed + 1 and log_of(alice).count(HELD) == held + 2,
+              'the person\'s next command passes it on, once; refused again, the next one is held again')
+        # (A command inside that wait asks nothing.)
+        s.call('summary')
+        check(log_of(alice).count(PASSED) == passed + 1, 'a command inside the wait (4 s) passes nothing on')
+        nobody_acts(s, 6, 'and with nobody acting nothing is asked for after it either')
+        s.call('summary')
         s.wait('synced', 60)
-        check(s.call('summary')['status'] == 'live' and balance_of(s) is not None,
-              'asked again, twice, until the node answered: live after %.0f s, and reads answer' % (time.time() - started))
-        check(time.time() - started >= 8, 'the second and third were held back (3 s, then 6 s): no spin')
+        check(s.call('summary')['status'] == 'live' and balance_of(s) is not None and log_of(alice).count(PASSED) == passed + 2,
+              'the next command after the wait passes it on: the node answered, live after %.0f s, and reads answer' % (time.time() - started))
         s.close()
     finally:
         alice.env = env
-    check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
     # An answer that cannot be READ (the service answers, and not what the plugin's query was compiled for: a
     # hook of clpsi's keeps the compiled reading for the broken query) comes to nothing in the same way: the
-    # plugin, which asks again at once, is held back on the same schedule.
-    held = log_of(alice).count('tokens: its subscription is asked for again in')
+    # plugin, which asks again at once, is held in the same way.
     alice.new_session()
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2:compiled')
     try:
+        held, passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:') and 'cannot be read' in error, 'an answer that cannot be read with the schema held: the read fails, kind `refused`: ' + (error or '')[:90])
+        check(log_of(alice).count(HELD) == held + 1 and log_of(alice).count(PASSED) == passed,
+              'the plugin asked again at once, and that one is held, once: an unreadable answer is not asked for again as fast as the plugin asks')
+        nobody_acts(s, 5, 'with nobody acting it is not asked for, though the wait (2 s) is long over')
+        s.call('summary')
+        end = time.time() + 20
+        while log_of(alice).count(HELD) < held + 2 and time.time() < end:
+            time.sleep(0.2)
+        check(log_of(alice).count(PASSED) == passed + 1 and log_of(alice).count(HELD) == held + 2,
+              'the person\'s next command passes it on, once; unreadable again, the next one is held again')
+        nobody_acts(s, 6, 'and nothing is asked for with nobody acting, the second wait (4 s) over')
+        s.call('summary')
         s.wait('synced', 60)
-        check(s.call('summary')['status'] == 'live', 'the plugin asked again until an answer could be read: live after %.0f s' % (time.time() - started))
-        check(time.time() - started >= 8 and log_of(alice).count('tokens: its subscription is asked for again in') >= held + 2,
-              'and was held back each time (3 s, then 6 s): an unreadable answer is not asked for again as fast as the plugin asks')
+        check(s.call('summary')['status'] == 'live' and log_of(alice).count(PASSED) == passed + 2,
+              'the next command after the wait passes it on, and an answer could be read: live after %.0f s' % (time.time() - started))
         s.close()
     finally:
         alice.env = env
+    # On a terminal: the wallet says that it cannot be read, and goes on saying so for as long as the person
+    # presses nothing (four seconds here: twice the wait); the next key in the wallet has it asked for.
     screen = None
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:1')
     try:
-        screen = alice.headless(n('until:cannot_be_read_now dump until:head_block until:PSI dump'), size='110x30')
+        screen = alice.headless(n('until:cannot_be_read_now dump wait:4000 dump 1 until:head_block until:PSI dump'), size='110x30')
     finally:
         alice.env = env
     parts = screen.split('----\n')
     check('cannot be read now: ' in parts[0] and 'The network did not answer the wallet' in parts[0], 'the terminal wallet says the wallet cannot be read, and why')
-    check(shows_net(parts[1]) and 'Live · head block' in parts[1], 'and shows it when the node answered')
+    check('cannot be read now: ' in parts[1] and 'Live · head block' not in parts[1],
+          'with no key pressed the wallet is not asked for again: four seconds on it still says that it cannot be read')
+    check(shows_net(parts[2]) and 'Live · head block' in parts[2], 'and shows it when the person pressed a key and the node answered')
 
 
 def c8_module_changed(alice):
@@ -3028,14 +3068,15 @@ def signed_in_elsewhere(bob, terminal, signed_out):
 
     NO CLOCK DECIDES THE ORDER HERE. The check was once a race of two
     clocks: the terminal typed its first key `wait:1500` after its opening
-    pause, which on the landing page lasts its whole 5 s, and the driver
-    signed bob in 4 s after starting it. So the key came AFTER the sign-in,
-    the terminal rightly said so at that key, and "nothing new with no key
-    pressed" was red with nothing wrong in clpsi. Now:
+    pause, which on the landing page then lasted its whole 5 s, and the
+    driver signed bob in 4 s after starting it. So the key came AFTER the
+    sign-in, the terminal rightly said so at that key, and "nothing new
+    with no key pressed" was red with nothing wrong in clpsi. Now:
 
-      1. The terminal takes a key (Down) and dumps. The driver reads the
-         terminal's output as it comes, and signs bob in when it HAS that
-         dump: the key was before the sign-in.
+      1. The terminal waits until its own screen shows a block of the
+         chain (`until:`), takes a key (Down) and dumps. The driver reads
+         the terminal's output as it comes, and signs bob in when it HAS
+         that dump: the key was before the sign-in.
       2. The terminal then waits for its own screen to show a later block
          of the chain (`until:`; the landing page shows the head block,
          which ticks with no key pressed) and dumps again. When the
@@ -3047,6 +3088,18 @@ def signed_in_elsewhere(bob, terminal, signed_out):
          NOT ON IT.
       3. The key `1`: the notice, on the whole screen. A second later
          Enter, which ends the session.
+
+    THE FIRST `until:` IS WHAT STEP 2 STANDS ON, and it stands in for no
+    pause. A signed-out terminal comes to rest within a moment of its
+    start (its opening pause ends when nothing has come to it for 150 ms),
+    and the landing page says "connecting to the network" until the event
+    of the chain's next block comes: nothing else brings it a block. A
+    key taken then is dumped with no block on the screen, and "its block
+    is a later one" has nothing to be later than. (That pause once lasted
+    its whole 5 s here, and 2 s more after the key: a signed-out terminal
+    asked the node for an app's query schema, was refused as a guest, and
+    asked again, without end. Its subscription is now failed before
+    anything is asked for it.)
 
     A round in which the order cannot be told is no verdict and is played
     again, at most twice (the terminal had already written its second dump
@@ -3080,10 +3133,14 @@ def signed_in_elsewhere(bob, terminal, signed_out):
     def played(seen):
         # The block the terminal waits for: the landing page says `block #<number>`, and the text waited for
         # is that without its last digit, so it is on the screen for ten blocks and cannot be stepped over.
-        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes 7 s after its start.
+        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes when its screen has shown a
+        # block and it has taken its key (about a block's time after its start, on no clock of this check's),
+        # and the sign-in that follows that dump has to have returned before the block waited for shows.
         tens = (seen + 21) // 10 if seen is not None else None
         waits_for = 'block_#%d' % tens if tens is not None else 'block_#'
-        other = terminal('Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
+        # (The first key waits for a block on the terminal's own screen: the page is drawn before the first
+        # block's event has come, and the block on that dump is the one the later block is compared with.)
+        other = terminal('until:block_# Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
         shown = Dumps(other)
         r = {'shown': shown, 'waits for': waits_for.replace('_', ' '), 'at': {}, 'sure': False, 'idle': None, 'key': None, 'last': '', 'err': ''}
         try:
@@ -3126,7 +3183,8 @@ def signed_in_elsewhere(bob, terminal, signed_out):
         # Again, from the signed-out home: the round signed bob in.
         print('  no verdict (%s): played again. %s' % (r['why not'], times(r)))
         bob.clpsi('logout')
-        seen = block_on(bob.headless('dump', size='110x24', app=None))
+        # (As before the first round: the head block is waited for on the screen, and no time.)
+        seen = block_on(bob.headless('until:block_# dump', size='110x24', app=None))
     print('  ' + times(r))
     before, idle, key, err = r['before'], r['idle'], r['key'], r['err']
 
