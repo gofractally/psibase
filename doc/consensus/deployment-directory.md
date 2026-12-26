@@ -11,7 +11,7 @@ the same root, the same rows and the same state delta.
 
 ## How to read this file
 
-A rule is followed by where the Rust node holds it: a label and lines, such as `node:526-538`.
+A rule is followed by where the Rust node holds it: a label and lines, such as `node:530-535`.
 The lines are those of the commit this text was written against.
 
 | Label | File |
@@ -24,15 +24,15 @@ The lines are those of the commit this text was written against.
 | `checks` | `rust/node/psinode-native/src/native_functions.rs` |
 | `forks` | `rust/node/psinode-native/src/fork_db.rs` |
 | `deltas` | `rust/node/psinode-native/src/state_deltas.rs` |
+| `headers` | `rust/node/psinode-native/src/header_validation.rs` |
 | `record` | `rust/node/psinode-native/src/state_delta.rs` |
 | `run` | `rust/node/psinode/src/run.rs` |
 | `http` | `rust/node/psinode-http/src/deployment.rs` |
 | `wire` | `rust/node/psinode-http/src/deployment_wire.rs` |
 | `test` | `rust/node/psinode-native/tests/deployment_root.rs` |
 
-Two rules have no line beside them: that every block has the root (section 2, rules 1 to 3),
-and that a row of account 0 is refused (3.4). Their code is not in that commit. It is in the
-work of gofractally/psibase#3374.
+One rule has no line beside it: that a row of account 0 is refused (3.4). Its code is not in
+that commit. It is in the work of gofractally/psibase#3374.
 
 The vectors are `vectors/deployment-tree.json` (leaves and trees) and
 `vectors/block-header-v2.json` (headers). In this file a row or a key is written in hex, a
@@ -54,12 +54,25 @@ address, the proof's type and the feed (section 10).
 ## 2. The header member
 
 1. Every block's header has `deploymentRoot`, 32 bytes: the root of the tree as the block
-   leaves it. This holds from a chain's first block.
-2. A header without the member is refused.
+   leaves it. This holds from a chain's first block (`headers:36-57`, `block:790-803`,
+   `test:1526-1593`).
+2. A header without the member is refused wherever a node takes a header:
+   - a block's header, before the block is held and again where the block is executed
+     (`forks:461-463`, `block:876-880`);
+   - a light record's header (`rust/node/psinode-native/src/fork_db_light_records.rs:164-165`);
+   - a header that comes before a snapshot, and each header of a snapshot's file
+     (`rust/node/psinode-native/src/fork_db_snapshot.rs:559-561`,
+     `rust/node/psinode/src/load_snapshot.rs:596-599`);
+   - the head of a state that is taken: a store that is opened, a snapshot, a state that is
+     signed (`forks:178-191`, `forks:1899`);
+   - the head a state delta or a set of them makes, and the header that names the delta
+     (`deltas:856-863`, `deltas:1046-1051`, `deltas:1077`).
 3. There is no switch. No setting of a node and no row of a chain's state turns the rule on
-   or off.
+   or off: the check reads the header and nothing else (`headers:53-57`, `block:790-793`).
+   The variable `PSIBASE_DEPLOYMENT_PROOFS` of 10.1 decides only whether a node serves
+   proofs.
 4. The member is the last of `BlockHeader` and the fifth optional place of its packed type
-   (`rust/psibase/src/block.rs:800-803`, `rust/psibase/src/block_id.rs:298-304`). It stays
+   (`rust/psibase/src/block.rs:800-807`, `rust/psibase/src/block_id.rs:298-304`). It stays
    optional in the type; the rule is that every block has it. With it the fixed part of a
    header is 172 bytes, and the root is the header's last 32 bytes
    (`rust/psibase/src/block_id.rs:875-877`; [header-v2.md](header-v2.md), section 1,
@@ -68,39 +81,41 @@ address, the proof's type and the feed (section 10).
    it (`rust/psibase/src/block_id.rs:306-312`; [header-v2.md](header-v2.md), section 2).
 6. A node never copies the root of a block it is sent. It makes the root from its own state
    (section 6), puts it in the header, and makes the id from that header
-   (`block:1505-1518`). A block whose id is not the id the node made is refused as invalid
-   (`forks:1209`, `forks:2942-2946`).
+   (`block:1504-1517`). A block whose id is not the id the node made is refused as invalid
+   (`forks:1203`, `forks:2935-2939`).
 7. In `vectors/block-header-v2.json` the four `deploymentCases` have the form a block's
    header has: `deploymentRoot-neither`, `deploymentRoot-authCode`,
-   `deploymentRoot-previousDelta` and `deploymentRoot-all`. The seven `cases` have no
-   member. They stay as cases of the codec, and each is marked as a header the rule refuses.
+   `deploymentRoot-previousDelta` and `deploymentRoot-all`. Each is marked `"use": "rule"`.
+   The seven `cases` have no member. They stay as cases of the codec, and each is marked
+   `"use": "codec"`: a header no block may carry
+   (`rust/node/psinode-net/tests/block_header_v2.rs:6-14`, lines 424-433 of the same file).
 
 ## 3. The two rows a leaf is made from
 
 Both rows are in the `native` database. A key there is the table number in two bytes, most
-significant first, the index in one byte, then the key's members (`tables:2232-2234`).
+significant first, the index in one byte, then the key's members (`tables:2234-2236`).
 
 ### 3.1 The code row (table 2)
 
 - Key, 11 bytes: `00 02`, `00`, then the account number in 8 bytes, most significant first
-  (`tables:2238-2240`).
+  (`tables:2240-2242`).
 - Row: the PSSZ of `CodeRow { codeNum, flags, codeHash, vmType, vmVersion }`
-  (`tables:718-725`).
+  (`tables:720-727`).
 - A leaf takes `codeHash`, `vmType` and `vmVersion`. It takes nothing of `flags`
   (`lib:73-76`).
 
 ### 3.2 The row of code entries (table 34)
 
 - Key, 11 bytes: `00 22`, `00`, then the account number in 8 bytes, most significant first.
-  It is the code row's key with another table (`tables:2241-2247`, `tables:2921-2932`).
+  It is the code row's key with another table (`tables:2243-2249`, `tables:2923-2934`).
 - Row: the PSSZ of `CodeEntriesRow { account, entries }`, where an entry is
-  `CodeEntry { kind, hash }`: one byte and 32 bytes (`tables:780-783`, `tables:811-814`).
-- An account with no entry has no row (`tables:894-895`).
+  `CodeEntry { kind, hash }`: one byte and 32 bytes (`tables:782-785`, `tables:813-816`).
+- An account with no entry has no row (`tables:896-897`).
 - The node gives no kind a meaning. It stores the hashes and never opens, runs or judges
   what they name. Kind 1 names the folder of an account's pages and plugins
-  (`tables:752-755`).
+  (`tables:754-757`).
 
-The bytes of a row with n entries, 16 + 38 n in all (`tables:2964-3008`):
+The bytes of a row with n entries, 16 + 38 n in all (`tables:2966-3010`):
 
 | Bytes | What |
 |---|---|
@@ -111,12 +126,12 @@ The bytes of a row with n entries, 16 + 38 n in all (`tables:2964-3008`):
 | n times 34 bytes | each entry: `21` (the size of its fixed part, 33), the kind, the 32 bytes of the hash |
 
 A row of one entry is 54 bytes, and of two 92. The longest row has all 255 kinds and is
-9,706 bytes (`tables:864-866`, `tables:2940-2958`).
+9,706 bytes (`tables:866-868`, `tables:2942-2960`).
 
 ### 3.3 The check at every write
 
 Bytes under a key are a row of table 34 only if they pass this check, in this order. The
-first rule broken gives the refusal (`tables:816-824`, `tables:904-929`).
+first rule broken gives the refusal (`tables:818-826`, `tables:906-931`).
 
 1. The bytes are no longer than the longest row. Longer bytes are refused before anything is
    decoded.
@@ -128,7 +143,7 @@ first rule broken gives the refusal (`tables:816-824`, `tables:904-929`).
    kind is above the kind of the entry before.
 
 So a row has at most 255 entries, one a kind, in rising order of kind, and an account's
-entries have exactly one row of bytes (`tables:899-900`).
+entries have exactly one row of bytes (`tables:901-902`).
 
 Where the check is made:
 
@@ -166,7 +181,7 @@ it has a row of code entries. Otherwise it has none (`lib:61-90`).
 | a code row whose hash is zero, and no row of entries | no | `code row with no hash` |
 | neither row | no | `no row` |
 
-Account 0 has no leaf. The end of a block gives it none (`node:476-478`), and bytes under
+Account 0 has no leaf. The end of a block gives it none (`node:479-481`), and bytes under
 the leaf's key of account 0 are not a leaf's row (`lib:135-137`).
 
 ### 4.2 What a leaf holds
@@ -285,7 +300,7 @@ has one child (`node:4-10`).
   two children's prefixes share (`node:115-126`).
 
 So the set of accounts that have a leaf fixes the shape, and the tree is the same in
-whatever order the leaves came (`node:596-617`, `node:771-783`). With no leaf there is no
+whatever order the leaves came (`node:593-614`, `node:768-780`). With no leaf there is no
 node. With one leaf the root is that leaf. With more, the root is the fork at the highest
 bit in which two of the accounts differ.
 
@@ -306,7 +321,7 @@ hash of `42`: `df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c`
 
 ### 5.3 The rows of table 33
 
-Table 33 is in the `native` database (`tables:73-74`).
+Table 33 is in the `native` database (`tables:73-77`).
 
 | Row | Key | Value |
 |---|---|---|
@@ -329,9 +344,9 @@ Rules of the rows:
 - A fork's row is under the key its two links give: the length is the number of highest bits
   the two prefixes share, and the prefix is the left one cut to that length. That length is
   less than each child's length, and the left prefix is the smaller (`node:115-126`).
-- The root row is there only while the tree has a leaf (`node:287-295`, `node:415-423`).
+- The root row is there only while the tree has a leaf (`node:287-295`, `node:415-426`).
 - A tree of N leaves has N leaf rows, N - 1 fork rows and the root row, and a tree with no
-  leaf has no row (`node:612-616`).
+  leaf has no row (`node:609-613`).
 
 ### 5.4 Vectors
 
@@ -358,45 +373,54 @@ root = SHA-256(41 00 H2 H3)
 
 A node brings the tree up to date once in a block: when the block's transactions have run,
 and before the block's id is made. The rows it writes are part of the block's state, and
-the root goes into the header (`block:1505-1518`).
+the root goes into the header (`block:1504-1517`).
 
 ### 6.1 Which accounts are looked at
 
 An account is looked at when a transaction the block kept put or removed its code row or
 its row of code entries. That is a write to the `native` database under a key of 11 bytes,
 index 0, table 2 or 34 (`node:27-37`). No other write is a reason to look at an account: not
-a write to another table, and not a write of any service's own rows (`node:686-721`).
+a write to another table, and not a write of any service's own rows (`node:683-718`).
 
 - The account is noted where the change is made (`db:3736-3740`, `db:3792-3794`).
 - A transaction that is undone leaves no account to look at, and neither does a nested
   session that is abandoned: what was noted since it began is dropped with its changes
-  (`db:2691`, `db:2905-2907`, `test:1183-1248`).
+  (`db:2691`, `db:2905-2907`, `test:1179-1244`).
 - A put that leaves a row as it was still notes the account. The account is looked at and
-  nothing is written for it (6.3; `test:1250-1315`).
+  nothing is written for it (6.3; `test:1246-1311`).
 - An account is looked at once, however many writes named it (`db:3810-3821`,
-  `test:1364-1373`).
-- Account 0 is not looked at (`node:476-478`).
+  `test:1360-1369`).
+- Account 0 is not looked at (`node:479-481`).
 
 ### 6.2 The order
 
-The accounts are taken in rising order of account number (`db:3815-3821`, `node:478-481`).
+The accounts a block wrote are taken in rising order of their numbers, whatever order the
+block wrote them in (`db:3815-3821`, `node:481-484`).
 
-The order is part of the rule. The rows that are left do not depend on it, but the rows that
-are written on the way do: in another order a fork can be made and removed again within the
-block, and that is a write (6.4).
+The order is a rule of consensus through the block's state delta, not through the root. The
+tree a block leaves, and so its root, is the same in any order (`node:593-614`). The rows
+written on the way are not. A fork made for one account and removed for the next is a row
+the block wrote: the block's state delta has a record of it, the removal of a row that was
+not there, and the header of the next block names that delta (6.4; `record:223-234`). Two
+nodes that took the accounts in different orders would make different headers.
+
+The test is `the_accounts_of_a_block_are_taken_in_rising_order` (`test:1420-1519`). In one
+of its blocks rising order never makes the fork of the block's two accounts, and falling
+order would make it and remove it. In the next, rising order makes that fork and removes it,
+and falling order would not write it.
 
 ### 6.3 The steps
 
 With no account to look at, nothing is read and nothing is written, and the block's root is
-the root of the block before (`node:534-536`).
+the root of the block before (`node:531-533`).
 
 Otherwise the root row is read, once. The root it names must be the root in the header of
 the block before, and with no root row that is the root of a tree with no leaf
-(`node:191-202`, `node:471-474`, `block:251-254`, `block:792-793`). Before a chain's first
-block the tree has no leaf.
+(`node:191-202`, `node:474-477`, `block:251-255`). Before a chain's first block the tree has
+no leaf (`block:796-803`).
 
 Then, for each account in order, the leaf is made again from the account's two rows as the
-block's transactions left them (section 4; `node:442-467`), and the tree is changed
+block's transactions left them (section 4; `node:445-470`), and the tree is changed
 (`node:228-286`):
 
 1. Go down from the root. At a fork whose prefix is in the account's highest bits, read the
@@ -416,18 +440,18 @@ block's transactions left them (section 4; `node:442-467`), and the tree is chan
 7. The account has a leaf now, and the tree has no leaf: put the leaf's row. It is the root.
 
 Last, if the root is not the root of the block before, the root row is put with the link to
-the new root node, or removed where no leaf is left (`node:287-295`, `node:482`). The root
-is the one the block's header carries (`node:491`, `block:1507-1512`).
+the new root node, or removed where no leaf is left (`node:287-295`, `node:485`). The root
+is the one the block's header carries (`node:494`, `block:1506-1511`).
 
 ### 6.4 What is written, and what is not
 
 - Rows of table 33, and no other row, are put or removed by these steps.
 - A leaf that is as it was writes nothing: not its row, not a fork above it, not the root
-  row (`node:254-262`, `test:1250-1315`).
+  row (`node:254-262`, `test:1246-1311`).
 - A block that wrote no code row and no row of code entries does not read the tree at all
-  (`node:534-536`, `test:1341-1348`).
+  (`node:531-533`, `test:1337-1344`).
 - No row of any service is read. A leaf comes from the two rows of section 3 and from
-  nothing else (`node:12-13`, `node:442-467`).
+  nothing else (`node:12-13`, `node:445-470`).
 
 Which keys are put or removed is part of the rule, not only what the rows hold afterwards.
 Every key a block writes in `native` has a record in the block's state delta, also where the
@@ -440,11 +464,11 @@ next block names that delta.
 
 The work is for each account whose code row or row of code entries a kept transaction of
 the block wrote, whether its leaf changed or not. It is not for each leaf that changed
-(`node:512-525`, `test:1250-1315`).
+(`node:515-529`, `test:1246-1311`).
 
 The work is charged to no transaction. It runs after the block's transactions, and its
 reads and writes go to the store directly, outside the path that counts a service's writes
-(`block:1505-1511`, `node:171-181`, `checks:1845-1863`).
+(`block:1504-1510`, `node:171-181`, `checks:1845-1863`).
 
 | For | Reads | Writes | Hashes |
 |---|---|---|---|
@@ -452,14 +476,14 @@ reads and writes go to the store directly, outside the path that counts a servic
 | each account looked at | its code row and its row of code entries; at most 64 forks | its leaf's row, at most once; at most 64 forks | at most 64 to check the forks read (`node:203-215`); one of the leaf (`node:255-259`); at most 64 of the forks put (`node:220-227`) |
 
 One changed account under 64 forks costs 2 row reads, 65 reads of the tree and 66 writes of
-the tree, and no account costs more (`test:1317-1362`). The node counts the reads and the
+the tree, and no account costs more (`test:1313-1358`). The node counts the reads and the
 writes on each thread (`node:39-66`).
 
 ### 6.6 The end of a block does not fail from what a block holds
 
 Every row that a block wrote, and that the steps read, was held to its form at its write
 (7.1). In a node that runs blocks the tree's rows are written by these steps alone. So
-nothing a block holds can make the end of a block fail (`node:494-503`). What can stop it
+nothing a block holds can make the end of a block fail (`node:497-506`). What can stop it
 is damage to the node's own state or store (section 8). Rows that came by a snapshot were
 not held to their form one by one (7.3).
 
@@ -487,8 +511,8 @@ the delta with the code rows and the rows of code entries: all are rows of `nati
   (`checks:925-938`), a row of code entries to the check of 3.3 (`checks:1013-1014`), a row
   of table 33 to the form below (`checks:909-913`, `node:136-165`).
 - The root row is checked against the head's header: it names the header's root, and it is
-  absent where the header's root is the root of a tree with no leaf (`deltas:865`,
-  `deltas:1048`, `node:415-423`).
+  absent where the header's root is the root of a tree with no leaf (`deltas:856-863`,
+  `deltas:1046-1051`, `node:415-426`).
 - The leaves are not made again from the code rows and the rows of code entries. The tree is
   taken as the deltas give it.
 
@@ -509,14 +533,14 @@ node's (`node:136-141`).
 A snapshot carries the `native` database whole, table 33 with it. The tree is carried, not
 made again: the rows are put as they come, from a file
 (`rust/node/psinode/src/load_snapshot.rs:735-746`) or from other nodes
-(`rust/node/psinode-native/src/fork_db_snapshot.rs:343-372`).
+(`rust/node/psinode-native/src/fork_db_snapshot.rs:333-362`).
 
 - No row of `native` is held on this road to the check a write gets: not a code row, not a
   row of code entries, not a row of the tree.
 - Only the root row is checked against the head's header, as in 7.2
   (`rust/node/psinode/src/load_snapshot.rs:819-834`,
-  `rust/node/psinode-native/src/fork_db_snapshot.rs:998`, `forks:4266-4282`,
-  `forks:187-196`, `node:415-423`).
+  `rust/node/psinode-native/src/fork_db_snapshot.rs:989-991`, `forks:4259-4275`,
+  `forks:178-191`, `node:415-426`).
 - The forks and the leaves are not read, and no hash below the root row is checked.
 
 The loader of a snapshot file reads every code row to find the verify services, and refuses
@@ -529,34 +553,38 @@ reads it, it is damage (section 8).
 ### 7.4 A state the node opens
 
 A state the node opens from its own store gets the same check of the root row, and no other
-(`forks:429-437`).
+(`forks:424-432`).
 
 ## 8. Damage
 
-What can stop the end of a block (`node:494-503`):
+What can stop the end of a block (`node:497-506`):
 
 - a row of the tree that does not decode (`node:95-107`, `node:128-134`);
 - a fork that is not there, or that is not the fork its link names (`node:203-215`);
 - a root row that does not name the root in the header of the block before
-  (`node:471-474`);
-- a code row or a row of code entries that is not of its form (`node:447-467`);
+  (`node:474-477`);
+- a code row or a row of code entries that is not of its form (`node:450-470`);
 - the store's own failure.
 
 Each of these is the node's own error and says nothing of the block. It leaves the end of
 the block as `Error::Storage`, with a text that begins `deployment tree: `. A store with no
-room keeps its own kind, `Error::StorageFull` (`node:504-510`, `node:537`,
+room keeps its own kind, `Error::StorageFull` (`node:507-513`, `node:534`,
 `rust/node/psinode-native/src/error.rs:98-113`).
+
+The start of a block stops in the same way where the head of the node's own state has a
+header without the root: `Error::Storage`, with a text that begins the same
+(`block:790-803`).
 
 What the node then does:
 
 - A node that was sent the block does not take it. The block is not marked invalid and is
   not rejected, and no other fork is tried. The head stays on the block before. The node
-  remembers the block as "not executed" with the error's text (`forks:2934-2937`,
-  `forks:3316-3327`, `forks:3415-3424`).
+  remembers the block as "not executed" with the error's text (`forks:2927-2930`,
+  `forks:3309-3320`, `forks:3408-3417`).
 - A node that was producing the block produces none, and remembers it as "not produced"
-  (`forks:5258-5273`).
+  (`forks:5251-5266`).
 - Either node then says so once and stops (`run:739-756`, `run:1010-1012`).
-- With the damage mended, the same node takes the same block (`test:1075-1168`).
+- With the damage mended, the same node takes the same block (`test:1071-1164`).
 
 ## 9. Who writes the rows
 
@@ -618,7 +646,7 @@ hashes (`lib:191-197`, `wire:35-46`). To check it against a root (`lib:199-219`)
 
 The proof's type has no place for a further entry, so a leaf with one has no proof in this
 form: the 75 bytes would not hash to it. The address answers 501 and says so in words
-(`lib:154-164`, `node:321-333`, `node:425-436`).
+(`lib:154-164`, `node:321-333`, `node:428-439`).
 
 ### 10.2 The feed
 
@@ -648,12 +676,12 @@ roots.
 A transition has no place for a further entry either. Where a leaf that changed has one,
 before or after, no transition is made, and the feed sends a reset (`node:359-369`,
 `node:385-388`, `http:269-277`). A change of another leaf of the same tree has its
-transition as ever (`node:944-950`).
+transition as ever (`node:941-947`).
 
 ## 11. The node program written in C++
 
 The node program written in C++ has the header's codec, with the member
-(`libraries/psibase/common/include/psibase/block.hpp:537-539`), and the number of table 33
+(`libraries/psibase/common/include/psibase/block.hpp:537-547`), and the number of table 33
 (`libraries/psibase/common/include/psibase/nativeTables.hpp:55-57`). It has no table 34, no
 tree and no rule at the end of a block. It follows the Rust one.
 
@@ -661,18 +689,20 @@ tree and no rule at the end of a block. It follows the Rust one.
 
 | What | Where |
 |---|---|
-| the vectors are what the rule gives, from the file's bytes alone | `test:437-526` |
-| every form of the two rows ends its block, with the root of the vectors | `test:943-1073` |
-| a damaged row of the tree stops the node and judges no block | `test:1075-1168` |
-| an undone transaction leaves no account to look at | `test:1183-1248` |
-| a row put back as it was writes no row of the tree | `test:1250-1315` |
-| the bound | `test:1317-1398` |
+| the vectors are what the rule gives, from the file's bytes alone | `test:434-523` |
+| every form of the two rows ends its block, with the root of the vectors | `test:939-1069` |
+| a damaged row of the tree stops the node and judges no block | `test:1071-1164` |
+| an undone transaction leaves no account to look at | `test:1179-1244` |
+| a row put back as it was writes no row of the tree | `test:1246-1311` |
+| the bound | `test:1313-1394` |
+| the accounts of a block are taken in rising order | `test:1420-1519` |
+| a block whose header has no root is not taken, the first block's too | `test:1526-1593` |
 | a leaf is as the vectors say; a row of another form is not a leaf | `lib:433-564` |
-| the trees are as the vectors say; a row of a delta is held to its form | `node:730-877` |
-| a leaf with a further kind has no proof and no transition | `node:895-951` |
-| the check of table 34: bytes, order, texts | `tables:2883-3288`, `rust/node/psinode-native/tests/native_functions.rs:3375` and `:3466`, `rust/node/psinode-native/tests/state_deltas.rs:2190-2196` |
+| the trees are as the vectors say; a row of a delta is held to its form | `node:727-874` |
+| a leaf with a further kind has no proof and no transition | `node:892-948` |
+| the check of table 34: bytes, order, texts | `tables:2885-3290`, `rust/node/psinode-native/tests/native_functions.rs:3375` and `:3466`, `rust/node/psinode-native/tests/state_deltas.rs:2190-2196` |
 
-`vectors/deployment-tree.json` is made by `test` from fixed values, and `test:20-26` says
+`vectors/deployment-tree.json` is made by `test` from fixed values, and `test:22-28` says
 how.
 
 ## What changed from the first version
