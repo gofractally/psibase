@@ -1,0 +1,659 @@
+//! A NODE'S OWN PRE-CHECK OF A CLAIM WHOSE CODE CALLS OTHER CODE, TAKEN IN
+//! PLACE OF A SECOND RUN (gofractally/psibase#3275). The tests, written
+//! before the thing is built.
+//!
+//! TODAY a pre-check that accepted is remembered only where the claim's
+//! code called nothing: the token of a run that made a call stands for
+//! nothing, and the claim is run again where its transaction is checked
+//! for a block. WHAT IS TO BE BUILT: the token of an accepted run that
+//! made calls commits to the codes the run called, each as its id and the
+//! hash it was loaded with, and to the chain's limit of calls open one
+//! inside another; the process remembers the ids beside the run; and the
+//! check for a block looks each id up on the block's own state, makes the
+//! token again from what it finds there, and takes the remembered run only
+//! where that is the token it was handed. Anything else (a called code the
+//! chain no longer holds, other code under the id, another limit, a node
+//! started again, a run the memory dropped) and the claim is RUN. Nothing
+//! is ever accepted or refused from memory against the state.
+//!
+//! It is the node's own matter, so the one thing every test here asks is
+//! that TWO NODES ON THE SAME BLOCKS, one that made the pre-check and is
+//! handed its token and one that holds nothing, say the same of every
+//! block in the same words (`nested_reuse::Pair`). Where the remembered
+//! run is to be taken, they are also asked how many runs each made.
+//!
+//! Above each test: whether it passes today, and THE ONE CHANGE TO THE
+//! CODE, ONCE THE THING IS BUILT, THAT WOULD MAKE IT FAIL. The tests that
+//! pass today hold what must not change; those that fail today fail in
+//! their last assertions, on the count of runs, after everything they ask
+//! of the verdict and of what is charged has passed.
+//!
+//! The three counters and the bound in bytes of what is remembered have no
+//! door to be read through yet: their tests are `nested_check_reuse_doors.rs`.
+
+mod common;
+mod nested_reuse;
+
+use nested_reuse::*;
+use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+use psibase::{AccountNumber, Action, CodeByHashRow};
+use psinode_native::block_context::{forget_claim_runs, remember_claim_run};
+
+/// (a) THE LIMIT OF CALLS OPEN ONE INSIDE ANOTHER CHANGED BETWEEN THE
+/// PRE-CHECK AND THE BLOCK. A check that goes nine calls deep is accepted
+/// by the pre-check under the limit a chain starts with (14); a block then
+/// sets the limit to 8; in the next block both nodes refuse the claim, in
+/// the node's words for the ninth call. In two shapes: ten codes of which
+/// each calls the next, and ONE code that calls its own id nine deep. The
+/// second calls no OTHER code: its run draws the setup of none
+/// (`Run::called` is 0), and all the same it hangs on the limit.
+///
+/// Passes today (a run that made a call leaves a token that stands for
+/// nothing).
+///
+/// WOULD FAIL IF the limit of the state the run read were left out of what
+/// the token commits to; and, by its second shape, if "this run called
+/// nothing, its token keeps the bytes it has today" were decided by
+/// `Run::called == 0` in place of whether the run made a call at all: the
+/// node with the token would take the remembered run and accept what the
+/// other refuses.
+fn the_depth_limit_changed(path: Path) {
+    let _one = one_at_a_time();
+    for own_id in [false, true] {
+        let name = format!(
+            "nested-depth-{}-{path:?}",
+            if own_id { "own" } else { "ten" }
+        );
+        let mut pair = Pair::new(&name, path);
+        let top = if own_id {
+            let row = row_of(&calls_itself(1, 9));
+            pair.block(vec![stores(&row)]);
+            id_of(&row)
+        } else {
+            // The last accepts; each of the nine before it answers what
+            // the next answered.
+            let mut rows = vec![row_of(&checker(1, ACCEPT))];
+            for mark in 2..=10 {
+                let callee = id_of(rows.last().expect("the code before"));
+                rows.push(row_of(&relays(mark, callee)));
+            }
+            pair.block(rows.iter().map(stores).collect());
+            id_of(rows.last().expect("ten codes"))
+        };
+        let trx = claims_trx(pair.slot(), ample(), &[(top, b"a proof".to_vec())], None);
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(ended, None, "{name}: nine calls open are within 14");
+        pair.block(vec![sets_depth(8)]);
+        let [with, without] = pair.claim(&trx, token);
+        let refused = Err(DEPTH_8.to_string());
+        assert_eq!(
+            (&with.checked, &without.checked),
+            (&refused, &refused),
+            "{name}"
+        );
+        assert_eq!(
+            (with.refused.as_deref(), without.refused.as_deref()),
+            (Some(DEPTH_8), Some(DEPTH_8)),
+            "{name}"
+        );
+        assert_eq!((with.runs, without.runs), (1, 1), "{name}");
+    }
+}
+
+#[test]
+fn a_changed_depth_limit_refuses_on_both_nodes_in_a_block_they_make() {
+    the_depth_limit_changed(Path::Produced);
+}
+
+#[test]
+fn a_changed_depth_limit_refuses_on_both_nodes_in_a_block_they_are_given() {
+    the_depth_limit_changed(Path::Received);
+}
+
+/// (b) THE SAME ID NAMES OTHER CODE ON ANOTHER FORK. The claim's code
+/// answers what the code it calls answers. On the fork the pre-check ran
+/// on, the id it calls names code that accepts. On another fork the same
+/// id names code that answers no. (A binding of an id is for good on one
+/// chain, so no transaction makes the second state: it is written by the
+/// node's own hand, `Node::hand`. Two codes with one id are cheap to
+/// make, and two forks may each have stored one of them first.) Handed the
+/// token, the check on the second fork runs the claim and refuses it, as
+/// the node that holds nothing does; on the first fork both accept.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF the token committed to the IDS of the called codes
+/// without the hash each was loaded with, or took the hash from what the
+/// process remembers in place of the state the check is made on: the node
+/// with the token would accept on the second fork.
+#[test]
+fn the_same_id_naming_other_code_on_another_fork_is_run_and_judged_afresh() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-fork", Path::Produced);
+    let accepts = row_of(&checker(1, ACCEPT));
+    let says_no = row_of(&checker(2, REFUSE));
+    let top = row_of(&relays(3, id_of(&accepts)));
+    pair.block(vec![stores(&accepts), stores(&says_no), stores(&top)]);
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&top), b"a proof".to_vec())],
+        None,
+    );
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended, None);
+    // The other fork: the id of the code that accepts is bound to the
+    // code that answers no (which this chain holds, under its own id too).
+    let other = psibase::CodeIdRow {
+        codeId: psibase::code_id(&accepts.codeHash),
+        codeHash: says_no.codeHash,
+    };
+    let write = vec![(psio::to_key(&other.key()), Some(psio::to_pssz(&other)))];
+    let on = |node: &Node, tokens: &[[u8; 32]]| {
+        let first = node.head();
+        let second = node.hand(&first, &write);
+        [
+            node.check_at(&first, &trx, tokens),
+            node.check_at(&second, &trx, tokens),
+        ]
+    };
+    let [with_first, with_second] = on(&pair.with, &[token]);
+    let [without_first, without_second] = on(&pair.without, &[]);
+    // The fork of the pre-check: accepted by both, and charged the same
+    assert!(without_first.result.is_ok(), "{:?}", without_first.result);
+    assert_eq!(with_first.result, without_first.result);
+    // The other fork: run by both, refused by both
+    let refused = Checked {
+        result: Err(NOT_ACCEPTED.to_string()),
+        runs: 1,
+    };
+    assert_eq!(without_second, refused);
+    assert_eq!(with_second, refused);
+}
+
+/// (c) THE CODE THE CHECKER CALLS IS NOT HELD AT THE PRE-CHECK AND IS HELD
+/// AT THE BLOCK. The pre-check fails, in the node's words for a call of
+/// code the chain does not hold, and what it leaves is the token of a
+/// failure. A block then stores the code. In the next block the claim is
+/// run by both nodes and accepted by both. And a pre-check that ran to its
+/// end and did not accept (the code it calls answers no): its claim is run
+/// at the block by both nodes too, and refused by both.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF a pre-check that did not accept were remembered, or its
+/// token taken for a verdict: the node with the token would refuse, from
+/// memory, a claim the state accepts.
+#[test]
+fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-callee-later", Path::Produced);
+    let leaf = row_of(&checker(1, ACCEPT));
+    let top = row_of(&calls(2, id_of(&leaf)));
+    pair.block(vec![stores(&top)]);
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&top), b"a proof".to_vec())],
+        None,
+    );
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended.as_deref(), Some(CALLS_NOT_HELD));
+    pair.block(vec![stores(&leaf)]);
+    let [with, without] = pair.claim(&trx, token);
+    assert!(without.checked.is_ok(), "{:?}", without.checked);
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (1, 1));
+
+    // The code it calls is held, and answers no
+    let says_no = row_of(&checker(3, REFUSE));
+    let relays_no = row_of(&relays(4, id_of(&says_no)));
+    pair.block(vec![stores(&says_no), stores(&relays_no)]);
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&relays_no), b"a proof".to_vec())],
+        None,
+    );
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended.as_deref(), Some(NOT_ACCEPTED));
+    let [with, without] = pair.claim(&trx, token);
+    let refused = Err(NOT_ACCEPTED.to_string());
+    assert_eq!((&with.checked, &without.checked), (&refused, &refused));
+    assert_eq!(
+        (with.refused.as_deref(), without.refused.as_deref()),
+        (Some(NOT_ACCEPTED), Some(NOT_ACCEPTED))
+    );
+    assert_eq!((with.runs, without.runs), (1, 1));
+}
+
+/// (d) THE LAST COPY OF A CALLED CODE IS REMOVED BETWEEN THE PRE-CHECK AND
+/// THE BLOCK. The called code is stored twice, under two versions (one
+/// code, one hash, one id). Two claims are pre-checked and accepted while
+/// both copies are held. One copy is removed: the first claim is still
+/// accepted by both nodes. The other copy is removed: both nodes run the
+/// second claim and refuse it, in the node's words for a call of code the
+/// chain does not hold. THE BINDING OF THE ID IS STILL THERE, with the
+/// same hash (table 31 is for good): what is gone is the code.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF the check at the block found the hash of a called code by
+/// the binding of its id alone, and did not ask whether the chain still
+/// HOLDS a copy of that code: the binding is unchanged, so the node with
+/// the token would take the remembered run and accept what the other
+/// refuses. (And it would fail if a called code that is not held made the
+/// check refuse by itself, in words of its own, in place of running the
+/// claim.)
+fn the_last_copy_of_a_called_code_removed(path: Path) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-removed-{path:?}"), path);
+    let module = checker(1, ACCEPT);
+    let copy_0 = CodeByHashRow::of_module(&module, 0, 0);
+    let copy_1 = CodeByHashRow::of_module(&module, 0, 1);
+    assert_eq!(copy_0.codeHash, copy_1.codeHash);
+    let top = row_of(&calls(2, id_of(&copy_0)));
+    pair.block(vec![stores(&copy_0), stores(&copy_1), stores(&top)]);
+    let claim = |pair: &Pair, proof: &[u8]| {
+        claims_trx(pair.slot(), ample(), &[(id_of(&top), proof.to_vec())], None)
+    };
+    let (first, second) = (claim(&pair, b"the first"), claim(&pair, b"the second"));
+    let (first_token, ended) = pair.pre_check(&first);
+    assert_eq!(ended, None);
+    let (second_token, ended) = pair.pre_check(&second);
+    assert_eq!(ended, None);
+    // One copy is left: accepted by both, charged the same. (How many
+    // runs the node with the token makes here is the next test's matter.)
+    pair.block(vec![removes(&copy_0)]);
+    let [with, without] = pair.claim(&first, first_token);
+    assert!(without.checked.is_ok(), "{:?}", without.checked);
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    // No copy is left
+    pair.block(vec![removes(&copy_1)]);
+    let [with, without] = pair.claim(&second, second_token);
+    let refused = Err(CALLS_NOT_HELD.to_string());
+    assert_eq!((&with.checked, &without.checked), (&refused, &refused));
+    assert_eq!(
+        (with.refused.as_deref(), without.refused.as_deref()),
+        (Some(CALLS_NOT_HELD), Some(CALLS_NOT_HELD))
+    );
+    assert_eq!((with.runs, without.runs), (1, 1));
+}
+
+#[test]
+fn a_called_code_no_longer_held_refuses_on_both_nodes_in_a_block_they_make() {
+    the_last_copy_of_a_called_code_removed(Path::Produced);
+}
+
+#[test]
+fn a_called_code_no_longer_held_refuses_on_both_nodes_in_a_block_they_are_given() {
+    the_last_copy_of_a_called_code_removed(Path::Received);
+}
+
+/// (e) CODE IS ADDED, AND CODE THE CHECK NEVER ENTERS IS REMOVED, BETWEEN
+/// THE PRE-CHECK AND THE BLOCK. Nothing the run hangs on has changed: the
+/// node with the token TAKES THE REMEMBERED RUN and makes no run at the
+/// block; the other makes one. Both accept, and the check leaves the same
+/// on both: the gas the sender is charged, and the run priced with the
+/// code it called and the pages of both instances.
+///
+/// FAILS TODAY, in its last assertion: the node with the token runs the
+/// claim again (`(1, 1)` where `(0, 1)` is asked).
+///
+/// WOULD FAIL IF what the token commits to took in anything of the chain's
+/// state besides the claim's code, the limits for proofs, the called
+/// codes' hashes and the limit of open calls (the count of codes the chain
+/// holds, say, or the state as a whole): the run would be made again for
+/// a change that has nothing to do with it.
+fn unrelated_code_added_and_removed(path: Path) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-unrelated-{path:?}"), path);
+    let leaf = row_of(&checker(1, ACCEPT));
+    let top = row_of(&calls(2, id_of(&leaf)));
+    let unrelated = row_of(&checker(3, ACCEPT));
+    let added = row_of(&checker(4, ACCEPT));
+    pair.block(vec![stores(&leaf), stores(&top), stores(&unrelated)]);
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&top), b"a proof".to_vec())],
+        None,
+    );
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended, None);
+    pair.block(vec![stores(&added), removes(&unrelated)]);
+    let [with, without] = pair.claim(&trx, token);
+    // The verdict, and what is charged: the run with the one code it
+    // called and the page of each of the two instances
+    let run = &without.checked.as_ref().expect("accepted").runs[0];
+    assert_eq!((run.called, run.pages), (1, 2));
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    // The remembered run is taken: no run at the block
+    assert_eq!((with.runs, without.runs), (0, 1));
+}
+
+#[test]
+fn a_calling_checkers_remembered_run_is_taken_in_a_block_a_node_makes() {
+    unrelated_code_added_and_removed(Path::Produced);
+}
+
+#[test]
+fn a_calling_checkers_remembered_run_is_taken_in_a_block_a_node_is_given() {
+    unrelated_code_added_and_removed(Path::Received);
+}
+
+/// (f) THE REMEMBERED RUN OF A CALLING CHECK IS PRICED EXACTLY AS A FRESH
+/// RUN. The claim's code calls the code that uses what its proof says
+/// (`burner`), directly (`through` 1) or through one more code (2). The
+/// proof is set so that the run's price (what it counted, a setup for each
+/// code it called, a page for each instance) is the whole of what the
+/// transaction's budget leaves, to the unit: accepted by both nodes, and
+/// the check leaves the same on both. With one unit more in the proof the
+/// pre-check still accepts (it has no budget), and at the block both
+/// refuse, as a run over the budget. The node with the token makes NO run
+/// at the block in either case: the one run was the pre-check's, on a
+/// worker's thread.
+///
+/// FAILS TODAY, in its last assertions: the node with the token runs each
+/// claim again (`(1, 1)` where `(0, 1)` is asked).
+///
+/// WOULD FAIL IF what is remembered of a calling run left out the codes it
+/// called or the pages (priced as a run that called nothing, it is under
+/// the budget by a setup and a page for each called code, and the node
+/// with the token accepts the claim that is one unit over); or if a run
+/// were remembered only where it is within some budget.
+fn priced_as_a_fresh_run(path: Path, through: u64) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-priced-{through}-{path:?}"), path);
+    let leaf = row_of(&burner());
+    let mut rows = vec![leaf];
+    for mark in 0..through {
+        let callee = id_of(rows.last().expect("the code before"));
+        rows.push(row_of(&calls(mark as u32 + 1, callee)));
+    }
+    let top = id_of(rows.last().expect("the claim's code"));
+    pair.block(rows.iter().map(stores).collect());
+    let budget = claim_gas::budget(DEFAULT_PAIR, &[20_000_000]).unwrap();
+    // What the budget leaves the one claim's run after its setup
+    let limit = claim_gas::gas(DEFAULT_PAIR.limit, budget) - DEFAULT_PAIR.setup;
+    let claim = |pair: &Pair, more: u64| {
+        claims_trx(
+            pair.slot(),
+            budget,
+            &[(top, more.to_le_bytes().to_vec())],
+            None,
+        )
+    };
+    // What a fresh run uses where the proof asks for nothing more
+    let least = pair
+        .without
+        .check_at(&pair.without.head(), &claim(&pair, 0), &[])
+        .result
+        .expect("accepted")
+        .runs[0];
+    assert_eq!((least.called, least.pages), (through, through + 1));
+    let room = limit - u64::try_from(least.used(DEFAULT_PAIR)).unwrap();
+
+    // TO THE UNIT WITHIN THE BUDGET
+    let fits = claim(&pair, room);
+    let (token, ended) = pair.pre_check(&fits);
+    assert_eq!(ended, None);
+    let [fits_with, fits_without] = pair.claim(&fits, token);
+    let run = Run {
+        counted: least.counted + room,
+        ..least
+    };
+    assert_eq!(u64::try_from(run.used(DEFAULT_PAIR)), Ok(limit));
+    assert_eq!(
+        fits_without.checked.as_ref().map(|checked| &checked.runs),
+        Ok(&vec![run])
+    );
+    assert_eq!(fits_with.checked, fits_without.checked);
+    assert_eq!((&fits_with.refused, &fits_without.refused), (&None, &None));
+
+    // ONE UNIT OVER IT
+    let over = claim(&pair, room + 1);
+    let (token, ended) = pair.pre_check(&over);
+    assert_eq!(ended, None, "a pre-check has no budget");
+    let [over_with, over_without] = pair.claim(&over, token);
+    let refused = Err(OVER.to_string());
+    assert_eq!(
+        (&over_with.checked, &over_without.checked),
+        (&refused, &refused)
+    );
+    assert_eq!(
+        (
+            over_with.refused.as_deref(),
+            over_without.refused.as_deref()
+        ),
+        (Some(OVER), Some(OVER))
+    );
+
+    // Neither claim was run at the block by the node that pre-checked it
+    assert_eq!((fits_with.runs, fits_without.runs), (0, 1));
+    assert_eq!((over_with.runs, over_without.runs), (0, 1));
+}
+
+#[test]
+fn a_run_through_one_called_code_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
+    priced_as_a_fresh_run(Path::Produced, 1);
+}
+
+#[test]
+fn a_run_through_one_called_code_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
+    priced_as_a_fresh_run(Path::Received, 1);
+}
+
+#[test]
+fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
+    priced_as_a_fresh_run(Path::Produced, 2);
+}
+
+#[test]
+fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
+    priced_as_a_fresh_run(Path::Received, 2);
+}
+
+/// (g) A NODE STARTED AGAIN REMEMBERS NOTHING (`forget_claim_runs` is what
+/// stands for the new process's empty memory here; a test cannot end the
+/// process it runs in). A token of a pre-check it made before may still
+/// come back from its callback, whose service keeps the tokens in a table
+/// of its own. Each then stands for nothing: the claim of a checker that
+/// calls nothing, and the claim of one that calls, are run and accepted as
+/// on the node that holds nothing, and the check leaves the same. And
+/// where the called code's last copy was removed as well, both refuse.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF a token that is the one the state makes were taken for
+/// the verdict by itself, where the process remembers no run under it
+/// (with a run of nothing, say): the check would leave another run than
+/// the other node's, and would accept, from a token alone, a claim that
+/// no run of this process stands behind.
+#[test]
+fn a_node_started_again_runs_every_claim_whatever_token_it_is_handed() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-restart", Path::Produced);
+    let direct = row_of(&checker(1, ACCEPT));
+    let leaf = row_of(&checker(2, ACCEPT));
+    let top = row_of(&calls(3, id_of(&leaf)));
+    pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
+    let claim = |pair: &Pair, id: u64, proof: &[u8]| {
+        claims_trx(pair.slot(), ample(), &[(id, proof.to_vec())], None)
+    };
+    let calls_nothing = claim(&pair, id_of(&direct), b"a proof");
+    let calling = claim(&pair, id_of(&top), b"a proof");
+    let stale = claim(&pair, id_of(&top), b"another proof");
+    let tokens = [&calls_nothing, &calling, &stale].map(|trx| {
+        let (token, ended) = pair.pre_check(trx);
+        assert_eq!(ended, None);
+        token
+    });
+
+    forget_claim_runs();
+    for (trx, token) in [(&calls_nothing, tokens[0]), (&calling, tokens[1])] {
+        let [with, without] = pair.checks(trx, token);
+        assert!(without.result.is_ok(), "{:?}", without.result);
+        assert_eq!(with, without, "run once by each, with the same left");
+        assert_eq!(with.runs, 1);
+    }
+
+    // The called code's one copy is removed too
+    pair.block(vec![removes(&leaf)]);
+    let [with, without] = pair.checks(&stale, tokens[2]);
+    assert_eq!(
+        without,
+        Checked {
+            result: Err(CALLS_NOT_HELD.to_string()),
+            runs: 1
+        }
+    );
+    assert_eq!(with, without);
+}
+
+/// (g) WHAT THE MEMORY DROPS IS RUN AGAIN. A node remembers at most 65,536
+/// runs; one more and it starts over. A claim whose remembered run was
+/// taken with no run before that is, after it, run where it is checked,
+/// with the same left as on the node that holds nothing; so is the claim
+/// of a checker that calls.
+///
+/// Passes today. (The bound in BYTES, and that the memory started over,
+/// are read through doors that do not exist yet: `nested_check_reuse_doors.rs`.)
+///
+/// WOULD FAIL IF starting over left something behind that a check still
+/// answers from (the list of called ids kept apart from the runs and not
+/// cleared with them, say, or the token taken for the verdict where its
+/// run is gone).
+#[test]
+fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
+    let _one = one_at_a_time();
+    forget_claim_runs();
+    let mut pair = Pair::new("nested-dropped", Path::Produced);
+    let direct = row_of(&checker(1, ACCEPT));
+    let leaf = row_of(&checker(2, ACCEPT));
+    let top = row_of(&calls(3, id_of(&leaf)));
+    pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
+    let claim =
+        |pair: &Pair, id: u64| claims_trx(pair.slot(), ample(), &[(id, b"a proof".to_vec())], None);
+    let calls_nothing = claim(&pair, id_of(&direct));
+    let calling = claim(&pair, id_of(&top));
+    let (direct_token, ended) = pair.pre_check(&calls_nothing);
+    assert_eq!(ended, None);
+    let (calling_token, ended) = pair.pre_check(&calling);
+    assert_eq!(ended, None);
+    // Remembered: taken with no run
+    let [with, without] = pair.checks(&calls_nothing, direct_token);
+    assert_eq!((with.runs, without.runs), (0, 1));
+    assert_eq!(with.result, without.result);
+
+    // More runs than the memory holds, of pre-checks of other claims
+    for n in 0..=(1u64 << 16) {
+        remember_claim_run(&no_runs_token(n), Run::default());
+    }
+    for (trx, token) in [(&calls_nothing, direct_token), (&calling, calling_token)] {
+        let [with, without] = pair.checks(trx, token);
+        assert!(without.result.is_ok(), "{:?}", without.result);
+        assert_eq!(with, without, "run once by each, with the same left");
+        assert_eq!(with.runs, 1);
+    }
+}
+
+/// What a token is the hash of, as the node packs it
+/// (`block_context::VerifyTokenData`, which is not public).
+#[derive(psio::PsszPack)]
+#[allow(dead_code)]
+struct TokenData {
+    success: bool,
+    mode: psibase::RunMode,
+    action: Action,
+    context: [u8; 32],
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// (h) A CHECKER THAT CALLS NOTHING: ITS TOKEN IS THE BYTES IT IS TODAY,
+/// AND IT IS TAKEN AS IT IS TODAY. Two pins of the bytes. One is the
+/// rule, made here again from its parts: the hash of the run's outcome,
+/// its mode, the action, and a context that is the hash of the code's
+/// hash, the hash of the chain's limits for proofs as they are stored
+/// (none on this chain) and `false`. The other is one token as 32 bytes
+/// written here: of a made-up action on code stored in the form that is
+/// not compressed, so that nothing of it hangs on a block's id or on a
+/// compressor.
+///
+/// And what such a token does: its claim is taken with no run by the node
+/// that holds it, also AFTER the limit of open calls was changed (a run
+/// that made no call does not hang on it, and its token does not commit to
+/// it), in a block the node makes and in one it is given, with the same
+/// left as on the node that holds nothing.
+///
+/// Passes today.
+///
+/// WOULD FAIL IF the token of EVERY accepted run were given the new
+/// content (an empty list of called codes and the limit of open calls
+/// beside what it has): another 32 bytes for a checker that calls nothing,
+/// and its remembered run no longer taken after the limit changes.
+#[test]
+fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
+    const PINNED: &str = "a5a96057cb6f8b0d57736184b17a02c1f4ead7f4bda0595c0832fe5e0f2a254f";
+    let _one = one_at_a_time();
+    for path in [Path::Produced, Path::Received] {
+        let mut pair = Pair::new(&format!("nested-direct-{path:?}"), path);
+        let direct = row_of(&checker(1, ACCEPT));
+        // (the same kind of module, stored as it is: one stream that does
+        // not compress, whose bytes the format alone decides)
+        let module = checker(77, ACCEPT);
+        let plain = CodeByHashRow::of_code(
+            psibase::code_not_compressed(&module),
+            module.len() as u32,
+            0,
+            0,
+        );
+        pair.block(vec![stores(&direct), stores(&plain)]);
+        let trx = claims_trx(
+            pair.slot(),
+            ample(),
+            &[(id_of(&direct), b"a proof".to_vec())],
+            None,
+        );
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(ended, None);
+
+        // THE RULE
+        let limits = psibase::sha256(&psio::to_pssz(&None::<Vec<u8>>));
+        let token_of = |action: Action, code_hash: [u8; 32]| {
+            psibase::sha256(&psio::to_pssz(&TokenData {
+                success: true,
+                mode: psibase::RunMode::VERIFY,
+                action,
+                context: psibase::sha256(&psio::to_pssz(&(code_hash, limits, false))),
+            }))
+        };
+        let action = pair.with.verify_action(&pair.with.head(), &trx);
+        assert_eq!(hex(&token), hex(&token_of(action, direct.codeHash)));
+
+        // ONE TOKEN'S BYTES
+        let made_up = Action {
+            service: AccountNumber::new(id_of(&plain)),
+            rawData: b"what a checker is handed".to_vec(),
+            ..Default::default()
+        };
+        let (pinned, ended) = pair.with.run_verify(&pair.with.head(), made_up.clone());
+        assert_eq!(ended, None);
+        assert_eq!(hex(&pinned), hex(&token_of(made_up, plain.codeHash)));
+        assert_eq!(hex(&pinned), PINNED);
+
+        // TAKEN AS TODAY, the limit of open calls changed in between
+        pair.block(vec![sets_depth(8)]);
+        let [with, without] = pair.claim(&trx, token);
+        assert!(without.checked.is_ok(), "{:?}", without.checked);
+        assert_eq!(with.checked, without.checked);
+        assert_eq!((&with.refused, &without.refused), (&None, &None));
+        assert_eq!((with.runs, without.runs), (0, 1), "{path:?}");
+    }
+}
