@@ -252,6 +252,30 @@ impl Chain {
             end,
         }
     }
+
+    /// One run of `action` as a claim's code is run, counted under the
+    /// default pair, for a measuring test: how long the whole of it took,
+    /// and everything the node drew for it (its count, the `setup` of
+    /// each code it called, its pages).
+    fn timed(&self, action: Action) -> (Duration, u64) {
+        let bc = BlockContext::new(
+            &self.counting,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let tc =
+            TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+        let _session = bc.db.start_write(self.writer.clone()).unwrap();
+        tc.count_claim(AMPLE, ClaimDraws::of(psibase::claim_gas::DEFAULT_PAIR));
+        let began = Instant::now();
+        let result = tc.exec_non_trx_action(0, action);
+        let time = began.elapsed();
+        result.map_err(|e| e.what()).expect("the run ends");
+        (time, AMPLE - tc.fuel.get().unwrap())
+    }
 }
 
 /// What one check did.
@@ -1080,6 +1104,168 @@ fn what_the_stored_checkers_use() {
         println!(
             "{name}: a signer states {stated}, {:.0}% above the most drawn for a check, {largest}; by the rule {by_the_rule}",
             (stated - largest) as f64 * 100.0 / *largest as f64,
+        );
+    }
+}
+
+/// WHAT A UNIT BUYS IN THE NODE'S CALLS A CLAIM'S CODE MAY MAKE
+/// (doc/consensus/claims-build.md, 4.1, "The node's calls": 500 for a
+/// call, 1 for a byte copied, 20 for a byte `sha256` hashes, and a `setup`
+/// for each code a run makes). The rows the engine crate's
+/// `measure_what_a_counted_unit_buys` cannot have: they are run by the
+/// node as it runs verify code, counted under the default pair.
+///
+/// A MEASURING TEST: it holds no rule and pins nothing. The times are of
+/// this build and this machine. Run by hand on a host that is to be
+/// measured; not in the set. It is told what a unit of the costliest
+/// standard checker takes on that host, in nanoseconds, as the engine
+/// crate's test is, and prints beside it what a unit of the stored P-384
+/// checker took in this run:
+/// `COSTLIEST_CHECKER_UNIT_NS=0.046 cargo test --release -p psinode-native --test claim_gas_checkers measure_what_a_unit_of_the_nodes_calls_buys -- --ignored --nocapture`.
+///
+/// A row is one module whose `called` makes as many rounds as the number
+/// it is handed as its method. It is run with few rounds and with many,
+/// and a round is the difference: what is drawn and taken once for a run
+/// (making the instances, the `setup` of a code that is called, the
+/// pages) is in neither figure.
+#[test]
+#[ignore]
+fn measure_what_a_unit_of_the_nodes_calls_buys() {
+    const RUNS: usize = 11;
+    const UNIT: &str = "COSTLIEST_CHECKER_UNIT_NS";
+    let checker_unit: f64 = std::env::var(UNIT)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{UNIT}: what a unit of the costliest standard checker takes on this host, \
+                 in nanoseconds (`what_the_stored_checkers_use` prints it, `ns/gas`)"
+            )
+        });
+    // A module whose `called` makes `body` as often as its method says,
+    // and accepts. At address 0 its memory holds the byte 01.
+    let rounds_of = |body: &str| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "sha256" (func $sha256 (param i32 i32 i32)))
+  (memory (export "memory") 17)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    (local $n i32)
+    (local.set $n (i32.wrap_i64 (local.get $method)))
+    (loop $next
+      {body}
+      (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    };
+    // Code that is called and returns at once.
+    let callee = wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+    )
+    .unwrap();
+    let hashes_much =
+        rounds_of("(call $sha256 (i32.const 65536) (i32.const 1048576) (i32.const 64))");
+    let hashes_nothing = rounds_of("(call $sha256 (i32.const 128) (i32.const 0) (i32.const 64))");
+    let returns_nothing = rounds_of("(call $setRetval (i32.const 0) (i32.const 0))");
+    let calls = rounds_of(&format!(
+        "(drop (call $call (local.get $service) (i64.const {}) (i64.const 1) (i32.const 0) \
+         (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16)))",
+        checker(&callee).value
+    ));
+    let p384_module = module("CLAIM_GAS_VERIFY_384", Some(VERIFY_384_WASM)).unwrap();
+    let chain = Chain::new(
+        "claim-gas-node-calls",
+        &[
+            ("verify-384", &p384_module.bytes[..]),
+            ("hashes-much", &hashes_much),
+            ("hashes-none", &hashes_nothing),
+            ("returns-none", &returns_nothing),
+            ("calls", &calls),
+            ("callee", &callee),
+        ],
+    );
+
+    // What a unit of the stored P-384 checker takes here: the run of an
+    // accepted check without the making of its instance, as
+    // `what_the_stored_checkers_use` has it.
+    let (hash, key, proof) = p384_signatures().swap_remove(0);
+    let accepted = verify_sys(checker(&p384_module.bytes), &hash, &key, &proof);
+    let _compiles = chain.check(DbMode::verify(), accepted.clone());
+    let mut units: Vec<f64> = (0..RUNS)
+        .map(|_| {
+            let check = chain.check(DbMode::verify(), accepted.clone());
+            assert_eq!(check.answer, Ok(vec![1]));
+            (check.time - check.instantiate - check.start).as_secs_f64() * 1e9 / check.gas as f64
+        })
+        .collect();
+    units.sort_by(f64::total_cmp);
+    println!(
+        "the costliest standard checker's unit here ({UNIT}): {checker_unit} ns; \
+         a unit of the stored P-384 checker in this run: {:.3} ns",
+        units[units.len() / 2]
+    );
+
+    // A run of `rounds` rounds: what the node drew for the whole of it,
+    // and the median of the times.
+    let measure = |code: &[u8], rounds: u64| {
+        let action = Action {
+            sender: AccountNumber::default(),
+            service: checker(code),
+            method: MethodNumber::new(rounds),
+            rawData: Vec::new().into(),
+        };
+        let (_, drawn) = chain.timed(action.clone());
+        let mut times: Vec<Duration> = (0..RUNS)
+            .map(|_| {
+                let (time, again) = chain.timed(action.clone());
+                // The same every time
+                assert_eq!(again, drawn);
+                time
+            })
+            .collect();
+        times.sort();
+        (drawn, times[times.len() / 2])
+    };
+    println!(
+        "{:<76} {:>13} {:>13} {:>9} {:>9} {:>12}",
+        "what a round is", "units a round", "ns a round", "ns a unit", "times it", "2^32 units s"
+    );
+    for (name, code, few, many) in [
+        ("sha256 of 1 MiB", &hashes_much, 1u64, 17u64),
+        ("sha256 of nothing", &hashes_nothing, 1_000, 101_000),
+        (
+            "setRetval of nothing (a call to the node and no more)",
+            &returns_nothing,
+            1_000,
+            101_000,
+        ),
+        (
+            "call of code that is made, which returns at once",
+            &calls,
+            1_000,
+            101_000,
+        ),
+    ] {
+        let (few_drawn, few_time) = measure(code, few);
+        let (many_drawn, many_time) = measure(code, many);
+        let rounds = (many - few) as f64;
+        let drawn = (many_drawn - few_drawn) as f64 / rounds;
+        let nanoseconds = (many_time.as_secs_f64() - few_time.as_secs_f64()) * 1e9 / rounds;
+        let unit = nanoseconds / drawn;
+        println!(
+            "{name:<76} {drawn:>13.2} {nanoseconds:>13.1} {unit:>9.4} {:>9.1} {:>12.1}",
+            unit / checker_unit,
+            unit * (1u64 << 32) as f64 / 1e9,
         );
     }
 }

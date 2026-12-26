@@ -1313,6 +1313,464 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
     }
 }
 
+/// WHAT A COUNTED UNIT BUYS IN CODE THAT IS NO CHECKER. A claim's code is
+/// any code a chain holds, and its run is counted one for every operator
+/// (doc/consensus/claims-build.md, 4.1); what a number of units is worth
+/// in time is read at the unit of the costliest standard checker ("The
+/// numbers"). This prints, for operators whose time is far from an
+/// addition's, what a unit takes where the code is written to make it
+/// take long: on an engine that counts a claim's gas, with a pool as the
+/// node has it, under the default limits a claim's code is held to, the
+/// gate of its grows set as the node sets it.
+///
+/// A MEASURING TEST: it holds no rule and pins nothing. The times are of
+/// this build and this machine. Run by hand on a host that is to be
+/// measured; not in the set. It is told what a unit of the costliest
+/// standard checker takes on that host, in nanoseconds (the `ns/gas`
+/// that `what_the_stored_checkers_use` of the node's tests prints), and
+/// prints each row's unit as a multiple of it:
+/// `COSTLIEST_CHECKER_UNIT_NS=0.046 cargo test --release -p psizam --features engine --test engine measure_what_a_counted_unit_buys -- --ignored --nocapture`.
+///
+/// A row is one module whose `run` makes a number of rounds; the count is
+/// the engine's, read from the gas before and after, and the time is the
+/// median of the runs after a first one that is not timed (so that every
+/// page a row reads or writes is there: no row has a page fault in it).
+/// The node's calls a claim's code may make are not here: this crate has
+/// none of them (`measure_what_a_unit_of_the_nodes_calls_buys` of the
+/// node's tests).
+#[test]
+#[ignore]
+fn measure_what_a_counted_unit_buys() {
+    const RUNS: usize = 15;
+    const AMPLE: u64 = 1 << 44;
+    // The default pair's page (a quarter of its `setup`), for the gate.
+    const PAGE: u64 = 250_000;
+    const UNIT: &str = "COSTLIEST_CHECKER_UNIT_NS";
+    let checker_unit: f64 = std::env::var(UNIT)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{UNIT}: what a unit of the costliest standard checker takes on this host, \
+                 in nanoseconds (`what_the_stored_checkers_use` prints it, `ns/gas`)"
+            )
+        });
+    let limit = VmOptions::default();
+    let pages = limit.max_pages as usize;
+    assert_eq!(pages, 512);
+
+    /// One row: a module, what is written into its memory before it runs,
+    /// and how many rounds one call of its `run` makes.
+    struct Row {
+        name: &'static str,
+        module: String,
+        prepare: fn(&mut [u8]),
+        rounds: u64,
+    }
+    // A function `run` that makes `rounds` rounds of `body`: 6 units a
+    // round beside the body's (the loop, and the five of its counter).
+    let run = |locals: &str, before: &str, body: &str, after: &str, rounds: u64| {
+        format!(
+            r#"(func (export "run") (local $n i32) {locals}
+                 {before}
+                 (local.set $n (i32.const {rounds}))
+                 (loop $next
+                   {body}
+                   (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+                 {after})"#
+        )
+    };
+    // `depth` times `wrap` around `innermost`: one expression, each part
+    // of which waits for the one inside it.
+    let nest = |innermost: &str, depth: usize, wrap: &dyn Fn(String) -> String| {
+        (0..depth).fold(innermost.to_string(), |inner, _| wrap(inner))
+    };
+    fn nothing(_: &mut [u8]) {}
+    // A walk that visits every one of `count` places `stride` bytes apart
+    // before it comes back to the first, in an order with no fixed step:
+    // each place holds the address of the next. (`count` is a power of
+    // two; a multiplier that is 1 more than a multiple of 4 and an odd
+    // increment visit every place.)
+    fn walk(memory: &mut [u8], count: usize, stride: usize) {
+        assert!(count.is_power_of_two() && count * stride <= memory.len());
+        for place in 0..count {
+            let next = (place * 0x4_e6d5 + 0x3_39b1) & (count - 1);
+            let at = place * stride;
+            memory[at..at + 4].copy_from_slice(&((next * stride) as u32).to_le_bytes());
+        }
+    }
+    fn every_line(memory: &mut [u8]) {
+        walk(memory, memory.len() / 64, 64);
+    }
+    fn a_line_a_host_page(memory: &mut [u8]) {
+        walk(memory, memory.len() / 4096, 4096);
+    }
+    // Bytes under 64 in no order: which function, of 64, is called next.
+    fn targets(memory: &mut [u8]) {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for byte in memory.iter_mut() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = (state >> 32) as u8 & 63;
+        }
+    }
+    fn written(memory: &mut [u8]) {
+        memory.fill(1);
+    }
+
+    let loads = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") {pages})
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32)",
+                "",
+                &format!(
+                    "(local.set $p {})",
+                    nest("(local.get $p)", 64, &|inner| format!("(i32.load {inner})"))
+                ),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    // The largest dividend there is by a divisor under 65, and that
+    // quotient by 3: two divisions with quotients of 58 bits and more,
+    // each waiting for the one before. (The operands come from globals
+    // that can be set, so that none is a constant to the compiler.)
+    let divisions = |rounds: u64| {
+        format!(
+            r#"(module
+                 (global $big (mut i64) (i64.const -1))
+                 (global $small (mut i64) (i64.const 3))
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64) (local $big i64) (local $small i64)",
+                "(local.set $big (global.get $big)) (local.set $small (global.get $small))
+                 (local.set $v (i64.const 1))",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 16, &|inner| {
+                        format!(
+                        "(i64.div_u (local.get $big) (i64.clz (i64.rem_u {inner} (local.get $small))))"
+                    )
+                    })
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    let roots = |rounds: u64| {
+        format!(
+            r#"(module
+                 (global $big (mut f64) (f64.const 1e300))
+                 (global $out (mut f64) (f64.const 0))
+                 {})"#,
+            run(
+                "(local $v f64) (local $big f64)",
+                "(local.set $big (global.get $big)) (local.set $v (f64.const 3))",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 32, &|inner| format!(
+                        "(f64.sqrt (f64.div (local.get $big) {inner}))"
+                    ))
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // The smallest normal number halved is subnormal, and doubled it is
+    // the smallest normal number again: every product has a subnormal
+    // number as its result or as an operand.
+    let subnormal = |rounds: u64| {
+        format!(
+            r#"(module
+                 (global $least (mut f64) (f64.const 0x1p-1022))
+                 (global $out (mut f64) (f64.const 0))
+                 {})"#,
+            run(
+                "(local $v f64)",
+                "(local.set $v (global.get $least))",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 32, &|inner| format!(
+                        "(f64.mul (f64.mul {inner} (f64.const 0.5)) (f64.const 2))"
+                    ))
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    // 64 functions that each give back the address after the one they
+    // are handed; which is called hangs on the byte at that address.
+    let indirect = |rounds: u64| {
+        let functions: String = (0..64)
+            .map(|i| format!("(func $f{i} (type $t) (i32.add (local.get 0) (i32.const 1)))\n"))
+            .collect();
+        let names: String = (0..64).map(|i| format!("$f{i} ")).collect();
+        format!(
+            r#"(module (memory (export "memory") 2)
+                 (type $t (func (param i32) (result i32)))
+                 (table 64 funcref)
+                 (elem (i32.const 0) {names})
+                 {functions}
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "(local $p i32)",
+                "",
+                &format!(
+                    "{} (local.set $p (i32.and (local.get $p) (i32.const 65535)))",
+                    "(local.set $p (call_indirect (type $t) (local.get $p) (i32.load8_u (local.get $p))))"
+                        .repeat(16)
+                ),
+                "(global.set $out (local.get $p))",
+                rounds
+            )
+        )
+    };
+    let deep = |depth: u64, rounds: u64| {
+        format!(
+            r#"(module
+                 (func $down (param i32) (result i32)
+                   (if (result i32) (local.get 0)
+                     (then (i32.add (call $down (i32.sub (local.get 0) (i32.const 1))) (i32.const 1)))
+                     (else (i32.const 0))))
+                 (global $out (mut i32) (i32.const 0))
+                 {})"#,
+            run(
+                "",
+                "",
+                &format!("(global.set $out (call $down (i32.const {depth})))"),
+                "",
+                rounds
+            )
+        )
+    };
+    let grow_refused = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1) {})"#,
+            run(
+                "",
+                "",
+                &format!("(drop (memory.grow (i32.const {pages})))").repeat(8),
+                "",
+                rounds
+            )
+        )
+    };
+    let size = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1)
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64)",
+                "",
+                &"(local.set $v (i64.add (local.get $v) (i64.extend_i32_u (memory.size))))"
+                    .repeat(16),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+    let fill = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") {pages}) {})"#,
+            run(
+                "",
+                "",
+                &format!(
+                    "(memory.fill (i32.const 0) (local.get $n) (i32.const {}))",
+                    pages * 65536
+                ),
+                "",
+                rounds
+            )
+        )
+    };
+    let copy = |rounds: u64| {
+        let half = pages * 65536 / 2;
+        format!(
+            r#"(module (memory (export "memory") {pages}) {})"#,
+            run(
+                "",
+                "",
+                &format!("(memory.copy (i32.const {half}) (i32.const 0) (i32.const {half}))"),
+                "",
+                rounds
+            )
+        )
+    };
+    let exchanges = |rounds: u64| {
+        format!(
+            r#"(module (memory (export "memory") 1)
+                 (global $out (mut i64) (i64.const 0))
+                 {})"#,
+            run(
+                "(local $v i64)",
+                "",
+                &format!(
+                    "(local.set $v {})",
+                    nest("(local.get $v)", 32, &|inner| format!(
+                        "(i64.atomic.rmw.xchg (i32.const 64) {inner})"
+                    ))
+                ),
+                "(global.set $out (local.get $v))",
+                rounds
+            )
+        )
+    };
+
+    let runtime = Runtime::<()>::with_engine(
+        EngineHandle::new(
+            EngineOptions::pooled(FloatProfile::Strict, false, 64).metered_every_operator(),
+        )
+        .unwrap(),
+        &[],
+    )
+    .unwrap();
+    // One run of a module's `run`, as often as is asked: the count of one
+    // run and the median of the times.
+    let measure = |text: &str, prepare: fn(&mut [u8]), runs: usize| {
+        let wasm = wat::parse_str(text).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        instance.set_fuel(AMPLE);
+        instance.gate_grows(PAGE);
+        instance.init_without_start(limit.max_stack_bytes)?;
+        prepare(instance.memory_mut());
+        let held = instance.memory().len();
+        instance.call_void("run")?;
+        let mut times = Vec::new();
+        let mut gas = None;
+        for _ in 0..runs {
+            instance.set_fuel(AMPLE);
+            let began = Instant::now();
+            instance.call_void("run")?;
+            times.push(began.elapsed());
+            let used = AMPLE - instance.fuel().unwrap();
+            // The count of a run is the same every time
+            assert_eq!(*gas.get_or_insert(used), used);
+        }
+        // (no row grows its memory: the one that asks is refused)
+        assert_eq!(instance.memory().len(), held);
+        times.sort();
+        Ok::<_, CallError>((gas.unwrap(), times[times.len() / 2]))
+    };
+    // The deepest the stack a claim's code is given goes, by halves
+    let depth = (0..8)
+        .map(|halved| 32768u64 >> halved)
+        .find(|depth| measure(&deep(*depth, 1), nothing, 1).is_ok())
+        .expect("a depth the stack holds");
+
+    let rows = vec![
+        Row {
+            name: "i32.load, each of the address the last gave: every 64 bytes of 512 pages",
+            module: loads(20_000),
+            prepare: every_line,
+            rounds: 20_000,
+        },
+        Row {
+            name: "the same, one place in every 4 KiB of the 512 pages",
+            module: loads(20_000),
+            prepare: a_line_a_host_page,
+            rounds: 20_000,
+        },
+        Row {
+            name: "i64.div_u and i64.rem_u in turn, quotients of 58 bits and more",
+            module: divisions(50_000),
+            prepare: nothing,
+            rounds: 50_000,
+        },
+        Row {
+            name: "f64.div and f64.sqrt in turn",
+            module: roots(50_000),
+            prepare: nothing,
+            rounds: 50_000,
+        },
+        Row {
+            name: "f64.mul to a subnormal number and back",
+            module: subnormal(20_000),
+            prepare: nothing,
+            rounds: 20_000,
+        },
+        Row {
+            name: "call_indirect, 16 a round, which of 64 functions hangs on the last",
+            module: indirect(50_000),
+            prepare: targets,
+            rounds: 50_000,
+        },
+        Row {
+            name: "calls and returns: a function that calls itself, a round a descent",
+            module: deep(depth, 200),
+            prepare: nothing,
+            rounds: 200,
+        },
+        Row {
+            name: "memory.grow beyond the limits (refused: -1), 8 a round",
+            module: grow_refused(100_000),
+            prepare: nothing,
+            rounds: 100_000,
+        },
+        Row {
+            name: "memory.size added up, 16 a round (a plain unit)",
+            module: size(1_000_000),
+            prepare: nothing,
+            rounds: 1_000_000,
+        },
+        Row {
+            name: "memory.fill of 512 pages",
+            module: fill(4),
+            prepare: written,
+            rounds: 4,
+        },
+        Row {
+            name: "memory.copy of 256 pages onto the other 256",
+            module: copy(4),
+            prepare: written,
+            rounds: 4,
+        },
+        Row {
+            name: "i64.atomic.rmw.xchg of one place, each of what the last gave",
+            module: exchanges(50_000),
+            prepare: nothing,
+            rounds: 50_000,
+        },
+    ];
+    println!(
+        "the costliest standard checker's unit here ({UNIT}): {checker_unit} ns; \
+         a descent is {depth} calls deep"
+    );
+    println!(
+        "{:<76} {:>13} {:>13} {:>9} {:>9} {:>12}",
+        "what a round is", "units a round", "ns a round", "ns a unit", "times it", "2^32 units s"
+    );
+    for row in &rows {
+        let (gas, time) = measure(&row.module, row.prepare, RUNS).unwrap();
+        let nanoseconds = time.as_secs_f64() * 1e9;
+        let unit = nanoseconds / gas as f64;
+        println!(
+            "{:<76} {:>13.2} {:>13.1} {:>9.4} {:>9.1} {:>12.1}",
+            row.name,
+            gas as f64 / row.rounds as f64,
+            nanoseconds / row.rounds as f64,
+            unit,
+            unit / checker_unit,
+            unit * (1u64 << 32) as f64 / 1e9,
+        );
+    }
+}
+
 /// WHAT A MODULE'S MEMORY IS MADE WITH IS READ FROM THE MODULE
 /// (doc/consensus/claims-build.md, 4.1, "Memory"): the node draws a charge
 /// for each 64 KiB page of an instance of verify code before the instance
