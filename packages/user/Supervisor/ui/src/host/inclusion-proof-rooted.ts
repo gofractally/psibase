@@ -18,8 +18,13 @@ import { bytesToHex as hex, hexToBytes as unhex } from "@noble/hashes/utils";
 
 import { BlockHeaderRecord, InclusionProofRecord } from "./inclusion-proof";
 
-/** The root the tests' headers carry: the hash of these words, and of nothing a chain has. */
-export const TEST_DEPLOYMENT_ROOT = sha256(new TextEncoder().encode("a deployment root"));
+/**
+ * The root the tests' headers carry: the hash of these words, and of nothing a chain has. THE SAME ROOT THE NODE
+ * SIDE'S TEST GIVES every header of the worked proofs it writes (libraries/psibase/common/tests/inclusion_proof.cpp,
+ * `hashOf("deployment root")`): the header, the packed record and the block's id each case has here are then, byte
+ * for byte, the ones those files will hold once they are written with roots, and taking this file out moves no id.
+ */
+export const TEST_DEPLOYMENT_ROOT = sha256(new TextEncoder().encode("deployment root"));
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
