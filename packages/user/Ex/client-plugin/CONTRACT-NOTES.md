@@ -208,7 +208,9 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   HOST'S record, which the plugin asks for (`host::background()`) and never
   writes. The plugin keeps the last answer (`World::background`) and
   `autoPermission` says it. It asks where the device's records are read, in
-  a view's call (`tick`, `allow_auto`), and AT THE MOMENT SOMETHING WOULD BE
+  a view's call (`tick`, `allow_auto`), where the person places what is
+  told by it (the entry "THE SWITCH CHANGED WHILE THE APP IS OPEN" below),
+  and AT THE MOMENT SOMETHING WOULD BE
   SENT BY ITSELF: an armed stop's price reached, at a change of the pool or
   where its market's picture becomes live (`auto::reached_armed`, then
   `auto::fire` with the answer), an order's time come (`lib.rs::due`).
@@ -323,17 +325,12 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     another app still empties the memory for a moment. Nothing is lost by
     it now. Whether another app's plugin should reach `login` at all is the
     host library's to say.
-  - THE SWITCH TURNED OFF WHILE THE APP IS OPEN (in the host's settings,
-    of which no plugin is told): nothing is sent against it. At a stop's
-    price and at an order's time the host is asked, nothing leaves and the
-    row asks; and from the next view's call on (`tick`) every row is told
-    as asking.
+  - THE SWITCH CHANGED WHILE THE APP IS OPEN: the next entry.
   TESTS (`client-plugin/tests/auto.rs`): the section "a `login` word, and
   what was promised for later" (fourteen: with a view's query open and with
   none; a word of another app naming another account, then the person
   again, nobody; the host's own word there and back; a read that fails;
-  what the open queries are told), and the two
-  `switched_off_after_the_app_opened_...`. The tests that say "while the
+  what the open queries are told). The tests that say "while the
   switch is off" set the host's switch BEFORE the app opens
   (`opens_with`): set after, it is a switch changed while the app is open.
   The played host can fail a read of the device (`Host::fail_tables`).
@@ -357,15 +354,62 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     failing the word with the read: the test of a read that fails;
   - no market kept in watch for an armed stop: the test with no word and
     no view (the plugin keeps its own watch);
-  - a reached stop sent by the switch as held, and an order's time
-    likewise: the two halves of the first `switched_off_...` test; the
-    page's call not asking the host: the second;
   - a query going ahead while the records are being read: the new test of
     `live.rs`; a reading that failed said as done: the older one, at its
     first line.
   THE HANDLER'S OWN ANNOUNCE is held by a test of `tests/purse.rs`, not by
   a test of `auto.rs` nor of `live.rs`:
   `another_person_or_nobody_is_not_shown_what_was_in_the_wallet_of_the_person_before`.
+- THE SWITCH CHANGED WHILE THE APP IS OPEN (2026-12-26). The person
+  changes "Background transactions" in the host's settings, and no plugin
+  is told of that: the plugin holds what the host last said
+  (`World::background`), and every row is told by it. NOTHING IS EVER SENT
+  AGAINST THE SWITCH: at a stop's price and at an order's time the host is
+  asked at that moment, whatever the plugin holds. What can be wrong is
+  the word on a row ("Armed" over a switch that is off, or the reverse),
+  and the word is the promise. So the host is asked (`lib.rs::switch`):
+  - where the device's records are read (the app's opening, the `login`
+    word);
+  - WHERE THE PERSON PLACES WHAT IS TOLD BY IT: `place_stop`, `place_limit`
+    with a time, `set_expiry` with a time. Once in the call. The stop and
+    the order's time are told from their first moment by the switch as it
+    is then, and every other row with them. A stop placed past its price
+    goes, or asks, by that same answer: one ask, not two. (An order placed
+    with no time, and a time taken off, ask nothing.)
+  - in a view's call (`tick`, `allow_auto`);
+  - at the moment something would be sent by itself.
+  Never on a timer.
+  THE LIMIT THAT IS LEFT, for a row that is there already: it goes on
+  saying what the host last said until one of those moments. In a view
+  that makes no call of its own while it is open (the terminal's), a row
+  may say it goes by itself after the switch was turned off elsewhere.
+  Nothing is sent against the switch: at its price or its time the row
+  asks. A word from the host to a plugin when the switch changes would
+  close this; there is none today.
+  TESTS (`client-plugin/tests/auto.rs`), each of the first three with two
+  lines (told as asking AT ONCE, with one ask of the host; and at its
+  price or its time nothing sent):
+  `a_stop_placed_after_the_switch_was_turned_off_asks_at_once_and_is_not_sent_at_its_price`,
+  `an_order_placed_with_a_time_after_the_switch_was_turned_off_asks_at_once_and_is_not_cancelled_at_its_time`,
+  `a_time_set_after_the_switch_was_turned_off_asks_at_once_and_the_order_is_not_cancelled_at_that_time`,
+  `turned_on_after_the_app_opened_what_is_placed_then_is_told_as_going_by_itself_at_once`,
+  `switched_off_after_a_stop_and_a_timed_order_were_placed_they_are_said_as_asking_from_the_next_views_call_on`.
+  PLANTS, each shown red at the test's own line and put back:
+  - a placing that does not ask the host ("placed after off, and said
+    Armed"): the first line of each of the three, the test of the reverse,
+    and the count of asks in the two older tests of a stop placed past its
+    price (while the switch is off; in a market that is held and not live);
+  - what is reached, or due, sent whatever the host says ("placed after
+    off, and sent anyway"): the second line of each of the three, and the
+    first line of the older test of a stop placed past its price while the
+    switch is off;
+  - the page's call not asking the host: the test of rows placed BEFORE
+    the switch was turned off;
+  - the placing asking twice: the count in the older test of a stop placed
+    past its price while the switch is off;
+  - a reached stop sent, and a due order cancelled, by the switch as the
+    plugin holds it (the host not asked at the moment): the two older
+    tests `the_host_is_asked_for_the_switch_...`.
 - NO ORDER AND NO STOP HAS A CHOICE OF ITS OWN IN A VIEW (ruled
   2026-12-26). The record's `auto` stays in the tables (no shape changed),
   and a view writes it TRUE at every placing and every time set: whether

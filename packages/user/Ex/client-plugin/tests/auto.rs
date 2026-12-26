@@ -2362,19 +2362,42 @@ fn the_host_is_asked_for_the_switch_when_a_stops_price_is_reached_whatever_it_wa
     assert_eq!(said(&mut host, &stops), (json!("DONE"), json!(true)));
 }
 
-// THE SWITCH TURNED OFF WHILE THE APP IS OPEN, AND SOMETHING PLACED AFTER THAT. The person turns it off in the
-// host's settings, of which no plugin is told: the plugin read "on" with the device's records when the app
-// opened, and holds that. Then a stop is placed, and an order is given a time, with no view's call in
-// between (a placing does not ask the host).
+// THE SWITCH CHANGED WHILE THE APP IS OPEN. The person changes it in the host's settings, of which no plugin is
+// told: the plugin holds what the host last said. A PLACING ASKS THE HOST, ONCE: a stop placed, an order placed
+// with a time and a time set are told by the switch as it is at that moment. At the price or the time the host
+// is asked again, as for every record: placed over a switch that is off, nothing goes by itself.
+
+/// (An order's row as a view is told it, the person's switch as a view is told it.)
+fn said_of_order(host: &mut Host, orders: &Query) -> (Value, Value) {
+    let told = host.latest(orders);
+    (first(&told)["auto"].clone(), told["autoPermission"].clone())
+}
+
+/// Alice's order with NO time, resting: the view of her orders, the order's id.
+fn placed_with_no_time(host: &mut Host) -> (Query, u64) {
+    let orders = host.open(ORDERS);
+    assert_eq!(
+        host.intent("place_limit", resting(None, true)).state,
+        state::APPLIED
+    );
+    host.block();
+    let id = first(&host.latest(&orders))["id"].as_u64().unwrap();
+    (orders, id)
+}
 
 #[test]
-fn switched_off_after_the_app_opened_what_is_placed_then_does_not_go_by_itself_at_its_price_or_its_time(
-) {
-    // A STOP. At its price the host is asked: off. Nothing leaves, and the row asks.
+fn a_stop_placed_after_the_switch_was_turned_off_asks_at_once_and_is_not_sent_at_its_price() {
     let mut host = Host::with_market();
     let stops = host.open(SWITCH);
     host.background = Some(false);
+    let asked = host.switch_asked;
     host.intent("place_stop", stop_input(true));
+    assert_eq!(
+        (host.switch_asked - asked, said(&mut host, &stops)),
+        (1, (json!("ASK"), json!(false))),
+        "placed over a switch that is off, the stop says it goes by itself (or the host was not asked once)"
+    );
+    // ITS PRICE IS PASSED: the host is asked again, nothing leaves, and the row goes on asking.
     host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
     host.block();
     host.block();
@@ -2386,13 +2409,17 @@ fn switched_off_after_the_app_opened_what_is_placed_then_does_not_go_by_itself_a
             said(&mut host, &stops)
         ),
         (Vec::new(), 0, 0, (json!("ASK"), json!(false))),
-        "a stop placed over a switch that is off went by itself, or its row does not ask"
+        "placed over a switch that is off, the stop was sent at its price"
     );
+}
 
-    // AN ORDER GIVEN A TIME. At its time the host is asked: off. Nothing leaves, and the row asks.
+#[test]
+fn an_order_placed_with_a_time_after_the_switch_was_turned_off_asks_at_once_and_is_not_cancelled_at_its_time(
+) {
     let mut host = Host::with_market();
     let orders = host.open(ORDERS);
     host.background = Some(false);
+    let asked = host.switch_asked;
     let expires = host.chain.time + 60;
     assert_eq!(
         host.intent("place_limit", resting(Some(expires), true))
@@ -2400,29 +2427,105 @@ fn switched_off_after_the_app_opened_what_is_placed_then_does_not_go_by_itself_a
         state::APPLIED
     );
     host.block();
+    assert_eq!(
+        (host.switch_asked - asked, said_of_order(&mut host, &orders)),
+        (1, (json!("ASK"), json!(false))),
+        "placed over a switch that is off, the order says it is cancelled by itself (or the host was not asked once)"
+    );
+    // ITS TIME COMES: the host is asked again, nothing leaves, and the row asks.
     host.wait(61_000);
     host.block();
-    let told = host.latest(&orders);
     assert_eq!(
         (
             cancels(&host),
             host.under.len(),
             host.unsent.len(),
-            first(&told)["auto"].clone(),
-            told["autoPermission"].clone()
+            said_of_order(&mut host, &orders)
         ),
-        (Vec::new(), 0, 0, json!("DUE"), json!(false)),
-        "an order given a time over a switch that is off was cancelled by itself, or its row does not ask"
+        (Vec::new(), 0, 0, (json!("DUE"), json!(false))),
+        "placed over a switch that is off, the order was cancelled at its time"
     );
 }
 
 #[test]
-fn switched_off_after_the_app_opened_what_is_placed_then_is_said_as_asking_from_the_next_views_call_on(
+fn a_time_set_after_the_switch_was_turned_off_asks_at_once_and_the_order_is_not_cancelled_at_that_time(
+) {
+    let mut host = Host::with_market();
+    let (orders, id) = placed_with_no_time(&mut host);
+    host.background = Some(false);
+    let asked = host.switch_asked;
+    let expires = host.chain.time + 60;
+    assert_eq!(
+        host.intent("set_expiry", psio::to_pssz(&(id, Some(expires), true)))
+            .state,
+        state::APPLIED
+    );
+    assert_eq!(
+        (host.switch_asked - asked, said_of_order(&mut host, &orders)),
+        (1, (json!("ASK"), json!(false))),
+        "set over a switch that is off, the time says the order is cancelled by itself (or the host was not asked once)"
+    );
+    // THAT TIME COMES: the host is asked again, nothing leaves, and the row asks.
+    host.wait(61_000);
+    host.block();
+    assert_eq!(
+        (
+            cancels(&host),
+            host.under.len(),
+            host.unsent.len(),
+            said_of_order(&mut host, &orders)
+        ),
+        (Vec::new(), 0, 0, (json!("DUE"), json!(false))),
+        "set over a switch that is off, the order was cancelled at that time"
+    );
+}
+
+#[test]
+fn turned_on_after_the_app_opened_what_is_placed_then_is_told_as_going_by_itself_at_once() {
+    // (The app opened while the switch was off; the person turned it on in the host's settings.)
+    let mut host = opens_with(Some(false));
+    let stops = host.open(SWITCH);
+    host.background = Some(true);
+    host.intent("place_stop", stop_input(true));
+    let stop = said(&mut host, &stops);
+
+    let mut host = opens_with(Some(false));
+    let orders = host.open(ORDERS);
+    host.background = Some(true);
+    let expires = host.chain.time + 3600;
+    assert_eq!(
+        host.intent("place_limit", resting(Some(expires), true))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let placed = said_of_order(&mut host, &orders);
+
+    let mut host = opens_with(Some(false));
+    let (orders, id) = placed_with_no_time(&mut host);
+    host.background = Some(true);
+    let expires = host.chain.time + 3600;
+    assert_eq!(
+        host.intent("set_expiry", psio::to_pssz(&(id, Some(expires), true)))
+            .state,
+        state::APPLIED
+    );
+    let set = said_of_order(&mut host, &orders);
+
+    let armed = (json!("ARMED"), json!(true));
+    assert_eq!(
+        (stop, placed, set),
+        (armed.clone(), armed.clone(), armed),
+        "a stop placed, an order placed with a time, a time set: over a switch that is on now, one says it asks"
+    );
+}
+
+#[test]
+fn switched_off_after_a_stop_and_a_timed_order_were_placed_they_are_said_as_asking_from_the_next_views_call_on(
 ) {
     let mut host = Host::with_market();
     let stops = host.open(SWITCH);
     let orders = host.open(ORDERS);
-    host.background = Some(false);
     host.intent("place_stop", stop_input(true));
     let expires = host.chain.time + 3600;
     assert_eq!(
@@ -2431,17 +2534,14 @@ fn switched_off_after_the_app_opened_what_is_placed_then_is_said_as_asking_from_
         state::APPLIED
     );
     host.block();
-    // THE NEXT VIEW'S CALL (the page's own, long before the price or the time): the host is asked, and both
-    // rows are told as asking. Neither goes on saying it goes by itself.
+    // THE PERSON TURNS THE SWITCH OFF in the host's settings, of which no plugin is told. THE NEXT VIEW'S CALL
+    // (the page's own, long before the price or the time): the host is asked, and both rows are told as
+    // asking. Neither goes on saying it goes by itself.
+    host.background = Some(false);
     assert!(host.view("tick", psio::to_pssz(&())).is_ok());
-    let told = host.latest(&orders);
     assert_eq!(
-        (
-            said(&mut host, &stops),
-            first(&told)["auto"].clone(),
-            told["autoPermission"].clone()
-        ),
-        ((json!("ASK"), json!(false)), json!("ASK"), json!(false)),
+        (said(&mut host, &stops), said_of_order(&mut host, &orders)),
+        ((json!("ASK"), json!(false)), (json!("ASK"), json!(false))),
         "after a view's call a row still says it goes by itself over a switch that is off"
     );
 }
@@ -2967,8 +3067,8 @@ fn a_stop_placed_past_its_price_in_a_market_that_is_held_and_not_live_is_not_sen
             shown["stops"][0]["watching"].clone(),
             shown["market"]["pool"].is_object()
         ),
-        (Vec::new(), 0, 0, json!("ARMED"), json!(false), true),
-        "held and not live: nothing leaves, and the host is not asked"
+        (Vec::new(), 0, 1, json!("ARMED"), json!(false), true),
+        "held and not live: nothing leaves, and the host is asked for the switch once, by the placing"
     );
 }
 
