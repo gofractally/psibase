@@ -43,6 +43,7 @@ const VERIFY_BLS_WASM: &[u8] = include_bytes!("data/verify-bls-service.wasm");
 const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CREDENTIALS_WASM: &[u8] = include_bytes!("data/credentials-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
+const ASKER_WASM: &[u8] = include_bytes!("data/asker-rs.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
 (module
@@ -7896,4 +7897,224 @@ fn auth_multi_counts_one_key_as_one_approver_whatever_ids_it_is_claimed_under() 
     assert_eq!(seen, meant);
     assert_eq!(record_before, Some(three));
     assert_eq!(multi_record(&chain, TEAM).map(|record| record.members), Some(fewer));
+}
+
+// ---------------------------------------------------------------------
+// A SERVICE HAS A SIGNATURE CHECKED BY THE CODE AN ID NAMES
+// (doc/consensus/claims-build.md, 3.5): `call` with the flag value 3,
+// where `service` is the id of stored code. Here the code is the stored
+// module of `verify-k1`, and who asks is an account without the
+// privilege. The node's own tests of the flag are in `native_functions`;
+// this one has a real checker answer a real signature.
+#[test]
+fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
+    let mut chain = Chain::with_transact(
+        "verify-call-k1",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
+    let curve = k1();
+    let named = checker(VERIFY_K1_WASM);
+    let key = spki(curve.algorithm, &curve.points[1]);
+    // What `call` answered the service: its result and the 8 bytes of its
+    // destination. (The script ends there and the service returns: where
+    // the checker aborted, the service was told, and went on.)
+    let mut ask = |hash: &[u8; 32], proof: &[u8]| -> Result<Vec<u8>, String> {
+        let args = psio::to_pssz(&(
+            *hash,
+            Claim {
+                service: named,
+                rawData: key.clone().into(),
+            },
+            proof.to_vec(),
+        ));
+        chain.act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: Script::new()
+                    .u32(9)
+                    .u64(account("conformcap").value)
+                    .u64(named.value)
+                    .u64(MethodNumber::from("verifySys").value)
+                    .bytes(&args)
+                    .u64(3)
+                    .u32(8)
+                    .0
+                    .into(),
+            },
+        )
+    };
+    // A signature of the hash by the key: the checker's `true`
+    let answer = ask(&HASH, &curve.signature).unwrap();
+    assert_eq!(answer[..8], 1u64.to_le_bytes());
+    assert_eq!(answer[8..], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    // Another hash, and a changed signature: the checker's abort, which
+    // is an answer. The service is told `-size - 1` for the 17 bytes of
+    // "signature invalid", the first 8 of them at its destination, and
+    // its run is taken.
+    let told = [(-18i64).to_le_bytes().to_vec(), b"signatur".to_vec()].concat();
+    assert_eq!(ask(&[0x5b; 32], &curve.signature), Ok(told.clone()));
+    let mut changed = curve.signature.clone();
+    changed[5] ^= 1;
+    assert_eq!(ask(&HASH, &changed), Ok(told));
+}
+
+/// Code that answers every action with these bytes, or, with `aborts`,
+/// that aborts every action with them
+fn says(bytes: &[u8], aborts: bool) -> Vec<u8> {
+    let data: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
+    let import = if aborts { "abortMessage" } else { "setRetval" };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "{import}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{data}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $say (i32.const 16) (i32.const {}))))"#,
+        bytes.len()
+    ))
+    .unwrap()
+}
+
+// ---------------------------------------------------------------------
+// THE LIBRARY ASKS A CODE AND TAKES ONLY `true`
+// (doc/consensus/claims-build.md, 3.5, "The library's function"). The
+// service `asker` (rust/node/conformance/asker, built with the Rust
+// library) hands a question to `psibase::checker_accepts`, the one way the
+// library asks in the run mode `verify`, and returns its answer. The codes
+// it asks are stored code of every kind of answer: the answer is `true`
+// for the one byte 01 that a code returned, and `false` for everything
+// else a code can say. And a real checker, the stored code of `verify-k1`:
+// what the library hands it is what the node hands the code of a
+// transaction's claim.
+#[test]
+fn the_library_asks_a_code_and_takes_only_true() {
+    let yes = says(&[1], false);
+    let no = says(&[0], false);
+    let longer = says(&[1, 0], false);
+    let other = says(&[2], false);
+    let nothing = answers(None);
+    // (an abort's bytes are written where a value's would be: this one's
+    // first byte is 01)
+    let aborts = says(&[1], true);
+    let aborts_with_text = says(b"no", true);
+    let mut chain = Chain::with_services(
+        "library-asks",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        vec![
+            ("asker", 0, ASKER_WASM.to_vec()),
+            ("code-yes", 0, yes.clone()),
+            ("code-no", 0, no.clone()),
+            ("code-longer", 0, longer.clone()),
+            ("code-other", 0, other.clone()),
+            ("code-nothing", 0, nothing.clone()),
+            ("code-aborts", 0, aborts.clone()),
+            ("code-text", 0, aborts_with_text.clone()),
+        ],
+        |_| {},
+    );
+    let hash = [0x5au8; 32];
+    let question = (b"a key".to_vec(), b"a proof".to_vec());
+    // What the service returned: a packed `bool` is one byte
+    let accepts = |chain: &mut Chain, id: u64| {
+        chain.call(
+            "conformcap",
+            "asker",
+            "accepts",
+            psio::to_pssz(&(id, hash, question.0.clone(), question.1.clone())),
+        )
+    };
+    let id = |module: &[u8]| checker(module).value;
+    assert_eq!(accepts(&mut chain, id(&yes)), Ok(vec![1]));
+    for (name, module) in [
+        ("00", &no),
+        ("01 00", &longer),
+        ("02", &other),
+        ("nothing", &nothing),
+        ("an abort with the byte 01", &aborts),
+        ("an abort with a text", &aborts_with_text),
+    ] {
+        assert_eq!(accepts(&mut chain, id(module)), Ok(vec![0]), "{name}");
+    }
+
+    // TWO QUESTIONS IN ONE ACTION. A refusal does not end the action, and
+    // each answer is read from a buffer of its own: a `true` leaves
+    // nothing for the answer after it.
+    let twice = |chain: &mut Chain, first: &[u8], second: &[u8]| {
+        let answers = chain.call(
+            "conformcap",
+            "asker",
+            "acceptsTwice",
+            psio::to_pssz(&(
+                id(first),
+                id(second),
+                hash,
+                question.0.clone(),
+                question.1.clone(),
+            )),
+        );
+        answers.map(|packed| psio::from_pssz::<(bool, bool)>(&packed).unwrap())
+    };
+    assert_eq!(twice(&mut chain, &aborts, &yes), Ok((false, true)));
+    assert_eq!(twice(&mut chain, &yes, &aborts), Ok((true, false)));
+    assert_eq!(twice(&mut chain, &yes, &nothing), Ok((true, false)));
+    assert_eq!(twice(&mut chain, &yes, &yes), Ok((true, true)));
+
+    // A REAL CHECKER AND A REAL SIGNATURE: the stored code of `verify-k1`,
+    // asked by its id. The hash, the key and the proof reach it at
+    // `verifySys` as the node hands them to the code of a transaction's
+    // claim: it accepts the signature of the hash by the key, and not that
+    // signature for another hash, a changed signature, or the key named as
+    // one of another curve (each of which it refuses by aborting).
+    let curve = k1();
+    let k1_code = checker(VERIFY_K1_WASM).value;
+    let key = spki(curve.algorithm, &curve.points[1]);
+    let signed = |chain: &mut Chain, hash: [u8; 32], key: &[u8], proof: &[u8]| {
+        chain.call(
+            "conformcap",
+            "asker",
+            "accepts",
+            psio::to_pssz(&(k1_code, hash, key.to_vec(), proof.to_vec())),
+        )
+    };
+    assert_eq!(
+        signed(&mut chain, HASH, &key, &curve.signature),
+        Ok(vec![1])
+    );
+    assert_eq!(
+        signed(&mut chain, [0x5b; 32], &key, &curve.signature),
+        Ok(vec![0])
+    );
+    let mut changed = curve.signature.clone();
+    changed[5] ^= 1;
+    assert_eq!(signed(&mut chain, HASH, &key, &changed), Ok(vec![0]));
+    let other_curve = spki(curve.other_algorithm, &curve.points[1]);
+    assert_eq!(
+        signed(&mut chain, HASH, &other_curve, &curve.signature),
+        Ok(vec![0])
+    );
+
+    // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (An id
+    // the chain has bound to nothing.)
+    refused(
+        accepts(&mut chain, u64::from_le_bytes([7; 8])),
+        "the claim names code this chain does not hold",
+    );
+
+    // NO OTHER WAY OF THE LIBRARY ASKS IN THIS RUN MODE: its ordinary
+    // call, which every typed call of an action goes through, and the call
+    // into the caller's own buffer abort where they are handed the value 3.
+    for method in ["byCall", "byCallInto"] {
+        assert_eq!(
+            chain.call("conformcap", "asker", method, psio::to_pssz(&(id(&yes),))),
+            Err("the run mode verify is asked through checker_accepts".to_string()),
+            "{method}"
+        );
+    }
 }
