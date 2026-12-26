@@ -19,7 +19,7 @@ const duration = $("duration") as HTMLSelectElement;
 const text = (id: string, s: string) => {
     $(id).textContent = s;
 };
-type Review = { nonce: string; account: string; app: string; name: string; policy: Policy; replace: boolean; reuse?: boolean; remaining?: number };
+type Review = { nonce: string; account: string; app: string; name: string; policy: Policy; replace: boolean; reuse?: boolean; addedRead?: boolean; remaining?: number };
 let review: Review | undefined;
 let worker: Worker;
 let ended = false;
@@ -84,12 +84,13 @@ function render(r: Review) {
     text("title", "Allow @" + app + " to connect?");
     text("origin", policy.origin);
     text("auth", keyless ? "No credential will be sent." : policy.auth === "bearer" ? "Authorization · Bearer" : "X-API-Key");
-    text("reason", "From @" + app + " · " + policy.label);
+    text("reason", policy.label);
+    text("count", "(" + policy.routes.length + ")");
     text(
         "delegation",
         policy.delegated
-            ? "@" + app + " can also make requests for other apps you authorize."
-            : "Only @" + app + " can request access directly.",
+            ? "@" + app + " can also make requests for apps you approve."
+            : "Only @" + app + " can use this connection.",
     );
     $("routes").replaceChildren(
         ...policy.routes.map((route) => {
@@ -99,23 +100,29 @@ function render(r: Review) {
         }),
     );
     if (r.reuse) {
-        text("title", "Allow @ai to list models?");
-        text("reason", "Add GET " + policy.routes.at(-1)!.path + (keyless ? " to this local connection." : " using your saved key."));
+        text("title", r.addedRead ? "Expand access for @" + app + "?" : "Allow @ai to list models?");
+        const route = "GET " + policy.routes.at(-1)!.path;
+        text("reason", "Add " + route + (keyless ? " to this local connection." : " using your saved " + (r.addedRead ? "token." : "key.")));
+        if (r.addedRead) {
+            $("reason").classList.add("addition");
+            text("delegation", "Only @" + app + " can use this new request. Existing permissions stay the same.");
+        }
         const expires = policy.expires ? "Access ends " + new Date(policy.expires).toLocaleString() + "." : "Access continues until revoked.";
         const limit = r.remaining === undefined
             ? "No request limit."
-            : r.remaining + (r.remaining === 1 ? " request left." : " requests left.") + " Listing models counts toward this limit.";
+            : r.remaining + (r.remaining === 1 ? " request left." : " requests left.") + (r.addedRead ? " This request counts toward the limit." : " Listing models counts toward this limit.");
         text("saved-limits", expires + " " + limit);
         $("saved-limits").hidden = false;
         document.querySelector("form")!.hidden = true;
-        text("save", "Allow model list");
+        text("save", r.addedRead ? "Allow request" : "Allow model list");
         $("review").hidden = false;
         text("status", "");
         save.disabled = false;
         return;
     }
     text("key-label", label);
-    if (policy.token) text("hint", "Use a token beginning with " + policy.token.prefix + ". Vault encrypts the token on this device.");
+    secret.placeholder = policy.token ? "Paste your token" : "Paste your API key";
+    if (policy.token) text("hint", "Use a token beginning with " + policy.token.prefix + ". Vault encrypts it on this device.");
     if (policy.origin === "https://api.anthropic.com" && policy.auth === "x-api-key") {
         text(
             "hint",
@@ -129,21 +136,24 @@ function render(r: Review) {
     calls.required = !!policy.maxCalls;
     $("warning").hidden = !replace;
     if (policy.expires) {
-        text("default-end", new Date(policy.expires).toLocaleString());
+        text("default-end", "At expiry");
+        $("expiry").hidden = false;
+        text("expiry", "Access ends no later than " + new Date(policy.expires).toLocaleString() + ".");
         for (const opt of Array.from(duration.options)) {
             if (+opt.value > 0 && Date.now() + Number(opt.value) >= policy.expires) opt.disabled = true;
         }
     }
     text("status", "");
-    text("save", keyless ? "Allow" : replace ? "Replace" : "Connect");
+    text("save", keyless ? "Allow" : replace ? "Replace" : framed ? "Connect & return" : "Connect");
     $("review").hidden = false;
     save.disabled = false;
-    if (!keyless) secret.focus();
+    if (!keyless && !matchMedia("(pointer: coarse)").matches) secret.focus({ preventScroll: true });
 }
 function begin() {
     // CSP further restricts frame-ancestors to Home. If the browser provides
     // an ancestor list, independently check the single permitted parent.
     const ancestors = location.ancestorOrigins;
+    cancel.onclick = decline;
     if (!/^[0-9a-f]{32}$/.test(ticket) || (framed && (window.parent !== window.top || (ancestors?.length && ancestors[0] !== home)))) {
         text("status", "Open this request from Home.");
         return;
@@ -165,7 +175,6 @@ function begin() {
     };
     worker.onerror = () => finish("Vault could not open this connection.");
     save.onclick = approve;
-    cancel.onclick = decline;
     document.querySelector("form")!.onsubmit = (ev) => {
         ev.preventDefault();
         approve();

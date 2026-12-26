@@ -423,7 +423,7 @@ describe("GitHub account credentials", () => {
         for (const patch of [
             { origin: "https://example.org" }, { auth: "none" }, { delegated: false },
             { routes: [{ method: "GET", path: "/repos", prefix: true }] },
-            { routes: [...reader.routes, { method: "GET", path: "/user" }] },
+            { routes: [...reader.routes, { method: "GET", path: "/user", prefix: true }] },
             { routes: [{ method: "GET", path: "/user/repos", prefix: true }, ...reader.routes.slice(1)] },
         ]) await expect(run({ ...cmd, policy: { ...reader, ...patch } }, caller)).rejects.toThrow();
         expect(vault).not.toHaveBeenCalled();
@@ -463,6 +463,36 @@ describe("GitHub account credentials", () => {
             url + "/branches/a%2F..%2Fb", url + "/git/blobs/" + sha + "?q=private", url + "/git/ref/heads/foo?token=test"])
             await expect(credentialFetch(writer, { method: "GET", path }, secret, signal, send)).rejects.toThrow();
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it("limits profile access to an explicit final GET and the connector itself, even for delegated policies", async () => {
+        const profile = { method: "GET", path: "/user" };
+        const exact = { ...reader, routes: [{ method: "GET", path: "/repos/team/project" }] };
+        for (const base of [reader, writer, exact]) {
+            const { run, vault, send } = harness();
+            const name = base === exact ? "github-project" : slot;
+            const approved = { ...base, routes: [...base.routes, profile] };
+            const cmd = { action: "request", ...profile, name, version };
+            const begin = { ...setup, name, reuse: true, policy: approved };
+            await expect(run({ ...begin, policy: base }, caller)).rejects.toThrow();
+            await expect(run({ ...begin, policy: { ...base, routes: [profile, ...base.routes] } }, caller)).rejects.toThrow();
+            vault.mockResolvedValueOnce({ ok: true, value: { name, state: "pending" } });
+            await run(begin, caller);
+            vault.mockResolvedValue({ ok: true, value: { ...grant, name, policy: base } });
+            await expect(run(cmd, caller)).rejects.toThrow();
+            vault.mockResolvedValue({ ok: true, value: { ...grant, name, policy: approved } });
+            await expect(run(cmd, { ...caller, app: "pside" })).rejects.toThrow();
+            await expect(run(cmd, owner)).rejects.toThrow();
+            for (const path of ["/user?other=1", "/%75ser", "/user/settings"]) {
+                await expect(run({ ...cmd, path }, caller)).rejects.toThrow();
+            }
+            expect(send).not.toHaveBeenCalled();
+            expect(JSON.parse(await run(cmd, caller))).toEqual(result);
+            expect(send).toHaveBeenCalledOnce();
+            const post = { method: "POST", path: "/repos/team/project/git/trees", body: "{}" };
+            if (base === writer) expect(checkedInput(approved, post).method).toBe("POST");
+            else expect(() => checkedInput(approved, post)).toThrow();
+        }
     });
 
     it("limits writing to Git objects and non-forced branch updates", () => {

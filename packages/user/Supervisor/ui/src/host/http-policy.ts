@@ -1,4 +1,4 @@
-import { accountRoutes, checkAccountRequest } from "./github-policy";
+import { accountRoutes, checkAccountRequest, profileRequest } from "./github-policy";
 
 // Rules shared by the supervisor frame and its network-only child.
 // An app selects a stored policy by name and version. It never supplies
@@ -109,5 +109,6 @@ export function checkedInput(policy: HttpPolicy, input: unknown): HttpInput {
     if (method !== "GET" && !headers["content-type"]) headers["content-type"] = "application/json";
     const result = { method, path, headers, ...(method !== "GET" && typeof body === "string" ? { body } : {}) };
     if (account) checkAccountRequest(policy, result);
+    else profileRequest(policy, result);
     return result;
 }

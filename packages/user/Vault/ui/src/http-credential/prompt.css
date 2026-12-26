@@ -1,0 +1,184 @@
+/* The trusted sheet sits directly in Home's frame. Its action bar has a
+   separate row, so long origins and expanded routes can scroll beneath it. */
+:root {
+    color-scheme: light;
+    --surface: #ffffff;
+    --panel: #f4f6f9;
+    --border: #dfe4ea;
+    --field: #8995a5;
+    --ink: #141d2d;
+    --muted: #475569;
+    --action: #125943;
+    --on-action: #ffffff;
+    --focus: #16775e;
+    --warning: #a52e1c;
+    font: 16px/1.42 system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--surface);
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --surface: #151b24;
+        --panel: #212a37;
+        --border: #374353;
+        --field: #768499;
+        --ink: #f4f7fb;
+        --muted: #bdc9d8;
+        --action: #84e5c5;
+        --on-action: #092b22;
+        --focus: #84e5c5;
+        --warning: #ffb5a8;
+    }
+}
+* { box-sizing: border-box; }
+body, h1, p { margin: 0; }
+main {
+    --inset: clamp(16px, 5.5vw, 28px);
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    width: min(100%, 35rem);
+    height: 100vh;
+    height: 100dvh;
+    margin: auto;
+    overflow-wrap: anywhere;
+}
+.content {
+    padding: 22px var(--inset);
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+header {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--action);
+}
+header svg { width: 25px; height: 25px; flex: none; }
+header strong { font-weight: 720; font-size: 17px; }
+#account {
+    margin-left: auto;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--muted);
+}
+h1 {
+    margin: 21px 0 17px;
+    font-size: clamp(21px, 5vw, 26px);
+    letter-spacing: -0.032em;
+    line-height: 1.2;
+}
+.scope {
+    padding: 15px 17px 11px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+}
+.eyebrow {
+    display: block;
+    letter-spacing: 0.09em;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+}
+#origin {
+    display: block;
+    margin-top: 3px;
+    font-size: 17px;
+    font-weight: 650;
+}
+p, label, summary { font-size: 14px; }
+#reason { margin-top: 6px; }
+#reason.addition { font-weight: 600; }
+details { margin-top: 12px; border-top: 1px solid var(--border); }
+summary { color: var(--action); font-weight: 600; cursor: pointer; padding: 10px 0 2px; }
+#auth { font-size: 13px; color: var(--muted); margin-top: 10px; }
+#routes { font: 12px/1.55 ui-monospace, monospace; }
+#routes div { margin-top: 4px; }
+#delegation, #saved-limits { margin-top: 12px; color: var(--muted); }
+form { margin-top: 20px; }
+label { display: block; font-weight: 620; }
+input, select, button {
+    font: inherit;
+    font-size: 16px;
+    font-weight: 400;
+    min-height: 44px;
+    width: 100%;
+    min-width: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--field);
+    border-radius: 9px;
+    color: var(--ink);
+    background-color: var(--surface);
+}
+input, select { display: block; margin-top: 7px; }
+/* WebKit's native select ignores the minimum touch target. */
+.duration { position: relative; }
+.duration select {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 29px;
+}
+.duration::after {
+    content: "";
+    position: absolute;
+    right: 14px;
+    bottom: 20px;
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 1.6px 1.6px 0;
+    transform: rotate(45deg);
+    pointer-events: none;
+}
+input::placeholder { color: var(--muted); opacity: 1; }
+#credential { letter-spacing: 0.1em; }
+#credential::placeholder { letter-spacing: normal; }
+small {
+    display: block;
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 8px;
+}
+[hidden], #status:empty { display: none; }
+.limits, .actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 14px;
+}
+.limits { margin-top: 19px; }
+#saved-limits, #warning { margin-top: 14px; }
+#warning, #status { color: var(--warning); }
+footer {
+    border-top: 1px solid var(--border);
+    padding: 17px var(--inset) max(20px, env(safe-area-inset-bottom));
+}
+#status {
+    margin: 0 0 12px;
+    max-height: 18vh;
+    overflow: auto;
+}
+button { font-size: 15px; font-weight: 650; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+#save { background: var(--action); border-color: var(--action); color: var(--on-action); }
+#decline:hover:not(:disabled) { background: var(--panel); }
+#save:hover:not(:disabled) { filter: brightness(1.12); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-height: 630px), (max-width: 409px) {
+    .content { padding-block: 16px; }
+    h1 { margin: 15px 0 14px; }
+    .scope { padding: 12px 14px 10px; }
+    form, .limits { margin-top: 15px; }
+    footer { padding-block: 12px max(14px, env(safe-area-inset-bottom)); }
+    .limits, .actions { gap: 10px; }
+    select, button { padding-inline: 8px; }
+}
+@media (max-width: 335px) {
+    .limits { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
+    button { font-size: 14px; }
+}
+@media (max-height: 580px) {
+    main { height: auto; display: block; }
+    .content { overflow: visible; }
+}

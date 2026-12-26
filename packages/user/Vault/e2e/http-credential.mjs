@@ -160,6 +160,51 @@ try {
         routes: [{ method: "POST", path: "/v1/messages" }],
     };
     const setup = { action: "setup", ticket, name, policy };
+    // Use the production stylesheet and worker. The shared multi-page
+    // bundle once clipped the duration control underneath the footer.
+    const named = "limited";
+    const token = { prefix: "test_", label: "Example access token" };
+    const limited = { ...policy, token, label: "Review the records that this token can access." };
+    const first = "d".repeat(32);
+    await send({ ...setup, name: named, ticket: first, policy: limited });
+    const form = await prompt(first);
+    for (const [width, height, scheme] of [[510, 700, "light"], [510, 700, "dark"], [375, 667, "light"]]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.locator("#sheet").evaluate((el, [w, h]) => { el.width = w; el.height = h; }, [width, height]);
+        await form.locator("main").evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+        const layout = await form.locator("main").evaluate((el) => {
+            const rect = (id) => el.querySelector(id).getBoundingClientRect();
+            const field = getComputedStyle(el.querySelector("#credential"));
+            return {
+                scheme: getComputedStyle(document.documentElement).colorScheme,
+                width: el.scrollWidth,
+                contrast: field.color !== field.backgroundColor,
+                aligned: rect("#duration").height >= 44 && rect("#duration").bottom <= rect("footer").top,
+                visible: rect("#save").bottom <= innerHeight,
+            };
+        });
+        assert.deepEqual(layout, { scheme, width, contrast: true, aligned: true, visible: true });
+    }
+    await form.locator("#credential").fill("test_SyntheticOnly");
+    await form.locator("#save").click();
+    await done();
+    const original = await send({ action: "status", name: named, ticket: first });
+    const expandedRead = { ...limited, routes: [...limited.routes, { method: "GET", path: "/profile" }] };
+    const add = "e".repeat(32);
+    await send({ ...setup, name: named, ticket: add, policy: expandedRead, reuse: true });
+    const permission = await prompt(add);
+    assert.equal(await permission.locator("#credential").isVisible(), false);
+    assert.equal(await permission.locator("#origin").innerText(), limited.origin);
+    assert.match(await permission.locator("#reason").innerText(), /GET \/profile/);
+    await permission.locator("#save").click();
+    await done();
+    const after = await send({ action: "status", name: named, ticket: add });
+    assert.equal(after.version, original.version);
+    assert.deepEqual(after.policy.routes, expandedRead.routes);
+    assert.equal("secret" in after, false);
+    await send({ action: "forget", name: named });
+    console.log("OK light, dark and narrow connection sheet and explicit read-only extension");
+
     assert.equal((await send(setup)).state, "pending");
     const sheet = await prompt(ticket);
     assert.equal(await sheet.locator("#origin").innerText(), policy.origin);

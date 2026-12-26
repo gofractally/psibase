@@ -280,3 +280,51 @@ describe("Vault discovery upgrade", () => {
         }
     });
 });
+
+describe("Adding an owner read to a saved token", () => {
+    const next = "b".repeat(32);
+    const token = { prefix: "test_", label: "Test token" };
+    const get = { method: "GET", path: "/profile" } as const;
+    const original: Policy = { ...policy, token, routes: [...policy.routes, { method: "GET", path: "/items", prefix: true }] };
+    const proposal: Policy = { ...original, routes: [...original.routes, get] };
+    const ask = { ...setup, ticket: next, policy: proposal, reuse: true };
+    const saved = "test_SyntheticOnly";
+    const extend = (nonce: string) => decide({ action: "extend", ticket: next, nonce }, key, storage);
+
+    it.each([false, true])("preserves version, limits, entry and delegated scope, including pre-format tokens (%s)", async (legacy) => {
+        const expires = Date.now() + 60000;
+        const initial = legacy ? { ...original, token: undefined } : original;
+        await send({ ...setup, policy: initial });
+        await approve(await show(ticket), saved, 3, expires);
+        const old = await send(status);
+        expect(await send(ask)).toMatchObject({ state: "pending" });
+        const review = await decide({ action: "show", ticket: next }, key, storage);
+        expect(review).toMatchObject({ addedRead: true, reuse: true, remaining: 3, policy: { origin: initial.origin, routes: proposal.routes } });
+        expect(JSON.stringify(review)).not.toContain(saved);
+        expect(await send(status)).toEqual(old);
+        const use = { action: "use", name, version: old.version! } as const;
+        await send(use);
+        expect(await extend(await show(next))).toEqual({ done: true });
+        const updated = await send(status);
+        expect(updated).toEqual({ ...old, remaining: 2, policy: { ...old.policy, routes: proposal.routes } });
+        expect(await send(use)).toMatchObject({ remaining: 1, secret: saved });
+        await expect(send({ ...ask, ticket, policy: { ...proposal, routes: [...proposal.routes, { ...get, path: "/another" }] } })).rejects.toThrow();
+    });
+
+    it("rejects wildcard or extra reads and any change to existing authority", async () => {
+        await send({ ...setup, policy: original });
+        await approve(await show(ticket), saved);
+        const initial = await send(status);
+        for (const patch of [
+            { delegated: false }, { auth: "x-api-key" }, { origin: "https://other.example" }, { expires: Date.now() + 1000 },
+            { maxCalls: 1 }, { token: { ...token, prefix: "t" } }, { token: { ...token, label: "Another" } },
+            { routes: [...original.routes, get, { ...get, path: "/extra" }] },
+            { routes: [{ ...original.routes[0], prefix: true }, ...original.routes.slice(1), get] },
+            ...[{ prefix: true }, { method: "POST" }, { path: "/profile/*" }, { path: "/:dynamic" }, { path: "/items/one" }]
+                .map((change) => ({ routes: [...original.routes, { ...get, ...change }] })),
+        ]) await expect(send({ ...ask, policy: { ...proposal, ...patch } as Policy })).rejects.toThrow();
+        await send(ask);
+        await decide({ action: "decline", ticket: next, nonce: await show(next) }, key, storage);
+        expect(await send(status)).toEqual(initial);
+    });
+});

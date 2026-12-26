@@ -66,6 +66,12 @@ Supervisor binds the account profile to the `github` plugin, a bearer token at `
 
 The trusted transport can attach a token label and required literal prefix to a Vault approval. Vault validates the prefix and token characters without any provider-specific repository logic. A submitted plugin policy cannot override those fields. Existing single-repository connections remain scoped to their original path. Connecting another account profile never widens a saved single-repository grant.
 
+### Profile access
+
+The connector can ask for a final, exact `GET /user` on either type of connection. Only the GitHub app calling its own plugin may use it. The Supervisor rejects delegated profile reads before charging the grant, even when the same token allows delegated repository operations.
+
+For an existing prefixed token, send `setup` with `reuse: true`, the same scope and the extra request last. Vault shows the destination and new GET path for approval. It checks the sealed grant again at approval time, preserves token version and limits, and leaves the existing grant usable if the user cancels. Reusing this approval cannot add a second read or change a previous route. Model discovery on AI connections retains its separate version rotation.
+
 ## Deploy and test
 
 Upgrade Home, Vault, Supervisor and the broker Wasm together, including the path-specific content policies for the Vault confirmation page and Supervisor network frame. Rebuild consuming plugins with the updated client plugin crate. A cached Home can load the upgrade through **Update network**.

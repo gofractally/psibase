@@ -18,11 +18,24 @@ const writes: Route[] = [
 const deny = (): never => {
     throw Error("This request is outside the GitHub connection policy.");
 };
+// Only the final, exact GET can be added to an existing connection.
+export function profileEnabled(policy: HttpPolicy): boolean {
+    const last = policy.routes.at(-1);
+    return last?.method === "GET" && last.path === "/user" && !last.prefix;
+}
+
+export function profileRequest(policy: HttpPolicy, input: HttpInput): boolean {
+    if (policy.origin !== api || decodeURIComponent(input.path.split("?")[0]) !== "/user") return false;
+    if (!profileEnabled(policy) || input.method !== "GET" || input.path !== "/user") return deny();
+    return true;
+}
+
 export function accountRoutes(policy: HttpPolicy): boolean {
     if (!policy.routes.some((route) => route.path === base || route.path.startsWith(base + "/"))) return false;
     if (policy.origin !== api || policy.auth !== "bearer" || !policy.delegated) return deny();
-    const expected = policy.routes.length === reads.length ? reads : [...reads, ...writes];
-    if (policy.routes.length !== expected.length || !expected.every((r, i) => {
+    const count = policy.routes.length - Number(profileEnabled(policy));
+    const expected = count === reads.length ? reads : [...reads, ...writes];
+    if (count !== expected.length || !expected.every((r, i) => {
         const actual = policy.routes[i];
         return actual.path === r.path && actual.method === r.method && !!actual.prefix === !!r.prefix;
     })) return deny();
@@ -31,14 +44,19 @@ export function accountRoutes(policy: HttpPolicy): boolean {
 
 // Derive the credential format from the broker-stamped app. An untrusted
 // policy cannot override the format or make its token available to a peer.
-export function scopePolicy(app: string, name: string, policy: HttpPolicy) {
+export function scopePolicy(app: string, name: string, policy: HttpPolicy, reuse = false) {
     const account = app === "github" && name === "github-account";
     if (accountRoutes(policy) !== account) return deny();
     if ((app !== "github" && app !== "pside") || !name.startsWith("github-") || policy.origin !== api) return policy;
+    const profile = profileEnabled(policy);
+    if (profile || reuse || policy.routes.some((route) => route.path === "/user")) {
+        if (app !== "github" || !profile || policy.auth !== "bearer" || policy.routes.slice(0, -1).some((r) => r.path === "/user")) return deny();
+    }
     const token = { label: "GitHub fine-grained token", prefix: "github_pat_" };
-    if (!account) return { ...policy, token };
-    const access = policy.routes.length === reads.length ? "list and fetch" : "list, fetch and push";
-    return { ...policy, token, label: "GitHub · " + access + " across all repositories this token can access" };
+    const extra = profile && !reuse ? " · Read your profile" : "";
+    if (!account) return { ...policy, token, label: policy.label + extra };
+    const access = policy.routes.length - Number(profile) === reads.length ? "list and fetch" : "list, fetch and push";
+    return { ...policy, token, label: "GitHub · " + access + " across all repositories this token can access" + extra };
 }
 
 const branch = (path: string) => {
@@ -54,6 +72,7 @@ const hash = /^[0-9a-f]{40}$/;
 // both the broker frame and its isolated, credential-bearing network child.
 export function checkAccountRequest(policy: HttpPolicy, input: HttpInput) {
     const { path, method, body } = input;
+    if (profileRequest(policy, input)) return;
     if (method === "GET" && /^\/user\/repos\?per_page=100&page=[1-9][0-9]{0,9}&sort=full_name&direction=asc$/.test(path)) return;
     const match = /^\/repos\/([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]{1,100})(.*)$/.exec(path);
     if (!match || /github_pat_/i.test(path)) return deny();
@@ -69,7 +88,7 @@ export function checkAccountRequest(policy: HttpPolicy, input: HttpInput) {
         }
         return deny();
     }
-    if (policy.routes.length === reads.length || !body || input.headers?.["content-type"] !== "application/json") return deny();
+    if (!policy.routes.some((route) => route.method === method) || !body || input.headers?.["content-type"] !== "application/json") return deny();
     if (method === "POST" && /^\/git\/(blobs|trees|commits)$/.test(suffix)) return;
     let ref;
     try {
