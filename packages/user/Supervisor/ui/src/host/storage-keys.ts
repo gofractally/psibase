@@ -1,9 +1,11 @@
 // Everything the host of client plugins keeps AT REST in this browser, by
 // name, and the one function that removes all of it. This file imports
 // nothing, so that the sign-in pages can call `forgetHostSession()` from
-// "sign out of this browser", `eraseHostKept()` from "Erase what this
-// browser kept", and `clearHostState()` from a change of the network's
-// chain id, without loading the host. (Logging ONE app out does not call it: see the
+// "sign out of this browser" and `clearHostState()` from a change of the
+// network's chain id, without loading the host. `eraseHostKept()` is the
+// host frame's own to call, at the dock's word from "Erase what this
+// browser kept" in Home's settings (erase-dock.ts): no sign-in page
+// calls it. (Logging ONE app out does not call it: see the
 // condition at `clearHostState`.)
 //
 // WHAT IS KEPT (on the supervisor's origin):
@@ -436,7 +438,7 @@ const dropTables = (idb: IDBFactory) =>
  *     list of outside hosts, and their switches "Background transactions"), `signed` (the log of what this browser
  *     sent to be put in a block, and which apps may read it: the person's own record), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
- *     act (the sign-in page's "Erase what this browser kept").
+ *     act ("Erase what this browser kept" in Home's settings: the host frame does it, erase-dock.ts).
  */
 export type HostKept = {
     identity(): void;

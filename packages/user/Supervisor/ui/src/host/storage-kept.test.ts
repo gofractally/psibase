@@ -110,14 +110,10 @@ describe("the sign-in page (sign-in/main.ts)", () => {
         const front = readFileSync(new URL("../sign-in/front.ts", import.meta.url), "utf8");
         expect(front).toMatch(/const \{ keepPreferences \} = await import\("@psibase\/common-lib"\);\s*keepPreferences\(null\);/);
     });
-    it("the erase control is offered only where the page is framed by Home: there its erasing reaches what the person's apps read (a page of its own may be given storage of its own by the browser)", () => {
-        expect(main).toMatch(/\$\("mg-kept"\)\.hidden = !inDock;/);
-    });
     it("a network that is another chain still removes everything", () => {
         expect(body("forgetOtherNetwork")).toMatch(/await clearHostState\(\);/);
     });
-    it('"Erase what this browser kept" is given the erasing, and nothing else is', () => {
-        expect(main.match(/eraseHostKept/g)?.length).toBe(2);
-        expect(main).toMatch(/wireErase\(\{[^}]*\}, eraseHostKept\);/);
+    it('"Erase what this browser kept" is no act of the sign-in page, at the top or in a frame: nothing in it is given the erasing (the host frame under Home does it: erase-dock.ts)', () => {
+        expect(main.match(/eraseHostKept/g)).toBeNull();
     });
 });

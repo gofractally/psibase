@@ -32,8 +32,7 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
-import { clearHostState, eraseHostKept, forgetHostSession } from "../host/storage-keys";
-import { wireErase } from "./erase-kept";
+import { clearHostState, forgetHostSession } from "../host/storage-keys";
 import { settleNetwork } from "./network-record";
 import {
     type HandoverRequest,
@@ -626,7 +625,10 @@ const signOutEverywhere = async () => {
     // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
     // plugins' tables, filed under the account's name): signing out removes
     // keys, and erasing is the person's own act, "Erase what this browser
-    // kept" on the accounts screen (host/storage-keys.ts).
+    // kept" in Home's settings, which the supervisor's host frame under Home
+    // does (host/erase-dock.ts). NO SIGN-IN PAGE ERASES IT, at the top or in
+    // a frame: a page of its own may be given storage of its own by the
+    // browser, and would erase a copy.
     await forgetHostSession();
 };
 
@@ -2158,13 +2160,6 @@ const start = async () => {
         back.unlocked?.wipe();
         window.sessionStorage.setItem(SAY_ONCE_KEY, "That sign-up took too long. Start again below.");
     }
-
-    // "Erase what this browser kept", on the accounts screen: asked first, done on the second press.
-    wireErase({ ask: $("btn-erase"), confirm: $("erase-confirm"), yes: $("btn-erase-yes"), no: $("btn-erase-no"), said: $("erase-said") }, eraseHostKept);
-    // OFFERED ONLY IN HOME'S FRAME ("Account & keys"): what the apps saved is kept by the documents under Home's
-    // page, and a browser may give a page of its own other storage than theirs (measured: WebKit keeps IndexedDB
-    // apart per top-level page). Erasing here is erasing what the person's apps read; "Erased" is never said of a copy.
-    $("mg-kept").hidden = !inDock;
 
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
