@@ -78,6 +78,33 @@ export async function register(nftId: number, prepare: boolean) {
         : new Uint8Array();
 }
 export type Saved = "online" | "ready" | "locked" | "other" | "none";
+// Issuance, listings and other tickets can change without changing this
+// pass. Compare the confirmed inputs as well as the revision: a reconnect
+// could replace a row with a different binding at the same revision.
+export type PassSnapshot = { ticket: Ticket; event: EventInfo; block: number };
+const equalBytes = (a: Uint8Array, b: Uint8Array) =>
+    a.length === b.length && a.every((value, i) => b[i] === value);
+export function samePass(a: PassSnapshot, b: PassSnapshot) {
+    const x = a.ticket,
+        y = b.ticket;
+    return (
+        b.block >= a.block &&
+        x.id === y.id &&
+        x.owner === y.owner &&
+        x.event === y.event &&
+        x.revision === y.revision &&
+        x.used === y.used &&
+        x.offered === y.offered &&
+        equalBytes(x.key, y.key) &&
+        equalBytes(x.context, y.context) &&
+        a.event.revision === b.event.revision &&
+        a.event.title === b.event.title &&
+        a.event.venue === b.event.venue &&
+        a.event.starts === b.event.starts &&
+        a.event.zone === b.event.zone
+    );
+}
+
 export async function syncPass(
     t: Ticket,
     e: EventInfo,

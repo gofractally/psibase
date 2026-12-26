@@ -27,6 +27,12 @@ psio_pql_macros::pql_query! {
     query="query($id:UInt64!,$revision:UInt64!){brochure(id:$id,revision:$revision)}",
 }
 
+psio_pql_macros::pql_query! {
+    mod roster,
+    schema="../client-plugin/api/schema.bin",
+    query="query($event:UInt64!, $after:UInt64!) { roster(event:$event,after:$after){account number} }",
+}
+
 struct Order {
     event: u64,
     id: u32,
@@ -74,7 +80,7 @@ fn price(amount: u64, precision: u8, label: &str) -> String {
     let at = digits.len() - precision as usize;
     format!("{}.{} {label}", &digits[..at], &digits[at..])
 }
-const HELP:&str="read EVENT · buy EVENT TOKEN · resale NFT TOKEN · send NFT ACCOUNT\naccept NFT · list NFT TOKEN=UNITS[,TOKEN=UNITS] · withdraw NFT\nassign EVENT ACCOUNT · revoke EVENT ACCOUNT · page AFTER · close · quit\ncreate TITLE|VENUE|ZONE|START|END|SALE|CAPACITY|TOKEN=UNITS|MARKDOWN\nUse Unix seconds and integer token base units. Prepare and scan in Tickets on your phone.";
+const HELP:&str="read EVENT · buy EVENT TOKEN · resale NFT TOKEN · send NFT ACCOUNT\naccept NFT · list NFT TOKEN=UNITS[,TOKEN=UNITS] · withdraw NFT\nassign EVENT ACCOUNT · revoke EVENT ACCOUNT · roster EVENT [AFTER]\npage AFTER · close · quit\ncreate TITLE|VENUE|ZONE|START|END|SALE|CAPACITY|TOKEN=UNITS|MARKDOWN\nUse Unix seconds and integer token base units. Prepare and scan in Tickets on your phone.";
 fn refresh(d: &mut Desk, answer: live::Live) -> Result<()> {
     let data =
         match desk::read(&answer.answer).map_err(|_| Error::new("Invalid Tickets response"))? {
@@ -188,7 +194,7 @@ fn refresh(d: &mut Desk, answer: live::Live) -> Result<()> {
             });
         }
     }
-    rows.push(heading("USHERS"));
+    rows.push(heading("MY USHER ASSIGNMENTS"));
     for u in data.ushers {
         rows.push(
             vec![
@@ -274,6 +280,45 @@ fn open_brochure(id: u64) -> Result<()> {
     with(|d| d.body = Some(stream));
     Ok(())
 }
+fn open_roster(event: u64, after: u64) -> Result<()> {
+    let request = roster::Variables { event, after }
+        .request()
+        .map_err(Error::new)?;
+    let stream = live::watch(&host::service(), request, move |reply| {
+        let rows = reply
+            .ok()
+            .and_then(|r| match roster::read(&r.answer).ok()? {
+                roster::Answer::Data {
+                    data: Some(data),
+                    errors,
+                } if errors.is_empty() => Some(data.roster),
+                _ => None,
+            });
+        let text = match rows {
+            None => "Roster unavailable".into(),
+            Some(rows) if rows.is_empty() => {
+                format!("Event {event} · No ushers visible on this page")
+            }
+            Some(rows) => {
+                let mut text = format!("Event {event} · Ushers");
+                for usher in &rows {
+                    text.push_str(&format!("\n@{}", usher.account));
+                }
+                if rows.len() == 64 {
+                    text.push_str(&format!("\nNext page · roster {event} {}", rows[63].number));
+                }
+                text
+            }
+        };
+        with(|d| {
+            d.detail = Some(text);
+            d.scroll = 0;
+        });
+        draw()
+    });
+    with(|d| d.body = Some(stream));
+    Ok(())
+}
 fn number<N: std::str::FromStr>(s: &str) -> Result<N> {
     s.parse().map_err(|_| Error::new("Expected a number"))
 }
@@ -321,6 +366,15 @@ async fn command(text: &str) -> Result<String> {
         }
         ["read", event] => {
             open_brochure(number(event)?)?;
+            return Ok(String::new());
+        }
+        ["roster", event] | ["roster", event, _] => {
+            let after = parts
+                .get(2)
+                .map(|cursor| number(cursor))
+                .transpose()?
+                .unwrap_or(0);
+            open_roster(number(event)?, after)?;
             return Ok(String::new());
         }
         ["send", id, to] => {

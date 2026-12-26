@@ -210,6 +210,7 @@ fn sale_resale_and_direct_nft_actions(chain: psibase::Chain) -> Result<(), psiba
     chain.start_block();
     let events = chain.take_events();
     let mut updated = false;
+    let mut issues = Vec::new();
     for item in events
         .iter()
         .filter(|e| e.service == TICKETS && e.kind == 0)
@@ -224,11 +225,21 @@ fn sale_resale_and_direct_nft_actions(chain: psibase::Chain) -> Result<(), psiba
                     updated = true;
                 }
             }
-            TicketsUi::Event { .. } | TicketsUi::Changed { .. } => assert!(wire.readers.is_none()),
+            TicketsUi::Issued {
+                event,
+                revision,
+                issued,
+            } => {
+                assert!(wire.readers.is_none());
+                assert_eq!(wire.data.len(), 21);
+                issues.push((event, revision, issued));
+            }
+            TicketsUi::Changed { .. } => assert!(wire.readers.is_none()),
             _ => panic!("unexpected UI event"),
         }
     }
     assert!(updated);
+    assert_eq!(issues, vec![(event, 1, 1)]);
     let original = ticket(&chain);
     assert_eq!((original.owner, original.serial), (BUYER, 1));
     assert_eq!(original.context.len(), 32);
@@ -336,6 +347,12 @@ fn admission_uses_the_signed_second_and_winning_usher_only(
         .is_err());
     host.assign(event, DOOR, true).get()?;
     host.assign(event, OTHER, true).get()?;
+    let assignments = "query { desk { ushers { account } } }";
+    assert_eq!(ask(&chain, HOST, assignments)["desk"]["ushers"], json!([]));
+    assert_eq!(
+        ask(&chain, DOOR, assignments)["desk"]["ushers"],
+        json!([{ "account": "door" }])
+    );
     let roles = format!("query {{ roster(event:{event}) {{ account }} }}");
     let roster = ask(&chain, HOST, &roles);
     assert_eq!(roster["roster"].as_array().unwrap().len(), 2);

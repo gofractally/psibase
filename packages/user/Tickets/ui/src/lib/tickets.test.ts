@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "../markdown";
-import { commitment, home, syncPass } from "./home";
+import { commitment, home, samePass, syncPass } from "./home";
 import { type EventInfo, type Ticket, amount, format } from "./plugin";
 
 describe("token prices", () => {
@@ -97,6 +97,40 @@ const event = {
 } as EventInfo;
 const ticket = { id: 54, revision: 2n, context: new Uint8Array(32) } as Ticket;
 describe("Home handshake", () => {
+    it("skips unrelated issuance but resynchronizes a changed pass or rollback", () => {
+        const original = {
+            ticket: { ...ticket, key: new Uint8Array(32) },
+            event,
+            block: 12,
+        };
+        const next = {
+            ticket: { ...original.ticket },
+            event: { ...event, issued: 42 },
+            block: 20,
+        };
+        expect(samePass(original, next)).toBe(true);
+        expect(samePass(original, { ...next, block: 11 })).toBe(false);
+        expect(
+            samePass(original, {
+                ...next,
+                event: { ...event, venue: "Pier 6" },
+            }),
+        ).toBe(false);
+        for (const change of [
+            { revision: 3n },
+            { used: 121 },
+            { offered: "bob" },
+            { context: new Uint8Array(32).fill(1) },
+            { key: new Uint8Array(32).fill(1) },
+        ]) {
+            expect(
+                samePass(original, {
+                    ...next,
+                    ticket: { ...next.ticket, ...change },
+                }),
+            ).toBe(false);
+        }
+    });
     it("accepts only the owning Home window on this network", async () => {
         setup();
         expect((await home("status", { nftId: 54 })).publicKey).toBe(pub);

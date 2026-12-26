@@ -66,27 +66,17 @@ mod service {
                         admitted: r.admitted,
                     })
                     .collect();
-                let table = UsherTable::with_service(TICKETS);
-                let first = (user, start, AccountNumber::new(0));
-                let last = (user, u64::MAX, AccountNumber::new(u64::MAX));
-                result.ushers = table
-                    .get_index_by_organizer()
-                    .range(first..=last)
+                // One row per event keeps the event cursor unique. Organizer
+                // rosters have a separate account cursor under roster(event).
+                result.ushers = UsherTable::with_service(TICKETS)
+                    .get_index_by_usher()
+                    .range((user, start)..=(user, u64::MAX))
                     .take(n)
-                    .chain(
-                        table
-                            .get_index_by_usher()
-                            .range((user, start)..=(user, u64::MAX))
-                            .take(n),
-                    )
                     .map(|r| Usher {
                         event: r.event,
                         account: r.account,
                     })
                     .collect();
-                result.ushers.sort_unstable_by_key(|u| (u.event, u.account));
-                result.ushers.dedup();
-                result.ushers.truncate(n);
             }
             result
         }

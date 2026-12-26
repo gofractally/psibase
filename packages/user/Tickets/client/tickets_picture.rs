@@ -4,8 +4,9 @@ use crate::{api::live as view, node};
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, live::Live, names::kept, Error, Result, Signal};
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    rc::{Rc, Weak},
 };
 use tickets_core::{
     self as core,
@@ -13,12 +14,43 @@ use tickets_core::{
     Desk, Receipt, Scan, TicketsUi,
 };
 
+// Each cached projection owns its validity token. Readers keep only weak
+// references, so cancellation, removal and eviction need no observer list.
+struct Cached<T> {
+    row: T,
+    valid: Rc<()>,
+}
+impl<T> Cached<T> {
+    fn new(row: T) -> Self {
+        Self {
+            row,
+            valid: Rc::default(),
+        }
+    }
+    fn observe(&self) {
+        NEEDS.with(|n| n.borrow_mut().reads.push(Rc::downgrade(&self.valid)));
+    }
+    fn keep(&mut self, edit: Edit) -> bool {
+        match edit {
+            Edit::Same => true,
+            Edit::Changed => {
+                if Rc::weak_count(&self.valid) != 0 {
+                    self.valid = Rc::default();
+                }
+                true
+            }
+            Edit::Refill => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
+    source: Rc<()>,
     user: u64,
-    pages: BTreeMap<u64, Desk>,
-    rosters: BTreeMap<(u64, u64), Vec<core::Usher>>,
-    bodies: BTreeMap<(u64, u64), Option<String>>,
+    pages: BTreeMap<u64, Cached<Desk>>,
+    rosters: BTreeMap<(u64, u64), Cached<Vec<core::Usher>>>,
+    bodies: BTreeMap<(u64, u64), Cached<Option<String>>>,
     money: BTreeMap<u32, Option<view::Token>>,
     scans: BTreeMap<(u64, u32), Scan>,
     receipts: BTreeMap<(u64, u32), Receipt>,
@@ -49,26 +81,43 @@ fn signal() -> Signal {
     CHANGED.with(Signal::clone)
 }
 
+enum Edit {
+    Same,
+    Changed,
+    Refill,
+}
 /// A removal from a full page may expose a successor never selected.
-fn edit<T, K: Ord>(rows: &mut Vec<T>, key: impl Fn(&T) -> K, id: K, value: Option<T>) -> bool {
+fn edit<T: PartialEq, K: Ord>(
+    rows: &mut Vec<T>,
+    key: impl Fn(&T) -> K,
+    id: K,
+    value: Option<T>,
+) -> Edit {
     let full = rows.len() == PAGE as usize;
     match (rows.binary_search_by_key(&id, key), value) {
+        (Ok(i), Some(row)) if rows[i] == row => return Edit::Same,
         (Ok(i), Some(row)) => rows[i] = row,
         (Ok(i), None) => {
             rows.remove(i);
-            return full;
+            if full {
+                return Edit::Refill;
+            }
         }
         (Err(i), Some(row)) if i < PAGE as usize => {
             rows.insert(i, row);
             rows.truncate(PAGE as usize);
         }
-        _ => {}
+        _ => return Edit::Same,
     }
-    false
+    Edit::Changed
 }
 impl State {
+    fn pending(&self) -> bool {
+        self.pending != 0 || self.block < self.ticket_block
+    }
     fn break_stream(&mut self) {
         self.following = false;
+        self.source = Rc::default();
         self.pages.clear();
         self.rosters.clear();
         self.bodies.clear();
@@ -107,7 +156,7 @@ impl State {
             }
             Event { event } => {
                 self.bodies
-                    .retain(|(id, _), v| *id != event.id || v.is_some());
+                    .retain(|(id, _), v| *id != event.id || v.row.is_some());
             }
             _ => {}
         }
@@ -120,24 +169,41 @@ impl State {
                 || self
                     .pages
                     .values()
-                    .any(|d| d.stats.iter().any(|row| row.event == usher.event));
-            self.rosters.retain(|&(event, after), rows| {
+                    .any(|d| d.row.stats.iter().any(|row| row.event == usher.event));
+            self.rosters.retain(|&(event, after), cached| {
                 event != usher.event
                     || usher.account.value <= after
-                    || ((!*active || may_insert)
-                        && !edit(
-                            rows,
+                    || ((!*active || may_insert) && {
+                        let change = edit(
+                            &mut cached.row,
                             |r| r.account.value,
                             usher.account.value,
                             active.then(|| usher.clone()),
-                        ))
+                        );
+                        cached.keep(change)
+                    })
             });
         }
-        self.pages.retain(|&after, d| {
-            let miss = match &change {
+        self.pages.retain(|&after, page| {
+            let d = &mut page.row;
+            let edit = match &change {
                 Event { event } if event.id > after => {
                     edit(&mut d.events, |r| r.id, event.id, Some(event.clone()))
                 }
+                Issued {
+                    event,
+                    revision,
+                    issued,
+                } if *event > after => match d.events.binary_search_by_key(event, |r| r.id) {
+                    Ok(i) if d.events[i].revision != *revision => Edit::Refill,
+                    Ok(i) if d.events[i].issued == *issued => Edit::Same,
+                    Ok(i) => {
+                        d.events[i].issued = *issued;
+                        Edit::Changed
+                    }
+                    Err(i) if i < PAGE as usize => Edit::Refill,
+                    Err(_) => Edit::Same,
+                },
                 Ticket { ticket } if u64::from(ticket.id) > after => {
                     edit(&mut d.tickets, |r| r.id, ticket.id, Some(ticket.clone()))
                 }
@@ -146,18 +212,22 @@ impl State {
                     edit(&mut d.listings, |r| r.id, listing.id, Some(listing.clone()))
                 }
                 Unlisted { id } => edit(&mut d.listings, |r| r.id, *id, None),
-                Assigned { usher, active } if usher.event > after => edit(
-                    &mut d.ushers,
-                    |r| (r.event, r.account.value),
-                    (usher.event, usher.account.value),
-                    active.then(|| usher.clone()),
-                ),
+                Assigned { usher, active }
+                    if usher.event > after && usher.account.value == self.user =>
+                {
+                    edit(
+                        &mut d.ushers,
+                        |r| (r.event, r.account.value),
+                        (usher.event, usher.account.value),
+                        active.then(|| usher.clone()),
+                    )
+                }
                 Stats { stats } if stats.event > after => {
                     edit(&mut d.stats, |r| r.event, stats.event, Some(stats.clone()))
                 }
-                _ => false,
+                _ => Edit::Same,
             };
-            !miss
+            page.keep(edit)
         });
     }
 }
@@ -172,7 +242,11 @@ fn limited<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: V) {
 struct Confirmed;
 impl Read for Confirmed {
     fn roster(&self, event: u64, after: u64, first: u32) -> Vec<core::Usher> {
-        let Some(mut rows) = with(|s| s.rosters.get(&(event, after)).cloned()) else {
+        let Some(mut rows) = with(|s| {
+            s.rosters
+                .get(&(event, after))
+                .map(|cached| cached.row.clone())
+        }) else {
             client_picture::miss();
             return vec![];
         };
@@ -180,7 +254,7 @@ impl Read for Confirmed {
         rows
     }
     fn desk(&self, after: u64, first: u32) -> Desk {
-        let Some(mut d) = with(|s| s.pages.get(&after).cloned()) else {
+        let Some(mut d) = with(|s| s.pages.get(&after).map(|cached| cached.row.clone())) else {
             client_picture::miss();
             return Desk::default();
         };
@@ -192,7 +266,12 @@ impl Read for Confirmed {
         d
     }
     fn brochure(&self, id: u64, revision: u64) -> Option<String> {
-        with(|s| s.bodies.get(&(id, revision)).cloned()).unwrap_or_else(|| {
+        with(|s| {
+            s.bodies
+                .get(&(id, revision))
+                .map(|cached| cached.row.clone())
+        })
+        .unwrap_or_else(|| {
             client_picture::miss();
             None
         })
@@ -216,6 +295,8 @@ pub fn local(query: &[u8]) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 struct Needs {
+    reads: Vec<Weak<()>>,
+    desk: bool,
     pages: BTreeSet<u64>,
     bodies: BTreeSet<(u64, u64)>,
     rosters: BTreeSet<(u64, u64)>,
@@ -255,7 +336,8 @@ impl Projection {
 }
 impl view::Picture for Projection {
     fn desk(&self, after: u64, first: u32) -> view::Desk {
-        if !with(|s| s.pages.contains_key(&after)) {
+        NEEDS.with(|n| n.borrow_mut().desk = true);
+        if with(|s| s.pages.get(&after).map(Cached::observe)).is_none() {
             NEEDS.with(|n| n.borrow_mut().pages.insert(after));
             return view::Desk::default();
         }
@@ -318,7 +400,7 @@ impl view::Picture for Projection {
         }
     }
     fn roster(&self, event: u64, after: u64) -> Vec<view::Usher> {
-        if !with(|s| s.rosters.contains_key(&(event, after))) {
+        if with(|s| s.rosters.get(&(event, after)).map(Cached::observe)).is_none() {
             NEEDS.with(|n| n.borrow_mut().rosters.insert((event, after)));
             return vec![];
         }
@@ -329,7 +411,13 @@ impl view::Picture for Projection {
             .collect()
     }
     fn brochure(&self, id: u64, revision: u64) -> Option<String> {
-        with(|s| s.bodies.get(&(id, revision)).cloned()).unwrap_or_else(|| {
+        with(|s| {
+            s.bodies.get(&(id, revision)).map(|cached| {
+                cached.observe();
+                cached.row.clone()
+            })
+        })
+        .unwrap_or_else(|| {
             NEEDS.with(|n| n.borrow_mut().bodies.insert((id, revision)));
             None
         })
@@ -454,11 +542,39 @@ pub async fn live(query: Vec<u8>) -> Result<Live> {
     if start {
         pcp::spawn(follow(who));
     }
-    let first = Cell::new(snapshot);
-    pcp::live::serve(&signal(), || evaluate(&query, who, first.replace(false))).await
+    let mut initial = snapshot;
+    let mut previous: Option<(Live, Needs)> = None;
+    loop {
+        // Listen before evaluating so a change during an async read cannot be lost.
+        let changed = signal().wait();
+        let current = previous.as_ref().is_some_and(|(last, deps)| {
+            with(|s| {
+                s.user == who
+                    && !s.starting
+                    && s.following == last.followed
+                    && last.pending == (deps.desk && s.pending())
+                    && deps.reads.iter().all(|token| token.strong_count() != 0)
+            })
+        });
+        if !current {
+            let (next, deps) = evaluate(&query, who, initial).await?;
+            initial = false;
+            // A different block alone doesn't change the selected data. Keep the
+            // actual confirmation block on every data or status transition.
+            if previous.as_ref().is_none_or(|(last, _)| {
+                last.answer != next.answer
+                    || last.pending != next.pending
+                    || last.followed != next.followed
+            }) {
+                pcp::rt::next(psio::to_pssz(&next))?;
+            }
+            previous = Some((next, deps));
+        }
+        changed.await;
+    }
 }
 
-async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<Live> {
+async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<(Live, Needs)> {
     while with(|s| s.starting && s.user == who) {
         signal().wait().await
     }
@@ -476,7 +592,7 @@ async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<Live> {
             return Err(Error::new("Account changed"));
         }
         let root = view::Root(Box::new(Projection));
-        let (answer, needs) = kept::worded_now(|| {
+        let (answer, mut needs) = kept::worded_now(|| {
             NEEDS.with(|n| n.take());
             let answer = psio::graphql::service::answer(&root, query, &Default::default());
             (answer, NEEDS.with(|n| n.take()))
@@ -490,12 +606,16 @@ async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<Live> {
             && needs.ids.is_empty()
             && needs.rosters.is_empty()
         {
-            return Ok(with(|s| Live {
-                answer,
-                block: s.block,
-                pending: s.pending != 0 || s.block < s.ticket_block,
-                followed: s.following,
-            }));
+            let live = with(|s| {
+                needs.reads.push(Rc::downgrade(&s.source));
+                Live {
+                    answer,
+                    block: s.block,
+                    pending: needs.desk && s.pending(),
+                    followed: s.following,
+                }
+            });
+            return Ok((live, needs));
         }
         for after in needs.pages {
             let q = node::request(after);
@@ -506,7 +626,7 @@ async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<Live> {
             let page = node::unpack(&data)?;
             with(|s| {
                 if s.generation == generation {
-                    limited(&mut s.pages, after, page);
+                    limited(&mut s.pages, after, Cached::new(page));
                 }
             });
         }
@@ -514,17 +634,25 @@ async fn evaluate(query: &[u8], who: u64, snapshot: bool) -> Result<Live> {
             let rows = node::roster(event, after).await?;
             with(|s| {
                 if s.generation == generation {
-                    limited(&mut s.rosters, (event, after), rows)
+                    limited(&mut s.rosters, (event, after), Cached::new(rows))
                 }
             });
         }
+        let mut revisions = BTreeMap::<u64, Vec<u64>>::new();
         for (id, revision) in needs.bodies {
-            let text = node::brochure(id, revision).await?;
-            with(|s| {
-                if s.generation == generation {
-                    limited(&mut s.bodies, (id, revision), text)
-                }
-            });
+            revisions.entry(revision).or_default().push(id);
+        }
+        for (revision, events) in revisions {
+            for ids in events.chunks(core::query::BATCH) {
+                let texts = node::brochures(ids, revision).await?;
+                with(|s| {
+                    if s.generation == generation {
+                        for (&id, text) in ids.iter().zip(texts) {
+                            limited(&mut s.bodies, (id, revision), Cached::new(text))
+                        }
+                    }
+                });
+            }
         }
         for ids in needs.ids.into_iter().collect::<Vec<_>>().chunks(100) {
             // Token decimal places are immutable. If Wallet cannot give a
@@ -576,7 +704,7 @@ async fn follow(who: u64) -> Result<()> {
                 };
                 with(|s| {
                     s.break_stream();
-                    s.pages.insert(0, page);
+                    s.pages.insert(0, Cached::new(page));
                     s.block = update.block;
                     s.from = update.block.saturating_add(1);
                     s.starting = false;

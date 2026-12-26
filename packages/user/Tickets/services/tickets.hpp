@@ -92,6 +92,7 @@ void tk_erase_listing(u32 id);
 void tk_receipt(u64 event, u32 id, Account usher, u64 scan, u32 used);
 
 void tk_emit_event(u64 id);
+void tk_emit_issued(const Event&);
 void tk_emit_stats(const Event&);
 void tk_emit_assigned(u64 event, Account organizer, Account usher, bool active);
 void tk_emit_ticket(const Ticket&, Account reader, bool incoming);

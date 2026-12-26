@@ -281,7 +281,7 @@ pub struct Desk {
     pub tickets: Vec<Ticket>,
     /// Public secondary offers.
     pub listings: Vec<Listing>,
-    /// Assignments made or received by the viewer.
+    /// Events where the viewer is an usher. Organizers query roster for their teams.
     pub ushers: Vec<Usher>,
     /// Admission totals visible to the organizer.
     pub stats: Vec<Stats>,
@@ -290,7 +290,7 @@ pub struct Desk {
 #[psibase::ui_events]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TicketsUi {
-    /// Public event after publication or issue.
+    /// Complete sale terms at publication.
     #[bit(0)]
     Event { event: crate::Event },
     /// Current holding or offer for its parties.
@@ -317,6 +317,13 @@ pub enum TicketsUi {
     /// Opaque invalidation for a previously read gate context. Access is checked on read.
     #[bit(8)]
     Changed { id: u32 },
+    /// New absolute issuance count for an existing event and terms revision.
+    #[bit(9)]
+    Issued {
+        event: u64,
+        revision: u64,
+        issued: u32,
+    },
 }
 
 /// Context is a SHA-256 digest of fixed-width PSSZ fields in this exact order.
@@ -391,6 +398,24 @@ mod tests {
         assert!(!fresh(t + 60, t));
         assert!(fresh(u32::MAX, u32::MAX));
         assert!(!fresh(0, u32::MAX));
+    }
+
+    #[test]
+    fn issuance_is_a_fixed_size_record_in_both_ledgers() {
+        let event = 0x0102_0304_0506_0708u64;
+        let revision = 0x1020_3040_5060_7080u64;
+        let issued = 0x0102_0304u32;
+        let update = TicketsUi::Issued {
+            event,
+            revision,
+            issued,
+        };
+        let bytes = update.clone().into_data();
+        assert_eq!(update.ui_event_bit(), 9);
+        assert_eq!(bytes.len(), 21);
+        assert_eq!(bytes, psio::to_pssz(&(event, revision, issued)));
+        assert_eq!(TicketsUi::decode(1 << 9, &bytes), Some(update));
+        assert!(TicketsUi::decode(1 << 9, &bytes[..20]).is_none());
     }
 
     #[test]

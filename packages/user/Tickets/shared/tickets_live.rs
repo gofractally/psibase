@@ -117,7 +117,7 @@ pub struct Desk {
     pub tickets: Vec<Ticket>,
     /// Public resale offers.
     pub listings: Vec<Listing>,
-    /// My usher assignments and the ushers I appointed.
+    /// Events where I am an usher. Organizers use roster to see all ushers for an event.
     pub ushers: Vec<Usher>,
     /// My admission totals as an organizer.
     pub stats: Vec<Stats>,

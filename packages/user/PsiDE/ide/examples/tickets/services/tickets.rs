@@ -406,7 +406,7 @@ pub mod service {
     /// @label token TokenId
     /// @param amount Exact quoted amount in the payment token's smallest units.
     /// @auth The buyer must transfer funds immediately before this action and debit the NFT immediately after it in the same transaction.
-    /// @emits Event on issuance or Unlisted and Lost on resale, followed by ticket updates.
+    /// @emits Issued on a primary sale or Unlisted and Lost on resale, followed by ticket updates.
     #[action]
     fn buy(event: u64, id: u32, revision: u64, resale: bool, token: u32, amount: u64) {
         let buyer = get_sender();
@@ -454,7 +454,12 @@ pub mod service {
             ev.data.issued += 1;
             EventTable::read_write().put(&ev).unwrap();
             let serial = ev.data.issued;
-            TicketsUi::Event { event: ev.data }.emit_public();
+            TicketsUi::Issued {
+                event,
+                revision: ev.data.revision,
+                issued: serial,
+            }
+            .emit_public();
             Ticket {
                 id,
                 event,

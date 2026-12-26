@@ -418,7 +418,12 @@ pub mod service {
             ev.data.issued += 1;
             EventTable::read_write().put(&ev).unwrap();
             let serial = ev.data.issued;
-            TicketsUi::Event { event: ev.data }.emit_public();
+            TicketsUi::Issued {
+                event,
+                revision: ev.data.revision,
+                issued: serial,
+            }
+            .emit_public();
             Ticket {
                 id,
                 event,

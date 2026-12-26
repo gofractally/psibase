@@ -23,6 +23,11 @@ psio_pql_macros::pql_query! {
     query = "query($id:UInt64!, $revision:UInt64!) { brochure(id:$id,revision:$revision) }",
 }
 psio_pql_macros::pql_query! {
+    mod bodies,
+    schema = "api/node.bin",
+    query = "query($ids:[UInt64!]!, $revision:UInt64!) { brochures(ids:$ids,revision:$revision) }",
+}
+psio_pql_macros::pql_query! {
     mod door,
     schema = "api/node.bin",
     query = "query($event:UInt64!, $id:Int!) { scan(event:$event,id:$id) {event id revision key context used eligible} }",
@@ -145,6 +150,22 @@ pub async fn brochure(id: u64, revision: u64) -> Result<Option<String>> {
         .map_err(Error::new)?;
     let reply = host::query_as(host::PQL, request).await?;
     Ok(read!(body, &reply).brochure)
+}
+pub async fn brochures(ids: &[u64], revision: u64) -> Result<Vec<Option<String>>> {
+    if let [id] = ids {
+        return Ok(vec![brochure(*id, revision).await?]);
+    }
+    let request = bodies::Variables {
+        ids: ids.to_vec(),
+        revision,
+    }
+    .request()
+    .map_err(Error::new)?;
+    let reply = host::query_as(host::PQL, request).await?;
+    read!(bodies, &reply)
+        .brochures
+        .filter(|texts| texts.len() == ids.len())
+        .ok_or_else(|| Error::new("Incomplete brochure batch"))
 }
 pub async fn scan(event: u64, id: u32) -> Result<Option<Scan>> {
     let request = door::Variables { event, id }

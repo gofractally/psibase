@@ -25,6 +25,17 @@ psio_pql_macros::pql_query! {
     query="{desk {events{id issued} tickets{id used}}}",
 }
 
+psio_pql_macros::pql_query! {
+    mod texts,
+    schema="api/schema.bin",
+    query="query($ids:[UInt64!]!, $revision:UInt64!) { brochures(ids:$ids, revision:$revision) }",
+}
+psio_pql_macros::pql_query! {
+    mod ids_only,
+    schema="api/schema.bin",
+    query="{desk {events{id}}}",
+}
+
 struct Data(Desk);
 impl Read for Data {
     fn desk(&self, after: u64, first: u32) -> Desk {
@@ -35,8 +46,12 @@ impl Read for Data {
         rows.tickets.truncate(first as usize);
         rows
     }
-    fn brochure(&self, _: u64, _: u64) -> Option<String> {
-        None
+    fn brochure(&self, id: u64, revision: u64) -> Option<String> {
+        match (id, revision) {
+            (1, 1) => Some("x".repeat(tickets_core::MAX_BROCHURE)),
+            (2, 1) => Some("Schedule".into()),
+            _ => None,
+        }
     }
     fn receipt(&self, _: u64, _: u32) -> Option<Receipt> {
         None
@@ -198,6 +213,131 @@ fn simultaneous_windows_and_subsets_are_local_after_first_read() {
     update(request.request, 8, None, vec![TicketsUi::Lost { id: 77 }]);
     assert!(broker::sent().iter().all(|r| r.method == NEXT));
     assert_eq!(picture::local(&sub).unwrap(), service(&desk, &sub));
+}
+
+#[test]
+fn subscriptions_track_selected_values_and_batch_immutable_text() {
+    start();
+    open(10, 0);
+    let request = single();
+    let q = from_pssz::<args::subscribe>(&request.body).unwrap().request;
+    let mut desk = Desk {
+        events: vec![Event {
+            id: 1,
+            organizer: TICKETS,
+            revision: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    update(request.request, 5, Some(service(&desk, &q.body)), vec![]);
+    assert_message(single(), 0, 1, 0);
+    update(request.request, 6, None, vec![]);
+    assert_message(single(), 0, 1, 0);
+
+    // Different readers on the same page select different fields.
+    let selection = ids_only::Variables {}.request().unwrap();
+    broker::request(plugin, "tickets/view", 11, "live", to_pssz(&(selection,)));
+    assert_eq!(single().method, NEXT);
+
+    // Duplicate IDs and missing entries preserve their positions in the reply.
+    let selection = texts::Variables {
+        ids: vec![2, 1, 2, 3],
+        revision: 1,
+    }
+    .request()
+    .unwrap();
+    broker::request(
+        plugin,
+        "tickets/view",
+        12,
+        "live",
+        to_pssz(&(selection.clone(),)),
+    );
+    let body = single();
+    assert_eq!(body.method, "query");
+    let query = from_pssz::<args::query>(&body.body).unwrap().request;
+    assert_eq!(query.content_type, host::PQL);
+    let response = service(&desk, &query.body);
+    broker::reply(plugin, body.request, OK, to_pssz(&response));
+    let reply = single();
+    assert_eq!(reply.method, NEXT);
+    let live = from_pssz::<Live>(&reply.body).unwrap();
+    let texts::Answer::Data {
+        data: Some(data), ..
+    } = texts::read(&live.answer).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        data.brochures.unwrap(),
+        vec![
+            Some("Schedule".into()),
+            Some("x".repeat(tickets_core::MAX_BROCHURE)),
+            Some("Schedule".into()),
+            None
+        ]
+    );
+    broker::request(plugin, "tickets/view", 13, "live", to_pssz(&(selection,)));
+    assert_eq!(single().method, NEXT); // served from cache
+    update(
+        request.request,
+        7,
+        None,
+        vec![TicketsUi::Changed { id: 912 }],
+    );
+    assert!(broker::sent().is_empty());
+    update(
+        request.request,
+        8,
+        None,
+        vec![TicketsUi::Issued {
+            event: 1,
+            revision: 1,
+            issued: 1,
+        }],
+    );
+    let row = single();
+    assert_eq!(row.in_reply_to, Some(10));
+    assert_message(row, 0, 1, 1);
+    update(
+        request.request,
+        9,
+        None,
+        vec![TicketsUi::Issued {
+            event: 1,
+            revision: 1,
+            issued: 1,
+        }],
+    );
+    assert!(broker::sent().is_empty());
+
+    // Do not apply a count to different event terms. Refill only this page.
+    update(
+        request.request,
+        10,
+        None,
+        vec![TicketsUi::Issued {
+            event: 1,
+            revision: 2,
+            issued: 2,
+        }],
+    );
+    let reads = broker::sent();
+    assert!(!reads.is_empty());
+    desk.events[0].revision = 2;
+    desk.events[0].issued = 2;
+    for read in reads {
+        assert_eq!(read.method, "query");
+        let query = from_pssz::<args::query>(&read.body).unwrap().request;
+        broker::reply(
+            plugin,
+            read.request,
+            OK,
+            to_pssz(&service(&desk, &query.body)),
+        );
+    }
+    assert_message(single(), 0, 1, 2);
 }
 
 #[test]

@@ -197,6 +197,7 @@ export function Events({ route }: { route?: string }) {
     }, [desk.events, clock]);
     const focus = desk.events.find((e) => String(e.id) === route);
     if (focus) return <Detail key={route} event={focus} />;
+    const listed = new Set(desk.listings.map((l) => l.event));
     const matches = desk.events
         .filter(
             (e) =>
@@ -240,9 +241,7 @@ export function Events({ route }: { route?: string }) {
             {matches.length ? (
                 <div className="grid">
                     {matches.map((e) => {
-                        const resale = desk.listings.some(
-                            (l) => l.event === e.id,
-                        );
+                        const resale = listed.has(e.id);
                         return (
                             <a
                                 key={String(e.id)}

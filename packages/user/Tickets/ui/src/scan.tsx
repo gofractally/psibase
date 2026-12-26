@@ -155,9 +155,10 @@ export function Scanner({ event: e }: { event: EventInfo }) {
 }
 export function Usher({ route }: { route?: string }) {
     const { desk } = useSession();
-    const events = desk.events.filter((e) =>
-        desk.ushers.some((u) => u.account === desk.me && u.event === e.id),
+    const assigned = new Set(
+        desk.ushers.filter((u) => u.account === desk.me).map((u) => u.event),
     );
+    const events = desk.events.filter((e) => assigned.has(e.id));
     const selected = events.find((e) => String(e.id) === route);
     return (
         <div className="narrow">

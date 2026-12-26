@@ -441,6 +441,16 @@ extern "C" fn tk_receipt(event: u64, id: u32, usher: u64, scan: u64, used: u32) 
 }
 
 #[no_mangle]
+extern "C" fn tk_emit_issued(e: &Event) {
+    TicketsUi::Issued {
+        event: e.id,
+        revision: e.revision,
+        issued: e.issued,
+    }
+    .emit_public();
+}
+
+#[no_mangle]
 extern "C" fn tk_emit_event(id: u64) {
     let event = EventTable::read().get_index_pk().get(&id).unwrap().data;
     TicketsUi::Event { event }.emit_public();

@@ -50,8 +50,17 @@ impl Picture for Model {
         assert_eq!((id, revision), (7, 9));
         Some("# Main hall".into())
     }
-    fn roster(&self, _: u64, _: u64) -> Vec<Usher> {
-        vec![]
+    fn roster(&self, event: u64, after: u64) -> Vec<Usher> {
+        assert_eq!(event, 7);
+        assert!(after == 0 || after == 64);
+        ((after + 1)..=65)
+            .take(64)
+            .map(|number| Usher {
+                event,
+                number,
+                account: format!("door{number}"),
+            })
+            .collect()
     }
     fn token(&self, _: u32) -> Option<Token> {
         None
@@ -136,6 +145,11 @@ fn terminal_reads_live_desk_and_brochure_then_sends_a_typed_intent() {
     }
     let read = message(&enter("read 7"), "live");
     assert!(pushed(&read, true).contains("Main hall"));
+    assert!(text(&enter("close")).contains("#81"));
+    let roster = message(&enter("roster 7"), "live");
+    assert!(pushed(&roster, true).contains("@door1"));
+    let more = message(&enter("roster 7 64"), "live");
+    assert!(pushed(&more, true).contains("@door65"));
     assert!(text(&enter("close")).contains("#81"));
     let send = message(&enter("send 81 bob"), "send");
     assert_eq!(send.to, "tickets");

@@ -400,6 +400,7 @@ function Manage({ event: e }: { event: EventInfo }) {
 export function Organize({ route }: { route?: string }) {
     const { desk } = useSession();
     if (route === "new") return <Create />;
+    const admitted = new Map(desk.stats.map((s) => [s.event, s.admitted]));
     const mine = desk.events.filter((e) => e.organizer === desk.me);
     const focus = mine.find((e) => String(e.id) === route);
     if (focus) return <Manage event={focus} />;
@@ -435,9 +436,7 @@ export function Organize({ route }: { route?: string }) {
                         <p>{when(e)}</p>
                         <strong>
                             {e.issued} of {e.capacity} issued ·{" "}
-                            {desk.stats.find((s) => s.event === e.id)
-                                ?.admitted ?? 0}{" "}
-                            checked in
+                            {admitted.get(e.id) ?? 0} checked in
                         </strong>
                         <progress max={e.capacity} value={e.issued} />
                     </a>

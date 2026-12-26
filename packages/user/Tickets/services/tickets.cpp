@@ -193,7 +193,7 @@ extern "C" void cpp_buy(u64 event, u32 id, u64 revision, bool resale, u32 token,
         tk_mint(id);
         ++e.issued;
         tk_update_counts(e);
-        tk_emit_event(event);
+        tk_emit_issued(e);
         t.id = id;
         t.event = event;
         t.serial = e.issued;

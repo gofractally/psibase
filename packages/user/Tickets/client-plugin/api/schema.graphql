@@ -25,7 +25,7 @@ type Desk {
   tickets: [Ticket!]!
   "Public resale offers."
   listings: [Listing!]!
-  "My usher assignments and the ushers I appointed."
+  "Events where I am an usher. Organizers use roster to see all ushers for an event."
   ushers: [Usher!]!
   "My admission totals as an organizer."
   stats: [Stats!]!

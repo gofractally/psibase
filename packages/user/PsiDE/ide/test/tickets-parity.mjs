@@ -80,6 +80,20 @@ async function exercise(dir) {
       assert(purchase.includes("nft.credit"));
       assert(purchase.includes("nft.debit"));
       assert(purchase.includes("tickets.nftmoved"));
+      // EventWire body: service at 2, type at 10, data offset relative to 2
+      // at 18. The high byte of the type contains the event kind and flags.
+      const buy = actions.find((a) => a.method === "buy").args;
+      const issued = [];
+      for (const event of events) {
+        if (event.kind !== 0 || event.service !== "tickets") continue;
+        const body = Buffer.from(event.bytes, "hex");
+        const bit = body.readBigUInt64LE(10) & ((1n << 56n) - 1n);
+        assert.notEqual(bit, 1n, "Sales must not resend published terms");
+        if (bit !== 1n << 9n) continue;
+        assert.equal(event.readers, null);
+        issued.push(body.length - (2 + body.readUInt16LE(18)));
+      }
+      assert.deepEqual(issued, buy.resale ? [] : [21]);
     }
     results.push({ ok, error, events, block, calls, returns: reply.returns });
     return reply;
@@ -120,12 +134,14 @@ async function exercise(dir) {
   for (const user of ["", "alice", "bob", "carol", "door", "other"]) {
     const data = read(
       user,
-      "{ desk { tickets { id used } events { id issued } stats { admitted } } receipt(event:1,id:" +
+      "{ desk { tickets { id used } events { id issued } stats { admitted } ushers { account } } roster(event:1) { account } receipt(event:1,id:" +
         id +
         ") { block } }",
     );
     assert.equal(data.desk.events[0].issued, 1);
     assert.equal(data.desk.tickets.length, Number(user === "bob"));
+    assert.deepEqual(data.desk.ushers, user === "door" ? [{ account: "door" }] : []);
+    assert.deepEqual(data.roster, user === "alice" ? [{ account: "door" }] : []);
     assert.equal(Boolean(data.receipt), user === "door");
   }
 

@@ -42,12 +42,14 @@ namespace UserService
       // Tickets client protocol. Public invalidations deliberately carry no key.
       enum Notice : u64 {
          published = 1, updated = 2, lost = 4, listed = 8, unlisted = 16,
-         assigned = 32, stats = 64, admitted = 128, changed = 256
+         assigned = 32, stats = 64, admitted = 128, changed = 256, issuance = 512
       };
       struct Usher { u64 event; Account account; };
       PSIO_REFLECT(Usher, event, account)
       struct Stats { u64 event; u32 admitted; };
       PSIO_REFLECT(Stats, event, admitted)
+      struct Issued { u64 event, revision; u32 issued; };
+      PSIO_REFLECT(Issued, event, revision, issued)
       struct Assignment { Usher usher; bool active; };
       PSIO_REFLECT(Assignment, usher, active)
       template <typename T>
@@ -383,7 +385,7 @@ namespace UserService
    /// @label token TokenId
    /// @param amount Exact quoted amount in the payment token's smallest units.
    /// @auth The buyer must transfer funds immediately before this action and debit the NFT immediately after it in the same transaction.
-   /// @emits Event on issuance or Unlisted and Lost on resale, followed by ticket updates.
+   /// @emits Issued on a primary sale or Unlisted and Lost on resale, followed by ticket updates.
    void Tickets::buy(u64 event, u32 id, u64 revision, bool resale, u32 token, u64 amount)
    {
       auto buyer = getSender();
@@ -418,7 +420,7 @@ namespace UserService
          to<Nft>().mint(std::optional{id});
          ++e.issued;
          table<EventTable>().put(row);
-         broadcast(published, e);
+         emitPublicUiEvent(issuance, psio::to_pssz(Issued{event, e.revision, e.issued}));
          t.id = id;
          t.event = event;
          t.serial = e.issued;

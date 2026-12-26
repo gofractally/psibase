@@ -8,18 +8,21 @@ import {
     TicketCheck,
     WifiOff,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Poster } from "./art";
 import {
+    type PassSnapshot,
     type Saved,
     framed,
     home,
     homeOrigin,
     register,
+    samePass,
     syncPass,
 } from "./lib/home";
 import {
+    type Desk,
     type EventInfo,
     type Quote,
     type Ticket,
@@ -56,7 +59,15 @@ export function Prepare({
         </small>
     );
 }
-function Owned({ t, e }: { t: Ticket; e: EventInfo }) {
+function Owned({
+    t,
+    e,
+    listing,
+}: {
+    t: Ticket;
+    e: EventInfo;
+    listing?: Desk["listings"][number];
+}) {
     const { desk, plugin, run, block, pending } = useSession();
     const [pane, choose] = useState("");
     const [moving, move] = useState<bigint>();
@@ -70,12 +81,18 @@ function Owned({ t, e }: { t: Ticket; e: EventInfo }) {
     }>();
     const id = t.id,
         incoming = t.owner !== desk.me;
-    const listing = desk.listings.find((row) => row.id === id);
+    const last = useRef<PassSnapshot | undefined>(undefined);
     const state = local?.revision === t.revision ? local.state : undefined;
     const ended = now() >= e.ends;
     useEffect(() => {
-        if (incoming || pending || !framed()) return;
-        let done = false;
+        if (incoming || !framed()) {
+            last.current = undefined;
+            return;
+        }
+        if (pending || !block) return;
+        const pass = { ticket: t, event: e, block };
+        if (last.current && samePass(last.current, pass)) return;
+        last.current = pass;
         const work = async () => {
             if (t.used || t.offered) {
                 await home(t.used ? "remove" : "suspend", {
@@ -85,15 +102,14 @@ function Owned({ t, e }: { t: Ticket; e: EventInfo }) {
                 return;
             }
             const state = await syncPass(t, e, block);
-            if (!done) set({ revision: t.revision, state });
+            if (last.current === pass) set({ revision: t.revision, state });
         };
         void work().catch((err) => {
-            if (!done)
+            if (last.current === pass) {
+                last.current = undefined;
                 set({ revision: t.revision, state: "none", error: why(err) });
+            }
         });
-        return () => {
-            done = true;
-        };
     }, [block, t, e, incoming, pending]);
     function bind() {
         run(async () => {
@@ -334,15 +350,31 @@ function Owned({ t, e }: { t: Ticket; e: EventInfo }) {
 // buyer navigates away. Home receives the exact confirmed ticket context.
 export function Wallet({ active }: { active: boolean }) {
     const { desk, block, pending } = useSession();
+    const events = new Map(desk.events.map((event) => [event.id, event]));
+    const listings = new Map(
+        desk.listings.map((listing) => [listing.id, listing]),
+    );
+    const ownership = useRef<{ ids: string; block: number } | undefined>(
+        undefined,
+    );
     // A missing row is a revocation only for a complete, confirmed first
     // page. If the page fills, preserve older passes until seen explicitly.
     useEffect(() => {
-        if (!framed() || pending || !block || desk.tickets.length >= 64) return;
+        if (!framed() || pending || !block) return;
+        if (desk.tickets.length >= 64) {
+            ownership.current = undefined;
+            return;
+        }
         const ids = desk.tickets
             .filter((t) => t.owner === desk.me)
             .map((t) => t.id);
+        const next = { ids: ids.join(","), block };
+        const previous = ownership.current;
+        if (previous && previous.ids === next.ids && previous.block <= block)
+            return;
+        ownership.current = next;
         void home("reconcile", { ids, block }).catch(() => {
-            /* Older shell. */
+            if (ownership.current === next) ownership.current = undefined;
         });
     }, [desk, block, pending]);
     return (
@@ -366,11 +398,14 @@ export function Wallet({ active }: { active: boolean }) {
                         .slice()
                         .sort((a, b) => a.used - b.used || b.id - a.id)
                         .map((t) => {
-                            const e = desk.events.find(
-                                (row) => row.id === t.event,
-                            );
+                            const e = events.get(t.event);
                             return e ? (
-                                <Owned key={t.id} t={t} e={e} />
+                                <Owned
+                                    key={t.id}
+                                    t={t}
+                                    e={e}
+                                    listing={listings.get(t.id)}
+                                />
                             ) : (
                                 <p key={t.id}>
                                     Ticket #{t.id} · Load more events for
