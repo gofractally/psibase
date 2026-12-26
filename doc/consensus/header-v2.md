@@ -1,5 +1,8 @@
 # The block header with `trxHash` and `previousDelta`
 
+The [deployment directory](deployment-directory.md) specifies the optional deployment commitment, activation and proof encoding.
+
+
 Two changes to a block's header were built apart and are one definition
 here: block sections (`block-sections.md`: `trxHash`, over a tree of the
 body and a hash of the proofs, in place of the Merkle root of
@@ -12,11 +15,11 @@ node. The detail of each stays in its own file.
 
 **State:** the Rust node implements it, together with index threads
 (branch `claude/rs-index-v2`; section 10 is where the two meet). The
-C++ node has the header too, in its twin (`trxHash`, `previousDelta`,
-`deltaSet`, the id, the vectors of section 3), and does not yet run index
-requests: section 12 says what a C++ node does on a chain that makes
-them. There are no chains of an earlier
-form to carry over: a node accepts this header and no other.
+C++ codec supports the same fields and IDs, including `deploymentRoot`
+and the vectors of section 3. A C++ node still needs deployment tree
+execution and validation before participating in activation. It does
+not yet run index requests. Section 12 describes how it handles chains
+that make those requests.
 
 Owner, 2026-12-09, on landing index threads and this header as one change:
 "together, index databases are just state their deltas need streamed like
@@ -40,7 +43,9 @@ BlockHeader {
     eventMerkleRoot: Checksum256
     newConsensus:    optional<Consensus>
     authCode:        optional<vector<BlockHeaderCode>>
-    previousDelta:   optional<StateDeltaRef>           // new, last
+    previousDelta:   optional<StateDeltaRef>
+    deltaSet:        optional<DeltaSetRef>
+    deploymentRoot:  optional<Checksum256>
 }
 
 StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
@@ -63,7 +68,7 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 4. The bytes are the PSSZ of the record, with the rule for trailing
    optionals: the optionals that are absent *at the end* are left out, and
    the four-byte fixed size that begins the record says how many places
-   are there. So:
+   are there. This table assumes `deltaSet` and `deploymentRoot` are absent.
 
    | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
    |---|---|---|---|
@@ -81,6 +86,23 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
    hold each case; a twin is read against them, not against this
    paragraph.
 
+5. With `deltaSet` present and `deploymentRoot` absent the fixed part
+   has 168 bytes. With `deploymentRoot` present it has 172 bytes, including
+   a fifth offset. An absent `previousDelta` or `deltaSet` before that offset
+   has no payload. The root is the last 32 bytes. An explicit all-zero
+   root still occupies this slot and changes the ID. Leaving the root
+   absent preserves the prior header bytes and IDs exactly.
+6. The Rust node selects the mode at genesis. A producer can opt a new
+   network in with `PSIBASE_DEPLOYMENT_GENESIS=1`. A follower reads the
+   mode from the genesis header. Subsequent blocks keep that choice.
+   Upgrade consensus participants and exact header readers before
+   creating such a chain. Older exact readers reject the field. Generic
+   readers may skip it to read known members but cannot reproduce the
+   signed bytes by repacking only those members. Codec support alone
+   does not establish that a chain validates deployment roots. Consumers
+   need the chain's activation rule and a finalized header containing a
+   root before relying on a deployment proof.
+
 ## 2. The id
 
 ```
@@ -89,8 +111,8 @@ id     = SHA-256(hashed), then blockNum, most significant byte first,
          written over the first four bytes
 ```
 
-`previousDelta` is in the hash. `newConsensus` is in the hash. `authCode`
-is not: a header with it and the same header without it have one id. The
+The hash includes `newConsensus`, `previousDelta`, `deltaSet` and
+`deploymentRoot` whenever present. Removing `authCode` preserves the ID. The
 body is in the id only through `trxHash`; the state before the block is in
 it through `previousDelta`.
 
@@ -139,7 +161,11 @@ the id is the hash of) and `id`:
 | `newConsensusAndPreviousDelta` | 7 | yes | | yes | |
 | `all` | 7 | yes | yes | yes | the id of `newConsensusAndPreviousDelta` |
 
-The cases of block 7 differ in nothing but the three members. The test
+The additional `deploymentCases` in the same file cover a zero root, a
+root after `authCode`, a root after `previousDelta`, and all five places.
+The seven original `cases` retain their bytes and IDs.
+
+The cases of block 7 above differ in nothing but the three members. The test
 holds every case to section 2 from the file's bytes alone, then requires
 the node's functions to agree. `rust/node/psinode/tests/light_records.rs`
 (`the_worked_examples_of_the_write_up`) reads the same file: what a light
@@ -158,7 +184,7 @@ left out: the same bytes and ids), `state-deltas.json` and
 | The block log (`DbId::blockLog`, key the block number) | the stored block (`block-sections.md`, section 11): `01`, `le32(n)`, then the PSSZ of the header at bytes 5 to 5 + n, plain in every form of the row | as the block has it |
 | `BlockMessage` (34), `BlockHeaderMessage`, the snapshot messages | PSSZ of `SignedBlock`; a header message has `Block::header_only` (empty sections, `proofHash` zero, `proofs` absent) | as the block has it |
 | `BlockPartsMessage` (47) | the stored block form | as the block has it |
-| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. `previousDelta` is kept. A reader refuses a header with `authCode` | absent |
+| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. Both delta fields and `deploymentRoot` are kept. A reader refuses a header with `authCode` | absent |
 | A snapshot file | rows of the block log as the PSSZ of `Block` (not the stored form), header-only without `--blocks` | as the block has it |
 | The `db` service (`blockHeader`, `blockHeaders`: `BlockHeaderRead.header`) | the header's bytes as they lie in the block log row (S2) | as the block has it |
 | State deltas for a joiner (`/native/admin/rs/state-delta/<N>/next-header`, the delta message of the stream) | `hashed` of block N + 1 | absent |
@@ -209,8 +235,9 @@ for the same bytes with or without it; L3 keeps a second byte string
 for the same object from existing at all.
 
 Why both: PSSZ lets a reader skip places it does not know. A header with
-five places whose fourth (`deltaSet`) and fifth hold nothing reads as
-the header without them, but its bytes hash to another id. A node that
+six places whose fourth (`deltaSet`), fifth (`deploymentRoot`) and unknown
+sixth hold nothing can be read as the header without them, but its bytes
+hash to another id. A node that
 hashed the bytes and a node that packed what it read would disagree
 about the block; a node that packed and hashed would still store and
 send on the other bytes under the first id. (Found by the C++ twinning
@@ -299,13 +326,12 @@ What L3 does not reach, and why that is sound:
 | How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
 | Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
 
-Vectors: `refused` of `block-header-v2.json` (ten forms that are not a
-header: a fifth place no node knows, packed as a later program would
-pack it, holding a number, bytes or nothing, after an absent `deltaSet`
-and after one that is there; four places with the fourth empty; one
-empty place) and `notExact` of `delta-attest.json` (a commit with a
-second place, empty and not; message 48 and a stored block row with
-it). Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
+The ten `refused` cases of `block-header-v2.json` include an unknown sixth
+place after an absent `deploymentRoot`, with and without `deltaSet`. They
+also exercise a redundant empty fourth or first place. The `notExact`
+cases of `delta-attest.json` cover a commit with a
+second place, empty or populated, in message 48 and a stored block row.
+Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
 `bytes_that_are_not_exactly_a_packed_header_are_refused` (L3 on the
 file's forms) and
 `a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused`
