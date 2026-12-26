@@ -103,10 +103,14 @@ class TestWebSocket(unittest.TestCase):
         #
         # ONE refused payload per socket, and nothing after it: the refusal
         # fails the service's handling of that message, and a socket whose
-        # service failed on a message takes no further message (what a node
-        # does with such a socket is not this case's matter). So that the
-        # refused payload was not kept is shown by the socket staying open,
-        # not by a payload that follows.
+        # service failed on a message takes no further message. What a node
+        # does with such a socket is not this case's matter, and the two
+        # node programs do not do the same
+        # (https://github.com/gofractally/psibase/issues/3392: the one
+        # written in C++ leaves it open and reads nothing more from it,
+        # the one written in Rust closes it at its next message). So that
+        # the refused payload was not kept is shown by the socket staying
+        # open, not by a payload that follows.
         no_code = "a close frame's payload starts with its 2-byte code"
         not_a_services = "a service's close code is 4000 to 4999"
         not_text = "a close frame's reason is at most 123 bytes of UTF-8"
