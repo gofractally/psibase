@@ -23,6 +23,11 @@ fn name(text: &str) -> AccountNumber {
     AccountNumber::from_exact(text).unwrap()
 }
 
+/// The ids of two checkers' code, as a key carries one: 8 bytes that are nobody's name (the second one's
+/// first byte is over 127, so nothing reads it as text).
+const CHECKER: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+const OTHER_CHECKER: [u8; 8] = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+
 type Proposed = (AccountNumber, Vec<Action>, String, Option<u32>);
 type Record = (AccountNumber, Vec<PackedMember>, u8, u8, bool, u32);
 
@@ -143,18 +148,21 @@ fn a_change_of_the_people_is_one_set_record_inside_one_propose() {
     let members = [
         NewMember {
             account: Some("alice".to_string()),
+            checker: None,
             key: None,
             level: "approve".to_string(),
             label: "Alice".to_string(),
         },
         NewMember {
             account: None,
-            key: Some(("verify-sig".to_string(), vec![4, 5, 6])),
+            checker: Some(CHECKER.to_vec()),
+            key: Some(vec![4, 5, 6]),
             level: "view".to_string(),
             label: "the auditor".to_string(),
         },
         NewMember {
             account: Some("bob".to_string()),
+            checker: None,
             key: None,
             level: "propose".to_string(),
             label: String::new(),
@@ -179,8 +187,9 @@ fn a_change_of_the_people_is_one_set_record_inside_one_propose() {
     assert_eq!(packed[0].key, None);
     assert_eq!((packed[0].level, packed[0].label.as_str()), (3, "Alice"));
     assert_eq!(packed[1].account, None);
+    // The key's claim names its checker by the 8 bytes that were handed in, as the service reads them.
     let key = packed[1].key.as_ref().unwrap();
-    assert_eq!(key.service, name("verify-sig"));
+    assert_eq!(psibase::claimed_code_id(key), CHECKER);
     assert_eq!(key.rawData, vec![4, 5, 6]);
     assert_eq!(
         (packed[1].level, packed[1].label.as_str()),
@@ -189,7 +198,8 @@ fn a_change_of_the_people_is_one_set_record_inside_one_propose() {
     assert_eq!(packed[2].level, 2);
 
     let mut both = members.to_vec();
-    both[0].key = Some(("verify-sig".to_string(), vec![1]));
+    both[0].checker = Some(CHECKER.to_vec());
+    both[0].key = Some(vec![1]);
     assert_eq!(
         set_record_proposal("larimerllc", &both, 2, 3, true, 0, "").unwrap_err(),
         "A member is a key or an account, one of the two."
@@ -239,19 +249,78 @@ fn a_change_of_control_needs_the_control_number() {
     )]));
 }
 
+/// A key is handed in with its checker as exactly the 8 bytes of an id. Nothing else is packed: not a key
+/// alone (no id is made up for it), not a checker alone, not an id of another length, not an account's name
+/// as bytes that happen to be given. Each refusal says what is wrong in plain words.
+#[test]
+fn a_key_is_taken_only_with_the_8_bytes_of_its_checker() {
+    let key = |checker: Option<Vec<u8>>, key: Option<Vec<u8>>| {
+        let member = NewMember {
+            account: None,
+            checker,
+            key,
+            level: "approve".to_string(),
+            label: String::new(),
+        };
+        set_record_proposal("acme-llc", &[member], 1, 1, false, 0, "")
+    };
+    assert!(key(Some(CHECKER.to_vec()), Some(vec![4, 5, 6])).is_ok());
+    assert_eq!(
+        key(None, Some(vec![4, 5, 6])).unwrap_err(),
+        "A key needs its checker: the 8 bytes that name the code that checks it."
+    );
+    assert_eq!(
+        key(Some(CHECKER.to_vec()), None).unwrap_err(),
+        "A checker was given without a key."
+    );
+    assert_eq!(
+        key(Some(CHECKER[..7].to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 8 bytes; this one is 7."
+    );
+    let mut nine = CHECKER.to_vec();
+    nine.push(0);
+    assert_eq!(
+        key(Some(nine), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 8 bytes; this one is 9."
+    );
+    assert_eq!(
+        key(Some(Vec::new()), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 8 bytes; this one is 0."
+    );
+    // A name's letters are not an id: "verify-sig" is 10 bytes, and it is refused as any 10 are.
+    assert_eq!(
+        key(Some(b"verify-sig".to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 8 bytes; this one is 10."
+    );
+    assert_eq!(
+        key(Some(CHECKER.to_vec()), Some(Vec::new())).unwrap_err(),
+        "A member's key is empty."
+    );
+}
+
 #[test]
 fn the_keys_of_a_record_are_its_approving_key_members() {
     let record = json!({ "members": [
-        { "account": "alice", "level": "approve", "keyService": null, "key": null },
-        { "level": "approve", "keyService": "verify-sig", "key": "0aff10" },
-        { "level": "view", "keyService": "verify-sig", "key": "0b" },
-        { "level": "approve", "keyService": "verify-sig", "key": "0g" },
-        { "level": "approve", "keyService": "", "key": "0c" },
-        { "level": "approve", "keyService": "verify-sig", "key": "" },
+        { "account": "alice", "level": "approve", "checker": null, "key": null },
+        { "level": "approve", "checker": CHECKER, "key": "0aff10" },
+        { "level": "view", "checker": CHECKER, "key": "0b" },
+        { "level": "approve", "checker": CHECKER, "key": "0g" },
+        { "level": "approve", "checker": null, "key": "0c" },
+        { "level": "approve", "checker": CHECKER, "key": "" },
+        // A checker is the 8 bytes of an id, and nothing else is read as one: not a name in text, not the
+        // id in hex text, not 7 numbers, not a number that is no byte.
+        { "level": "approve", "checker": "verify-sig", "key": "0d" },
+        { "level": "approve", "checker": "8f11c000ff017a3d", "key": "0e" },
+        { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7], "key": "0f" },
+        { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7, 256], "key": "1a" },
+        { "level": "approve", "checker": OTHER_CHECKER, "key": "1b" },
     ]});
     assert_eq!(
         key_members(&record),
-        vec![("verify-sig".to_string(), vec![0x0a, 0xff, 0x10])]
+        vec![
+            (CHECKER, vec![0x0a, 0xff, 0x10]),
+            (OTHER_CHECKER, vec![0x1b])
+        ]
     );
     assert_eq!(key_members(&json!({})), vec![]);
 }
@@ -345,18 +414,21 @@ fn each_of_the_services_actions_says_what_it_is_in_sixty_characters() {
     let members = [
         NewMember {
             account: Some("alice".to_string()),
+            checker: None,
             key: None,
             level: "approve".to_string(),
             label: String::new(),
         },
         NewMember {
             account: Some("bob".to_string()),
+            checker: None,
             key: None,
             level: "approve".to_string(),
             label: String::new(),
         },
         NewMember {
             account: Some("carol".to_string()),
+            checker: None,
             key: None,
             level: "view".to_string(),
             label: String::new(),
@@ -402,6 +474,7 @@ fn an_answer_with_errors_is_the_services_refusal_in_its_words() {
 fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_approver() {
     let members = [NewMember {
         account: Some("alice".to_string()),
+        checker: None,
         key: None,
         level: "approve".to_string(),
         label: String::new(),
@@ -430,6 +503,7 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
 fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
     let members = [NewMember {
         account: Some("alice".to_string()),
+        checker: None,
         key: None,
         level: "approve".to_string(),
         label: String::new(),
@@ -543,13 +617,10 @@ fn member(account: &str, level: u8, label: &str) -> PackedMember {
     }
 }
 
-fn key_member(service: &str, key: &[u8], label: &str) -> PackedMember {
+fn key_member(checker: [u8; 8], key: &[u8], label: &str) -> PackedMember {
     PackedMember {
         account: None,
-        key: Some(psibase::Claim {
-            service: name(service),
-            rawData: key.to_vec(),
-        }),
+        key: Some(key_claim(checker, key)),
         level: 3,
         label: label.to_string(),
     }
@@ -587,7 +658,7 @@ fn as_now(account: &str, held: &Held) -> RecordNow {
     let answer = json!({
         "members": members.iter().map(|m| json!({
             "account": m.account.map(|a| a.to_string()),
-            "keyService": m.key.as_ref().map(|k| k.service.to_string()),
+            "checker": m.key.as_ref().map(psibase::claimed_code_id),
             "key": m.key.as_ref().map(|k| hex(&k.rawData)),
             "level": word(m.level),
             "label": m.label,
@@ -926,7 +997,7 @@ fn each_field_of_a_record_that_differs_from_now_is_named_with_what_it_would_be_a
     // A key added: named by how it ends, an approver, and counted among the keys.
     assert_eq!(
         with(&|held| held.0.push(key_member(
-            "verify-sig",
+            CHECKER,
             &[1, 2, 3, 0x0a, 0x0b, 0x0c, 0x0d],
             "cold"
         ))),
@@ -981,7 +1052,7 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
     let mut before = held();
     before
         .0
-        .push(key_member("verify-sig", &[9, 9, 9, 9, 1, 1, 1, 1], "cold"));
+        .push(key_member(CHECKER, &[9, 9, 9, 9, 1, 1, 1, 1], "cold"));
     let now = as_now("larimerllc", &before);
     // The same record: the key is listed, nothing differs.
     let same = describe(&set_record("larimerllc", &before), Some(&now));
@@ -991,7 +1062,7 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
     assert!(said(&same).contains(&owned(&[("People", "Keys", "1", None, "", "", None)])[0]));
     // Another key under the same label: one added, one taken out. The count of keys is as now.
     let mut other = before.clone();
-    other.0[3] = key_member("verify-sig", &[9, 9, 9, 9, 2, 2, 2, 2], "cold");
+    other.0[3] = key_member(CHECKER, &[9, 9, 9, 9, 2, 2, 2, 2], "cold");
     assert_eq!(
         differing(&describe(&set_record("larimerllc", &other), Some(&now))),
         owned(&[
@@ -1015,9 +1086,9 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
             ),
         ])
     );
-    // The same bytes read by another service are another key.
+    // The same bytes under another checker's code are another key.
     let mut moved = before.clone();
-    moved.0[3] = key_member("verify-k1", &[9, 9, 9, 9, 1, 1, 1, 1], "cold");
+    moved.0[3] = key_member(OTHER_CHECKER, &[9, 9, 9, 9, 1, 1, 1, 1], "cold");
     assert_eq!(
         differing(&describe(&set_record("larimerllc", &moved), Some(&now))).len(),
         2
@@ -1025,7 +1096,7 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
     // A second key beside it: both are listed apart, and the keys are counted.
     let mut two = before.clone();
     two.0
-        .push(key_member("verify-sig", &[9, 9, 9, 9, 2, 2, 2, 2], "spare"));
+        .push(key_member(CHECKER, &[9, 9, 9, 9, 2, 2, 2, 2], "spare"));
     assert_eq!(
         differing(&describe(&set_record("larimerllc", &two), Some(&now))),
         owned(&[
@@ -1141,7 +1212,7 @@ fn with_no_record_to_compare_with_the_record_is_described_whole_and_nothing_is_s
     // A record that is not whole is no record: the people hidden from whoever asks, no answer, a member or a
     // number that cannot be read.
     let answer = |members: serde_json::Value, hidden: bool| json!({ "members": members, "membersHidden": hidden, "definedBy": null, "approvalsNeeded": 1, "approvers": 1, "public": true, "controlNeeded": 1, "lifetime": WEEK });
-    let alice = json!([{ "account": "alice", "keyService": null, "key": null, "level": "approve", "label": "" }]);
+    let alice = json!([{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }]);
     assert!(record_now("larimerllc", &answer(alice.clone(), false)).is_some());
     assert_eq!(record_now("larimerllc", &answer(json!([]), true)), None);
     assert_eq!(record_now("larimerllc", &json!(null)), None);
@@ -1149,22 +1220,38 @@ fn with_no_record_to_compare_with_the_record_is_described_whole_and_nothing_is_s
         record_now(
             "larimerllc",
             &answer(
-                json!([{ "account": "alice", "keyService": null, "key": null, "level": "owner", "label": "" }]),
+                json!([{ "account": "alice", "checker": null, "key": null, "level": "owner", "label": "" }]),
                 false
             )
         ),
         None
     );
-    assert_eq!(
+    // A key member: its checker is the 8 bytes of an id beside the key, and is kept as those 8 bytes.
+    let key = |checker: serde_json::Value, key: serde_json::Value| {
         record_now(
             "larimerllc",
             &answer(
-                json!([{ "account": null, "keyService": "verify-sig", "key": "zz", "level": "approve", "label": "" }]),
-                false
-            )
-        ),
-        None
+                json!([{ "account": null, "checker": checker, "key": key, "level": "approve", "label": "" }]),
+                false,
+            ),
+        )
+    };
+    assert_eq!(
+        key(json!(CHECKER), json!("0a0b")).unwrap().members[0].who,
+        Who {
+            account: None,
+            key: Some((CHECKER, vec![0x0a, 0x0b]))
+        }
     );
+    // Not whole: a key that is not hex, a checker that is a name or hex in text, one of 7 bytes, a key
+    // without its checker, a checker without a key.
+    assert_eq!(key(json!(CHECKER), json!("zz")), None);
+    assert_eq!(key(json!("verify-sig"), json!("0a0b")), None);
+    assert_eq!(key(json!("8f11c000ff017a3d"), json!("0a0b")), None);
+    assert_eq!(key(json!(CHECKER[..7]), json!("0a0b")), None);
+    assert_eq!(key(json!(null), json!("0a0b")), None);
+    assert_eq!(key(json!(CHECKER), json!(null)), None);
+    assert_eq!(key(json!(CHECKER), json!("")), None);
     let mut short = answer(alice, false);
     short.as_object_mut().unwrap().remove("lifetime");
     assert_eq!(record_now("larimerllc", &short), None);
@@ -1222,7 +1309,7 @@ fn words_somebody_wrote_are_carried_apart_and_are_never_the_descriptions_own() {
     labelled.0[1].label = label.to_string();
     labelled
         .0
-        .push(key_member("verify-sig", &[5, 5, 5, 5, 5], label));
+        .push(key_member(CHECKER, &[5, 5, 5, 5, 5], label));
     let now = as_now("larimerllc", &held());
     let described = describe(&set_record("larimerllc", &labelled), Some(&now));
     assert!(
@@ -1778,6 +1865,7 @@ fn an_action_of_an_account_whose_number_gives_no_name_is_shown_with_no_address()
     assert_eq!(detail(&propose), None);
     let member = NewMember {
         account: Some("alice".to_string()),
+        checker: None,
         key: None,
         level: "approve".to_string(),
         label: String::new(),

@@ -6,11 +6,19 @@ interface api {
     use host:types/types.{error};
     use supervisor:roles/types.{action};
 
-    /// A member as `setRecord` takes it: an account, or a key (its verify service and
-    /// the key as that service reads it). `level` is `view`, `propose` or `approve`.
+    /// A member as `setRecord` takes it: an account, or a key. `level` is `view`,
+    /// `propose` or `approve`.
+    ///
+    /// A KEY COMES WITH ITS CHECKER, AS BYTES: `checker` is the id of the code that
+    /// checks the key's signatures, EXACTLY 8 BYTES (what a claim for the key names),
+    /// and `key` is the key as that code reads it. For a key that stays in the record,
+    /// the 8 bytes that were read with it; for a new key, the 8 bytes of the code the
+    /// checker of the key's type holds now. An account has neither. An id is never
+    /// handed in as an account's name: a checker of another length is refused, and so
+    /// is a key without a checker or a checker without a key.
     record member {
         account: option<string>,
-        key-service: option<string>,
+        checker: option<list<u8>>,
         key: option<list<u8>>,
         level: string,
         label: string,

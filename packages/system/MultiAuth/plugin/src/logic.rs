@@ -1,7 +1,7 @@
 //! What the plugin decides and packs, with no host in it: the tests ask
 //! these directly (`tests/logic.rs` includes this file).
 
-use psibase::{AccountNumber, Action, Claim, MethodNumber};
+use psibase::{AccountNumber, Action, Claim, CodeId, MethodNumber};
 use serde_json::Value;
 
 /// One action: who sends it, the service, the method, the packed arguments.
@@ -22,14 +22,28 @@ pub struct PackedMember {
     pub label: String,
 }
 
-/// A member as a page names one.
+/// A member as a page names one: an account, or a key with its checker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMember {
     pub account: Option<String>,
-    /// The verify service and the key as that service reads it.
-    pub key: Option<(String, Vec<u8>)>,
+    /// A key's checker: the id of the code that checks its signatures, as the page handed it in. It is
+    /// taken only as exactly 8 bytes (`set_record_proposal`).
+    pub checker: Option<Vec<u8>>,
+    /// The key as that code reads it.
+    pub key: Option<Vec<u8>>,
     pub level: String,
     pub label: String,
+}
+
+/// A member's key as the record keeps it: a claim that names the key's checker BY ID. The 8 bytes go into
+/// the claim as they are (the place that held an account's number holds the id, least significant byte
+/// first: `psibase::claimed_code_id` reads them back). An id is no account's number, and none is made
+/// from a name anywhere in this plugin.
+pub fn key_claim(checker: CodeId, key: &[u8]) -> Claim {
+    Claim {
+        service: AccountNumber::new(u64::from_le_bytes(checker)),
+        rawData: key.to_vec(),
+    }
 }
 
 pub const SERVICE_NAME: &str = "auth-multi";
@@ -256,8 +270,8 @@ pub fn set_record_proposal(
     for member in members {
         let level = level_number(&member.level)
             .ok_or_else(|| format!("{:?} is not a level", member.level))?;
-        packed.push(match (&member.account, &member.key) {
-            (Some(name), None) => PackedMember {
+        packed.push(match (&member.account, &member.checker, &member.key) {
+            (Some(name), None, None) => PackedMember {
                 account: Some(
                     account_number(name).ok_or_else(|| format!("{name:?} is not an account"))?,
                 ),
@@ -265,16 +279,31 @@ pub fn set_record_proposal(
                 level,
                 label: member.label.clone(),
             },
-            (None, Some((service, key))) => PackedMember {
-                account: None,
-                key: Some(Claim {
-                    service: account_number(service)
-                        .ok_or_else(|| format!("{service:?} is not an account"))?,
-                    rawData: key.clone().into(),
-                }),
-                level,
-                label: member.label.clone(),
-            },
+            // A KEY: with its checker, which is the 8 bytes of an id and nothing else.
+            (None, Some(checker), Some(key)) => {
+                let checker: CodeId = checker.as_slice().try_into().map_err(|_| {
+                    format!(
+                        "A key's checker is 8 bytes; this one is {}.",
+                        checker.len()
+                    )
+                })?;
+                if key.is_empty() {
+                    return Err("A member's key is empty.".to_string());
+                }
+                PackedMember {
+                    account: None,
+                    key: Some(key_claim(checker, key)),
+                    level,
+                    label: member.label.clone(),
+                }
+            }
+            (None, None, Some(_)) => {
+                return Err(
+                    "A key needs its checker: the 8 bytes that name the code that checks it."
+                        .to_string(),
+                )
+            }
+            (None, Some(_), None) => return Err("A checker was given without a key.".to_string()),
             _ => return Err("A member is a key or an account, one of the two.".to_string()),
         });
     }
@@ -401,20 +430,30 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The members of a record that are keys: (verify service, key).
-pub fn key_members(record: &Value) -> Vec<(String, Vec<u8>)> {
+/// A key's checker as the query service answers it: the id of the code that checks the key, its 8 bytes
+/// (a list of 8 numbers in the answer's text, as every list of bytes is there). None: anything else
+/// (nothing, text, a list of another length, a number that is no byte). Text is never taken for an id.
+pub fn checker_of(value: &Value) -> Option<CodeId> {
+    let bytes = value.as_array()?;
+    let mut id = [0u8; 8];
+    if bytes.len() != id.len() {
+        return None;
+    }
+    for (byte, said) in id.iter_mut().zip(bytes) {
+        *byte = u8::try_from(said.as_u64()?).ok()?;
+    }
+    Some(id)
+}
+
+/// The members of a record that are keys and may approve: (the checker's id, the key).
+pub fn key_members(record: &Value) -> Vec<(CodeId, Vec<u8>)> {
     record["members"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|m| m["level"] == "approve")
-        .filter_map(|m| {
-            Some((
-                m["keyService"].as_str()?.to_string(),
-                unhex(m["key"].as_str()?)?,
-            ))
-        })
-        .filter(|(service, key)| !service.is_empty() && !key.is_empty())
+        .filter_map(|m| Some((checker_of(&m["checker"])?, unhex(m["key"].as_str()?)?)))
+        .filter(|(_, key)| !key.is_empty())
         .collect()
 }
 
@@ -670,12 +709,13 @@ pub fn duration_words(seconds: u32) -> String {
     }
 }
 
-/// Who a member is: an account, a key (its verify service and the key as that service reads it), or what the
-/// service would refuse (both, or neither).
+/// Who a member is: an account, a key (the id of its checker's code and the key as that code reads it), or
+/// what the service would refuse (both, or neither). A key is the same member only under the same id: the
+/// same bytes under another checker's id are another key to the service, and are told as one here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub account: Option<String>,
-    pub key: Option<(String, Vec<u8>)>,
+    pub key: Option<(CodeId, Vec<u8>)>,
 }
 
 impl Who {
@@ -722,7 +762,7 @@ pub struct RecordNow {
 }
 
 /// The fields `record_now` reads: what the plugin asks the query service for.
-pub const RECORD_NOW_FIELDS: &str = "members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
+pub const RECORD_NOW_FIELDS: &str = "members { account checker key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
 
 /// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`). None where it is not whole: no
 /// answer, the people hidden from whoever asks, a member or a number that cannot be read. Nothing is compared
@@ -737,9 +777,11 @@ pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
         .as_array()?
         .iter()
         .map(|member| {
-            let key = match (text(&member["keyService"]), member["key"].as_str()) {
-                (Some(service), Some(key)) => Some((service, unhex(key)?)),
-                (None, None) | (None, Some("")) => None,
+            // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
+            // checker that is not the 8 bytes of an id, and the record is not whole.
+            let key = match (&member["checker"], member["key"].as_str()) {
+                (Value::Null, None) | (Value::Null, Some("")) => None,
+                (checker, Some(key)) if !key.is_empty() => Some((checker_of(checker)?, unhex(key)?)),
                 _ => return None,
             };
             let who = Who {
@@ -868,7 +910,7 @@ fn person_of(member: &PackedMember) -> Person {
             key: member
                 .key
                 .as_ref()
-                .map(|key| (key.service.to_string(), key.rawData.to_vec())),
+                .map(|key| (psibase::claimed_code_id(key), key.rawData.to_vec())),
         },
         level: member.level,
         label: member.label.clone(),

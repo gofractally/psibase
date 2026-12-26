@@ -77,6 +77,18 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
     account_number(account).ok_or_else(|| ErrorType::InvalidAccountName("").into())
 }
 
+/// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
+///
+/// NOT BUILT, and until it is a send through the account goes by proposal. A member's key has its checker
+/// as the 8 bytes of an id (`keys`: the id, the key), and the host's `claim` record (host:types) still
+/// names a key's checker by an ACCOUNT'S NAME in text. An id is no name: none is written into that member
+/// here, and none is looked up for it (the account that holds the code now may hold other code than the
+/// key was stored with). This waits for the declaration of that record with the checker as its 8 bytes;
+/// then each of `keys` is one claim, its two members as they are.
+fn own_key_claims(_keys: &[(psibase::CodeId, Vec<u8>)]) -> Option<Vec<Claim>> {
+    None
+}
+
 impl HookAuth for AuthMulti {
     fn wrap(
         account: String,
@@ -116,7 +128,7 @@ impl HookAuth for AuthMulti {
         // The account's own keys, where this device holds enough of them:
         // then it ends here and nothing is proposed.
         let record = ask(format!(
-            "query {{ record(account: \"{account}\") {{ members {{ keyService key level }} approvalsNeeded controlNeeded membersHidden }} }}"
+            "query {{ record(account: \"{account}\") {{ members {{ checker key level }} approvalsNeeded controlNeeded membersHidden }} }}"
         ))
         .ok()
         .map(|data| data["record"].clone());
@@ -124,18 +136,13 @@ impl HookAuth for AuthMulti {
             let keys = key_members(record);
             let needed = needed_for(record, &acts);
             if needed > 0 && keys.len() >= needed as usize {
-                let claims: Vec<Claim> = keys
-                    .into_iter()
-                    .map(|(verify_service, raw_data)| Claim {
-                        verify_service,
-                        raw_data,
-                    })
-                    .collect();
-                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
-                    return Ok(WrapAnswer::Keys(KeySet {
-                        keys: claims,
-                        needed,
-                    }));
+                if let Some(claims) = own_key_claims(&keys) {
+                    if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
+                        return Ok(WrapAnswer::Keys(KeySet {
+                            keys: claims,
+                            needed,
+                        }));
+                    }
                 }
             }
         }
@@ -248,7 +255,8 @@ impl Api for AuthMulti {
             .into_iter()
             .map(|m| NewMember {
                 account: m.account,
-                key: m.key_service.zip(m.key),
+                checker: m.checker,
+                key: m.key,
                 level: m.level,
                 label: m.label,
             })
