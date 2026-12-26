@@ -2487,6 +2487,8 @@ const supervisorUnderHome = async (tab) => {
  * lost later than that is not either. When the tab was last sent into `name` is read where the sign-in page keeps it
  * (the tab's own storage under the sign-in pages, through the supervisor's frame under Home's page), and the step
  * waits until those eight seconds are over, and no longer. Gives how long it waited, in ms.
+ * THE EIGHT SECONDS ARE THE PAGE'S: `BOUNCE_WINDOW_MS` (8000) in Supervisor ui src/sign-in/main.ts. The 8500 here is
+ * that and half a second, a number of the walk's own: where the page's changes, this one follows it.
  */
 const pastTheReturn = async (tab, name) => {
     const frame = await supervisorUnderHome(tab);
@@ -2730,26 +2732,28 @@ const standsWaiting = async (p) => {
 };
 /**
  * HOME'S ADDRESS OF THE WALLET'S "Issue" PAGE IS TYPED where Home's pages hold no key that stands, and the step waits
- * until that page stands with nothing more on its way. A load of Home's address in that state has the dock try,
- * quietly and once for that state, to have its pages given the keys again (gofractally/psibase#3208); where that
- * would take a question the tab is sent straight back. So the page is taken to stand once that quiet round has been
- * and gone (an address of the sign-in page that says `quiet=1` is among those the tab went by, and the form is up
- * for a second), or, where none is made, once the form has been up for 6 s. Gives the wallet's page, where it is,
- * and by which pages the tab went.
+ * until that page stands with nothing more on its way. A load of Home's address can have the dock take the tab
+ * through the sign-in page quietly, once (gofractally/psibase#3208: where the supervisor's frame under Home's page
+ * does not say the dock's account; where that round would take a question the tab is sent straight back).
+ * WHETHER IT WILL IS THE DOCK'S TO SAY, AND THE DOCK SAYS IT: `window.__home.device` is who the supervisor's frame
+ * said this device is entered as (nothing until the frame has said; the dock itself waits 20 s for that word, Home
+ * ui carry.ts `ASK_WAIT_MS`, and discards the app's frame where the word is another's or nobody's), and once it is
+ * the dock's own account (`window.__home.account`) the dock makes no such round for this load (Home ui main.ts
+ * `onDevice`: the two agree). So the page is taken to stand once the form is up AND the dock has that word. No time
+ * is waited out: a machine however slow cannot outrun it. Gives the wallet's page, where it is, and by which pages
+ * the tab went (a quiet round that was made is among them: an address of the sign-in page that says `quiet=1`).
  */
 const typedBackInHome = async (p) => {
     const inHome = appIn(p.page, wallet, root);
     const page = inHome.asPage();
     p.visited.length = 0;
     await page.goto(`${HOME}${ISSUE_PLACE}`).catch(() => undefined);
-    let stood;
     for (const typed = Date.now(); ; ) {
         const at = new URL(p.page.url());
         const here = atHome(p.page) && `${at.pathname}${at.search}` === ISSUE_PLACE && (await page.locator("#create-precision").isVisible().catch(() => false));
-        stood = here ? (stood ?? Date.now()) : undefined;
-        const quiet = p.visited.some((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.get("quiet") === "1");
-        if (stood && Date.now() - stood > (quiet ? 1000 : 6000)) return { page, inHome, way: route(p) };
-        if (Date.now() - typed > 60000) throw new Error(`60 s after Home's address was typed the wallet's "Issue" page does not stand in Home: the tab is at ${p.page.url().slice(0, 160)}, having gone by ${route(p)}`);
+        const dock = here ? await p.page.evaluate(() => ({ account: window.__home?.account ?? null, device: window.__home?.device ?? null })).catch(() => undefined) : undefined;
+        if (dock && typeof dock.account === "string" && dock.device === dock.account) return { page, inHome, way: route(p) };
+        if (Date.now() - typed > 60000) throw new Error(`60 s after Home's address was typed the wallet's "Issue" page does not stand in Home with the dock's word that this device is its account's: the tab is at ${p.page.url().slice(0, 160)}, having gone by ${route(p)}${dock ? `; the dock is ${JSON.stringify(dock.account)}'s and says this device is ${JSON.stringify(dock.device)}'s` : ""}`);
         await p.page.waitForTimeout(200);
     }
 };
@@ -2938,6 +2942,16 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
         const pushes = e.requests.slice(from).filter((r) => new URL(r.url).pathname.endsWith("/push_transaction"));
         const road = !round.asked ? "the tab was never at the sign-in page" : round.docks ? `THE DOCK'S OWN ROUND${round.enter ? " WITH THE FRAME'S REQUEST" : ", without the frame's request"}` : "AN ORDINARY SIGN-IN (not the dock's own round)";
         told.push(`in the first tab, pressed in turn: ${did.join(", ") || "nothing"}. THE ROAD: ${road}${round.asked ? ` (the sign-in page was first asked ${JSON.stringify(round.asked)})` : ""}, by way of ${route(e) || "no address"}; the vault's page on the way: ${grantsSaid(e)}; the passkey: ${JSON.stringify(prompts(e))}, not answered; the tab stands at ${tab.url().slice(0, 120)}; transactions that left the browser from the sign-out on: ${pushes.length}`);
+        // (NOTHING TO PRESS, AND NO QUESTION: what this window had asked for and not been answered at the end of the 90 s
+        // is said in the step's own line, each request with how long and what is known of it. request-record.mjs `held`.)
+        if (!asked && !did.length) {
+            const waits = e.unanswered.held();
+            told.push(
+                waits.length
+                    ? `NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and ${waits.length} request(s) of this window's own were unanswered at their end: ${waits.slice(0, 6).map((one) => `${one.what}, for ${one.ms} ms (${one.state})`).join(" | ")}${waits.length > 6 ? ` | and ${waits.length - 6} more, each asked later` : ""}`
+                    : "NOTHING A PERSON COULD PRESS WAS FOUND in those 90 s, and no request of this window's own was unanswered at their end",
+            );
+        }
         check(asked, "the person was not left at a passkey question within 90 s");
         check(prompts(e).create === 0, "a passkey was to be MADE, not used");
         check(pushes.length === 0, `${pushes.length} transaction(s) left the browser before the passkey question`);
@@ -2957,21 +2971,26 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
     return `${told.join(". ")}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS: left at a passkey question, and nothing was sent before it"}`;
 });
 
-/** Answers the passkey's password wherever a page asks for it (the vault's page, the sign-in page), as a person who knows it does, until stopped. */
+/** How long a password's form is given to go once the password was sent. */
+const FORM_GOES_MS = 10000;
+/**
+ * Answers the passkey's password wherever a page asks for it (the vault's page, the sign-in page), as a person who
+ * knows it does, until stopped. AFTER THE PASSWORD IS SENT THE FORM IS WAITED FOR TO GO (its field no longer shown, or
+ * no longer there), for FORM_GOES_MS at most, and no fixed time: a form that is still up after that is answered again,
+ * as a person would who saw it stay.
+ */
 const typesPassword = (p, password) => {
     let busy = false;
     const timer = setInterval(async () => {
         if (busy) return;
         busy = true;
         try {
-            if (await visible(p.page, "#fb-ask:not([hidden]) #fb-input")) {
-                await p.page.fill("#fb-input", password);
-                await p.page.click('#fb-form button[type="submit"]');
-                await p.page.waitForTimeout(600);
-            } else if (await visible(p.page, "#view-password:not([hidden]) #pw-input")) {
-                await p.page.fill("#pw-input", password);
-                await p.page.click('#pw-form button[type="submit"]');
-                await p.page.waitForTimeout(600);
+            for (const [field, input, form] of [["#fb-ask:not([hidden]) #fb-input", "#fb-input", "#fb-form"], ["#view-password:not([hidden]) #pw-input", "#pw-input", "#pw-form"]]) {
+                if (!(await visible(p.page, field))) continue;
+                await p.page.fill(input, password);
+                await p.page.click(`${form} button[type="submit"]`);
+                await p.page.waitForSelector(field, { state: "hidden", timeout: FORM_GOES_MS });
+                break;
             }
         } catch {
             // Between pages.

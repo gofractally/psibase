@@ -1149,6 +1149,8 @@ const supervisorUnderHome = async (tab) => {
  * tab was last sent into `app` is read where the sign-in page keeps it (the tab's own storage under the sign-in
  * pages, through the supervisor's frame under Home's page), and the step waits until those eight seconds are over,
  * and no longer. Gives how long it waited, in ms.
+ * THE EIGHT SECONDS ARE THE PAGE'S: `BOUNCE_WINDOW_MS` (8000) in Supervisor ui src/sign-in/main.ts. The 8500 here is
+ * that and half a second, a number of the walk's own: where the page's changes, this one follows it.
  */
 const pastTheReturn = async (tab, app) => {
     const frame = await supervisorUnderHome(tab);
