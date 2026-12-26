@@ -594,7 +594,9 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
-add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+# (auth-sig-record: the one maker of the request for an account's record and the one reader of its answer, which
+# both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 # ex's (packages/user/Ex): the plugin's state kept from the service's events, its live queries, a person's
