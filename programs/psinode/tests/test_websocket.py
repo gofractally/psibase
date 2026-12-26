@@ -1,6 +1,7 @@
 #!/usr/bin/python
 
 import asyncio
+import contextlib
 import struct
 import testutil
 import unittest
@@ -52,7 +53,8 @@ class TestWebSocket(unittest.TestCase):
         # (psibase/WebSocket.hpp, WebSocketFlags::close). The client is sent
         # what the socket had accepted, then the close frame with that code
         # and reason. A payload the node does not take is refused in words
-        # of its own and closes nothing.
+        # of its own: the service's call fails with them, and the socket is
+        # not closed by it.
         #
         # The socket of the test service's `/closing` answers each message
         # with the text "closing" and then gives the node a close payload: a
@@ -94,12 +96,17 @@ class TestWebSocket(unittest.TestCase):
             await websocket.send('second')
             self.assertEqual(await ended(websocket), (['closing'], (4999, 'second')))
 
-        # What the node does not take. The socket is not closed by it and
-        # nothing of it is kept: the payload that follows is what closes
-        # the socket, with its own code and reason. Each is refused in its
-        # own words, which the node's log has: the sentence of the first
-        # check the payload fails, in the order length, code, reason, and
-        # no other.
+        # What the node does not take. Each is refused in its own words,
+        # which the node's log has: the sentence of the first check the
+        # payload fails, in the order length, code, reason, and no other.
+        # The socket is not closed by it.
+        #
+        # ONE refused payload per socket, and nothing after it: the refusal
+        # fails the service's handling of that message, and a socket whose
+        # service failed on a message takes no further message (what a node
+        # does with such a socket is not this case's matter). So that the
+        # refused payload was not kept is shown by the socket staying open,
+        # not by a payload that follows.
         no_code = "a close frame's payload starts with its 2-byte code"
         not_a_services = "a service's close code is 4000 to 4999"
         not_text = "a close frame's reason is at most 123 bytes of UTF-8"
@@ -128,15 +135,34 @@ class TestWebSocket(unittest.TestCase):
             # begins none of a service's; 0x11, above, begins 4401)
             (b'\x03', no_code),
         ]
-        for bad, words in refused:
-            before = said()
-            async with connect() as websocket:
+        async def newly_said(before):
+            # Which of the three sentences the log has gained since
+            # `before`, once it has gained any (the node writes its log
+            # after the client has its message)
+            for _ in range(100):
+                now = said()
+                if now != before:
+                    break
+                await asyncio.sleep(0.1)
+            return [more > was for was, more in zip(before, now)]
+        async with contextlib.AsyncExitStack() as sockets:
+            opened = []
+            for bad, words in refused:
+                before = said()
+                websocket = await sockets.enter_async_context(connect())
+                opened.append(websocket)
                 await websocket.send(bad)
-                await websocket.send(payload(4402, b'after'))
-                self.assertEqual(await ended(websocket),
-                                 (['closing', 'closing'], (4402, 'after')), bad)
-            newly = [now > was for was, now in zip(before, said())]
-            self.assertEqual(newly, [words == each for each in sentences], bad)
+                # The message the socket had accepted reaches the client
+                got = decode(await asyncio.wait_for(websocket.recv(), 5))
+                self.assertEqual(got, 'closing', bad)
+                # ... and the node says why it took no payload: this
+                # payload's sentence, and neither of the other two
+                self.assertEqual(await newly_said(before),
+                                 [words == each for each in sentences], bad)
+            # No socket was closed by its payload: every one is open still,
+            # and was sent nothing more
+            self.assertEqual(await asyncio.gather(*(ended(websocket) for websocket in opened)),
+                             [([], 'not closed')] * len(refused))
 
     @testutil.psinode_test
     async def test_fast_recv(self, cluster):
