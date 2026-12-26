@@ -26,15 +26,21 @@ impl adopt::Host for Plugins {
         Ok(())
     }
 
+    // THE KEY IS HANDED TO auth-sig AS A `&String`, here and in `import_key`.
+    // Its type in auth-sig's wit is a named one (`pem`, a string), and the
+    // bindings take it as `&Pem` or as `&str`, by the generator that wrote
+    // them: a `&String` is taken by both, a `&str` only by the second.
     fn check_key(&mut self, account: &str, key: &str) -> Result<(), Error> {
-        if !AuthSig::api::can_authorize(key, account) {
+        let key = key.to_string();
+        if !AuthSig::api::can_authorize(&key, account) {
             return Err(AuthorizationFailed(account.to_string()).into());
         }
         Ok(())
     }
 
     fn import_key(&mut self, key: &str) -> Result<(), Error> {
-        AuthSig::keyvault::import_key(key)?;
+        let key = key.to_string();
+        AuthSig::keyvault::import_key(&key)?;
         Ok(())
     }
 
