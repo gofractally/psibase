@@ -186,6 +186,19 @@ namespace
                 pending,
                 priorOwners,
                 nextRequestId)
+   // The second pair of a case: the selection a reader of an account's keys
+   // asks. `query` is the text of `QUERY` in rust/psibase/src/checkers.rs,
+   // copied by hand. It names no account: the account is its variable
+   // `$name`, which the request gives as the account's number.
+   struct FileNarrow
+   {
+      std::string query;
+      // As `request` and `answer` of the case: hex, written by a run with
+      // PSIO_WRITE_FIXTURES=1, never by hand.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FileNarrow, query, request, answer)
    struct FileCase
    {
       std::string name;
@@ -198,8 +211,10 @@ namespace
       // Written by a run with PSIO_WRITE_FIXTURES=1, never by hand.
       std::optional<std::string> request;
       std::optional<std::string> answer;
+      // Nothing: the case has no second pair yet, and the test fails for it
+      std::optional<FileNarrow> narrow;
    };
-   PSIO_REFLECT(FileCase, name, account, query, record, request, answer)
+   PSIO_REFLECT(FileCase, name, account, query, record, request, answer, narrow)
    struct File
    {
       std::string              about;
@@ -500,6 +515,26 @@ namespace
          REQUIRE(made.has_value());
          compiled  = std::move(*made);
          auto body = compiled.request();
+         REQUIRE(body.has_value());
+         return std::move(*body);
+      }
+
+      // The request of a query that is prepared once and asked many times,
+      // as a reader that keeps it has it: no variable's value is in the
+      // query, each is a parameter of it, and their values follow the query
+      // in the request. `values` is the JSON object of the variables.
+      std::vector<char> preparedRequest(const pql::published_schema& schema,
+                                        std::string_view             query,
+                                        std::string_view             values,
+                                        pql::compiled_query&         compiled)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto       made = pql::prepare(schema, query, pql::compile_options{.handlers = &handlers});
+         INFO(query << ": " << (made ? std::string{} : made.error().to_string()));
+         REQUIRE(made.has_value());
+         compiled  = std::move(*made);
+         auto body = pql::request(schema, compiled, values, &handlers);
+         INFO(values << ": " << (body ? std::string{} : body.error()));
          REQUIRE(body.has_value());
          return std::move(*body);
       }
@@ -1120,6 +1155,17 @@ TEST_CASE("auth-sig's schema file is the schema the query service publishes")
 // the answer does not say what the plain members say, or when the file has
 // no bytes for a case. A run with PSIO_WRITE_FIXTURES=1 writes the bytes
 // into the file and fails.
+//
+// EACH CASE HAS A SECOND PAIR, `narrow`: the selection a reader of an
+// account's keys asks (`key` and `checker` of the owner key, the active key
+// and each replaced owner key), so that such a reader is held to bytes of
+// the service and not to its own. Its text names no account. The query is
+// prepared once, with the account as its parameter, and the request gives
+// the account as its number; it is asked of the same stored record, after
+// the case's own query. The second pair fails for what the first fails for,
+// and also when its text has the account written into it, when the request
+// does not end with the 8 bytes of the account's number, or when a case has
+// no `narrow`.
 TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
 {
    auto bytes = readFile(vectorPath);
@@ -1192,10 +1238,64 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
             sameKey(at(pending, {"active"}), *r.pending->active);
       }
 
+      // THE SECOND PAIR, asked of the same record.
+      {
+         INFO("the case has no `narrow`: its `query` is written by hand (the text a reader of "
+              "the account's keys asks, the account its variable `$name`), and its bytes are "
+              "made by a run of this test with PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.narrow.has_value());
+      }
+      auto&               narrow = *c.narrow;
+      pql::compiled_query narrowCompiled;
+      auto                narrowRequest = f.preparedRequest(
+          schema, narrow.query, "{\"name\":\"" + c.account.str() + "\"}", narrowCompiled);
+      // The account is the query's one parameter, and it is given as its
+      // number: the request ends with the number's 8 bytes.
+      REQUIRE(narrowCompiled.parameters.size() == 1);
+      std::vector<char> number;
+      for (int i = 0; i < 8; ++i)
+         number.push_back(static_cast<char>((c.account.value >> (8 * i)) & 0xff));
+      REQUIRE(narrowRequest.size() >= number.size());
+      CHECK(hex(std::span<const char>(narrowRequest).last(number.size())) == hex(number));
+
+      auto narrowReply = f.t.post(AuthService::service, "/pql", OctetBody{narrowRequest});
+      REQUIRE(narrowReply.status == HttpStatus::ok);
+      const auto& narrowAnswer = narrowReply.body;
+      REQUIRE(!narrowAnswer.empty());
+      REQUIRE(narrowAnswer[0] == 0);
+
+      // What the narrow selection can show of the plain members: each key
+      // that is stored, with the id stored with it, and both as their bytes.
+      auto narrowResponse = f.read(schema, narrowCompiled, narrowAnswer);
+      CHECK(!hasErrors(narrowResponse));
+      const auto& narrowAccount = at(narrowResponse, {"data", "account"});
+      CHECK(narrowAccount.is_null() == !c.record.has_value());
+      if (c.record)
+      {
+         const auto& r = *c.record;
+         // A key is read as its wire type's text: its bytes in hex, upper case
+         auto sameNarrowKey = [&](const psio::json_value& shown, const auto& key)
+         {
+            CHECK(psio::to_ijson(at(shown, {"checker"})) == "\"" + upper(key.checker) + "\"");
+            CHECK(psio::to_ijson(at(shown, {"key"})) == "\"" + upper(key.key) + "\"");
+            CHECK(contains(narrowAnswer, unhex(key.checker)));
+            CHECK(contains(narrowAnswer, unhex(key.key)));
+         };
+         sameNarrowKey(at(narrowAccount, {"owner"}), r.owner);
+         sameNarrowKey(at(narrowAccount, {"active"}), r.active);
+         auto priors = at(narrowAccount, {"priorOwners"}).as_array();
+         REQUIRE(priors != nullptr);
+         REQUIRE(priors->size() == r.priorOwners.size());
+         for (std::size_t i = 0; i < r.priorOwners.size(); ++i)
+            sameNarrowKey((*priors)[i], r.priorOwners[i]);
+      }
+
       if (writing())
       {
-         c.request = hex(request);
-         c.answer  = hex(answer);
+         c.request      = hex(request);
+         c.answer       = hex(answer);
+         narrow.request = hex(narrowRequest);
+         narrow.answer  = hex(narrowAnswer);
       }
       else
       {
@@ -1205,6 +1305,10 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
          REQUIRE(c.answer.has_value());
          CHECK(hex(request) == *c.request);
          CHECK(hex(answer) == *c.answer);
+         REQUIRE(narrow.request.has_value());
+         REQUIRE(narrow.answer.has_value());
+         CHECK(hex(narrowRequest) == *narrow.request);
+         CHECK(hex(narrowAnswer) == *narrow.answer);
       }
    }
 
