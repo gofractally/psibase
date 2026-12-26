@@ -738,10 +738,13 @@ impl Bench {
             Code::NoRecord => (b"gone".to_vec(), 0, false),
             Code::NoAccount | Code::NoCode => (Vec::new(), 0, false),
         };
-        let hash = if matches!(code, Code::NoCode) {
-            [0u8; 32]
-        } else {
-            psibase::sha256(&bytes)
+        // The record holds the bytes compressed, as any code row does
+        // (also bytes that are no module: what is refused is running them).
+        let stored = has_record.then(|| CodeByHashRow::of_module(&bytes, vm_type, 1));
+        let hash = match (&stored, code) {
+            (_, Code::NoCode) => [0u8; 32],
+            (Some(row), _) => row.codeHash,
+            (None, _) => psibase::sha256(&bytes),
         };
         if !matches!(code, Code::NoAccount) {
             let row = CodeRow {
@@ -755,13 +758,7 @@ impl Bench {
                 .kv_put(CodeRow::DB, &psibase::code_key(service), &row)
                 .unwrap();
         }
-        if has_record {
-            let row = CodeByHashRow {
-                codeHash: hash,
-                vmType: vm_type,
-                vmVersion: 1,
-                code: bytes,
-            };
+        if let Some(row) = stored {
             database
                 .kv_put(CodeByHashRow::DB, &row.key(), &row)
                 .unwrap();

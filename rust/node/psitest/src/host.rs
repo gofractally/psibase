@@ -912,6 +912,36 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // The size a code's stream inflates to, by the one decoder and within
+    // the limit for a module, for a tester program that forms a code row
+    // and links no decoder: the snapshot tools, from the code a header
+    // carried (doc/consensus/claims.md, "Headers"). -1 for bytes that are
+    // not code; the result buffer then holds the rule's text. No chain is
+    // named and nothing is written.
+    linker.func_wrap(
+        M,
+        "testerCodeInflatedSize",
+        |mut caller: Caller<'_, State>, code: u32, code_len: u32| -> HostResult<i64> {
+            let span = check_span(memory_size(&mut caller), code, code_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let answer = psibase::inflated_size(
+                slice(memory, span),
+                u64::from(psibase::MAX_INFLATED_CODE),
+            );
+            state.result_key.clear();
+            Ok(match answer {
+                Ok(size) => {
+                    state.result_value.clear();
+                    size as i64
+                }
+                Err(why) => {
+                    state.result_value = why.text().as_bytes().to_vec();
+                    -1
+                }
+            })
+        },
+    )?;
+
     // A typed secret of the chain's vault (`TestChain::set_vault_secret`).
     linker.func_wrap(
         M,

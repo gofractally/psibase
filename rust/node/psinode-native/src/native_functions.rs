@@ -377,10 +377,84 @@ fn admit_stored_code(tc: &TransactionContext, key: &[u8], value: &[u8], local: b
     let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) else {
         return Ok(());
     };
+    // Every code row holds one Brotli stream that inflates to exactly the
+    // size stated for it; a module the chain runs (vmType 0) is then held
+    // to the admission rule, as before.
+    let module = stored_code_module(&code.code, code.inflatedSize)?;
     if code.vmType != 0 {
         return Ok(());
     }
-    tc.admit_code(&code.codeHash, &code.code, code.vmVersion, local)
+    tc.admit_code(&code.codeHash, &module, code.vmVersion, local)
+}
+
+/// What a row of a database that is billed is counted as
+/// (doc/consensus/storage-billing.md): the fixed function of the lengths
+/// of its key and its value. A ROW OF STORED CODE is counted with, in
+/// place of its value's length, the larger of that length and 4 times the
+/// size its code inflates to: the compiled form a node keeps is about 4
+/// times the module; and a stream may be longer than 4 times what it
+/// inflates to (it can carry bytes that give no output), which is then
+/// counted as any stored bytes are (doc/consensus/claims.md, section 5).
+/// `value` is a row the write check has passed, or one that is stored
+/// (C++ `storedRowCost`).
+fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
+    let mut value_len = value.len() as u64;
+    if is_stored_code(db, full_key) {
+        if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) {
+            value_len = value_len.max(4 * u64::from(code.inflatedSize));
+        }
+    }
+    psibase::storage_cost(full_key.len() as u64, value_len)
+}
+
+/// Whether the key is of a row of stored code: table 3 of `native`.
+fn is_stored_code(db: DbId, full_key: &[u8]) -> bool {
+    db == DbId::Native
+        && full_key.len() >= 2
+        && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
+}
+
+/// WHAT ONE WRITE ADDS TO THE TWO COUNTERS of the objective databases
+/// (doc/consensus/storage-billing.md): `(added, removed)` for the row
+/// under `full_key` that was `before` and is `after` (`None`: no row). A
+/// row costs what [`stored_row_cost`] says; the write adds the difference
+/// to one counter or the other.
+///
+/// A ROW OF STORED CODE IS NEVER COUNTED AS REMOVED, whether it is
+/// removed or written over by a row that counts less. Code is shared: an
+/// account that sets code another uploaded writes no code row and is
+/// counted nothing, so whoever let go of it last would be counted the
+/// removal of what another's transaction was counted for, or of what
+/// nobody was (the rows the first block writes). Code is counted once,
+/// when its row is written (C++ `countedChange`).
+fn counted_change(
+    db: DbId,
+    full_key: &[u8],
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> (u64, u64) {
+    let cost = |value: Option<&[u8]>| value.map_or(0, |value| stored_row_cost(db, full_key, value));
+    let (old, new) = (cost(before), cost(after));
+    if new >= old {
+        (new - old, 0)
+    } else if is_stored_code(db, full_key) {
+        (0, 0)
+    } else {
+        (0, old - new)
+    }
+}
+
+/// THE NODE'S CHECK OF STORED CODE (doc/consensus/claims.md, section 5):
+/// the module `code` holds, where the stated size is within the limit
+/// and `code` is one Brotli stream that inflates to exactly
+/// `inflated_size` bytes. The rule is the library's
+/// (`psibase::stored_module`, the crate `psibase_code`), which the C++
+/// node calls too (C++ `storedCodeModule`, over `psibase_code_c`): a
+/// refusal has the library's text, fails the write, and with it the
+/// transaction.
+pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>> {
+    psibase::stored_module(code, inflated_size)
+        .map_err(|why| Error::caused(Cause::Code, why.to_string()))
 }
 
 fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {
@@ -583,9 +657,13 @@ pub const RECENT_BLOCK_ROW_SLOT: &str = "RecentBlockRow's block does not write i
 /// the tables the node alone writes (25, 26, 30) to the row's own form and
 /// key: no block could have left any other row in `native`. A row of the
 /// record of recent blocks (30) is also held to its slot (the block its
-/// id names is one that writes it) and is never removed. Code is not
-/// admitted or compiled here: a node that joined admits a code when it
-/// first runs it, as a node that was started on a snapshot does.
+/// id names is one that writes it) and is never removed. A row of stored
+/// code is held to the stored-code rule as a write is (its stated size
+/// within the limit, its code one Brotli stream that inflates to exactly
+/// that size: doc/consensus/claims.md, section 5), so every code row a
+/// node holds from a block or a delta states the size of its code. Code
+/// is not admitted or compiled here: a node that joined admits a code
+/// when it first runs it, as a node that was started on a snapshot does.
 ///
 /// The refusal is `state delta: native table N: ` and the write check's
 /// own text.
@@ -621,7 +699,13 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 "CodeRow has incorrect key",
             )
         } else if table == nt::CODE_BY_HASH_TABLE {
-            verify_code_by_hash_row(key, value)
+            verify_code_by_hash_row(key, value)?;
+            // The stored-code rule, as a write in a block holds a row to
+            // it: the size within the limit, one Brotli stream, and that
+            // stream inflating to exactly the size. The module is not
+            // kept: nothing is admitted here.
+            let code: CodeByHashRow = psio::from_pssz_trusted(value);
+            stored_code_module(&code.code, code.inflatedSize).map(|_| ())
         } else if table == nt::CONFIG_TABLE {
             verify_config_row(key, value)
         } else if table == nt::TRANSACTION_WASM_CONFIG_TABLE || table == nt::PROOF_WASM_CONFIG_TABLE
@@ -1443,33 +1527,25 @@ fn kv_put_impl(
             // Storage billing (doc/consensus/storage-billing.md): the two
             // counters of the database only grow, by what the row costs:
             // a fixed function of the two lengths, the same on every chain.
-            let cost = psibase::storage_cost(full_key.len() as u64, value.len() as u64);
             if w.refundable {
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
-                {
-                    let mut usage = tc.storage_usage.get();
-                    match &existing {
-                        None => usage.objectiveAdded += cost,
-                        Some(existing) => {
-                            let old =
-                                psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
-                            if cost > old {
-                                usage.objectiveAdded += cost - old;
-                            } else {
-                                usage.objectiveRemoved += old - cost;
-                            }
-                        }
-                    }
-                    tc.storage_usage.set(usage);
-                }
-                // nativeConstrained is both refundable and chargeable
+                // nativeConstrained is both refundable and chargeable: its
+                // rows are held to their rules before they are counted
+                // (a row of stored code is counted by what it states).
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
                 }
+                let (added, removed) =
+                    counted_change(bucket_db, &full_key, existing.as_deref(), Some(value));
+                let mut usage = tc.storage_usage.get();
+                usage.objectiveAdded += added;
+                usage.objectiveRemoved += removed;
+                tc.storage_usage.set(usage);
             } else {
                 // The write-only database: a row there is never read back
                 // by the node, so every put is billed as a new row.
+                let cost = psibase::storage_cost(full_key.len() as u64, value.len() as u64);
                 let mut usage = tc.storage_usage.get();
                 usage.writeOnlyAdded += cost;
                 tc.storage_usage.set(usage);
@@ -1548,9 +1624,10 @@ fn kv_remove_key(
                 if bucket_db == DbId::Native {
                     verify_remove_constrained(tc, full_key, &existing)?;
                 }
+                // (a row of stored code is not counted as removed)
+                let (_, removed) = counted_change(bucket_db, full_key, Some(&existing), None);
                 let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved +=
-                    psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
+                usage.objectiveRemoved += removed;
                 tc.storage_usage.set(usage);
             }
         }
@@ -2809,6 +2886,69 @@ impl NativeFunctions {
     pub fn kv_get_storage_usage_result(&mut self) -> u32 {
         let packed = psio::to_pssz(&self.tc().storage_usage.get());
         self.set_result(packed)
+    }
+}
+
+#[cfg(test)]
+mod stored_code_count_tests {
+    use super::*;
+
+    fn row(inflated_size: u32) -> (Vec<u8>, Vec<u8>) {
+        let code = b"any bytes: the count reads the row, not its code".to_vec();
+        let row = CodeByHashRow {
+            codeHash: psibase::sha256(&code),
+            vmType: 1,
+            vmVersion: 1,
+            inflatedSize: inflated_size,
+            code,
+        };
+        (psio::to_key(&row.key()), psio::to_pssz(&row))
+    }
+
+    /// What one write adds to the two counters of the objective databases
+    /// (doc/consensus/storage-billing.md): a row of stored code is counted
+    /// as added, and never as removed, whether it is removed or written
+    /// over by a row that counts less (which only a row no block wrote,
+    /// one that came with a snapshot, can be).
+    #[test]
+    fn a_row_of_stored_code_is_counted_when_it_is_written_and_never_when_it_goes() {
+        let (key, large) = row(1000);
+        let (_, small) = row(100);
+        let count = |value: &[u8]| stored_row_cost(DbId::Native, &key, value);
+        assert_eq!(count(&large), psibase::storage_cost(37, 4000));
+        assert_eq!(count(&small), psibase::storage_cost(37, 400));
+        let change = |before: Option<&[u8]>, after: Option<&[u8]>| {
+            counted_change(DbId::Native, &key, before, after)
+        };
+        assert_eq!(change(None, Some(&large)), (count(&large), 0), "written");
+        assert_eq!(change(Some(&large), Some(&large)), (0, 0), "the same again");
+        assert_eq!(change(Some(&large), None), (0, 0), "removed");
+        assert_eq!(change(Some(&large), Some(&small)), (0, 0), "written over by less");
+        assert_eq!(
+            change(Some(&small), Some(&large)),
+            (count(&large) - count(&small), 0),
+            "written over by more"
+        );
+        assert_eq!(change(None, None), (0, 0), "nothing there, nothing written");
+
+        // Any other row, of any database that is counted: both ways.
+        let other = [0u8, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        for db in [DbId::Native, DbId::Service] {
+            let cost = |len: usize| psibase::storage_cost(other.len() as u64, len as u64);
+            let change = |before: Option<&[u8]>, after: Option<&[u8]>| {
+                counted_change(db, &other, before, after)
+            };
+            assert_eq!(change(None, Some(&[1; 90])), (cost(90), 0));
+            assert_eq!(change(Some(&[1; 90]), None), (0, cost(90)));
+            assert_eq!(change(Some(&[1; 90]), Some(&[1; 40])), (0, cost(90) - cost(40)));
+            assert_eq!(change(Some(&[1; 40]), Some(&[1; 90])), (cost(90) - cost(40), 0));
+            assert_eq!(change(Some(&[1; 40]), Some(&[2; 40])), (0, 0));
+        }
+        // The same key bytes in a service's database are no row of code.
+        assert_eq!(
+            counted_change(DbId::Service, &key, Some(&large), None),
+            (0, psibase::storage_cost(37, large.len() as u64))
+        );
     }
 }
 

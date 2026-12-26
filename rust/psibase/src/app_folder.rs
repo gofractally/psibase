@@ -307,7 +307,8 @@ pub fn code_account(account: AccountNumber, sub: u8) -> AccountNumber {
 pub struct CodeState {
     pub sub: u8,
     pub name: String,
-    /// The sha-256 of the file's bytes: the hash `setCode` records.
+    /// The hash `setCode` records for the file: of the stream the file
+    /// store makes of it ([`crate::app_deploy::deployed_code_hash`]).
     pub hash: Digest,
     /// The hash of the code the account runs; None: it has none.
     pub runs: Option<Digest>,

@@ -19,7 +19,8 @@ counters, unsigned 64-bit:
 | `writeOnlyAdded`, `writeOnlyRemoved` | `writeOnly` |
 
 - All four are zero when the context starts.
-- They are changed by `kvPut` and `kvRemove` and by nothing else.
+- They are changed by `kvPut`, by `kvRemove`, and by `kvRemoveRange`, which
+  counts as a `kvRemove` of each row it removes; and by nothing else.
 - They are never decreased. Nothing a service does undoes a count: not an
   abort, not a call that fails. (A failed transaction leaves no state, so its
   counts are seen by no one.)
@@ -75,14 +76,17 @@ as calls the same one.
 lengths: `key.len + value.len` that does not fit stays at 2^64 - 1, and
 `n + 136` that does not fit stays at 2^64 - 1. No write reaches this. A node
 refuses a key longer than `maxKeySize` and a value longer than
-`maxValueSize` before it counts the write (Rust
-`rust/node/psinode-native/src/native_functions.rs:1004-1014`, C++
-`libraries/psibase/native/src/NativeFunctions.cpp:1176-1177`), and it
-refuses a config row whose `maxKeySize` is over 128 or whose `maxValueSize`
-is over 15 MiB (Rust the same file, `:272-279`; C++ `:369-370`). So `n` is
-at most 128 + 15,728,640 = 15,728,768 for a row a service writes. The rule
-for larger sums exists so that the two nodes and every service agree on
-every input, not because the input occurs.
+`maxValueSize` before it counts the write (`key is too big`, `value is too
+big`: Rust `kv_put_impl` in
+`rust/node/psinode-native/src/native_functions.rs`, C++ the same texts in
+`libraries/psibase/native/src/NativeFunctions.cpp`), and it refuses a config
+row whose `maxKeySize` is over 128 or whose `maxValueSize` is over 15 MiB
+(Rust `verify_config_row`, the same file; C++ the same texts). So `n` is at
+most 128 + 15,728,640 = 15,728,768 for a row that is counted by its
+lengths. A row of stored code is counted by more than its length (below):
+for it `n` is at most 37 + 4 * 15,728,640 = 62,914,597. The rule for larger
+sums exists so that the two nodes and every service agree on every input,
+not because the input occurs.
 
 ## Which writes count
 
@@ -108,9 +112,51 @@ them):
 | `kvPut` | `writeOnlyAdded += cost(key, value)`, whether or not a row with that key exists |
 | `kvRemove` | nothing |
 
-The count is made before the node's checks of a `native` row's content, and
-before the row is written. A write that is then refused fails the
-transaction.
+**A row of stored code** (the row of `native` that holds code under its
+hash: table 3, a key of 37 bytes) has two rules of its own.
+
+1. It is counted by the larger of its length and what it states. Its
+   `value.len` is
+
+   ```
+   max( value.len, 4 * inflatedSize )
+   ```
+
+   where `inflatedSize` is the member of the row that says what its code
+   inflates to (`claims.md`, section 5, which has the row's bytes). The
+   compiled form a node keeps is about 4 times the module, whatever the
+   compressed bytes come to; and a compressed stream may be longer than 4
+   times what it inflates to (it can carry bytes that give no output), which
+   is then counted as any stored bytes are. The node has held `inflatedSize`
+   to the code before it counts (next paragraph). A stored value that does
+   not read as a code row (none that a block or a state delta wrote) is
+   counted by its length.
+
+2. IT IS NEVER COUNTED AS REMOVED. In place of the table above:
+
+   | Write | Effect |
+   |---|---|
+   | `kvPut`, no row with that key | `objectiveAdded += cost(key, value)` |
+   | `kvPut`, a row exists | `objectiveAdded += c1 - c0` if `c1 > c0`; nothing otherwise |
+   | `kvRemove`, a row exists | nothing |
+
+   Code is shared between the accounts that run it. An account that sets
+   code another account's upload stored writes no code row and is counted
+   nothing, so whoever let go of the code last would be counted the removal
+   of what another's transaction was counted for, or of what nobody was (the
+   code of the first block). Code is counted once, to the transaction that
+   writes its row. (A `kvPut` over a code row can only write the same code,
+   since the key is the code's hash: the two costs differ only where the row
+   that is there states another size, which no row a block or a state delta
+   wrote does.)
+
+These hold for a row of the `native` database written in a transaction; a
+node's own code rows (the node-local database) are never counted, and the
+rows the first block's first action makes the node write are not counted.
+
+A `native` row is held to the node's checks of its content first and counted
+after; a row of another database is counted before it is written. A write
+that is refused fails the transaction, and its counts are seen by no one.
 
 ## Reading them
 
@@ -313,6 +359,20 @@ what the script writes.
 
 The numbers of `cost` and `costOfLengths` go up to 2^64 - 1. A reader takes
 them as unsigned 64-bit integers, not as floating point.
+
+What a row of stored code is counted as is in another file,
+`vectors/stored-code.json` (`counted`: rows on both arms of the `max`, on
+both arms of the cost reached by the stated size and by the value's length,
+and at the limit, each with what is counted when it is written and when it
+is removed, which is 0; `row`: the bytes of one row), which
+`vectors/claim_vectors.py` writes. The Rust node runs it in
+`a_code_row_is_counted_as_four_times_what_it_inflates_to` and
+`a_code_row_is_held_to_the_size_stated_for_it`
+(`rust/node/psinode-native/tests/native_functions.rs`), with the count of
+one write over a code row in `stored_code_count_tests`
+(`rust/node/psinode-native/src/native_functions.rs`); the library in
+`rust/psibase/tests/claims_vectors.rs`. The native node program written in
+C++ has no rule for stored code yet.
 
 Each node runs them: Rust in
 `rust/node/psinode-native/tests/native_functions.rs`

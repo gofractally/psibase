@@ -71,6 +71,7 @@ import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
 import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
+import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
@@ -929,7 +930,8 @@ const openVault = async () => {
 };
 
 const start = async () => {
-    void store.markOwnPage();
+    // (The mark, and no key of an account that left since it was kept, BEFORE this page asks what is kept here: own-page.ts.)
+    await ownPageStarts();
     $("host").textContent = location.hostname;
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;

@@ -14,8 +14,8 @@ anew). A text a node refuses with is the same text in both nodes.
 |---|---|---|
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
-| 3 | A claim names code by its id; the binding; code stored compressed | to come |
-| 4 | Verify runs metered; the budget enforced and billed; the size claim of a `setCode` | to come |
+| 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
+| 4 | Verify runs metered; the budget enforced and billed | to come |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -142,12 +142,17 @@ every standard checker, 50,000,000.
   put is refused where the binding rule refuses. A verify run finds its code by id, under the
   strict profile, and accepts only on the returned `true`. `call` in verify mode takes a code
   id. One new call lets a service run a checker by id. The auth services store the id beside
-  each key. Code is one Brotli stream; a node inflates when it compiles.
+  each key. Code is one Brotli stream whose uploader states what it inflates to; the node
+  holds the row to it when the row is written (in a transaction, in a state delta, in the
+  first block), and counts it once, never at its removal (`claims.md`, section 5, which
+  says what of this is built). The decoder is one Rust crate, run by both native node
+  programs; its C interface is linked by native programs only, and no service decides what
+  code is.
 - **Step 4.** Verify runs on the metered engine; the charge table of verify mode; native table
   32, the pair with its change record, written by a privileged service and checked by the
   node; the budget's rules; Transact hands the stated gas to billing in the call it already
-  makes. The size claim of a `setCode`, its checker, and the call by which verify code reads
-  its transaction.
+  makes. (A size claim of a `setCode`, with a checker that reads its transaction, was planned
+  here and is withdrawn: the node holds the size itself, in step 3.)
 - **Step 5.** A producer's claim names listed code by id; listed code calls listed code only;
   what a signer is told on each refusal; the C++ node and the Rust node in one network; the
   whole test set; the browser walks.

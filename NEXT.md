@@ -20,21 +20,72 @@ under `doc/consensus/vectors/`.
 `doc/consensus/claims-build.md` is for builders of the nodes and services: the steps, and
 where each rule is enforced.
 
-**What the code on this branch does today (step 2 of five):** the libraries, both nodes,
-Transact and the terminal client pack the NEW header (13 bytes: expiration, flags, the index of
-the block it names, the budget). A key signs `signedHash`, the hash over the named block's
-whole id and the transaction's id, and the node keeps the record of recent blocks that the
-index is read from. A signer reads the head as 67 packed bytes from `GET /common/tapos/head`.
+**Build against the Rust node program.** From this tip on, the branch moves when a piece is
+built and tested on the Rust side: the Rust node program, the Rust builds of the services,
+the Rust tools. The node program written in C++ follows. What it lacks on this branch is
+listed below ("What the node program written in C++ lacks"). A chain for work on this
+branch is run on the Rust node program.
 
-**Not yet true of the code:** a claim still names an account (step 3 makes it the hash of the
-verify code and stores code compressed), and the budget is stated but not metered or billed
-(step 4). `doc/consensus/claims-build.md` has the steps.
+**What the code on this branch does today (step 2 of five, and the first part of step 3):**
+the libraries, both nodes, Transact and the terminal client pack the NEW header (13 bytes:
+expiration, flags, the index of the block it names, the budget). A key signs `signedHash`,
+the hash over the named block's whole id and the transaction's id, and the node keeps the
+record of recent blocks that the index is read from. A signer reads the head as 67 packed
+bytes from `GET /common/tapos/head`.
 
-**Where this tip stands.** The tip before this one (`b4fc945357`) was built as a whole on
-the Linux build machine on 25 December (both nodes, every package, warnings denied), one
-chain of each kind of node was run from it, and a browser has run against a chain of it
-(see "What was run"). This tip adds one round of merges that has NOT been built as a whole
-yet.
+CODE IS STORED COMPRESSED (since `01e6cd7189`). Code is one Brotli stream, and whoever gives
+it to the chain states what it inflates to. `setcode`'s `setCode` and `stageCode` take one more
+argument, `inflatedSize`; a code row and a service of the first block have the member too
+(`doc/consensus/claims.md`, section 5; `vectors/stored-code.json`). The node holds a row to
+its stream and its stated size when the row is written, and counts it once, as the larger
+of its bytes and 4 times the stated size. The Rust tools compress (the first block, an
+install). The C++ package library, the C++ tester and the node's own install store a
+module in a stream that holds it not compressed (`codeNotCompressed`; in Rust
+`code_not_compressed`), which any caller may do. The node's own page for a service's code
+answers the stored stream with `Content-Encoding: br`. Use a new chain and a new node
+directory: nothing made before `01e6cd7189` is carried over.
+
+New in this tip: A SIGNER READS THE CHECKER FROM THE ACCOUNT'S RECORD. The browser's sign-in
+pages (#3311) and the terminal client (#3316) claim a key an account has stored with the
+checker the account's record holds beside that key, read from the node for each signing, in
+place of a constant or a choice by the key's curve. A record that gives no checker beside
+the key signs nothing and sends nothing. Today the record says the checker as an account's
+name; when a claim names the hash of the verify code (the second part of step 3), one
+function in each of the two is what changes. A sign-in page packs its own transaction and
+asks the node's JSON packer nothing. Also new here: Home's quiet return after the browser
+was started again and the sign-in pages' carried key (#3308), and a test that hands a
+plugin its answers through the real broker module and the real host (#3305).
+
+**Not yet true of the code:** a claim still names an account (the second part of step 3
+makes it the hash of the verify code; that part is built and tested in the Rust node
+program and the Rust builds of the key services on its own branch, and is not here yet),
+and the budget is stated but not metered or billed (step 4).
+`doc/consensus/claims-build.md` has the steps.
+
+**What the node program written in C++ lacks on this branch.** Stored code is built in it,
+and its tests of stored code pass (the vector file, and the count of a code row written
+and written again). New in this tip: the one fault that was known is mended. Where a code row
+was written over a row that is there, the count read the old row after its memory was used
+again; a new test showed it (a second write of the same row was counted again, 3296 where
+1925 is right) and passes with the mend. Still true: NO CHAIN has been run on the node
+program written in C++. The own tests of the tester written in C++
+(`programs/psitest/tests`) are not built in the tree this branch is built in (it is set up
+for the Rust tester), so its stored-block test, edited to the new form of code, has never
+been compiled. The captures of a running chain are of the old form of a code row, so four
+tests of the Rust node that read them are expected red here
+(`the_fallback_case_both_nodes_run`, `native_rows_decode_as_their_tables`,
+`captured_state_reads_back_and_hashes_to_the_signed_checksum`,
+`blocks_signed_with_every_kind_of_key`), and so is one case of the C++ test
+`test_consensus-deltas` (the fallback vector), until the captures are taken again; the
+Rust test `psio_twins` is red until the C++ list of twins is written again with the new
+member. Tracked in #3275.
+
+**Where this tip stands.** The code of this tip (`1ba28b891d`; the commit after it changes
+this page only) was built as a whole on the Linux build machine on 25 December (both node
+programs, every package, warnings denied). Its tests were run, 30 of 32 entries passed and
+the two red ones are expected and named below, and one chain was run on the Rust node
+program from its packages (see "What was run"). No browser has run against a chain of this
+tip, and no chain has run on the node program written in C++.
 
 - A transaction that names a slot of the record never written is refused in ONE wording, by
   both nodes and both Transacts: "the transaction names a block this chain does not hold".
@@ -42,15 +93,14 @@ yet.
 - The recorded `BlockMessage` frame and the stored captures of a running chain are of the new
   form (taken again from a chain of this branch).
 - A plugin is handed the answers of its own actions when its transaction is applied (#3303).
-  New in this tip: the two hosts fill them, the browser's (the Supervisor) and the terminal
-  client's. Each reads them from the node's reply to the push, only where the transaction
-  is in a block, and hands a plugin the answers of the actions that plugin itself added
-  (the broker says which) and no other's. Where a host cannot tell, a plugin reads "none
-  given", as before.
-- Written down and NOT acted on by any node or service (step 3): what an upload of code
-  states (`doc/consensus/claims.md`, section 5; `vectors/stored-code.json`). A node of this
-  branch stores code as it is given, not compressed. That text is being mended on its own
-  branch and will change here with step 3.
+  The two hosts fill them, the browser's (the Supervisor) and the terminal client's. Each
+  reads them from the node's reply to the push, only where the transaction is in a block,
+  and hands a plugin the answers of the actions that plugin itself added (the broker says
+  which) and no other's. Where a host cannot tell, a plugin reads "none given", as before.
+- What an upload of code states (`doc/consensus/claims.md`, section 5;
+  `vectors/stored-code.json`) is acted on since `01e6cd7189`.
+- New in this tip: the browser's sign-in pages and the terminal client take a stored key's
+  checker from the account's record ("New in this tip", above).
 
 ## What is on it
 
@@ -68,12 +118,15 @@ yet.
 | The same: terminal client, Vault's and Invite's pages, the admin page | to come | #3275 | whole |
 | The same: Transact's plugins that sign; a plugin's GET as bytes | to come | #3275 | whole |
 | The same: the Supervisor's own packer and its readers of the head | to come | #3275 | whole |
-| The upload rule (compressed code, stated size): rules and vectors | to come | #2480 | rules only |
+| Code stored compressed (one Brotli stream, a stated size): rules, vectors, both node programs, `setcode`, the tools | to come | #2480, #3275, #3296 | whole on the Rust node program; in the node program written in C++ built and its tests of it green, no chain run |
 | A plugin is handed the answers of its own actions | #3298, #3304 | #3303 | whole: the browser host and the terminal client fill them |
 | One wording for a block not held: the browser library, pages, terminal client | #3298, #3302, #3304 | #3275 | whole |
 | Tests that sign by hand sign what a key signs; the tester prints byte lists | to come | #3275, #3301 | whole |
 | The recorded frame and captures, taken again | to come | #3275 | whole |
-| Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
+| A signer takes a stored key's checker from the account's record: sign-in pages, terminal client | #3311, #3316 | #3275 | whole |
+| Home's quiet return after a restart; the sign-in pages' carried key | #3308 | #3208 | whole |
+| A plugin's answers through the real broker module and the real host (a test) | #3305 | #3303 | whole |
+| Claims by code id | to come | #3275 | not yet (built in Rust on its own branch) |
 | The budget metered and billed | to come | #3275 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
 
@@ -89,7 +142,9 @@ yet.
 | + the browser core, the library's reader, the upload rule | whole, Linux, warnings denied (`1097d357ed`) | see below |
 | + one wording, `no-store` on the head, the follow-ups, two doc pages | whole, Linux, warnings denied (`b3a4ab6d71`) | see below |
 | + answers of a plugin's own actions, the browser side's follow-ups, the mended tests, the new captures | whole, Linux, warnings denied (`b4fc945357`) | see below |
-| + the two hosts fill the answers | not yet as a whole | see below |
+| + the two hosts fill the answers | whole, Linux, warnings denied (inside `01e6cd7189`) | see below |
+| + code stored compressed | whole, Linux, warnings denied (`01e6cd7189`) | see below |
+| + the count mend in the node program written in C++, three test mends, the checker from the record, the restart return | whole, Linux, warnings denied (`1ba28b891d`) | see below |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
@@ -192,6 +247,46 @@ holds one answer for each action a plugin added. On the merged tip, on macOS: th
 tests 147 passed; the terminal client's unit tests 316 passed (1 ignored) and its test with
 a vault peer passed. The Supervisor's own tests were NOT run on the merged tip: the whole
 build runs them.
+
+The whole branch at `01e6cd7189` on the Linux build machine, 25 December: built in one
+pass, warnings denied (both node programs, every package, the tester). The stored-code
+vector test of the node program written in C++ passed, in its first run. One chain on the
+Rust node program from the built packages: booted; an account made; a transfer signed with
+a key taken, and an unsigned one refused; a `setCode` of a small service through the
+chain's own `setcode` taken and its action run; the same `setCode` stating one byte more
+refused (`the code is stored with another size than was stated`); a package installed with
+the terminal tool and its service run. Run on that tip afterwards, there: the Rust node
+program's tests, 1225 passed, 36 ignored, and the 4 expected red ones named above, no
+other; the C++ tests of stored code in their last state passed. Of 14 C++ test entries
+asked for, 11 passed and 3 were red, each by a fault of a test: a new case of the count
+used a module no chain admits; a test of the record of recent blocks put and removed one
+key in one delta, which the writer of deltas refuses; and two gas numbers still counted
+the header of 15 bytes (the fixture reads its transaction byte by byte, 18 operators a
+byte, and the header is 2 bytes shorter since step 2; shown by a check that puts the two
+bytes back and gets the old number). All three are mended in the tip after it. NOT run
+on that tip: the whole test set, a chain on the node program written in C++, any browser.
+
+The whole branch at `1ba28b891d` on the Linux build machine, 25 December: built in one
+pass, warnings denied. Of 32 test entries 30 passed: the stored-code vector test; the C++
+tests of the engine, of gas and of the database (the three mended ones); the common tests;
+the C++ tests that run in the tester (`t-psibase-tests`); the Db and Transact tests; the
+Supervisor's two and the browser library's; the Supervisor's test through the real broker
+module; the broker's; and 15 of the 16 net tests. Two were red, both expected. One case of
+23 in
+`test_consensus-deltas`, the fallback vector, reads a stored file whose code rows are of
+the old form (`CodeByHashRow has invalid format`); it is the C++ side of the Rust red
+`the_fallback_case_both_nodes_run`. The terminal client's test with a vault peer fails on
+Linux as it has since 20 December (#2716); the terminal client's unit tests, 334, passed.
+The Rust node program's tests were not run again: the four members change nothing under
+`rust/node`, and the figure of `01e6cd7189` stands. One chain on the Rust node program
+from the built packages: booted; an account made; an unsigned transfer refused and a
+signed one taken; a `setCode` of a small service taken and its action run, and the same
+stating one byte more refused; a package installed by the node's own install and its
+service used. The terminal client's walk on a node of the same packages: a sign-in under
+another key refused; a sign-in taken, the balance answered with the token and refused
+without; two transactions applied, and the plugin handed the answer of its action in
+each. NOT run on this tip: the whole test set, a chain on the node program written in
+C++, the own tests of the tester written in C++, any browser.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.

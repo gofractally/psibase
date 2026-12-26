@@ -625,12 +625,16 @@ pub mod service {
     ///
     /// 1. For each of `code`: the file at `name` in that folder is the code
     ///    of the sender (`sub` 0) or of its sub-account `sub`. Where the
-    ///    account already runs that code, nothing is done for it: nothing
-    ///    is read, copied or billed. Otherwise the file's bytes are read
-    ///    and `setcode.setCode` is called for the account, which the
-    ///    sender must have consented to in this transaction, for exactly
-    ///    that code: `setcode.authCode(account, sha-256 of the file, 0, 0)`
-    ///    (VM type 0 and the chain's default version, as it is set here).
+    ///    The file is a module as it was compiled; it is read, and the
+    ///    code it is set as is one Brotli stream that holds it NOT
+    ///    compressed (`psibase::code_not_compressed`), with the file's
+    ///    length as the size stated. Where the account already runs that
+    ///    code, nothing more is done for it. Otherwise `setcode.setCode`
+    ///    is called for the account, which the sender must have consented
+    ///    to in this transaction, for exactly that code:
+    ///    `setcode.authCode(account, sha-256 of that stream, 0, 0)`
+    ///    (`psibase::app_deploy::deployed_code_hash`; VM type 0 and the
+    ///    chain's default version, as it is set here).
     /// 2. With `site`: THE FOLDER ITSELF becomes the folder `/site` of the
     ///    sender's files, as `setPath("/site", id)` does: the whole folder
     ///    is the site, its pages are its sub-folder `site`, and its other

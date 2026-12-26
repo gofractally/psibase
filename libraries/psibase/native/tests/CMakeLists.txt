@@ -45,6 +45,16 @@ target_link_directories(StateDeltaTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StateDeltaTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StateDeltaTests COMMAND StateDeltaTests)
 
+# Stored code: what a stream is, a stream held to its stated size, a row of
+# code and what it counts, over doc/consensus/vectors/stored-code.json (the
+# Rust node and library run the same file).
+add_executable(StoredCodeVectorsTests StoredCodeVectorsTests.cpp)
+target_compile_definitions(StoredCodeVectorsTests PRIVATE
+    PSIBASE_STORED_CODE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/stored-code.json")
+target_link_directories(StoredCodeVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(StoredCodeVectorsTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME StoredCodeVectorsTests COMMAND StoredCodeVectorsTests)
+
 # Attesting a delta set: the rules a block is held to, over the cases of
 # doc/consensus/vectors/delta-attest-rules.json (the Rust node runs the
 # same file: rust/node/psinode-native/tests/delta_attest_rules.rs).

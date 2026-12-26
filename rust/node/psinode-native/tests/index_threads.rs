@@ -1113,25 +1113,13 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 }
 
 fn genesis(load: Load) -> SignedTransaction {
-    let service = |name: &str, flags: u64, code: Vec<u8>| GenesisService {
-        service: account(name),
-        flags,
-        vmType: 0,
-        vmVersion: 1,
-        code,
-    };
+    let service = |name: &str, flags: u64, code: Vec<u8>| GenesisService::of_module(account(name), flags, 1, &code);
     let privileged = CodeRow::IS_PRIVILEGED;
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
         services: vec![
-            GenesisService {
-                service: psibase::TRANSACTION_SERVICE,
-                flags: privileged,
-                vmType: 0,
-                vmVersion: 1,
-                code: transact(load),
-            },
+            GenesisService::of_module(psibase::TRANSACTION_SERVICE, privileged, 1, &transact(load)),
             // No index service has the privileged flag (but `idxnum`, which
             // is there to be refused): each opens its standard database.
             service("idxa", 0, store(DbId::Events3, false)),
@@ -1192,20 +1180,8 @@ fn genesis(load: Load) -> SignedTransaction {
             // The stand-in for `db`, and two services beside `idxown`
             // that read its rows from outside
             service("db", privileged, opener()),
-            GenesisService {
-                service: beside("idxown", 1),
-                flags: 0,
-                vmType: 0,
-                vmVersion: 1,
-                code: reading(beside("idxown", 1)),
-            },
-            GenesisService {
-                service: beside("idxown", 2),
-                flags: 0,
-                vmType: 0,
-                vmVersion: 1,
-                code: reading(beside("idxown", 2)),
-            },
+            GenesisService::of_module(beside("idxown", 1), 0, 1, &reading(beside("idxown", 1))),
+            GenesisService::of_module(beside("idxown", 2), 0, 1, &reading(beside("idxown", 2))),
             service("idxmem", 0, remembering(DbId::Events2, None)),
             service("idxmemf", 0, remembering(DbId::Events3, Some(3))),
             service(

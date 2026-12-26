@@ -15,9 +15,9 @@
   },
   {
    "name": "a module with one custom section",
-   "code": "0061736d010000000005046e616d6501",
-   "codeHash": "a5b5c3a157c26bf90cc45aae02e8913192b845b7b920590f7bee16e4143d9a1e",
-   "codeId": "a5b5c3a157c26bf9"
+   "code": "0061736d010000000006046e6f74652a",
+   "codeHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+   "codeId": "98a79e4eef215b72"
   },
   {
    "name": "not a module at all (the id is of the bytes, whatever they are)",

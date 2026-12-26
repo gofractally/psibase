@@ -38,18 +38,19 @@ import os from "node:os";
 import path from "node:path";
 // (The way through a sign-up, as every script of this directory takes it: beside this file.)
 import { carryOn } from "./signup-steps.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
-const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // The port is always given: a default would be somebody's chain.
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: node client-host.mjs <port> [name]   (the port of the chain to test against; there is no default)");
     process.exit(2);
 }
-const A = process.argv[3] ?? `host${rand()}`;
+const A = process.argv[3] ?? readableName("host1");
+console.log(`names: A = ${kindOf(A)}`);
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -1996,7 +1997,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 // ---------------------------------------------------------------------
 // WHO IS SIGNED IN, for a page's own chrome: `session()`, `networkName()`,
 // `account.links`, and the frame hearing of a change made in another tab.
-const B = `hosb${rand()}`;
+const B = readableName("hob1");
+console.log(`names: B = ${kindOf(B)}`);
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const sessionOf = (p = page) => p.evaluate(() => window.plugin.session());
 const notAnswered = () => log.filter((l) => /the session is not answered here/.test(l));
