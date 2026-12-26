@@ -5,7 +5,7 @@ signed transaction applied, and a plugin handed what its own actions answered
 (gofractally/psibase#3303) from a real node's reply.
 
 It starts a node of its own in a run folder of its own, boots a chain there,
-makes accounts whose keys are in a scratch vault, and shows twelve things:
+makes accounts whose keys are in a scratch vault, and shows thirteen things:
 
   1. a sign-in signed by a key that is NOT the account's is refused by the
      node (so the walk is seen to tell refused from taken on this node);
@@ -74,7 +74,9 @@ makes accounts whose keys are in a scratch vault, and shows twelve things:
      only with the new id, so the record was read again and not remembered
      (and the node's word to the token of the sign-in before the change is
      told). Then another active key: the old one is refused, as a key no
-     record holds, and the new one taken;
+     record holds, and the new one taken. What the node says after that
+     change to the token of a sign-in made under the key that was replaced
+     is told, not held (gofractally/psibase#2817);
  10. THE OWNER KEY REPLACED: requested by the owner key, it WAITS and the
      account is paused (what the node and clpsi say to a sign-in then is
      TOLD, not held); confirmed by her partner, the old owner key is
@@ -83,25 +85,39 @@ makes accounts whose keys are in a scratch vault, and shows twelve things:
      (auth-any). The key of step 1, with the same id, signs in as dan and
      has a transaction applied: the code that id names is run and says yes.
      It proves nothing about who dan is;
- 12. clpsi's own log says of every claim made in steps 1 to 11 where its
-     checker was taken from: the place of the account's record the key
-     stands at, or that no record holds the key. The line has no key and no
-     checker.
+ 12. A CHECKER ACCOUNT GIVEN OTHER CODE, as the walk's last act on its
+     chain: the tool gives verify-r1 the code of a test service that takes
+     no signature (the build folder's test-services/VerifyMirror), sent as
+     the account itself; the walk sends it fuel first, since an account the
+     chain's own packages made has nothing to pay with (who pays is not
+     the step's subject). The node's list then has another id for verify-r1
+     and the same for every other checker. alice's record still holds the
+     id her key was stored with, which no checker account holds any more:
+     her sign-in is taken and a transaction of hers applied, checked by the
+     code that id names. dan's key is in no record, so its claim names the
+     code verify-r1 holds NOW: that sign-in is refused, in the node's words
+     for a proof the claim's code did not accept. An account made while the
+     other code stands (erin) is told, not held;
+ 13. clpsi's own log says of every claim it made for a signing the walk
+     holds, in steps 1 to 12, where its checker was taken from: the place
+     of the account's record the key stands at, or that no record holds
+     the key. The line has no key and no checker.
 
 NOT SHOWN: a PRIOR owner key (a record has one only when a change of the
 owner key took effect unconfirmed, after its pause of an hour at least);
-evidence claims; a checker account whose code was replaced.
+evidence claims.
 
 What a plugin is handed is clpsi's to say and nobody else's: steps 3 and 4
 read it from the line clpsi writes in its log for every applied transaction
 (driver.rs, `OwnActions::said`), which has lengths and no answer's value.
 
-THE PLANTED FAULTS. The lines of steps 6 to 12 that a find would turn on (an
-id beside a key, the place a claim's checker was taken from, the token a
-screen lists) are held by `Walk.hold`, each with a planted fault: a wrong
-expectation. CLPSI_WALK_PLANTS=1 holds that too, in the same comparison at
-the same line, which must then turn red; the walk says so of each and goes
-on. Such a walk ends well only if every planted fault turned its line red.
+THE PLANTED FAULTS. The lines a find would turn on (an id beside a key, the
+place a claim's checker was taken from, the token a screen lists, what
+became of a sign-in) are held by `Walk.hold`, each with a planted fault: a
+wrong expectation. Every line of clpsi's log that step 13 compares has one.
+CLPSI_WALK_PLANTS=1 holds that too, in the same comparison at the same
+line, which must then turn red; the walk says so of each and goes on. Such
+a walk ends well only if every planted fault turned its line red.
 
 THE NODE IS A TEST-MODE NODE (--insecure-test-mode: its vault is open with no
 passkey and its socket is its admin) and listens on its unix socket ONLY: no
@@ -113,8 +129,9 @@ Usage:
 
 Environment:
   CLPSI_NODE        a build folder: rust/rust-node-target/release/psinode-rs,
-                    rust/release/psibase, share/psibase/packages. Nothing is
-                    written there                       [none: must be given]
+                    rust/release/psibase, share/psibase/packages,
+                    test-services/VerifyMirror.wasm and its -schema.json.
+                    Nothing is written there            [none: must be given]
   CLPSI_WALK_CLPSI  the clpsi to walk with, the vault's module beside it as
                     vault.wasm: for a build folder that has no clpsi of its
                     own     [the build folder's rust/release/clpsi]
@@ -126,7 +143,7 @@ What it leaves: nothing. The run folder (mkdtemp under /tmp) holds the chain,
 the vault's home and the HOME every child is given; the node is ended by the
 handle it was started with, the vault by `clpsi vault stop`, and the folder
 is removed after the node has ended. Nothing of the home of whoever runs it
-is read or written. Exit 0: all twelve shown (with the planted faults: and
+is read or written. Exit 0: all thirteen shown (with the planted faults: and
 each of them red). Exit 1: one was not; the last lines say which, with the
 words that were given.
 """
@@ -186,6 +203,13 @@ STATE = 'query { account(name: "%s") { state partner pending { owner { checker }
 LIVE = 'Live · head block'
 # clpsi's sentence for an applied `accept_token` names the token (step 5): the name the wallet's view must list in step 6.
 ACCEPTED = re.compile(r'You accepted ([^\s:"]+):')
+# A test service the build folder has beside its packages: code that answers for a claim only where the proof is the
+# claim's own bytes in reverse order, so it takes no signature (packages/psibase_tests, VerifyMirror). Step 12 gives it
+# to a checker account of the walk's own chain.
+MIRROR = BUILD + '/test-services/VerifyMirror'
+# The node's own words where the code a sign-in's claim names did not accept its proof (the Transact package's door for
+# a sign-in). clpsi passes them on after its own "the network did not sign in".
+NOT_ACCEPTED = "the claim's code did not accept the proof"
 
 
 class Failed(Exception):
@@ -255,8 +279,8 @@ class Walk:
                     'CLPSI_HOME': self.home, 'CLPSI_PASSPHRASE': 'not a secret: a walk', 'CLPSI_PASSPHRASE_STORE': 'file',
                     'CLPSI_PRIVATE': '1', 'CLPSI_LOG': self.home + '/dev.log', 'PSINODE_RS_PREFIX': BUILD,
                     'PSIBASE_ADMIN_ENROLL_PASSWORD': secrets.token_hex(12)}
-        # For step 12: each signing of the walk, the line the walk expects of it in clpsi's log, the lines there are, the
-        # planted fault of that expectation if it has one, and whether there must be a line at all.
+        # For step 13: each signing of the walk, the line the walk expects of it in clpsi's log, the lines there are, the
+        # planted fault of that expectation, and whether there must be a line at all.
         self.claimed = []
         # Each planted fault that was held (CLPSI_WALK_PLANTS=1): which line, and whether it turned red.
         self.planted = []
@@ -357,9 +381,17 @@ class Walk:
             lines = []
         return [line for line in lines if CLAIM in line]
 
-    def signing(self, what, expected, *args, fault=None):
+    def listed(self):
+        """The node's list of checkers as `clpsi checkers` prints it: for each account the id of the code it holds now."""
+        shown = self.clpsi('checkers')
+        rows = [line.split() for line in shown.stdout.splitlines() if line.strip()]
+        if shown.returncode != 0 or not rows or any(len(row) != 2 for row in rows):
+            raise Failed('clpsi checkers: exit %d: %s' % (shown.returncode, (shown.stderr or shown.stdout).strip()[-400:]))
+        return dict(rows)
+
+    def signing(self, what, expected, *args, fault):
         """A clpsi command that signs for an account. The lines clpsi's log gained while it ran, of where a claim's
-        checker was taken from, are kept with the line the walk expects there: step 12 shows and checks them.
+        checker was taken from, are kept with the line the walk expects there: step 13 shows and holds them.
         `fault`: the planted fault of that expectation (another line, which the log must not have there)."""
         before = len(self.claims())
         result = self.clpsi(*args)
@@ -395,7 +427,7 @@ class Walk:
             raise Failed('clpsi kept no token of the sign-in as ' + account)
         return token
 
-    def taken(self, what, expected, account, *key, fault=None):
+    def taken(self, what, expected, account, *key, fault):
         """`clpsi login <account> [--key <name>]`, which the node must TAKE: the token of that sign-in."""
         signed = self.signing(what, expected, 'login', account, *key, fault=fault)
         say('   %s: clpsi login %s: exit %d' % (what, ' '.join((account,) + key), signed.returncode))
@@ -404,7 +436,7 @@ class Walk:
             raise Failed(what + ' was not taken')
         return self.session_token(account)
 
-    def refused(self, what, expected, account, *key, fault=None):
+    def refused(self, what, expected, account, *key, fault):
         """`clpsi login <account> [--key <name>]`, which the node must REFUSE."""
         result = self.signing(what, expected, 'login', account, *key, fault=fault)
         say('   %s: clpsi login %s: exit %d' % (what, ' '.join((account,) + key), result.returncode))
@@ -413,7 +445,7 @@ class Walk:
             raise Failed(what + ' was TAKEN')
         return result
 
-    def applied(self, what, expected, method, data, fault=None):
+    def applied(self, what, expected, method, data, fault):
         """One transaction through the tokens plugin by whoever is signed in, which must be applied: clpsi's own
         words for it ("applied in block N")."""
         called = self.signing(what, expected, 'call', 'tokens', method, json.dumps(data), '--yes', fault=fault)
@@ -557,7 +589,8 @@ class Walk:
 
         say()
         say('1. A SIGN-IN SIGNED BY A KEY THAT IS NOT THE ACCOUNT\'S: clpsi login alice --key other')
-        refused = self.signing('the sign-in as alice under the key `other`', NO_RECORD % 'alice', 'login', 'alice', '--key', 'other')
+        refused = self.signing('the sign-in as alice under the key `other`', NO_RECORD % 'alice', 'login', 'alice', '--key', 'other',
+                               fault=FROM_RECORD % ('alice', 'owner'))
         say('   exit %d' % refused.returncode)
         said(refused)
         for line in self.logged('login'):
@@ -568,7 +601,7 @@ class Walk:
 
         say()
         say('2. THE SIGN-IN: clpsi login alice')
-        signed = self.signing('the sign-in as alice', FROM_RECORD % ('alice', 'owner'), 'login', 'alice')
+        signed = self.signing('the sign-in as alice', FROM_RECORD % ('alice', 'owner'), 'login', 'alice', fault=NO_RECORD % 'alice')
         say('   exit %d' % signed.returncode)
         said(signed)
         if signed.returncode != 0 or 'signed in as alice' not in signed.stdout + signed.stderr:
@@ -591,7 +624,7 @@ class Walk:
         say()
         say('3. ONE TRANSACTION: clpsi call tokens accept_token {"token": 1} --yes')
         called = self.signing('alice\'s transaction (accept_token)', FROM_RECORD % ('alice', 'owner'),
-                              'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes')
+                              'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes', fault=NO_RECORD % 'alice')
         say('   exit %d' % called.returncode)
         said(called)
         applied = [line for line in called.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
@@ -619,7 +652,8 @@ class Walk:
                 raise Failed('the node did not answer about token %d: %s' % (number, answer))
         say('   before, the node says of token %d, asked by the walk itself: %s' % (number, answer))
         made = self.signing('alice\'s transaction (create)', FROM_RECORD % ('alice', 'owner'),
-                            'call', 'tokens', 'create', json.dumps({'precision': 4, 'max_issued': '1000'}), '--yes')
+                            'call', 'tokens', 'create', json.dumps({'precision': 4, 'max_issued': '1000'}), '--yes',
+                            fault=NO_RECORD % 'alice')
         say('   exit %d' % made.returncode)
         said(made)
         applied = [line for line in made.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
@@ -658,7 +692,7 @@ class Walk:
                 or self.beside(held['bob']) != [ids['verify-br1']] * 2):
             raise Failed('the node does not show the id of verify-r1\'s code beside both of alice\'s keys and the id of '
                          'verify-br1\'s beside both of bob\'s')
-        signed = self.signing('the sign-in as bob', FROM_RECORD % ('bob', 'owner'), 'login', 'bob')
+        signed = self.signing('the sign-in as bob', FROM_RECORD % ('bob', 'owner'), 'login', 'bob', fault=NO_RECORD % 'bob')
         say('   exit %d' % signed.returncode)
         said(signed)
         if signed.returncode != 0 or 'signed in as bob' not in signed.stdout + signed.stderr:
@@ -673,7 +707,7 @@ class Walk:
         if 'permission denied' in before or '"address":null' not in before.replace(' ', ''):
             raise Failed('the node does not answer the token of the sign-in as bob')
         called = self.signing('bob\'s transaction (accept_token)', FROM_RECORD % ('bob', 'owner'),
-                              'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes')
+                              'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes', fault=NO_RECORD % 'bob')
         say('   exit %d' % called.returncode)
         said(called)
         applied = [line for line in called.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
@@ -694,22 +728,23 @@ class Walk:
         self.replaced(token)
         self.owner_replaced()
         self.no_record_taken()
+        self.checker_replaced()
 
         say()
-        say('12. WHERE EACH CLAIM\'S CHECKER WAS TAKEN FROM, as clpsi\'s own log says it for every signing above')
+        say('13. WHERE EACH CLAIM\'S CHECKER WAS TAKEN FROM, as clpsi\'s own log says it for every signing above that the walk holds')
+        shown = 0
         for what, expected, lines, fault, needed in self.claimed:
             for line in lines:
                 say('      clpsi\'s log, %s: %s' % (what, line))
+            shown += len(lines)
             if not lines and needed:
                 raise Failed('clpsi\'s log does not say where the checker was taken from for %s' % what)
             if not lines:
                 say('      clpsi\'s log, %s: no line (the screen was left before that check came to its signing)' % what)
-            elif fault:
+            else:
                 self.hold('clpsi\'s log of ' + what, lines, [expected] * len(lines), [fault] * len(lines))
-            elif any(line != expected for line in lines):
-                raise Failed('clpsi\'s log does not say of %s: %s' % (what, expected))
-        say('   SAID for each of the %d signings, and nothing else in the line: the place of the record the key stands at;' % len(self.claimed))
-        say('   for a key no record holds, that no record holds it.')
+        say('   SAID in each of the %d lines above, one for every claim clpsi made there, and nothing else in the line: the place' % shown)
+        say('   of the record the key stands at; for a key no record holds, that no record holds it.')
 
     def roads(self, name):
         say()
@@ -733,7 +768,8 @@ class Walk:
         say('   road 3, a subscription: clpsi open tokens --headless, as bob, until the wallet\'s view says `%s` and that 1 transfer waits' % LIVE)
         logged, node_at = len(self.log_lines()), os.path.getsize(self.run + '/node.log')
         opened, lines = self.opened('130x30', 'until:%s until:1_transfer_waiting_for_you dump' % LIVE.replace(' ', '_'), 'tokens')
-        self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 6)', FROM_RECORD % ('bob', 'owner'), lines, None, False))
+        self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 6)', FROM_RECORD % ('bob', 'owner'), lines,
+                             NO_RECORD % 'bob', False))
         say('   exit %d' % opened.returncode)
         screen = opened.stdout.split('----\n')[0]
         for line in screen.splitlines():
@@ -776,7 +812,7 @@ class Walk:
         self.claimed.append(('the sign-in as alice on the sign-in screen (its trial, and the sign-in the terminal then makes)',
                              FROM_RECORD % ('alice', 'owner'), hers, NO_RECORD % 'alice', True))
         self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 7)', FROM_RECORD % ('bob', 'owner'),
-                             [line for line in lines if line not in hers], None, False))
+                             [line for line in lines if line not in hers], NO_RECORD % 'bob', False))
         say('   exit %d' % opened.returncode)
         for part in opened.stdout.split('----\n'):
             for line in part.splitlines():
@@ -791,7 +827,7 @@ class Walk:
                 if line.strip():
                     say('      screen: ' + line.rstrip())
             raise Failed('the sign-in as alice on the sign-in screen was not taken')
-        say('   TAKEN on the screen: this home is signed in as alice now. clpsi made %d claims for her on the way (step 12 has' % len(hers))
+        say('   TAKEN on the screen: this home is signed in as alice now. clpsi made %d claims for her on the way (step 13 has' % len(hers))
         say('   their lines): the screen\'s trial sign-in, which keeps no token, and the sign-in itself.')
 
     def owner_and_active(self):
@@ -846,8 +882,8 @@ class Walk:
         say('   the node says of carol\'s record, asked by the walk itself: ' + record)
         self.hold('the ids carol\'s record holds after the checker of her active key was replaced', self.beside(record),
                   [ids['verify-k1'], ids['verify-r1']], [ids['verify-k1'], ids['verify-br1']])
-        self.taken('the sign-in as carol under the same active key, its checker replaced', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act',
-                   fault=FROM_RECORD % ('carol', 'owner'))
+        kept = self.taken('the sign-in as carol under the same active key, its checker replaced', FROM_RECORD % ('carol', 'active'),
+                          'carol', '--key', 'carol-act', fault=FROM_RECORD % ('carol', 'owner'))
         number = self.free_token()
         block = self.applied('carol\'s transaction after that change (create)', FROM_RECORD % ('carol', 'active'),
                              'create', {'precision': 4, 'max_issued': '1000'}, fault=FROM_RECORD % ('carol', 'owner'))
@@ -859,6 +895,14 @@ class Walk:
         self.vault_key('carol-act2')
         self.record_change('ANOTHER active key: `carol-act2`, stored with the default checker of its type (auth-sig setActive, signed by her owner key)',
                            'carol', 'setActive', {'active': self.spec('carol-act2')}, self.owner_file)
+        # The token of the sign-in made under `carol-act`, presented now that another key stands in its place, for what
+        # only carol is answered. No rule says what the node must do with it (gofractally/psibase#2817): told, not held.
+        answer = self.balance(kept, 'carol')
+        say('   TOLD, NOT HELD (gofractally/psibase#2817): the token of the sign-in made under the active key `carol-act`, presented by')
+        say('   the walk itself AFTER that key was replaced by another, for carol\'s own balance (nobody else is answered it): ' + answer)
+        say('   So the node %s.' % ('ANSWERED that token AS CAROL' if '"amount"' in answer else
+                                    'answered that token as it answers nobody' if 'permission denied' in answer else
+                                    'REFUSED that token'))
         self.refused('the sign-in as carol under the active key that was replaced', NO_RECORD % 'carol', 'carol', '--key', 'carol-act',
                      fault=FROM_RECORD % ('carol', 'active'))
         self.taken('the sign-in as carol under her new active key', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act2',
@@ -873,7 +917,8 @@ class Walk:
         self.record_change('a change of carol\'s owner key to `carol-own2` REQUESTED (auth-sig requestOwnerChange, signed by her owner key)',
                            'carol', 'requestOwnerChange', {'owner': self.spec('carol-own2'), 'active': self.spec('carol-act2')}, self.owner_file)
         say('   while the change waits, the node says of carol, asked by the walk itself: ' + self.state('carol'))
-        waits = self.signing('the sign-in as carol under her owner key while the change of it waits', FROM_RECORD % ('carol', 'owner'), 'login', 'carol')
+        waits = self.signing('the sign-in as carol under her owner key while the change of it waits', FROM_RECORD % ('carol', 'owner'), 'login', 'carol',
+                             fault=NO_RECORD % 'carol')
         say('   clpsi login carol, while the change waits: exit %d' % waits.returncode)
         said(waits)
         say('   TOLD, NOT HELD: the node %s that sign-in; the words above are clpsi\'s for it.' % ('REFUSED' if waits.returncode else 'TOOK'))
@@ -906,6 +951,86 @@ class Walk:
         say('   TAKEN AND APPLIED (%s): the key and the id step 1 was refused with for alice. No record holds the key, so its' % block)
         say('   claim names the code the node\'s list gives for the key\'s type; the node ran that code and it said yes. It proves')
         say('   nothing about who dan is: his auth service takes every claim.')
+
+    def checker_replaced(self):
+        say()
+        say('12. A CHECKER ACCOUNT GIVEN OTHER CODE: verify-r1 is given code that takes no signature; then a key stored before, and a key no record holds')
+        before = self.listed()
+        old = before.get('verify-r1')
+        record = self.stored('alice')
+        say('   before: the node lists for verify-r1 the code %s, and says of alice\'s record, asked by the walk itself: %s' % (old, record))
+        if old is None or self.beside(record) != [old] * 2:
+            raise Failed('alice\'s record does not hold, beside both keys, the id of the code verify-r1 holds: this step has nothing to show')
+        # WHO PAYS is not this step's subject. An account the chain's own packages made has nothing to pay with for a
+        # transaction of its own (the node refuses it: "verify-r1 has insufficient resource balance"), so the walk sends
+        # it fuel from the treasury first, as it does for every account it makes.
+        self.fuel('verify-r1')
+        say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
+        say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
+        say('   it then; who pays is not this step\'s subject.)')
+        # The tool, as the account itself and with no key: the chain was booted with none, so anybody acts for the accounts
+        # its own packages made.
+        self.must(self.tool('deploy', 'verify-r1', MIRROR + '.wasm', MIRROR + '-schema.json'),
+                  'verify-r1 is given the code of the test service VerifyMirror (setcode setCode, sent as verify-r1 itself, no key)', '   the tool: ')
+        after = self.until('the node\'s list of checkers changed', lambda: [now for now in [self.listed()] if now != before], 30)[0]
+        say('   after, the node\'s list of checkers, each entry as `clpsi checkers` prints it:')
+        for name in after:
+            say('      %s %s' % (name, after[name]))
+        new = after.get('verify-r1')
+        self.hold('whether the node still lists verify-r1, and whether with the code it held before', ('verify-r1' in after, new == old),
+                  (True, False), (True, True))
+        others = lambda ids: sorted((name, code) for name, code in ids.items() if name != 'verify-r1')
+        wrong = dict(before)
+        wrong['verify-k1'] = new
+        self.hold('the ids the node lists for the other checkers', others(after), others(before), others(wrong))
+
+        # A KEY STORED BEFORE: alice's record names the code her key was stored with, which is verify-r1's no more.
+        record = self.stored('alice')
+        say('   the node says of alice\'s record after that, asked by the walk itself: ' + record)
+        self.hold('the ids alice\'s record holds after verify-r1 was given other code', self.beside(record), [old] * 2, [new] * 2)
+        self.hold('whether a checker account of the node\'s list still holds the code alice\'s record names', old in after.values(), False, True)
+        self.taken('the sign-in as alice, whose record names code that verify-r1 holds no more', FROM_RECORD % ('alice', 'owner'), 'alice',
+                   fault=NO_RECORD % 'alice')
+        number = self.free_token()
+        block = self.applied('alice\'s transaction after verify-r1 was given other code (create)', FROM_RECORD % ('alice', 'owner'),
+                             'create', {'precision': 4, 'max_issued': '1000'}, fault=NO_RECORD % 'alice')
+        there = self.until('the node showed the token', lambda: [now for now in [self.token(number)] if '"token":null' not in now.replace(' ', '')], 30)[0]
+        say('   after, the node says of token %d, asked by the walk itself: %s' % (number, there))
+        if '"issuer":"alice"' not in there.replace(' ', ''):
+            raise Failed('the node does not show a token of alice\'s at that number: ' + there)
+        say('   TAKEN AND APPLIED (%s): a key stored before goes on being checked by the code its record names, whatever its' % block)
+        say('   checker account holds now.')
+
+        # A KEY NO RECORD HOLDS: its claim names the code the list gives for the key's type NOW, which takes no signature.
+        result = self.signing('the sign-in as dan under the key `other`, after verify-r1 was given other code', NO_RECORD % 'dan',
+                              'login', 'dan', '--key', 'other', fault=FROM_RECORD % ('dan', 'owner'))
+        say('   the sign-in as dan under the key `other`, which no record holds: clpsi login dan --key other: exit %d' % result.returncode)
+        said(result)
+        outcome = ('taken' if result.returncode == 0 else
+                   'refused: ' + NOT_ACCEPTED if NOT_ACCEPTED in result.stderr else
+                   'not signed in, and not in the node\'s words for a proof the claim\'s code did not accept')
+        self.hold('what became of the sign-in as dan under a key no record holds, its claim naming the code verify-r1 holds now',
+                  outcome, 'refused: ' + NOT_ACCEPTED, 'taken')
+        say('   REFUSED, in the node\'s own words for a proof the claim\'s code did not accept: no record holds that key, so its claim')
+        say('   named the code the node\'s list gives for the key\'s type NOW. (Step 11: the same key for the same account, taken')
+        say('   while verify-r1 held its own code.)')
+
+        # TOLD, NOT HELD: an account made while the other code stands. No rule of the walk says what becomes of it.
+        path = self.vault_key('erin')
+        made = self.tool('create', '-k', path, 'erin')
+        say('   the tool: an account erin, on a P-256 key `erin` made now, stored as alice\'s was (the default checker of its type): exit %d' % made.returncode)
+        if made.returncode != 0:
+            said(made)
+            say('   TOLD, NOT HELD: no such account was made; the words above are the tool\'s.')
+            return
+        say('   the node says of erin\'s record, asked by the walk itself: ' + self.stored('erin'))
+        logged = len(self.claims())
+        told = self.clpsi('login', 'erin')
+        say('   clpsi login erin: exit %d' % told.returncode)
+        said(told)
+        for line in self.claims()[logged:]:
+            say('      clpsi\'s log: ' + line)
+        say('   TOLD, NOT HELD: the node %s that sign-in.' % ('REFUSED' if told.returncode else 'TOOK'))
 
     def vault_gone(self, seconds=10):
         """The vault process of the scratch home, asked to stop: whether the pid it wrote for itself is gone."""
@@ -949,7 +1074,7 @@ class Walk:
 
 
 def main():
-    for needed in (NODE, PSIBASE, PACKAGES):
+    for needed in (NODE, PSIBASE, PACKAGES, MIRROR + '.wasm', MIRROR + '-schema.json'):
         if not os.path.exists(needed):
             sys.exit('CLPSI_NODE has no ' + needed[len(BUILD) + 1:])
     # (clpsi's vault process finds its module beside the program it was started from.)
@@ -997,8 +1122,9 @@ def main():
         say('whose key is stored with another checker than its type\'s default signed in and had a transaction applied; the wallet\'s')
         say('view came to be live; the sign-in screen signed in; an account signed under its active key and under its owner key,')
         say('each claim with the id of its own place; a replaced checker and replaced keys were followed at the next signing; a key')
-        say('no record holds was taken for an account that takes every claim; clpsi\'s log says of every claim where its checker')
-        say('was taken from.')
+        say('no record holds was taken for an account that takes every claim; a checker account was given other code: a key stored')
+        say('before went on signing by the code its record names, and the key no record holds was refused by the code that account')
+        say('holds now; clpsi\'s log says of every claim where its checker was taken from.')
     if PLANTS:
         # A walk with the planted faults in: it ends well only if each of them turned its line red.
         say()

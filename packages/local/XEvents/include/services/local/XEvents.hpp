@@ -168,6 +168,10 @@ namespace LocalService
    /// A socket that sends no token (and was not opened with a credential
    /// in the request) reads as nobody: public events only. That is what an
    /// app's page gets if it opens one itself, since a page has no token.
+   /// This host's session cookie, an account's or a guest's, is no
+   /// credential on a request that names another host's origin
+   /// (`sessionUser`, HttpServerRequest.hpp): a browser sends it with a
+   /// socket that any page of the network opens.
    /// What an app may read of the user's services is decided by the
    /// supervisor, which owns the signed-in socket.
    ///

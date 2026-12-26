@@ -38,6 +38,7 @@ import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
+import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
 import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
@@ -663,9 +664,9 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             if (!waiting || dot < 1) return {};
             const account = waiting.slice(0, dot);
             // The passkey's guest login for the supervisor, left with it: taken with it, and only for the same account.
-            const [whose, key, exp, sig, credentialId] = ((await takeOwnLogin()) ?? "").split(".");
-            const guest = whose === account && /^[0-9a-f]{40,400}$/.test(key ?? "") && /^\d{9,12}$/.test(exp ?? "") && /^[0-9a-f]{128}$/.test(sig ?? "") ? { key, exp: Number(exp), sig } : undefined;
-            return { account, login: waiting.slice(dot + 1), ...(guest ? { guest, credentialId: credentialId ?? "" } : {}) };
+            // WITH THE ID OF WHAT OPENED THE ACCOUNT AND WHICH KIND OF ID IT IS (`byKey`: it stands in for a passkey's,
+            // the account's secret key was typed). A text of any other shape is refused whole: passkey/own-login.ts.
+            return { account, login: waiting.slice(dot + 1), ...readOwnLogin(await takeOwnLogin(), account) };
         }
         case "ks/seal":
         case "ks/open": {

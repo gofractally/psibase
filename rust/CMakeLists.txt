@@ -134,6 +134,22 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No service takes a request's session as it comes: every read of one
+# (RTransact getSession, getUser) in a service's source is passed through
+# sessionUser, is of a token alone, or is a place the script names with its
+# reason (gofractally/psibase#3386). Reads the tracked files, so it needs no
+# build. -unit is the rules' own cases.
+add_test(
+    NAME session-readers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME session-readers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the
@@ -1154,6 +1170,11 @@ add_test(
             TestUiEvents.test_block_in_parts
             TestUiEvents.test_query_over_socket
             TestUiEvents.test_identity_gate
+            TestUiEvents.test_cookie_from_another_hosts_page_is_nobody
+            TestUiEvents.test_token_from_another_hosts_page_is_the_account
+            TestUiEvents.test_cookie_of_the_hosts_own_page_is_the_account
+            TestUiEvents.test_token_after_a_cookie_from_another_hosts_page
+            TestUiEvents.test_guest_cookie_from_another_hosts_page_is_nobody
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )

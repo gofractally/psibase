@@ -411,6 +411,43 @@ class TestUsage(unittest.TestCase):
         wait_for(lambda: pushed(user, 4))
 
     @testutil.psinode_test
+    def test_own_usage_by_cookie(self, cluster):
+        # /me answers whoever asks with that one's own figures, and who asks
+        # is read as every request's session is (`sessionUser`,
+        # services/system/HttpServerRequest.hpp:406-423;
+        # gofractally/psibase#3386): a token in a header is the account from
+        # wherever it is sent; the session cookie is the account unless the
+        # request names another host's origin, which is what a browser sends
+        # for a page of another host, and then nobody asks: the answer is
+        # the address's, as for any client that is not signed in. (Such a
+        # page cannot read the answer in any case: the reply allows the
+        # supervisor's origin alone. The rule is held here all the same, so
+        # that it is one rule everywhere.)
+        #
+        # Fails if the session is taken as it comes (`getUser(request)`, not
+        # passed through `sessionUser`): the last answer is then alice's.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        address = '203.0.113.60'
+        def asks(headers):
+            api = forwarded_api(a, address)
+            api.session.headers.update(headers)
+            return me(api)['identity']
+        def page_of(label):
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
+        bearer = {'Authorization': 'Bearer ' + token}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        self.assertEqual(asks({}), 'ip:' + address)
+        self.assertEqual(asks({**bearer, **page_of(SERVICE)}), 'account:alice')
+        # No Origin, and the host's own: the request names no other host
+        self.assertEqual(asks(cookie), 'account:alice')
+        self.assertEqual(asks({**cookie, **page_of('x-usage')}), 'account:alice')
+        # A page of another host
+        self.assertEqual(asks({**cookie, **page_of(SERVICE)}), 'ip:' + address)
+
+    @testutil.psinode_test
     def test_failed_trial(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])

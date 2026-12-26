@@ -23,6 +23,8 @@ export type ClientPluginErrorCode =
     | "session-ended"
     | "another-account"
     | "unavailable"
+    /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. In Home the dock leads the person to their passkey; do it again afterwards. */
+    | "key-needed"
     /** `seal` / `unseal`: the account's vault is locked in this browser (nobody is asked anything): keep the device's copy and try later. */
     | "locked"
     /** `seal` / `unseal`: not done, and trying again will not help (not this app's, account's or name's data, changed data, too much of it). */

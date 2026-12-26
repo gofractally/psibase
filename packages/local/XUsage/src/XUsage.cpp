@@ -6,6 +6,7 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 #include <algorithm>
@@ -295,7 +296,10 @@ namespace
                               .headers     = request.headers};
       if (chainIsBooted())
       {
-         if (auto user = to<RTransact>().getUser(credentials))
+         // As every reader of a session: a cookie on a request that names
+         // another host's origin is not the account asking (sessionUser).
+         auto session = to<RTransact>().getSession(credentials);
+         if (auto user = http_detail::sessionUser(session.user, session.bearer, request))
             return UsageIdentity::account(*user);
       }
       std::optional<SocketEndpoint> endpoint;

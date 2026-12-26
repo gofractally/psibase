@@ -4,6 +4,7 @@
 #include <psibase/dispatch.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -119,10 +120,16 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    bool          guest = false;
    if (chainIsBooted())
    {
+      // A page of another host of this network passes the check above, and
+      // a browser sends this host's cookie with its socket. That cookie
+      // says nothing at all: not an account (sessionUser), and by the same
+      // judgement (a token in a header, or no other host's origin named)
+      // not a guest the node knows.
       auto session = to<RTransact>().getSession(request);
-      if (session.user)
-         user = *session.user;
-      else
+      auto asking  = http_detail::sessionUser(session.user, session.bearer, request);
+      if (asking)
+         user = *asking;
+      else if (session.bearer || !http_detail::crossOrigin(request))
          guest = !session.guest.empty();
    }
 

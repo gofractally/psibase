@@ -15,6 +15,11 @@
 // The limit is for rounds nobody asked for. (`asked=1` gives a page nothing
 // it did not have: any page can send a browser here without `quiet`, and
 // then the questions are asked.)
+//
+// THE DOCK'S OWN ROUND FOR A DEVICE THAT CANNOT SIGN says `asked=1` too
+// (gofractally/psibase#2905): it is not a press, it is not the quiet round
+// either (it is there to ask for the passkey), and it is held to once for an
+// account in a tab by the dock (Home ui src/key-round.ts).
 
 export const QUIET_KEY = "psibase.sign-in.quiet.v1";
 export const QUIET_MS = 60_000;

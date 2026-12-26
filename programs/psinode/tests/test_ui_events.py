@@ -11,6 +11,7 @@ import json
 import socket
 import struct
 import time
+import types
 from dataclasses import dataclass
 from typing import Optional
 import psio
@@ -79,6 +80,30 @@ def guests_token(real, key, id_, seconds=600):
     no number of an account's row. It expires `seconds` from now.'''
     return token_like(real, key, sub='', gst='guest-1', jti=id_, authSeq=None,
                       exp=int(time.time()) + seconds)
+
+def open_socket(node, url, headers):
+    '''A socket to `url` whose opening request carries `headers`'''
+    # The argument is `additional_headers` in the websockets package's
+    # newer client and `extra_headers` in its older one
+    import inspect
+    from websockets import connect as ws_connect
+    name = ('additional_headers'
+            if 'additional_headers' in inspect.signature(ws_connect).parameters
+            else 'extra_headers')
+    return websockets.unix_connect(node.socketpath, url, **{name: headers})
+
+def guest_session(node):
+    '''The session of a guest: a key that has no account, signed in as a browser's passkey
+    is before its person has an account (POST /guest-login at the transaction service,
+    with what the sign-in page sends). The chain has to hold the key's verifier: the
+    AuthSig package brings it.'''
+    key = PrivateKey()
+    exp = int(time.time()) + 60
+    said = 'psibase guest login\n%s\n%d' % (node.hostname, exp)
+    proof = key.sign_prehashed(hashlib.sha256(said.encode()).digest())
+    with node.post('/guest-login', 'transact', json={'key': key.spki_der().hex(), 'exp': exp, 'sig': proof.hex()}) as reply:
+        reply.raise_for_status()
+        return reply.json()['access_token']
 
 # What a client sends: binary messages, the packed (pssz) EventSocketRequest
 # of services/local/XEvents.hpp. Nothing on this socket is JSON.
@@ -193,15 +218,7 @@ class TestUiEvents(unittest.TestCase):
         def connect(token=None):
             if not token:
                 return websockets.unix_connect(a.socketpath, url)
-            headers = {'Authorization': 'Bearer ' + token}
-            # The argument is `additional_headers` in the websockets
-            # package's newer client and `extra_headers` in its older one
-            import inspect
-            from websockets import connect as ws_connect
-            name = ('additional_headers'
-                    if 'additional_headers' in inspect.signature(ws_connect).parameters
-                    else 'extra_headers')
-            return websockets.unix_connect(a.socketpath, url, **{name: headers})
+            return open_socket(a, url, {'Authorization': 'Bearer ' + token})
         def push(method, data, sender='alice'):
             return asyncio.to_thread(transact.push_action, sender, EMITTER, method, data)
 
@@ -943,6 +960,188 @@ class TestUiEvents(unittest.TestCase):
             await ws.send(request(token='not-a-token', subscribe=filters([{'service': EMITTER}])))
             with self.assertRaises(websockets.exceptions.ConnectionClosed):
                 await asyncio.wait_for(ws.recv(), 10)
+
+    # WHO A SOCKET IS WHEN IT OPENS (gofractally/psibase#3386). The opening
+    # request is read as every other request's session is, by `sessionUser`
+    # (packages/system/HttpServer/include/services/system/
+    # HttpServerRequest.hpp:406-423): a token in the Authorization header is
+    # the account, from wherever it is sent; a session cookie is the account
+    # unless the request names the origin of another host (`crossOrigin`,
+    # :389-404), and then it is nobody's. A browser sends a host's cookie
+    # with a socket that a page of any host of the same network opens:
+    # whether a cookie is sent goes by the registrable domain, so
+    # `SameSite=Strict` does not keep it back (by the specification; no
+    # browser is run here). Four cases share what follows.
+    def socket_owners(self, cluster):
+        '''A node with the emitter and x-events, and what the cases ask with: a session
+        of alice's and one of bob's, the origin of a host's page, a socket subscribed to
+        the emitter, three events, and what a socket was sent of them.'''
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        def page_of(label):
+            return 'https://%s.%s' % (label, a.hostname)
+        def cookie(token):
+            return {'Cookie': '__Host-SESSION=' + token}
+        async def listen(ws, token=None):
+            # Says who it is first, if it is given a token to say it with
+            listener = Listener(ws)
+            if token is not None:
+                await listener.sign_in(token)
+            await listener.subscribe([{'service': EMITTER}])
+            return listener
+        async def emit():
+            # One event for alice, one for bob, one for everybody, in that order
+            for method, data in (('priv', {'bit': 0, 'audience': ['alice'], 'text': 'for alice'}),
+                                 ('priv', {'bit': 0, 'audience': ['bob'], 'text': 'for bob'}),
+                                 ('pub', {'bit': 0, 'text': 'for all'})):
+                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def sent(listener):
+            # Up to the public one, which every socket is sent and is the last
+            texts = []
+            while 'for all' not in texts:
+                texts += [text for text, _, _ in await listener.texts(1)]
+            return texts
+        return types.SimpleNamespace(
+            a=a, url=websocket_url(a, '/subscribe', service='x-events'),
+            alice=transact.login('alice'), bob=transact.login('bob'),
+            page_of=page_of, cookie=cookie, listen=listen, emit=emit, sent=sent)
+
+    @testutil.psinode_test
+    async def test_cookie_from_another_hosts_page_is_nobody(self, cluster):
+        # THE FAULT. A page of another app opens the socket and the browser
+        # sends x-events' own session cookie with it. That socket is nobody:
+        # it is sent what is public, and nothing addressed to the account
+        # the cookie names.
+        #
+        # Fails if the opening request's session is taken as it comes
+        # (`getSession(request).user`, not passed through `sessionUser`):
+        # the socket is then sent 'for alice' as well.
+        t = self.socket_owners(cluster)
+        page = {'Origin': t.page_of(SERVICE), **t.cookie(t.alice)}
+        async with open_socket(t.a, t.url, {}) as ws_known, open_socket(t.a, t.url, page) as ws_page:
+            known = await t.listen(ws_known, t.alice)
+            other = await t.listen(ws_page)
+            await t.emit()
+            # (the event for alice was sent: a socket that is alice has it)
+            self.assertEqual(await t.sent(known), ['for alice', 'for all'])
+            self.assertEqual(await t.sent(other), ['for all'])
+
+    @testutil.psinode_test
+    async def test_token_from_another_hosts_page_is_the_account(self, cluster):
+        # A token is the account from wherever it is sent, since whoever
+        # attaches one means it: in the Authorization header of the opening
+        # request, and as the first message on the socket (what the
+        # supervisor's page does, whose host is not x-events').
+        #
+        # Fails if a socket that another host's page opens is nobody
+        # whatever it carries: `sessionUser` not told of the header
+        # (`bearer`), such an opening request refused, or the token message
+        # not taken on such a socket.
+        t = self.socket_owners(cluster)
+        page = {'Origin': t.page_of(SERVICE)}
+        header = {'Authorization': 'Bearer ' + t.alice, **page}
+        async with open_socket(t.a, t.url, header) as ws_header, open_socket(t.a, t.url, page) as ws_message:
+            by_header = await t.listen(ws_header)
+            by_message = await t.listen(ws_message, t.bob)
+            await t.emit()
+            self.assertEqual(await t.sent(by_header), ['for alice', 'for all'])
+            self.assertEqual(await t.sent(by_message), ['for bob', 'for all'])
+
+    @testutil.psinode_test
+    async def test_cookie_of_the_hosts_own_page_is_the_account(self, cluster):
+        # The rule is `crossOrigin`'s (HttpServerRequest.hpp:389-404): a
+        # request with no Origin names no other host (:393-395), and neither
+        # does one whose Origin is the host that is asked (:399-403). On
+        # both, `sessionUser` gives the cookie's account (:420-422). The
+        # first is a client that is not a browser, which holds the token
+        # itself; the second a page served at x-events' own host.
+        #
+        # Fails if the cookie is no longer read when the socket opens (the
+        # account taken from a header only), or if a request that names no
+        # origin is held to be another host's.
+        t = self.socket_owners(cluster)
+        own = {'Origin': t.page_of('x-events'), **t.cookie(t.bob)}
+        async with open_socket(t.a, t.url, t.cookie(t.alice)) as ws_none, open_socket(t.a, t.url, own) as ws_own:
+            no_origin = await t.listen(ws_none)
+            own_page = await t.listen(ws_own)
+            await t.emit()
+            self.assertEqual(await t.sent(no_origin), ['for alice', 'for all'])
+            self.assertEqual(await t.sent(own_page), ['for bob', 'for all'])
+
+    @testutil.psinode_test
+    async def test_token_after_a_cookie_from_another_hosts_page(self, cluster):
+        # The cookie of a socket that another host's page opened is
+        # nobody's. A token the socket then sends is the person speaking:
+        # from then on the socket is that account, which is not the cookie's
+        # (alice's here) and not nobody.
+        #
+        # Fails if a socket that opened as nobody for its origin stays so
+        # (the token message refused, or not taken), or if the cookie's
+        # account is kept over the token's.
+        t = self.socket_owners(cluster)
+        page = {'Origin': t.page_of(SERVICE), **t.cookie(t.alice)}
+        async with open_socket(t.a, t.url, page) as ws:
+            other = await t.listen(ws, t.bob)
+            await t.emit()
+            self.assertEqual(await t.sent(other), ['for bob', 'for all'])
+
+    @testutil.psinode_test
+    async def test_guest_cookie_from_another_hosts_page_is_nobody(self, cluster):
+        # A GUEST'S COOKIE says no more than an account's. On a node that
+        # answers only whom it can bill, a guest (a passkey with no account
+        # yet) is told of the chain's blocks and nothing else, and nobody is
+        # told nothing. A cookie that a browser sent with a socket another
+        # host's page opened is not the visitor speaking: such a socket is
+        # nobody, and is refused what nobody is refused. A page of any app
+        # would otherwise have a guest's standing for the asking.
+        #
+        # Where the session is the visitor speaking it is a guest's, as
+        # before: a token (in the header, or in a message), and the cookie on
+        # a request that names no other host (`crossOrigin`,
+        # HttpServerRequest.hpp:389-404).
+        #
+        # Fails if the guest is read from the opening request's session as
+        # it comes: the last socket below is then told of blocks.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        guest = guest_session(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        cookie = {'Cookie': '__Host-SESSION=' + guest}
+        def page_of(label):
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+        async def told_of_blocks(headers, token=None):
+            '''Whether a socket that opens with these headers (and then says this token,
+            if any) may listen to the chain's blocks: if not, the node closes it.'''
+            async with open_socket(a, url, headers) as ws:
+                if token is not None:
+                    await ws.send(request(token=token))
+                await ws.send(request(subscribe=filters([{'service': 'transact'}])))
+                try:
+                    kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+                except websockets.exceptions.ConnectionClosed:
+                    return False
+                self.assertEqual(kind, SUBSCRIBED)
+                return True
+
+        # Nobody is told nothing on this node, wherever the socket is opened from
+        self.assertFalse(await told_of_blocks({}))
+        self.assertFalse(await told_of_blocks(page_of(SERVICE)))
+        # The guest by a token, from wherever it is sent
+        self.assertTrue(await told_of_blocks(page_of(SERVICE), token=guest))
+        self.assertTrue(await told_of_blocks({'Authorization': 'Bearer ' + guest, **page_of(SERVICE)}))
+        # The guest by the cookie, on a request that names no other host
+        self.assertTrue(await told_of_blocks(cookie))
+        self.assertTrue(await told_of_blocks({**cookie, **page_of('x-events')}))
+        # The cookie with a socket that a page of another host opens: nobody
+        self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
 
     @testutil.psinode_test
     async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):

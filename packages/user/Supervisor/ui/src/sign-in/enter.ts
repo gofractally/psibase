@@ -170,7 +170,7 @@ export const lastStep = (appOrigin: string, from: URLSearchParams, sealedGrant?:
 export const vaultPageAddress = (
     vaultOrigin: string,
     from: URLSearchParams,
-    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string; signer?: string },
+    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string; signer?: string; byKey?: boolean },
 ): string => {
     const enter = from.get("enter");
     return `${vaultOrigin}/grant.html?${new URLSearchParams({
@@ -190,6 +190,10 @@ export const vaultPageAddress = (
         // The vault's frame in THIS page keeps no key of the account's and gave a request for one to be carried to it
         // (passkey.ts `vaultKeyRequest`): passed on as it came, as `enter` is.
         ...(to.signer ? { signer: to.signer } : {}),
+        // THE ACCOUNT SIGNS IN HERE WITH ITS SECRET KEY (`byKey`: this browser's record, device.ts `signsInHere`): where
+        // the vault's page has to ask for what opens the account, it asks for the key, and names no passkey by the id
+        // its vault was made with, which stands in for one (Vault enter/passkey-visit.ts; gofractally/psibase#3310).
+        ...(to.byKey ? { other: "1" } : {}),
         return: to.back,
     })}`;
 };
