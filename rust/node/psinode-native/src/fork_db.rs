@@ -508,7 +508,10 @@ impl BlockHeaderState {
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
         // Every header has the root of the deployment tree, the first
-        // block's too: a block without it is not held.
+        // block's too: a block without it gets no state, and so is never
+        // executed. (Where a block arrives, `insert_decoded`, the block
+        // itself is kept before this is asked, as before any failure
+        // here: it stays known, with no state, until it is collected.)
         crate::header_validation::deployment_root(&info.header)?;
         let mut result = BlockHeaderState {
             info,

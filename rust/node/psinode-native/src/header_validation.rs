@@ -39,8 +39,8 @@ pub const NO_DEPLOYMENT_ROOT: &str = "the header has no deploymentRoot";
 /// header, or the refusal.
 ///
 /// It is asked at every place a header is taken: where a block's header
-/// is read before the block is held (`BlockHeaderState::next`) and where
-/// the block is executed (`BlockContext::start_block`); where a light
+/// is read, before the block has a state (`BlockHeaderState::next`), and
+/// where the block is executed (`BlockContext::start_block`); where a light
 /// record's header is read (`read_light_header`); where a header comes
 /// before a snapshot (`ForkDb::push_light_header`) and from a snapshot's
 /// file (psinode `load_snapshot.rs`); where a state is taken as the state

@@ -770,21 +770,36 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     owner.join().unwrap();
 }
 
-/// A HEADER WITHOUT THE ROOT OF THE DEPLOYMENT TREE IS REFUSED BEFORE ITS
-/// BLOCK IS HELD OR EXECUTED: a chain's first block and a later one alike.
+/// A HEADER WITHOUT THE ROOT OF THE DEPLOYMENT TREE IS REFUSED WHERE IT IS
+/// READ, AND ITS BLOCK IS NEVER EXECUTED: a chain's first block and a
+/// later one alike. The block gets no state. The fork database knows the
+/// block itself by then, as it knows any block whose header it refuses,
+/// so the same block sent again is skipped: it has no state still.
 /// (This file's executor computes no root: which root a block must have is
 /// `tests/deployment_root.rs`.)
 #[test]
 fn a_header_without_the_deployment_root_is_refused_before_execution() {
     const NO_ROOT: &str = "the header has no deploymentRoot";
+    // What is left of a block whose header was refused: the block is
+    // known and has no state, also when it is sent again.
+    fn known_without_a_state(c: &mut Chain, block: &SignedBlock) {
+        let id = id_of(block);
+        for sent_again in [false, true] {
+            if sent_again {
+                assert_eq!(c.db.insert_block(block.clone()), Ok((None, false)));
+            }
+            assert!(c.db.get(&id).unwrap().is_some(), "the block is known");
+            assert!(c.db.get_state(&id).is_none(), "the block has no state");
+        }
+    }
     let mut c = chain("no-root");
     let mut first = block(&GENESIS, 2, 1, 0, 1);
     first.block.header.deploymentRoot = None;
     let error =
         c.db.insert_block(first.clone())
-            .expect_err("a first block without the root was held");
+            .expect_err("a first block without the root was taken");
     assert!(error.to_string().contains(NO_ROOT), "{error}");
-    assert!(c.db.get_state(&id_of(&first)).is_none());
+    known_without_a_state(&mut c, &first);
     first.block.header.deploymentRoot = Some(psibase::deployments::empty());
     let id = id_of(&first);
     assert_eq!(c.insert(&first), (Some(id), true));
@@ -793,9 +808,9 @@ fn a_header_without_the_deployment_root_is_refused_before_execution() {
     next.block.header.deploymentRoot = None;
     let error =
         c.db.insert_block(next.clone())
-            .expect_err("a block without the root was held");
+            .expect_err("a block without the root was taken");
     assert!(error.to_string().contains(NO_ROOT), "{error}");
-    assert!(c.db.get_state(&id_of(&next)).is_none());
+    known_without_a_state(&mut c, &next);
     next.block.header.deploymentRoot = Some([4; 32]);
     assert_eq!(c.insert(&next), (Some(id_of(&next)), true));
 }

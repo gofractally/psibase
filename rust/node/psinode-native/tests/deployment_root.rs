@@ -2356,10 +2356,12 @@ const NO_ROOT: &str = "the header has no deploymentRoot";
 /// HAS NO ROOT IS NOT TAKEN. Nothing is set for the node that makes the
 /// chain here: its first block has the root of the tree that block's own
 /// writes leave. A node that is sent a block with the member taken out of
-/// its header refuses it where the header is read, before the block is
-/// held: the first block of a chain and a later one alike. And the code
-/// that executes a block refuses such a block itself, whoever hands it
-/// one, before it applies anything of it.
+/// its header refuses it where the header is read: the first block of a
+/// chain and a later one alike. Such a block gets no state and is never
+/// executed. (The fork database knows the block itself by then, as it
+/// knows any block whose header it refuses; sent again it is skipped and
+/// has no state still.) And the code that executes a block refuses such a
+/// block itself, whoever hands it one, before it applies anything of it.
 #[test]
 fn a_block_whose_header_has_no_root_is_not_taken() {
     let mut a = Node::new("rule-producer");
@@ -2391,11 +2393,20 @@ fn a_block_whose_header_has_no_root_is_not_taken() {
             panic!("{what}: the block was taken: {result:?}");
         };
         assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
-        assert_eq!(node.head(), head, "{what}");
-        assert!(
-            node.db.get_state(&id_of(block)).is_none(),
-            "{what}: the block is not held"
-        );
+        for sent_again in [false, true] {
+            if sent_again {
+                assert_eq!(node.receive(block), Ok(None), "{what}, sent again");
+            }
+            assert_eq!(node.head(), head, "{what}");
+            assert!(
+                node.db.get(&id_of(block)).unwrap().is_some(),
+                "{what}: the block is known"
+            );
+            assert!(
+                node.db.get_state(&id_of(block)).is_none(),
+                "{what}: the block has no state"
+            );
+        }
     };
     // Where a block is executed: a block context given such a block.
     let executes = |node: &Node, block: &SignedBlock, what: &str| {
