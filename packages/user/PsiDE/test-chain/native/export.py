@@ -59,6 +59,11 @@ def verify(fixture, manifest):
     # This enforces the same exact service set even if two packages have the
     # same version or Cargo happened to regenerate one of the service modules.
     hashes = {x['account']: x['sha256'] for x in manifest['services']}
+    # generate.rs checks every stored stream against its native code row
+    # before comparing the inflated service with the package's raw Wasm.
+    stored = fixture["storedCodeHashes"]
+    if hashes.keys() != stored.keys() or any(len(bytes.fromhex(h)) != 32 for h in stored.values()):
+        raise ValueError("Missing or malformed stored code hashes")
     if hashes != fixture['codeHashes']:
         names = sorted(set(hashes) | set(fixture['codeHashes']))
         changed = [n for n in names if hashes.get(n) != fixture['codeHashes'].get(n)]

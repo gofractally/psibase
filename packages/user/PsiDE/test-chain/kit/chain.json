@@ -1,6 +1,6 @@
 {
   "suite": "tickets",
-  "kit": "afe4b1afbc97c761f1ab765f24cf0cdb01b1782db6dbccf87249681acb78f4bc",
+  "kit": "ce1d5093166e73d658b24e06cb43516b3a9b7734ad3f1fdd4ac813721550e566",
   "steps": [
     {
       "run": "Create a one-seat event",
@@ -14,9 +14,9 @@
             "title": "Winter market",
             "venue": "Clocktower",
             "zone": "UTC",
-            "starts": 1700000043,
-            "ends": 1700086443,
-            "sale": 1700000042,
+            "starts": 1700000035,
+            "ends": 1700086435,
+            "sale": 1700000034,
             "capacity": 1,
             "prices": [
               {
@@ -563,7 +563,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 1
           }
         }
@@ -580,7 +580,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 2
           }
         }
@@ -597,7 +597,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 3
           }
         }
@@ -614,7 +614,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1699999983,
+            "issued": 1699999975,
             "scan": 4
           }
         }
@@ -631,7 +631,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 5
           }
         }
@@ -648,7 +648,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000044,
+            "issued": 1700000036,
             "scan": 6
           }
         }
@@ -665,7 +665,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 7
           }
         }
@@ -682,7 +682,7 @@
           "args": {
             "event": 1,
             "id": 98655463,
-            "issued": 1700000043,
+            "issued": 1700000035,
             "scan": 8
           }
         }

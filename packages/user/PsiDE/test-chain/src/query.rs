@@ -5,8 +5,7 @@ use psibase::{HttpReply, HttpRequest, ServerWrapper, ServiceWrapper};
 use psio::graphql::{self, service::Published};
 use std::rc::Rc;
 
-// Raw host requests from the broker. The pinned Accounts module is from
-// before its PQL endpoint, so clients must use its legacy text route.
+// Compile text through each service's published PQL schema, as the node does.
 #[cfg(feature = "live")]
 pub fn serve(
     vm: &Rc<Runtime>,
@@ -18,19 +17,15 @@ pub fn serve(
     trace: &mut Vec<String>,
 ) -> R<(u16, Vec<u8>)> {
     let reply = match path {
-        "/pql-schema" | "/pql" if service == "accounts" => return Ok((404, Vec::new())),
         "/pql-schema" if body.is_empty() => request(vm, state, service, user, None, trace)?,
         "/pql" => request(vm, state, service, user, Some(body), trace)?,
         "/graphql" => {
             let text = std::str::from_utf8(&body).map_err(err)?;
             limit(text, 16384, 128)?;
-            if service != "accounts" {
-                return Ok((
-                    200,
-                    compile_and_read(vm, state, service, user, text, trace)?.into_bytes(),
-                ));
-            }
-            request(vm, state, service, user, Some(body), trace)?
+            return Ok((
+                200,
+                compile_and_read(vm, state, service, user, text, trace)?.into_bytes(),
+            ));
         }
         _ => return Err("Unsupported RPC path".into()),
     };
@@ -58,10 +53,10 @@ fn request(
     body: Option<Vec<u8>>,
     trace: &mut Vec<String>,
 ) -> R<HttpReply> {
-    let (method, path, content) = match (service, body.is_some()) {
-        ("accounts", true) => ("POST", "/graphql", "application/graphql"),
-        (_, true) => ("POST", "/pql", "application/octet-stream"),
-        (_, false) => ("GET", "/pql-schema", ""),
+    let (method, path, content) = if body.is_some() {
+        ("POST", "/pql", "application/octet-stream")
+    } else {
+        ("GET", "/pql-schema", "")
     };
     let req = HttpRequest {
         host: format!("{service}.psibase.io"),

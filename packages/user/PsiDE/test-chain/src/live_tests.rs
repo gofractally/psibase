@@ -113,7 +113,7 @@ fn live_node_rpc_and_reset() {
     let mut s = None;
     let init = request(&mut s, json!({"op":"boot","now":now,"seed":true}));
     assert_eq!(init["clock"], now);
-    for service in ["tokens", "nft", "tickets"] {
+    for service in ["tokens", "nft", "tickets", "accounts"] {
         let response = request(
             &mut s,
             json!({"op":"query","now":now,"user":"bob","service":service,"path":"/pql-schema"}),

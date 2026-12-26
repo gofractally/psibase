@@ -14,9 +14,9 @@ The scripted runner is a scoped test environment. Genesis, peer networking, cons
 
 ## Transaction compatibility
 
-The native fixture selects the transaction encoding for historical replay. Historical captures omit `transactionFormat` and use a block suffix. A `SignedHead` capture uses the SDK's current TAPoS header, a proof budget for the test chain's default gas schedule and a signing hash that includes the entire head block ID. Both paths retain the hash of the packed transaction as its ID. Scripts and live requests cannot select the format or provide the head.
+The pinned native fixture uses `SignedHead` with the SDK's current TAPoS header, a proof budget for the test chain's default gas schedule and a signing hash that includes the entire head block ID. Historical captures omit `transactionFormat` and use a block suffix. Both paths retain the hash of the packed transaction as its ID. Scripts and live requests cannot select the format or provide the head.
 
-Run both paths with the WASI runner installed.
+Run the pinned scenario and the interactive tests with the WASI runner installed.
 
 ```sh
 CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test --locked --release --target wasm32-wasip1 -p pside-test-chain --lib --features live
@@ -31,7 +31,7 @@ The wire tests round-trip captured inputs, check the current transaction IDs and
 Build the browser library with `--features live`. Its `chain_live` entry point shares the JSON input buffer and result encoding with `chain_test`. The worker owns the ledger and the fixed test identity at each call. Switching account replaces the client session and its subscriptions while keeping the same worker ledger. Booting again creates a clean ledger. Closing the worker discards it.
 
 - `boot` takes Unix seconds in `now` and an optional boolean `seed`. In Tickets mode, Alice, Bob, Carol, Door and Other each start with 100.00 of token #1. The optional sample is an open 24-seat event organized by Alice with Door assigned.
-- `query` takes `now`, `user` (empty for anonymous), `service`, `path` and a hex `body`. Tickets, NFT and Tokens use their own pinned PQL servers. The mirrored Accounts module supports legacy GraphQL text. Each read runs in an isolated fork. The HTTP service uses a fixed local root host and RPCs can read write-only history. This snapshot includes balances and omits pre-boot transfer history.
+- `query` takes `now`, `user` (empty for anonymous), `service`, `path` and a hex `body`. Tickets, NFT, Tokens and Accounts use their own pinned PQL servers. The host compiles GraphQL text against each published schema. Each read runs in an isolated fork. The HTTP service uses a fixed local root host and RPCs can read write-only history. This snapshot includes balances and omits pre-boot transfer history.
 - `submit` takes `now`, `user`, packed `actions` and optional `evidence`. The worker supplies the sender to every action. Accepted submissions advance a synthetic local header and run Transact's startBlock for the next TAPoS reference. Failed submissions commit neither ledger changes nor events. The broker filters UI events by service and audience before delivery. Each body contains the stamped service, type and data. The host clock can move forward while different submissions in the same second keep distinct blocks.
 
 The extra hashes in `kit/live.json` cover the network's HTTP service and the three additional query modules. Verify them with `python3 packages/user/PsiDE/test-chain/prepare.py "$PSIBASE_PACKAGE_DIR" --live`. The original scenario lock and CLI report remain independent of these browser RPC inputs.
@@ -62,9 +62,10 @@ In addition to the Transact selection above, the worker retains the kit’s test
 
 ## Rebuilding
 
-Read [native/README.md](native/README.md) to verify the test snapshot or capture a new one. A build from the checked-in kit needs no node or package server. Use the matching Psibase checkout and Rust toolchain with wasm32-wasip1 and Wasmtime. These commands run from the repository root. Set PSIDE_DIR to the independent browser source folder.
+Read [native/README.md](native/README.md) to verify the test snapshot or capture a new one. A build from the checked-in kit needs no node or package server. Use the matching Psibase checkout and Rust toolchain with wasm32-wasip1 and Wasmtime. These commands run from the repository root. The IDE source folder must be next to `test-chain` for the final steps.
 
 ```sh
+export PSIDE_DIR="$PWD/packages/user/PsiDE/ide"
 export CARGO_TARGET_DIR="$PWD/build/target-plugin"
 mkdir -p "$CARGO_TARGET_DIR"
 export CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime
@@ -76,9 +77,13 @@ cargo build --locked --manifest-path packages/user/Cargo.toml --release --target
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_test_chain.wasm" "$PSIDE_DIR/sdk/test-chain.wasm"
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_client_plugin.wasm" "$PSIDE_DIR/client/client-plugin.wasm"
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_cli_view.wasm" "$PSIDE_DIR/cli/cli.wasm"
-cp packages/user/PsiDE/test-chain/kit/chain.json "$PSIDE_DIR/examples/tickets/test/"
+cargo build --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --lib --features debug-hooks
+cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_test_chain.wasm" "$PSIDE_DIR/sdk/debug-service.wasm"
+# Use --update only after reviewing a new capture.
+node "$PSIDE_DIR/prepare-test-kit.mjs" --update
+node "$PSIDE_DIR/prepare-test-kit.mjs"
 node "$PSIDE_DIR/examples.mjs"
 sh "$PSIDE_DIR/test-chain.sh"
 ```
 
-Create the target directory before redirecting the generated script if this is a fresh build. When intentionally changing kits, review and replace the editable script after generation, then run the comparison again. Refresh the offline launcher's chain ID in the new kit too. Browser packaging and regression tests are in the independent source archive.
+Create the target directory before redirecting the generated script if this is a fresh build. When intentionally changing kits, review and replace the editable script after generation, then run the comparison again. The IDE preparation script updates both example scenarios and the chain ID in `test-chain.sh`. Omit `--update` for a read-only check. Save the live runner before building the debug runner because both builds produce the same filename.

@@ -250,6 +250,7 @@ fn pside_scenario() -> Result<(), psibase::Error> {
         account!("terms").value.to_string(),
     );
     let mut services = BTreeMap::new();
+    let mut stored = BTreeMap::new();
     for a in [
         TICKETS,
         account!("tickets+1"),
@@ -266,7 +267,17 @@ fn pside_scenario() -> Result<(), psibase::Error> {
         let code = chain
             .kv_get::<CodeRow, _>(DbId::Native, &code_key(a))?
             .unwrap();
-        services.insert(a.to_string(), hx(&code.codeHash));
+        // The ledger commits to the Brotli stream. The package mirror and
+        // the interpreter commit to the original, inflated Wasm module.
+        let key = code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
+        let row = chain
+            .kv_get::<CodeByHashRow, _>(DbId::Native, &key)?
+            .expect("missing native code");
+        assert_eq!(row.key(), key);
+        assert_eq!(sha256(&row.code), code.codeHash);
+        let module = row.module().expect("invalid stored module");
+        services.insert(a.to_string(), hx(&sha256(&module)));
+        stored.insert(a.to_string(), hx(&code.codeHash));
     }
     let mut steps = Vec::new();
     let host = Wrapper::pack_from(HOST);
@@ -550,7 +561,7 @@ fn pside_scenario() -> Result<(), psibase::Error> {
         })
         .map(|e| json!({"service":e.service.to_string(),"kind":e.kind,"bytes":hx(&e.event)}))
         .collect::<Vec<_>>();
-    let result = json!({"transactionFormat":"SignedHead","seed":seed,"steps":steps,"accounts":accounts,"clock":start,"chainId":hx(&st.chainId),"block":st.current.blockNum,"token":token,"nft":NFT,"codeHashes":services,"pass":hx(&code),"events":events});
+    let result = json!({"transactionFormat":"SignedHead","seed":seed,"steps":steps,"accounts":accounts,"clock":start,"chainId":hx(&st.chainId),"block":st.current.blockNum,"token":token,"nft":NFT,"codeHashes":services,"storedCodeHashes":stored,"pass":hx(&code),"events":events});
     println!("PSIDE_JSON_START{}PSIDE_JSON_END", result);
     Ok(())
 }

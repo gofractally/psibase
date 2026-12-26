@@ -533,6 +533,22 @@ pub fn generate_script() -> R<String> {
 mod tests {
     use super::*;
     #[test]
+    fn pinned_code_identities() {
+        let fixture: Value = serde_json::from_slice(kit::FIXTURE).unwrap();
+        assert_eq!(fixture["transactionFormat"], "SignedHead");
+        let stored = fixture["storedCodeHashes"].as_object().unwrap();
+        let raw = fixture["codeHashes"].as_object().unwrap();
+        assert_eq!(stored.len(), raw.len());
+        for (account, module) in raw {
+            let stream = stored[account].as_str().unwrap();
+            assert_eq!(hex(stream).unwrap().len(), 32);
+            assert_ne!(
+                module, stream,
+                "expected a separate stored hash for {account}"
+            );
+        }
+    }
+    #[test]
     fn pinned_scenario() {
         assert_eq!(generate_script().unwrap(), SCRIPT);
         let report = run(SCRIPT).unwrap();

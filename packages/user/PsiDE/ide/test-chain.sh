@@ -11,6 +11,6 @@ export CLPSI_HOME
 trap 'rm -rf -- "$CLPSI_HOME"' EXIT
 unset PSIBASE_TOKEN PSIBASE_CA CLPSI_PASSPHRASE
 # The transport is intentionally disconnected. Only local Wasm can be loaded.
-printf '%s\n' '{"api":"http://pside.localhost","proxy":"unix:offline.sock","ca":null,"chain":"000000027ef905cd6f42a86d923fb96f89944beca3e6f9d4f1b8019dcded7ecc","user":null,"token":null,"key":null}' > "$CLPSI_HOME/session.json"
+printf '%s\n' '{"api":"http://pside.localhost","proxy":"unix:offline.sock","ca":null,"chain":"00000002cbee70b53881422fb24d18db724b2fa69c5b8c3531f4874ffda13b42","user":null,"token":null,"key":null}' > "$CLPSI_HOME/session.json"
 if [ "$#" -eq 0 ]; then set -- tickets; fi
 clpsi --proxy "unix:$CLPSI_HOME/offline.sock" --dev "pside=$base" pside test "$@"
