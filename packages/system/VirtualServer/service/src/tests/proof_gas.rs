@@ -248,9 +248,16 @@ fn a_time_over_the_largest_the_service_bills_fails_the_transaction(
 // for it, so no charge is held to anybody's fuel. All the test's charges
 // are in ONE block. Two fill the sum past three quarters of 64 bits (the
 // largest time one transaction is billed, 2^63 - 1 ns, and 2^62 ns); a
-// third of 2^63 - 1 ns is over whatever else the block's own
-// transactions added, and is the one refused. A charge that fits is
-// taken after it.
+// third of 2^63 - 2 ns is over whatever else the block's own
+// transactions added (at most 2^62 ns is left), and is the one refused.
+// A charge that fits is taken after it.
+// NO TWO CHARGES HERE ARE THE SAME CALL. In one block the same call is
+// the same transaction (the same expiration, reference block and
+// action), and `transact` refuses a transaction it has applied, with
+// `duplicate transaction`, before anything of it runs. A third charge of
+// the first one's amount would be refused for that and never reach the
+// sum: so this test was first written, and so it could not have turned
+// green.
 // WHAT THIS DOES NOT SHOW: that a block's start begins a new sum
 // (`RateLimitPricing::new_block`; read, not run here).
 // FAULT THIS CATCHES: the sum added with a plain `+=`, which the
@@ -278,11 +285,10 @@ fn the_time_billed_in_a_block_never_wraps(mut chain: Chain) -> Result<(), psibas
         "{before}"
     );
 
-    assert!(before.checked_add(LARGEST).is_none());
-    assert_error(
-        charge(&chain, LARGEST, 0),
-        "CPU usage of the block overflow",
-    );
+    // (Not `LARGEST` again: see above.)
+    const OVER: u64 = LARGEST - 1;
+    assert!(before.checked_add(OVER).is_none());
+    assert_error(charge(&chain, OVER, 0), "CPU usage of the block overflow");
     assert_eq!(used(&chain), before, "the refused charge left nothing");
 
     charge(&chain, 1, 0).get()?;
