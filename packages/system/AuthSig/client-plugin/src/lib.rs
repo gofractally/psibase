@@ -107,17 +107,25 @@ pub enum Asked<'a> {
 
 /// THE ONE READ OF THE KEY SERVICE: the records `asked` names.
 ///
-/// NOT BUILT. It waits for packages/system/AuthSig/schema.bin and for the
-/// request and answer bytes of
-/// packages/system/AuthSig/test/vectors/record-pql.json: the key service
-/// answers a key's `checker` (its 8 bytes) to a compiled query, which is
-/// prepared against the first file and held to the second, and neither is
-/// written yet. Until then nothing is read: no query is made up here, the
-/// text door is not asked in its place, and the member the service no
-/// longer answers (`verifier`) is not asked. What the read that was here
-/// did, and the one that comes must do: a refusal that begins `permission
-/// denied` is the failure [`kind::NOT_SIGNED_IN`]; a partner's lists are
-/// read whole (they are short: at most 20 pages of 100).
+/// NOT BUILT. What is asked is the key service's query side,
+/// `auth-sig+1`: the package takes it from the one build there is of it,
+/// written in C++ (`../../src/RAuthSig.cpp`), beside the Rust build of
+/// the service. By that file as it is in this tree (read, not run here)
+/// it answers a key's `checker` (its 8 bytes) to a compiled query, and
+/// the member `verifier` is gone from it: a reader that asks it is
+/// refused. The compiled query is prepared against
+/// packages/system/AuthSig/schema.bin (not in the tree yet) and held to
+/// the request and answer bytes of
+/// packages/system/AuthSig/test/vectors/record-pql.json (the file is in
+/// the tree with its cases; the bytes are written by the query service's
+/// own test, which has not run). Until then nothing is read: no query is
+/// made up here, the text door is not asked in its place, and `verifier`
+/// is not asked. What the read that was here did, and the one that comes
+/// must do: a refusal that begins `permission denied` is the failure
+/// [`kind::NOT_SIGNED_IN`]; a partner's lists are read whole (they are
+/// short: at most 20 pages of 100); and a key whose stored id is 8 zero
+/// bytes is refused in words (they name no code), as the reader of the
+/// node's list of checkers refuses such an entry.
 async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
     let _ = asked;
     Err(Error::new(

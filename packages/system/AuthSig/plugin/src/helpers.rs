@@ -80,15 +80,28 @@ pub enum Asked<'a> {
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
 /// checker as the 8 bytes of its code's id.
 ///
-/// NOT BUILT. The key service's query side answers a key's `checker` as
-/// bytes by a compiled query, and no longer answers `verifier`. The body of
-/// this function waits for the two files that query is made and held to:
-/// `packages/system/AuthSig/schema.bin` and
-/// `packages/system/AuthSig/test/vectors/record-pql.json`. Until it is
-/// written nothing is asked: not `verifier` (a checker is not read as an
-/// account's name), and not `checker` by another door. What the read must
-/// keep when it is written: the two lists are answered to the partner's own
-/// session alone and are read whole, page after page.
+/// NOT BUILT. What is asked is the key service's query side, `auth-sig+1`.
+/// The package (`AuthSigService`, the root CMakeLists.txt) takes the service
+/// `auth-sig` from its Rust build (`../../service-rs`) and the query side
+/// from the one build there is of it, written in C++ (`../../src/
+/// RAuthSig.cpp`). By that file, as it is in this tree (read, not run
+/// here): every key is answered with `checker`, the 8 bytes of the id
+/// stored with it, at both of its doors (a compiled query, `POST /pql`,
+/// answered in bytes; and GraphQL text); and the member `verifier` is gone
+/// from the query, so a reader that asks it is refused (no such field).
+///
+/// The body of this function waits for the two files a compiled query is
+/// prepared against and held to: `packages/system/AuthSig/schema.bin`
+/// (not in the tree yet) and the request and answer bytes of
+/// `packages/system/AuthSig/test/vectors/record-pql.json` (the file is in
+/// the tree with its cases; the bytes are written by the query service's
+/// own test, which has not run). Until it is written nothing is asked: not
+/// `verifier` (a checker is not read as an account's name), and not
+/// `checker` by the text door. What the read must keep when it is written:
+/// the two lists are answered to the partner's own session alone and are
+/// read whole, page after page; and a key whose stored id is 8 zero bytes
+/// is refused in words (they name no code), as the reader of the node's
+/// list of checkers refuses such an entry.
 pub fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
     let (Asked::Account(name) | Asked::PartnerOf(name) | Asked::WaitingOn(name)) = asked;
     psibase::AccountNumber::from_exact(name).map_err(|_| InvalidAccountName(name))?;
