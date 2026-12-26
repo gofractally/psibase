@@ -68,6 +68,9 @@ const PANEL = 'return void (gets === "panel" && app === active && openPanel("me"
 const GETS = '(who === undefined ? "nothing" : who ? "panel" : "round")';
 const ASKED = "if (frames.get(app) !== frame || left.has(app) || atSignIn.has(frame)) return;";
 const FRONT = "    // (Its frame was sent to sign in while it was not in front: now that it is, as when that page asks in front.)\n    sendVisitor(app);";
+// (The place of a frame is covered for three reasons: the slot's own cover, a page that asked for sign-in, and the app
+// the passkey's note stands for. The two faults below take out or widen the SECOND and leave the other two as they are.)
+const COVERED = "const covered = !!slot.cover || atSignIn.has(frame) || keys.note()?.app === app;";
 /** Each `{ name, file, find, put }`: `find` stands exactly once in `file`. `also`: further lines of the same fault. */
 const OWN = [
     // ---- the listener: who is heard, and what the asking gets ----
@@ -110,9 +113,9 @@ const OWN = [
     { name: "comes-back-elsewhere: the round comes back to the app's kept route, not to the tab's address", file: MAIN, find: "    void account.signIn({ path: placeForRound() }).catch(() => {", put: '    void account.signIn({ path: desk.routes[app] ?? "/" }).catch(() => {' },
     { name: "bar-call-dead: the bar's call takes a visitor nowhere", file: MAIN, find: 'if (accountControl(who).is === "call") return void account.signIn({ path: placeForRound() });', put: 'if (accountControl(who).is === "call") return;' },
     // ---- the place of a page that asked: not drawn, no press, no key, the dock's words over it ----
-    { name: "page-stays-drawn: a page that asked is not covered", file: MAIN, find: "const covered = !!slot.cover || atSignIn.has(frame);", put: "const covered = !!slot.cover;" },
+    { name: "page-stays-drawn: a page that asked is not covered", file: MAIN, find: COVERED, put: "const covered = !!slot.cover || keys.note()?.app === app;" },
     { name: "not-covered-at-asking: the frame is not made covered at its asking", file: MAIN, find: "    if (slot) slotIs(app, frame, slot);\n    sendVisitor(app);", put: "    sendVisitor(app);" },
-    { name: "visitor-page-covered: a visitor's page is covered whether it asked or not", file: MAIN, find: "const covered = !!slot.cover || atSignIn.has(frame);", put: "const covered = !!slot.cover || !who;" },
+    { name: "visitor-page-covered: a visitor's page is covered whether it asked or not", file: MAIN, find: COVERED, put: "const covered = !!slot.cover || !who || keys.note()?.app === app;" },
     { name: "asked-page-drawn: a page that asked takes no press but stays drawn", file: MAIN, find: 'if (covered) frame.dataset.waiting = "1";', put: 'if (slot.cover) frame.dataset.waiting = "1";' },
     { name: "asked-page-pressable: a page that asked is not drawn but takes presses", file: MAIN, find: 'frame.toggleAttribute("inert", covered || underAsk || underBackground);', put: 'frame.toggleAttribute("inert", !!slot.cover || underAsk || underBackground);' },
     { name: "keys-stay: the keys stay in a page that asked", file: MAIN, find: "if (covered && document.activeElement === frame) frame.blur();", put: "if (slot.cover && document.activeElement === frame) frame.blur();" },
