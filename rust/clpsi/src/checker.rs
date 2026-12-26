@@ -9,15 +9,23 @@
 //!   counts a claim only where it names the stored one. The record is read
 //!   from the node just before every signing
 //!   ([`crate::node::Node::stored_keys`]) and never kept, and the pair is
-//!   taken by the key the vault holds ([`StoredKeys::claim_checker`]):
+//!   taken by the key the vault holds ([`ForClaim::claim_checker`]):
 //!   nobody hands a checker in.
 //! - A KEY NO RECORD HOLDS, where the node SAID so (the account has no
-//!   record, or its record has not this key), is claimed with the default
-//!   checker of the key's type, and the node decides
-//!   ([`of_a_key_no_record_holds`], the one place).
+//!   record, or its record has not this key), is claimed with the id of the
+//!   CODE that the default checker ACCOUNT of the key's type holds NOW, as
+//!   the node's `GET /common/checkers` gives it
+//!   ([`crate::checkers::Checkers`]), and the node decides
+//!   ([`of_a_key_no_record_holds`], the one place). That id is read from
+//!   nowhere else, and no account's name or number ever stands in for it.
 //!
 //! A record that could not be read, a key with nothing beside it, a checker
-//! that is not understood: no claim is made, and so nothing is signed.
+//! that is not understood, a network whose checkers have none for the key's
+//! type: no claim is made, and so nothing is signed.
+//!
+//! BOTH ARE READ FROM THE NODE JUST BEFORE EVERY SIGNING, with the head
+//! ([`crate::node::Node::for_claim`]), handed to that one signing as a
+//! [`ForClaim`], and kept for nothing: the next signing reads both again.
 //!
 //! THE FORM in which a record says the checker beside a key is known to ONE
 //! function, [`ClaimChecker::of_record`].
@@ -27,50 +35,80 @@
 //! or that no record holds the key. Never the key, never the checker.
 //!
 //! The 8 bytes of a claim are not the label a key is DERIVED under
-//! (`psibase_vault::derivation`): that one is a constant of the vault and
-//! never moves. [`ClaimChecker`] is a type of its own so that neither can be
-//! handed where the other is wanted.
+//! (`psibase_vault::derivation`): that one is a constant of the vault, the
+//! checker account's NUMBER, and never moves, whatever code the account
+//! holds. [`ClaimChecker`] is a type of its own so that neither can be
+//! handed where the other is wanted, and nothing of this module reaches the
+//! vault's derivation.
 
+use crate::checkers::Checkers;
 use anyhow::{anyhow, bail, Result};
 use psibase::AccountNumber;
 
-/// The 8 bytes a claim names its checker by.
+/// The 8 bytes a claim names its checker by, as they stand in the packed
+/// transaction: bytes from where the claim is formed, never a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimChecker(AccountNumber);
+pub struct ClaimChecker([u8; 8]);
 
 impl ClaimChecker {
     /// WHAT AN ACCOUNT'S RECORD SAYS BESIDE A KEY, as the 8 bytes of that
     /// key's claim: THE ONE PLACE that knows the form the record says it in.
     ///
     /// Today the record says the checker ACCOUNT's name, as text, and the 8
-    /// bytes are that account's number. Whatever the record says later,
-    /// only this function moves; nothing here reads any other form.
+    /// bytes are that account's number as a transaction packs it. Whatever
+    /// the record says later, only this function moves; nothing here reads
+    /// any other form.
     pub fn of_record(said: &serde_json::Value) -> Result<ClaimChecker> {
         match said.as_str().map(AccountNumber::from_exact) {
-            Some(Ok(account)) if account.value != 0 => Ok(ClaimChecker(account)),
+            Some(Ok(account)) if account.value != 0 => {
+                Ok(ClaimChecker(account.value.to_le_bytes()))
+            }
             _ => bail!("{said} is not a checker's name"),
         }
     }
 
-    /// The claim of `key` (its DER) that names this checker.
+    /// The claim of `key` (its DER) that names this checker. THE ONE PLACE
+    /// where the 8 bytes are put where the library's claim has them: its
+    /// first member, which a transaction packs as those 8 bytes in their
+    /// order.
     pub fn claim(self, key: Vec<u8>) -> psibase::Claim {
         psibase::Claim {
-            service: self.0,
+            service: AccountNumber::new(u64::from_le_bytes(self.0)),
             rawData: key.into(),
         }
     }
 }
 
-/// A KEY NO RECORD HOLDS: the checker its claim names is the default one of
-/// the key's type. THE ONLY PLACE in this terminal where a checker is taken
-/// from anything but an account's record, reached only where the node SAID
-/// that no record holds the key ([`StoredKeys::claim_checker`]): an account
-/// of an auth service that stores no key, or a key that is not the
+/// How it is said that the network's checkers have none for a key's type.
+fn cannot_check(account: AccountNumber) -> anyhow::Error {
+    anyhow!("this network cannot check a key of this type ({account} holds no code it runs): nothing was signed")
+}
+
+/// A KEY NO RECORD HOLDS: its claim names the CODE that the default checker
+/// account of the key's type holds NOW, by the id the node's checkers give
+/// for that account. THE ONLY PLACE in this terminal where a checker is
+/// taken from anything but an account's record, reached only where the node
+/// SAID that no record holds the key ([`ForClaim::claim_checker`]): an
+/// account of an auth service that stores no key, or a key that is not the
 /// account's, which the node then refuses as it always did.
-fn of_a_key_no_record_holds(key: &[u8]) -> Result<ClaimChecker> {
-    psibase::verifier_for(key)
-        .map(ClaimChecker)
-        .ok_or_else(|| anyhow!("no verifier accepts this key"))
+///
+/// `checkers`: what the node answered just now, or why it gave none. Where
+/// it gave none, or lists no entry for the account, this network cannot be
+/// signed for with a key of this type: that is said, and nothing is
+/// claimed. No other id stands in, and no account's number.
+fn of_a_key_no_record_holds(
+    key: &[u8],
+    checkers: &Result<Checkers, String>,
+) -> Result<ClaimChecker> {
+    let account =
+        psibase::verifier_for(key).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
+    let checkers = checkers
+        .as_ref()
+        .map_err(|why| anyhow!("{why}: nothing was signed"))?;
+    match checkers.entry(account) {
+        Some(entry) => Ok(ClaimChecker(entry.codeId)),
+        None => Err(cannot_check(account)),
+    }
 }
 
 /// Where the checker of a key's claim was taken from, AS CLPSI'S OWN LOG
@@ -245,16 +283,40 @@ impl StoredKeys {
         })?;
         Ok(Some((checker, place)))
     }
+}
+
+/// WHAT A SIGNER READS FROM THE NODE FOR ITS KEY'S CLAIM, just before it
+/// signs and for that one signing: the keys the account's record holds, and
+/// the network's checkers with the code each holds now (or why the node
+/// gave none). Made by [`crate::node::Node::for_claim`] from the node's two
+/// answers, handed to [`crate::vaultd::VaultClient::prepare`], and dropped:
+/// the next signing reads both again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForClaim {
+    stored: StoredKeys,
+    /// Looked at ONLY for a key no record holds
+    /// ([`of_a_key_no_record_holds`]). Why the node gave none is kept in
+    /// its own words and said there and nowhere else: a key the record
+    /// holds is signed for whatever became of this answer.
+    checkers: Result<Checkers, String>,
+}
+
+impl ForClaim {
+    /// Of the node's two answers.
+    pub fn new(stored: StoredKeys, checkers: Result<Checkers, String>) -> ForClaim {
+        ForClaim { stored, checkers }
+    }
 
     /// The checker the claim of `key` names: the one the record holds
     /// beside that key; for a key the record does not hold (or an account
-    /// with no record), the one of a key no record holds. With it, where it
-    /// was taken from: what the log says of the claim.
+    /// with no record), the one of a key no record holds, by the checkers
+    /// read with the record. With it, where it was taken from: what the log
+    /// says of the claim.
     pub fn claim_checker(&self, key: &[u8]) -> Result<(ClaimChecker, TakenFrom)> {
-        let account = self.account;
-        let (checker, place) = match self.beside(key)? {
+        let account = self.stored.account;
+        let (checker, place) = match self.stored.beside(key)? {
             Some((checker, place)) => (checker, Some(place)),
-            None => (of_a_key_no_record_holds(key)?, None),
+            None => (of_a_key_no_record_holds(key, &self.checkers)?, None),
         };
         Ok((checker, TakenFrom { account, place }))
     }
@@ -263,6 +325,9 @@ impl StoredKeys {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::checkers::tests::{
+        holds, table, the_standard_checkers, K1_HOLDS, NO_SUCH_PATH, R1_HOLDS,
+    };
     use psibase::{VERIFY_BR1, VERIFY_K1, VERIFY_R1};
     use serde_json::{json, Value};
 
@@ -319,6 +384,32 @@ pub(crate) mod tests {
         StoredKeys::read(AccountNumber::from_exact(account).unwrap(), answer).unwrap()
     }
 
+    /// What a signer for `account` read: the record of the answer `answer`,
+    /// on the tests' network ([`the_standard_checkers`]).
+    pub(crate) fn for_claim(account: &str, answer: &[u8]) -> ForClaim {
+        ForClaim::new(
+            stored(account, answer),
+            Ok(table(&the_standard_checkers())),
+        )
+    }
+
+    /// The 8 bytes a transaction's claim names its checker by, as the
+    /// transaction packs them.
+    pub(crate) fn bytes_of(claim: &psibase::Claim) -> [u8; 8] {
+        psio::to_pssz(&claim.service).try_into().unwrap()
+    }
+
+    /// The 8 bytes a checker a RECORD names is claimed by, in the record's
+    /// form of today: the account's number as a transaction packs it.
+    pub(crate) fn number(account: AccountNumber) -> [u8; 8] {
+        account.value.to_le_bytes()
+    }
+
+    /// The 8 bytes of a code's id (16 hex digits).
+    pub(crate) fn id(hex: &str) -> [u8; 8] {
+        holds(VERIFY_R1, hex).codeId
+    }
+
     /// The shape of a P-256 key's DER around a point filled with `fill`.
     pub(crate) fn r1(fill: u8) -> Vec<u8> {
         let mut key = vec![
@@ -343,19 +434,31 @@ pub(crate) mod tests {
         AccountNumber::from_exact("alice").unwrap()
     }
 
-    /// What the claim of `key` names, for the record `answer` of alice: the
-    /// 8 bytes as the account they are today, or the refusal's words.
-    fn names(answer: &[u8], key: &[u8]) -> Result<AccountNumber, String> {
+    /// What the claim of `key` names, for the record `answer` of alice and
+    /// what the node gave for the checkers: the claim's 8 bytes, or the
+    /// refusal's words.
+    fn names_on(
+        answer: &[u8],
+        checkers: Result<Checkers, String>,
+        key: &[u8],
+    ) -> Result<[u8; 8], String> {
         StoredKeys::read(alice(), answer)
-            .and_then(|stored| stored.claim_checker(key))
-            .map(|(checker, _)| checker.claim(key.to_vec()).service)
+            .and_then(|stored| ForClaim::new(stored, checkers).claim_checker(key))
+            .map(|(checker, _)| bytes_of(&checker.claim(key.to_vec())))
             .map_err(|error| format!("{error:#}"))
+    }
+
+    /// The same on the tests' network ([`the_standard_checkers`]): the
+    /// default checker account of each key type holds code, and its id is
+    /// NOT the account's number.
+    fn names(answer: &[u8], key: &[u8]) -> Result<[u8; 8], String> {
+        names_on(answer, Ok(table(&the_standard_checkers())), key)
     }
 
     /// What clpsi's log says of the claim of `key`, for the record `answer`
     /// of alice.
     fn logged(answer: &[u8], key: &[u8]) -> String {
-        let (_, from) = stored("alice", answer).claim_checker(key).unwrap();
+        let (_, from) = for_claim("alice", answer).claim_checker(key).unwrap();
         from.to_string()
     }
 
@@ -364,14 +467,14 @@ pub(crate) mod tests {
     #[test]
     fn the_claim_names_the_checker_the_record_holds_beside_the_key_not_the_default_one() {
         let key = r1(0x11);
-        let claim = stored("alice", &record_holding(&pem(&key), "verify-br1"))
+        let claim = for_claim("alice", &record_holding(&pem(&key), "verify-br1"))
             .claim_checker(&key)
             .unwrap()
             .0
             .claim(key.clone());
         assert_eq!(
-            (claim.service, claim.rawData[..].to_vec()),
-            (VERIFY_BR1, key.clone())
+            (bytes_of(&claim), claim.rawData[..].to_vec()),
+            (number(VERIFY_BR1), key.clone())
         );
     }
 
@@ -406,7 +509,7 @@ pub(crate) mod tests {
             pair(&pem(&active), "verify-r1"),
             Vec::new(),
         );
-        assert_eq!(names(&answer, &owner), Ok(VERIFY_BR1));
+        assert_eq!(names(&answer, &owner), Ok(number(VERIFY_BR1)));
     }
 
     /// THE FAULT: for a key that is the owner key AND the active key, with
@@ -420,7 +523,7 @@ pub(crate) mod tests {
             pair(&pem(&key), "verify-r1"),
             Vec::new(),
         );
-        assert_eq!(names(&answer, &key), Ok(VERIFY_BR1));
+        assert_eq!(names(&answer, &key), Ok(number(VERIFY_BR1)));
     }
 
     /// THE FAULT: the prior owner keys of a record not read: a key that is
@@ -436,7 +539,7 @@ pub(crate) mod tests {
                 pair(&pem(&prior), "verify-br1"),
             ],
         );
-        assert_eq!(names(&answer, &prior), Ok(VERIFY_BR1));
+        assert_eq!(names(&answer, &prior), Ok(number(VERIFY_BR1)));
     }
 
     /// THE FAULT: for a key that is the active key and a prior owner key,
@@ -449,16 +552,20 @@ pub(crate) mod tests {
             pair(&pem(&key), "verify-r1"),
             vec![pair(&pem(&key), "verify-br1")],
         );
-        assert_eq!(names(&answer, &key), Ok(VERIFY_R1));
+        assert_eq!(names(&answer, &key), Ok(number(VERIFY_R1)));
     }
 
-    /// A key no record holds, where the node said so, is claimed as it
-    /// always was: with the default checker of its type, and the node
-    /// decides. THE FAULT: such a key refused here (an account of an auth
-    /// service that stores no key could no longer sign in), or claimed
-    /// with a checker of the record that stands beside another key.
+    /// A KEY NO RECORD HOLDS, where the node said so, is claimed by THE ID
+    /// OF THE CODE that the default checker account of its type holds now,
+    /// as the node's checkers give it, and the node decides. The ids here
+    /// are not the accounts' numbers. THE FAULT: the account's number
+    /// claimed (as before the change: a chain that takes a key's claim by
+    /// its code's id then refuses every such key); such a key refused here
+    /// (an account of an auth service that stores no key could no longer
+    /// sign in); or a checker of the record claimed that stands beside
+    /// another key.
     #[test]
-    fn a_key_no_record_holds_is_claimed_with_the_default_checker_of_its_type() {
+    fn a_key_no_record_holds_is_claimed_by_the_id_of_the_code_its_types_checker_holds_now() {
         let other = record_holding(&pem(&r1(0x55)), "verify-br1");
         assert_eq!(
             [
@@ -467,7 +574,57 @@ pub(crate) mod tests {
                 names(&other, &r1(0x11)),
                 names(&other, &k1(0x11)),
             ],
-            [Ok(VERIFY_R1), Ok(VERIFY_K1), Ok(VERIFY_R1), Ok(VERIFY_K1)]
+            [
+                Ok(id(R1_HOLDS)),
+                Ok(id(K1_HOLDS)),
+                Ok(id(R1_HOLDS)),
+                Ok(id(K1_HOLDS))
+            ]
+        );
+    }
+
+    /// A NETWORK WHOSE CHECKERS HAVE NONE FOR THE KEY'S TYPE cannot check a
+    /// key of that type: that is said, and nothing is claimed, so nothing
+    /// is signed. The same for the empty table, which is an answer. THE
+    /// FAULT: something claimed there all the same (the account's number,
+    /// as before the change, or the id of another account's entry).
+    #[test]
+    fn a_network_with_no_checker_for_the_keys_type_is_said_to_have_none_and_nothing_is_claimed() {
+        let k1_alone = table(&[holds(VERIFY_K1, K1_HOLDS)]);
+        let refused = Err("this network cannot check a key of this type (verify-r1 holds no code it runs): nothing was signed".to_string());
+        assert_eq!(
+            [
+                names_on(NO_RECORD, Ok(k1_alone), &r1(0x11)),
+                names_on(NO_RECORD, Ok(table(&[])), &r1(0x11)),
+            ],
+            [refused.clone(), refused]
+        );
+    }
+
+    /// WHERE THE NODE GAVE NO CHECKERS (a node of before the change knows
+    /// no such path), that is said, in the node's own words, for a key no
+    /// record holds, and nothing is claimed. THE FAULT: something claimed
+    /// where the table could not be read (the account's number, as before
+    /// the change).
+    #[test]
+    fn where_the_node_gave_no_checkers_a_key_no_record_holds_is_refused_in_the_nodes_words() {
+        assert_eq!(
+            names_on(NO_RECORD, Err(NO_SUCH_PATH.to_string()), &r1(0x11)),
+            Err(format!("{NO_SUCH_PATH}: nothing was signed"))
+        );
+    }
+
+    /// ... and a key the record HOLDS is claimed as the record says:
+    /// nothing is said of checkers nobody needed. THE FAULT: every signing
+    /// refused where the table could not be read (nobody could then sign
+    /// in to a node that does not answer the path).
+    #[test]
+    fn where_the_node_gave_no_checkers_a_key_the_record_holds_is_claimed_all_the_same() {
+        let key = r1(0x11);
+        let held = record_holding(&pem(&key), "verify-br1");
+        assert_eq!(
+            names_on(&held, Err(NO_SUCH_PATH.to_string()), &key),
+            Ok(number(VERIFY_BR1))
         );
     }
 

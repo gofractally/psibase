@@ -210,11 +210,12 @@ pub enum Msg {
     },
     /// The head a signing asked the node for ([`Driver::ask_head`]): what
     /// the transaction that waits for it is signed against; and, asked
-    /// after it, the keys the account's record holds, out of which the
-    /// key's claim takes its checker. Both, or the first that failed.
+    /// after it, what the key's claim takes its checker from: the keys the
+    /// account's record holds and the network's key checkers. Both, or the
+    /// first that failed.
     SigningHead {
         id: u64,
-        result: Result<(psibase::SigningHead, crate::checker::StoredKeys)>,
+        result: Result<(psibase::SigningHead, crate::checker::ForClaim)>,
     },
     /// A transaction's actions with their arguments decoded, for the
     /// question that is asked before it is signed.
@@ -2795,7 +2796,7 @@ impl Driver {
                 }
             },
             Msg::SigningHead { id, result } => match result {
-                Ok((head, stored)) => self.push(id, head, stored),
+                Ok((head, read)) => self.push(id, head, read),
                 Err(error) => {
                     self.waiting.remove(&id);
                     self.broker.host_fail(id, &format!("{error:#}"));
@@ -4715,13 +4716,17 @@ impl Driver {
     /// the chain, and says neither which block is final nor the pair a
     /// budget is counted in.
     ///
-    /// WITH THE HEAD, and after it, the node is asked for the keys the
-    /// signed-in account's record holds ([`crate::node::Node::stored_keys`]):
-    /// the key's claim names the checker the record holds beside that key
+    /// WITH THE HEAD, and after it, the node is asked for what the key's
+    /// claim takes its checker from ([`crate::node::Node::for_claim`]): the
+    /// keys the signed-in account's record holds, and the network's key
+    /// checkers with the code each holds now. The claim names the checker
+    /// the record holds beside the key; for a key no record holds, the
+    /// code its type's checker account holds
     /// ([`crate::vaultd::VaultClient::prepare`]). Asked for every signing
-    /// and kept for none: an account may store its key again, with another
-    /// checker, between two transactions. Where either is not given, the
-    /// transaction is refused with why and nothing is signed.
+    /// and kept for none: between two transactions an account may store
+    /// its key again, with another checker, and a checker account's code
+    /// may be replaced. Where the head or the account's keys are not
+    /// given, the transaction is refused with why and nothing is signed.
     fn ask_head(&mut self, id: u64) {
         self.heads_asked += 1;
         let (node, tx, user) = (self.node.clone(), self.tx.clone(), self.user.clone());
@@ -4730,7 +4735,7 @@ impl Driver {
                 let head = node.signing_head().await?;
                 let account = AccountNumber::from_exact(&user)
                     .map_err(|_| anyhow!("`{user}` is not an account"))?;
-                Ok((head, node.stored_keys(account).await?))
+                Ok((head, node.for_claim(account).await?))
             }
             .await;
             let _ = tx.send(Msg::SigningHead { id, result });
@@ -4751,15 +4756,11 @@ impl Driver {
     /// sender (`psibase::next_sequence`); it is good for 120 blocks after
     /// the block it names. This computer's clock is not read.
     ///
-    /// `stored`: the keys the signed-in account's record holds, as the
-    /// node gave them with that head. The key's claim takes its checker
-    /// out of them, and they are dropped here.
-    fn push(
-        &mut self,
-        id: u64,
-        head: psibase::SigningHead,
-        stored: crate::checker::StoredKeys,
-    ) {
+    /// `read`: the keys the signed-in account's record holds and the
+    /// network's key checkers, as the node gave them with that head. The
+    /// key's claim takes its checker out of them, and they are dropped
+    /// here.
+    fn push(&mut self, id: u64, head: psibase::SigningHead, read: crate::checker::ForClaim) {
         let Some((seat, app, actions, evidence, background, own)) = self.waiting.remove(&id) else {
             return;
         };
@@ -4828,7 +4829,7 @@ impl Driver {
             // signs, which is not the id.
             let signing =
                 self.vault
-                    .prepare(&key, transaction, &SignFor::block(&head), &stored)?;
+                    .prepare(&key, transaction, &SignFor::block(&head), &read)?;
             // What reaches the vault is the broker's decision: 32 bytes,
             // for a transaction it handed out, once. clpsi only carries
             // them to the vault's process and the signature back.
@@ -6346,11 +6347,13 @@ pub(crate) mod tests {
     }
 
     /// What a node gives a signer that asks it: the head ([`a_head`]), and
-    /// the keys the user's record holds ([`the_users_record`]).
-    fn the_node_gives(driver: &Driver) -> Result<(psibase::SigningHead, crate::checker::StoredKeys)> {
+    /// what its key's claim takes its checker from: the keys the user's
+    /// record holds ([`the_users_record`]), on the tests' network of key
+    /// checkers.
+    fn the_node_gives(driver: &Driver) -> Result<(psibase::SigningHead, crate::checker::ForClaim)> {
         Ok((
             a_head(),
-            crate::checker::tests::stored(&driver.user, &the_users_record(driver)),
+            crate::checker::tests::for_claim(&driver.user, &the_users_record(driver)),
         ))
     }
 
@@ -6401,23 +6404,31 @@ pub(crate) mod tests {
     /// test does it, and what the node was asked, as the node got it.
     type Story = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
+    /// What a test's node answers a request with: a status, header lines
+    /// and a body.
+    type NodeSays = (&'static str, String, Vec<u8>);
+
     /// A node that gives a signer `head`, answers auth-sig's query for an
-    /// account's keys with the next of `records` (the last, once they are
-    /// used up), refuses every push with `refusal` (status 500, whose body
-    /// is the answer of a refused push), and knows nothing else (404). It
-    /// writes each asking for the head, each for the keys and each push
-    /// into the story when it gets it. The second value: every request it
-    /// got, whole.
+    /// account's keys with the next of `records` and the asking for the
+    /// network's key checkers with the next of `checkers` (of each the
+    /// last, once they are used up), refuses every push with `refusal`
+    /// (status 500, whose body is the answer of a refused push), and knows
+    /// nothing else (404). It writes each asking for the head, each for the
+    /// keys, each for the checkers and each push into the story when it
+    /// gets it. The second value: every request it got, whole.
     async fn a_node_that_tells(
         story: &Story,
         head: psibase::SigningHead,
         records: Vec<Vec<u8>>,
+        checkers: Vec<NodeSays>,
         refusal: String,
     ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
         use crate::checker::tests::{is_record_asked, record_answer};
+        use crate::checkers::tests::CHECKERS_LINE;
         use crate::node::tests::{head_answer, node_playing, HEAD_LINE};
         let story = story.clone();
         let asked = std::sync::atomic::AtomicUsize::new(0);
+        let listed = std::sync::atomic::AtomicUsize::new(0);
         let (node, _, whole) = node_playing(move |line, request| {
             let tell = |what: &str| story.lock().unwrap().push(what.to_string());
             if line == HEAD_LINE {
@@ -6427,6 +6438,10 @@ pub(crate) mod tests {
                 tell("the node is asked for the account's keys");
                 let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 record_answer(records[at.min(records.len() - 1)].clone())
+            } else if line == CHECKERS_LINE {
+                tell("the node is asked for the network's key checkers");
+                let at = listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                checkers[at.min(checkers.len() - 1)].clone()
             } else if line.starts_with("POST /push_transaction") {
                 tell("the transaction is pushed");
                 (
@@ -6496,7 +6511,12 @@ pub(crate) mod tests {
                 &driver.vault.public_key("alice").unwrap(),
                 "verify-br1",
             );
-            let (node, requests) = a_node_that_tells(&story, head, vec![record], answer).await;
+            // (Its key checkers: none. It is a node of before the change,
+            // which knows no such path; a key the record holds is signed
+            // for there all the same.)
+            let none = vec![crate::checkers::tests::no_such_path()];
+            let (node, requests) =
+                a_node_that_tells(&story, head, vec![record], none, answer).await;
             driver.node = node.clone();
             let tell = |what: &str| story.lock().unwrap().push(what.to_string());
             let asked = |driver: &Driver| {
@@ -6561,6 +6581,7 @@ pub(crate) mod tests {
                     "asked: nothing".to_string(),
                     "the node is asked for the head".to_string(),
                     "the node is asked for the account's keys".to_string(),
+                    "the node is asked for the network's key checkers".to_string(),
                     "the transaction is pushed".to_string(),
                     format!(
                         "the plugin is told, {ERROR}: {}",
@@ -6598,14 +6619,22 @@ pub(crate) mod tests {
             );
             // THE KEY'S CLAIM names the checker the account's record holds
             // beside that key, which is not the default one of its type.
-            let claims: Vec<(AccountNumber, Vec<u8>)> = stated
+            let claims: Vec<([u8; 8], Vec<u8>)> = stated
                 .claims
                 .iter()
-                .map(|claim| (claim.service, claim.rawData[..].to_vec()))
+                .map(|claim| {
+                    (
+                        crate::checker::tests::bytes_of(claim),
+                        claim.rawData[..].to_vec(),
+                    )
+                })
                 .collect();
             assert_eq!(
                 claims,
-                [(psibase::VERIFY_BR1, driver.vault.spki("alice").unwrap())],
+                [(
+                    crate::checker::tests::number(psibase::VERIFY_BR1),
+                    driver.vault.spki("alice").unwrap()
+                )],
                 "refused in the form: {form}"
             );
         }
@@ -6649,8 +6678,13 @@ pub(crate) mod tests {
     ///    answer of the first signing was not kept);
     /// 3. with nothing beside the key: the plugin is told that, and nothing
     ///    is pushed (no checker stands in for the one that is not there).
+    ///
+    /// The node gives no key checkers (it is a node of before the change,
+    /// and knows no such path): a key the record holds is signed for all
+    /// the same, and nothing is said of the checkers nobody needed.
     #[tokio::test]
     async fn the_claim_names_the_checker_the_record_holds_now_and_none_where_it_holds_none() {
+        use crate::checker::tests::number;
         let (mut driver, shop, _one, _two, home) = two_terminals("checker");
         let mall = a_mall(&mut driver);
         alice_can_sign(&mut driver, &home);
@@ -6671,34 +6705,20 @@ pub(crate) mod tests {
                     Vec::new(),
                 ),
             ],
+            vec![crate::checkers::tests::no_such_path()],
             psibase::NAMES_NO_BLOCK.to_string(),
         )
         .await;
         driver.node = node;
-        // What was pushed so far: the checker each transaction's first
-        // claim names, and whether that claim is of alice's key.
         let spki = driver.vault.spki("alice").unwrap();
-        let pushed = |requests: &std::sync::Mutex<Vec<Vec<u8>>>| -> Vec<(AccountNumber, bool)> {
-            requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|request| request.starts_with(b"POST /push_transaction"))
-                .map(|request| {
-                    let signed: psibase::SignedTransaction =
-                        psio::from_pssz(&crate::node::tests::body_of(request)).unwrap();
-                    let claim = signed.transaction.decode().unwrap().claims.remove(0);
-                    (claim.service, claim.rawData[..] == spki[..])
-                })
-                .collect()
-        };
+        let pushed = |requests: &std::sync::Mutex<Vec<Vec<u8>>>| first_claims(requests, &spki);
 
         let requests = requests.as_ref();
         let first = alice_signs_one(&mut driver, &mall, &shop, 12, 52).await;
         assert_eq!(
             (pushed(requests), first),
             (
-                vec![(psibase::VERIFY_BR1, true)],
+                vec![(number(psibase::VERIFY_BR1), true)],
                 failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)
             )
         );
@@ -6706,7 +6726,10 @@ pub(crate) mod tests {
         assert_eq!(
             (pushed(requests), second),
             (
-                vec![(psibase::VERIFY_BR1, true), (psibase::VERIFY_R1, true)],
+                vec![
+                    (number(psibase::VERIFY_BR1), true),
+                    (number(psibase::VERIFY_R1), true)
+                ],
                 failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)
             )
         );
@@ -6719,20 +6742,194 @@ pub(crate) mod tests {
                     .to_string()
             )
         );
-        // The record was asked for at each signing, after the head.
+        // The record was asked for at each signing, after the head, and
+        // the network's key checkers after it.
         let asked: Vec<String> = story.lock().unwrap().clone();
         assert_eq!(
             asked,
             [
                 "the node is asked for the head",
                 "the node is asked for the account's keys",
+                "the node is asked for the network's key checkers",
                 "the transaction is pushed",
                 "the node is asked for the head",
                 "the node is asked for the account's keys",
+                "the node is asked for the network's key checkers",
                 "the transaction is pushed",
                 "the node is asked for the head",
                 "the node is asked for the account's keys",
+                "the node is asked for the network's key checkers",
             ]
+        );
+    }
+
+    /// What was pushed to a test's node so far (`requests`: every request
+    /// it got, whole): of each transaction's first claim, the 8 bytes it
+    /// names its checker by, as they are packed, and whether the claim is
+    /// of the key `spki`.
+    fn first_claims(
+        requests: &std::sync::Mutex<Vec<Vec<u8>>>,
+        spki: &[u8],
+    ) -> Vec<([u8; 8], bool)> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with(b"POST /push_transaction"))
+            .map(|request| {
+                let signed: psibase::SignedTransaction =
+                    psio::from_pssz(&crate::node::tests::body_of(request)).unwrap();
+                let claim = signed.transaction.decode().unwrap().claims.remove(0);
+                (
+                    crate::checker::tests::bytes_of(&claim),
+                    claim.rawData[..] == spki[..],
+                )
+            })
+            .collect()
+    }
+
+    /// A KEY NO RECORD HOLDS, THROUGH THE DRIVER WHOLE
+    /// (gofractally/psibase#3275). alice's account has no auth-sig record,
+    /// as the node tells it (an account of an auth service that stores no
+    /// key). She signs one transaction for each of `checkers`, one after
+    /// the other, on a node that answers the n-th asking for the network's
+    /// key checkers with the n-th of them and refuses every push.
+    ///
+    /// What came of it: of each transaction that was pushed, the 8 bytes
+    /// its first claim names its checker by, as they are packed, and
+    /// whether that claim is of her key; what the plugin was answered each
+    /// time; and what the node was asked, in the order it was asked.
+    async fn alice_who_has_no_record_signs(
+        name: &str,
+        checkers: Vec<NodeSays>,
+    ) -> (Vec<([u8; 8], bool)>, Vec<String>, Vec<String>) {
+        let (mut driver, shop, _one, _two, home) = two_terminals(name);
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let story = Story::default();
+        let times = checkers.len() as u64;
+        let (node, requests) = a_node_that_tells(
+            &story,
+            crate::node::tests::a_signing_head(),
+            vec![crate::checker::tests::NO_RECORD.to_vec()],
+            checkers,
+            psibase::NAMES_NO_BLOCK.to_string(),
+        )
+        .await;
+        driver.node = node;
+        let spki = driver.vault.spki("alice").unwrap();
+        let mut answered = Vec::new();
+        for at in 0..times {
+            answered.push(alice_signs_one(&mut driver, &mall, &shop, 12 + at, 52 + at).await);
+        }
+        let asked = story.lock().unwrap().clone();
+        (first_claims(requests.as_ref(), &spki), answered, asked)
+    }
+
+    /// What a node that tells ([`a_node_that_tells`]) is asked for signings
+    /// made one after the other: for each, the head, the account's keys
+    /// and the network's key checkers, in that order; then, where the
+    /// signing was `pushed`, the push.
+    fn asked_for(signings: &[bool]) -> Vec<String> {
+        let mut asked = Vec::new();
+        for pushed in signings {
+            asked.push("the node is asked for the head".to_string());
+            asked.push("the node is asked for the account's keys".to_string());
+            asked.push("the node is asked for the network's key checkers".to_string());
+            if *pushed {
+                asked.push("the transaction is pushed".to_string());
+            }
+        }
+        asked
+    }
+
+    /// A KEY NO RECORD HOLDS IS CLAIMED BY THE ID OF THE CODE ITS TYPE'S
+    /// CHECKER ACCOUNT HOLDS, AS THE NODE GIVES IT. verify-r1 holds code:
+    /// the claim that is pushed names that code by its id, which is not
+    /// the account's number (as it was before the change: a chain that
+    /// takes a key's claim by its code's id refuses that).
+    #[tokio::test]
+    async fn a_key_no_record_holds_is_pushed_with_the_id_of_the_code_the_node_gives() {
+        use crate::checker::tests::id;
+        use crate::checkers::tests::{checkers_answer, holds, K1_HOLDS, R1_HOLDS};
+        use psibase::{VERIFY_K1, VERIFY_R1};
+        let listed = checkers_answer(&[holds(VERIFY_K1, K1_HOLDS), holds(VERIFY_R1, R1_HOLDS)]);
+        let came = alice_who_has_no_record_signs("checkers-id", vec![listed]).await;
+        assert_eq!(
+            came,
+            (
+                vec![(id(R1_HOLDS), true)],
+                vec![failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)],
+                asked_for(&[true])
+            )
+        );
+    }
+
+    /// THE NETWORK'S KEY CHECKERS ARE READ FOR EVERY SIGNING AND KEPT FOR
+    /// NONE. Between two transactions the code of verify-r1 is replaced, as
+    /// the node tells it: the second claim names the new code (the answer
+    /// of the first signing was not kept). Both claims are of her one key:
+    /// what the node answers for the checkers reaches the 8 bytes of the
+    /// claim and nothing of the key.
+    #[tokio::test]
+    async fn the_networks_key_checkers_are_read_for_every_signing_and_the_code_held_now_is_claimed(
+    ) {
+        use crate::checker::tests::id;
+        use crate::checkers::tests::{checkers_answer, holds, P384_HOLDS, R1_HOLDS};
+        use psibase::VERIFY_R1;
+        let came = alice_who_has_no_record_signs(
+            "checkers-anew",
+            vec![
+                checkers_answer(&[holds(VERIFY_R1, R1_HOLDS)]),
+                checkers_answer(&[holds(VERIFY_R1, P384_HOLDS)]),
+            ],
+        )
+        .await;
+        let refused = failure(kind::CHAIN, psibase::NAMES_NO_BLOCK);
+        assert_eq!(
+            came,
+            (
+                vec![(id(R1_HOLDS), true), (id(P384_HOLDS), true)],
+                vec![refused.clone(), refused],
+                asked_for(&[true, true])
+            )
+        );
+    }
+
+    /// A NETWORK WHOSE CHECKERS HAVE NONE FOR THE KEY'S TYPE: the plugin is
+    /// told that, and nothing is pushed. No number stands in for the id
+    /// that is not there, and nothing is tried again.
+    #[tokio::test]
+    async fn on_a_network_with_no_checker_for_the_keys_type_the_plugin_is_told_and_nothing_is_pushed(
+    ) {
+        use crate::checkers::tests::{checkers_answer, holds, K1_HOLDS};
+        let listed = checkers_answer(&[holds(psibase::VERIFY_K1, K1_HOLDS)]);
+        let came = alice_who_has_no_record_signs("checkers-none", vec![listed]).await;
+        assert_eq!(
+            came,
+            (
+                Vec::new(),
+                vec!["this network cannot check a key of this type (verify-r1 holds no code it runs): nothing was signed".to_string()],
+                asked_for(&[false])
+            )
+        );
+    }
+
+    /// A NODE THAT GIVES NO KEY CHECKERS AT ALL (one of before the change
+    /// knows no such path): for a key no record holds, the plugin is told
+    /// that in the node's words, and nothing is pushed.
+    #[tokio::test]
+    async fn on_a_node_that_gives_no_checkers_the_plugin_is_told_in_its_words_and_nothing_is_pushed(
+    ) {
+        use crate::checkers::tests::{no_such_path, NO_SUCH_PATH};
+        let came = alice_who_has_no_record_signs("checkers-404", vec![no_such_path()]).await;
+        assert_eq!(
+            came,
+            (
+                Vec::new(),
+                vec![format!("{NO_SUCH_PATH}: nothing was signed")],
+                asked_for(&[false])
+            )
         );
     }
 

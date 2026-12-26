@@ -868,6 +868,58 @@ impl Node {
         StoredKeys::read(account, &body)
     }
 
+    /// THE NETWORK'S KEY CHECKERS and the code each holds NOW
+    /// ([`crate::checkers::Checkers`]), as this node answers them: what the
+    /// claim of a key no record holds names its checker by. ONE request, to
+    /// where the head is asked for, as nobody (a node answers it to anybody:
+    /// no token is sent, whoever this client is), made just before every
+    /// signing and kept nowhere: the next signing asks again.
+    ///
+    /// No answer, or one that is not the table, is WHY THERE IS NONE, in
+    /// words ([`crate::checkers::NO_CHECKERS`] begins them). That is no
+    /// error of a signing by itself: it is said where a claim needs the
+    /// table ([`crate::checker::ForClaim`]) and nowhere else.
+    pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
+        use crate::checkers::{Checkers, NO_CHECKERS};
+        let asked = async {
+            let reply = self
+                .client
+                .get(self.url("transact", "/common/checkers")?)
+                .header("Accept", "application/octet-stream")
+                .send()
+                .await?;
+            let status = reply.status().as_u16();
+            let content_type = reply
+                .headers()
+                .get("Content-Type")
+                .and_then(|ty| ty.to_str().ok())
+                .map(str::to_owned);
+            Ok::<_, anyhow::Error>((status, content_type, reply.bytes().await?))
+        };
+        match asked.await {
+            Ok((status, content_type, body)) => {
+                Checkers::of_reply(status, content_type.as_deref(), &body)
+                    .map_err(|why| format!("{why:#}"))
+            }
+            Err(error) => Err(format!("{NO_CHECKERS} (it was not reached: {error:#})")),
+        }
+    }
+
+    /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM just before it signs for
+    /// `account` ([`crate::checker::ForClaim`]): the keys the account's
+    /// record holds ([`Node::stored_keys`]), then the network's key checkers
+    /// ([`Node::checkers`]). Two requests, made NOW for this one signing.
+    ///
+    /// A record that could not be read is an error, and the checkers are
+    /// not asked for after it: nothing is signed. Checkers that could not
+    /// be read are no error here: why is kept with the record, and said
+    /// only if the key that signs turns out to be one no record holds.
+    pub async fn for_claim(&self, account: AccountNumber) -> Result<crate::checker::ForClaim> {
+        let stored = self.stored_keys(account).await?;
+        let checkers = self.checkers().await;
+        Ok(crate::checker::ForClaim::new(stored, checkers))
+    }
+
     /// One asking of auth-sig for a record, as `token`'s or as nobody: the
     /// status and the body of its answer.
     async fn record_asked(
@@ -900,22 +952,23 @@ impl Node {
     /// A login names no block, and its budget is counted in the chain's
     /// current pair: the head is asked for ONCE, before anything is
     /// signed, and only the pair is taken of it
-    /// ([`crate::vaultd::SignFor::sign_in`]). Then the account's stored
-    /// keys are asked for, ONCE ([`Node::stored_keys`]): the key's claim
-    /// names the checker stored beside it. `sign` is handed each login
-    /// with what it is signed for and those keys; where either could not
-    /// be read, nothing is handed to be signed.
+    /// ([`crate::vaultd::SignFor::sign_in`]). Then what the key's claim
+    /// takes its checker from is asked for, ONCE ([`Node::for_claim`]):
+    /// the account's stored keys, and the network's key checkers. `sign`
+    /// is handed each login with what it is signed for and that reading;
+    /// where the head or the account's keys could not be read, nothing is
+    /// handed to be signed.
     pub async fn login(
         &self,
         user: AccountNumber,
         mut sign: impl FnMut(
             Transaction,
             &crate::vaultd::SignFor,
-            &crate::checker::StoredKeys,
+            &crate::checker::ForClaim,
         ) -> Result<Vec<u8>>,
     ) -> Result<String> {
         let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
-        let stored = self.stored_keys(user).await?;
+        let read = self.for_claim(user).await?;
         let mut again = true;
         loop {
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
@@ -924,7 +977,7 @@ impl Node {
                 .post(self.url("transact", "/login")?)
                 .header("Content-Type", "application/octet-stream")
                 .header("Accept", "application/json")
-                .body(sign(transaction, &sign_for, &stored)?)
+                .body(sign(transaction, &sign_for, &read)?)
                 .send()
                 .await?;
             let status = reply.status();
@@ -1713,16 +1766,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     }
 
     /// A node that gives a signer its head ([`a_signing_head`]), says of
-    /// every account that it has no auth-sig record, and answers every
-    /// other request with `status` and `body`; it keeps the request line
-    /// of each.
+    /// every account that it has no auth-sig record, gives the tests'
+    /// network of key checkers, and answers every other request with
+    /// `status` and `body`; it keeps the request line of each.
     async fn node_with_a_head_answering(
         status: &'static str,
         body: &'static str,
     ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use crate::checker::tests::{is_record_asked, record_answer, NO_RECORD};
+        use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
         let (node, seen, _) = node_playing(move |line, request| match line {
             HEAD_LINE => head_answer(&a_signing_head()),
+            CHECKERS_LINE => checkers_answer(&the_standard_checkers()),
             _ if is_record_asked(line, request) => record_answer(NO_RECORD.to_vec()),
             _ => (status, String::new(), body.as_bytes().to_vec()),
         })
@@ -2293,14 +2348,15 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        // (The head and the account's keys are asked for once, before the
-        // first; not again for the second.)
+        // (The head, the account's keys and the network's key checkers are
+        // asked for once, before the first; not again for the second.)
         const LOGIN_LINE: &str = "POST /login HTTP/1.1";
         assert_eq!(
             *seen.lock().unwrap(),
             [
                 HEAD_LINE,
                 crate::checker::tests::RECORD_LINE,
+                crate::checkers::tests::CHECKERS_LINE,
                 LOGIN_LINE,
                 LOGIN_LINE
             ]
@@ -2323,15 +2379,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// signer returns is what is posted.
     ///
     /// And, after the head and before anything is signed, the node is
-    /// asked for the keys the account's record holds, once: the signer is
-    /// handed them as the node gave them, so that its key's claim names
-    /// the checker the record holds beside that key (here: not the default
-    /// one of the key's type).
+    /// asked for the keys the account's record holds, once, and then for
+    /// the network's key checkers, once: the signer is handed both as the
+    /// node gave them, so that its key's claim names the checker the
+    /// record holds beside that key (here: not the default one of the
+    /// key's type; and the node, one of before the change, gives no key
+    /// checkers: a key the record holds is signed in with all the same).
     #[tokio::test]
     async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
         use crate::checker::tests::{
-            is_record_asked, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
+        use crate::checkers::tests::CHECKERS_LINE;
         let user = AccountNumber::from_exact("alice").unwrap();
         let head = psibase::SigningHead {
             claimGasLimit: 9_000_000_000,
@@ -2352,10 +2411,10 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         })
         .await;
         let mut handed = Vec::new();
-        node.login(user, |_, sign_for, stored| {
-            let names = stored
+        node.login(user, |_, sign_for, read| {
+            let names = read
                 .claim_checker(&key)
-                .map(|(checker, _)| checker.claim(key.clone()).service)
+                .map(|(checker, _)| bytes_of(&checker.claim(key.clone())))
                 .map_err(|error| format!("{error:#}"));
             handed.push((*sign_for, names));
             Ok(b"what the signer made".to_vec())
@@ -2364,7 +2423,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
-            [HEAD_LINE, RECORD_LINE, "POST /login HTTP/1.1"]
+            [
+                HEAD_LINE,
+                RECORD_LINE,
+                CHECKERS_LINE,
+                "POST /login HTTP/1.1"
+            ]
         );
         // What each login (here: the one) was handed to be signed for, and
         // the checker its key's claim names by the record it was handed.
@@ -2379,11 +2443,11 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                         setup: 70_000
                     },
                 },
-                Ok(psibase::VERIFY_BR1)
+                Ok(number(psibase::VERIFY_BR1))
             )]
         );
         assert_eq!(
-            body_of(&whole.lock().unwrap()[2]),
+            body_of(&whole.lock().unwrap()[3]),
             b"what the signer made".to_vec()
         );
     }
@@ -2472,7 +2536,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn a_node_that_answers_nobody_401_is_asked_once_more_as_a_guest_and_never_again() {
         use crate::checker::tests::{
-            is_record_asked, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
         const GUEST_LINE: &str = "POST /guest-login HTTP/1.1";
         fn guests_token() -> (&'static str, String, Vec<u8>) {
@@ -2503,16 +2567,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             }
         })
         .await;
+        // (The record alone is asked for here: no key checkers.)
+        let none = Err("no key checkers were asked for".to_string());
         let names = node
             .stored_keys(alice)
             .await
-            .and_then(|stored| stored.claim_checker(&key))
-            .map(|(checker, _)| checker.claim(key.clone()).service)
+            .and_then(|stored| crate::checker::ForClaim::new(stored, none).claim_checker(&key))
+            .map(|(checker, _)| bytes_of(&checker.claim(key.clone())))
             .map_err(|error| format!("{error:#}"));
         assert_eq!(
             (names, seen.lock().unwrap().clone()),
             (
-                Ok(psibase::VERIFY_BR1),
+                Ok(number(psibase::VERIFY_BR1)),
                 vec![
                     RECORD_LINE.to_string(),
                     GUEST_LINE.to_string(),
@@ -2541,6 +2607,128 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     RECORD_LINE.to_string()
                 ]
             )
+        );
+    }
+
+    /// THE NETWORK'S KEY CHECKERS ARE ASKED OF THE NODE with one request,
+    /// where the head is asked for (transact's host), AS NOBODY: no token
+    /// is sent, though this client has one. (A node answers the table to
+    /// anybody; and a sign-in, which is made before there is a token, reads
+    /// the same table a transaction does.) They are read as the node packs
+    /// them.
+    #[tokio::test]
+    async fn the_checkers_are_asked_where_the_head_is_asked_in_one_request_and_as_nobody() {
+        use crate::checkers::tests::{
+            checkers_answer, table, the_standard_checkers, CHECKERS_LINE,
+        };
+        let (mut node, seen, whole) =
+            node_playing(|_, _| checkers_answer(&the_standard_checkers())).await;
+        node.token = Some("alices-session".into());
+        let read = node.checkers().await;
+        let whole = whole.lock().unwrap().clone();
+        let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
+        assert_eq!(
+            (
+                read,
+                seen.lock().unwrap().clone(),
+                head.contains("\r\nhost: transact.psibase.localhost"),
+                head.contains("authorization:"),
+            ),
+            (
+                Ok(table(&the_standard_checkers())),
+                vec![CHECKERS_LINE.to_string()],
+                true,
+                false,
+            )
+        );
+    }
+
+    /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM IS ASKED OF THE NODE ANEW
+    /// FOR EVERY SIGNING: the account's keys, then the network's key
+    /// checkers, one request each, and nothing of an earlier answer is
+    /// kept. Here the code of the key type's checker account is replaced
+    /// between two signings for an account that has no record: the second
+    /// claim names the new code.
+    #[tokio::test]
+    async fn what_a_signer_reads_for_its_claim_is_asked_of_the_node_anew_for_every_signing() {
+        use crate::checker::tests::{
+            bytes_of, id, is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE,
+        };
+        use crate::checkers::tests::{checkers_answer, holds, CHECKERS_LINE, P384_HOLDS, R1_HOLDS};
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let key = r1(0x11);
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (node, seen, _) = node_playing(move |line, request| match line {
+            CHECKERS_LINE => {
+                let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                checkers_answer(&[holds(psibase::VERIFY_R1, [R1_HOLDS, P384_HOLDS][at.min(1)])])
+            }
+            _ if is_record_asked(line, request) => record_answer(NO_RECORD.to_vec()),
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let mut named = Vec::new();
+        for _ in 0..2 {
+            let read = node.for_claim(alice).await.unwrap();
+            let (checker, _) = read.claim_checker(&key).unwrap();
+            named.push(bytes_of(&checker.claim(key.clone())));
+        }
+        assert_eq!(
+            (named, seen.lock().unwrap().clone()),
+            (
+                vec![id(R1_HOLDS), id(P384_HOLDS)],
+                vec![
+                    RECORD_LINE.to_string(),
+                    CHECKERS_LINE.to_string(),
+                    RECORD_LINE.to_string(),
+                    CHECKERS_LINE.to_string()
+                ]
+            )
+        );
+    }
+
+    /// A NODE THAT GIVES NO KEY CHECKERS (one of before the change knows no
+    /// such path): that is no error of the reading. Why there are none is
+    /// kept, in the node's words, with the account's keys, and is the
+    /// refusal of the claim of a key no record holds.
+    #[tokio::test]
+    async fn why_a_node_gave_no_checkers_is_kept_and_refuses_the_claim_of_a_key_no_record_holds() {
+        use crate::checker::tests::{is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE};
+        use crate::checkers::tests::{no_such_path, CHECKERS_LINE, NO_SUCH_PATH};
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let (node, seen, _) = node_playing(move |line, request| match line {
+            CHECKERS_LINE => no_such_path(),
+            _ if is_record_asked(line, request) => record_answer(NO_RECORD.to_vec()),
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let read = node.for_claim(alice).await.unwrap();
+        let refused = match read.claim_checker(&r1(0x11)) {
+            Ok(_) => "a claim was made".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (refused, seen.lock().unwrap().clone()),
+            (
+                format!("{NO_SUCH_PATH}: nothing was signed"),
+                vec![RECORD_LINE.to_string(), CHECKERS_LINE.to_string()]
+            )
+        );
+    }
+
+    /// A NODE THAT IS NOT REACHED gives no key checkers either, and that is
+    /// said as that: it is not read as a network that has no key checker.
+    #[tokio::test]
+    async fn a_node_that_is_not_reached_is_said_to_give_no_checkers() {
+        // (Nothing listens at that port.)
+        let gone = Node::new("http://psibase.localhost:1/", None, None, false).unwrap();
+        let said = match gone.checkers().await {
+            Ok(_) => "it gave a table".to_string(),
+            Err(why) => why,
+        };
+        assert!(
+            said.starts_with("the node's /common/checkers does not give the network's key checkers (it was not reached: "),
+            "{said}"
         );
     }
 

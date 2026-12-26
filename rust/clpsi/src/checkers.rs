@@ -15,10 +15,11 @@
 //! chain that has no key checker. The vector both this reader and the
 //! pages' reader are held to: `doc/consensus/vectors/checkers.json`.
 //!
-//! READ WITH ONE REQUEST just before a transaction with such a claim is
-//! formed, as the head is, and kept for nothing: the next transaction asks
-//! again. An account with no entry means this network cannot check keys of
-//! that type: that is said, and no other id stands in.
+//! READ WITH ONE REQUEST just before every signing, where the head is asked
+//! for and after it ([`crate::node::Node::checkers`]), and kept for nothing:
+//! the next signing asks again. An account with no entry means this network
+//! cannot check keys of that type: that is said where a claim needs the
+//! entry ([`crate::checker`]), and no other id stands in.
 
 use anyhow::{anyhow, bail, Result};
 use psibase::AccountNumber;
@@ -96,6 +97,7 @@ impl Checkers {
     }
 
     /// Every entry, in the table's order.
+    #[cfg(test)]
     pub fn entries(&self) -> &[Checker] {
         &self.0
     }
@@ -114,6 +116,53 @@ pub(crate) mod tests {
             codeId: unhex(id).try_into().unwrap(),
         }
     }
+
+    /// The table a node gave, of these entries.
+    pub(crate) fn table(entries: &[Checker]) -> Checkers {
+        Checkers::of_packed(&psio::to_pssz(&entries.to_vec())).unwrap()
+    }
+
+    /// The ids of the code the default checker accounts hold on the tests'
+    /// network ([`the_standard_checkers`]): of `code-id.json`, and none of
+    /// them an account's number.
+    pub(crate) const K1_HOLDS: &str = IDS[0];
+    pub(crate) const R1_HOLDS: &str = IDS[1];
+    pub(crate) const P384_HOLDS: &str = IDS[2];
+
+    /// The tests' network: the default checker account of each key type,
+    /// each holding code.
+    pub(crate) fn the_standard_checkers() -> [Checker; 3] {
+        [
+            holds(VERIFY_K1, K1_HOLDS),
+            holds(VERIFY_R1, R1_HOLDS),
+            holds(VERIFY_384, P384_HOLDS),
+        ]
+    }
+
+    /// How the network's checkers are asked for, as a test's node sees it
+    /// (at transact's host, where the head is asked for).
+    pub(crate) const CHECKERS_LINE: &str = "GET /common/checkers HTTP/1.1";
+
+    /// What a test's node answers [`CHECKERS_LINE`] with: these entries,
+    /// packed, as bytes.
+    pub(crate) fn checkers_answer(entries: &[Checker]) -> (&'static str, String, Vec<u8>) {
+        (
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n".to_string(),
+            psio::to_pssz(&entries.to_vec()),
+        )
+    }
+
+    /// What a node of before the change answers [`CHECKERS_LINE`] with: it
+    /// knows no such path. And how that is said.
+    pub(crate) fn no_such_path() -> (&'static str, String, Vec<u8>) {
+        (
+            "404 Not Found",
+            String::new(),
+            b"The resource '/common/checkers' was not found".to_vec(),
+        )
+    }
+    pub(crate) const NO_SUCH_PATH: &str = "the node's /common/checkers does not give the network's key checkers (HTTP 404: The resource '/common/checkers' was not found)";
 
     // -----------------------------------------------------------------
     // The vector (`doc/consensus/vectors/checkers.json`)

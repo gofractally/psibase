@@ -20,7 +20,6 @@ mod apps;
 mod background;
 mod brokerd;
 mod checker;
-#[cfg(test)]
 mod checkers;
 
 mod config;

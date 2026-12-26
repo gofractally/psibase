@@ -1868,11 +1868,13 @@ impl VaultClient {
     /// The key's claim is the FIRST; claims the transaction came with
     /// (evidence) follow it in their order, and are part of what is signed.
     ///
-    /// THE CHECKER THE CLAIM NAMES is taken HERE, out of `stored` (the
-    /// account's record as the node gave it just now), by the key the
-    /// vault holds: the one the record holds beside that key
-    /// ([`crate::checker::StoredKeys::claim_checker`]). No caller names a
-    /// checker; where the record gives none for a key it holds, nothing is
+    /// THE CHECKER THE CLAIM NAMES is taken HERE, out of `read` (the
+    /// account's record and the network's key checkers, as the node gave
+    /// them just now), by the key the vault holds: the one the record holds
+    /// beside that key; for a key no record holds, the code the default
+    /// checker account of the key's type holds now
+    /// ([`crate::checker::ForClaim::claim_checker`]). No caller names a
+    /// checker; where the node's answers give none for the key, nothing is
     /// made to sign. WHERE THE CHECKER WAS TAKEN FROM is said in clpsi's
     /// own log, a line for each claim made here: the place of the record,
     /// or that no record holds the key ([`crate::checker::TakenFrom`]: it
@@ -1882,10 +1884,10 @@ impl VaultClient {
         name: &str,
         mut transaction: psibase::Transaction,
         sign_for: &SignFor,
-        stored: &crate::checker::StoredKeys,
+        read: &crate::checker::ForClaim,
     ) -> Result<ToSign> {
         let spki = self.spki(name)?;
-        let (checker, from) = stored.claim_checker(&spki)?;
+        let (checker, from) = read.claim_checker(&spki)?;
         crate::dev_log(&from.to_string());
         transaction.claims.insert(0, checker.claim(spki));
         to_sign(transaction, sign_for)
