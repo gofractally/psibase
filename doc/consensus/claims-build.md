@@ -1337,7 +1337,12 @@ Said above and shown by no test yet:
   key type's checker account holds on the test chain, read from the chain's code row as
   a signer reads it, for a transaction's claim and for a member that is a key alike.
   Before, it took the checker account's number, and every `setRecord` with a member that
-  is a key was refused by the rule. They cannot be run where this part was built: the
+  is a key was refused by the rule. Two assertions of
+  `what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send` said that a
+  team's approval, and a proposal it makes, given by a proposal of its own carry NO key;
+  since the keys go through a member team they carry the keys behind the team's own
+  proposal (two there), and the assertions say that now: by reading as well, and later
+  than the change that made them wrong. They cannot be run where this part was built: the
   first whole build of the joined tree on the Linux build machine runs them. By reading,
   the packages the tester boots carry the C++ builds of `setcode` (no `holdCode`: every
   record with a key ends there) and of `auth-sig` (not moved to ids: the key of a member
