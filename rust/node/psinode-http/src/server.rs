@@ -715,8 +715,9 @@ impl Shared {
     /// What one connection needs when a test runs it by itself
     /// ([`websocket_session`] on a stream the test made): no listener, no
     /// service thread, no TLS. `executor` is given what the connection
-    /// tells the node thread. The second value is the node's stop signal:
-    /// the connection closes when it is dropped.
+    /// tells the node thread. The second value is the node's stop signal
+    /// ([`Shared::close_listeners_for_test`]); the connection also closes
+    /// when it is dropped.
     pub(crate) fn for_test(executor: Arc<dyn Executor>) -> (Arc<Shared>, watch::Sender<u8>) {
         let (stop, stop_rx) = watch::channel(RUNNING);
         let shared = Arc::new(Shared {
@@ -736,6 +737,12 @@ impl Shared {
             sessions: Arc::new(parking::Sessions::default()),
         });
         (shared, stop)
+    }
+
+    /// What `Server::close_listeners` tells every connection when the
+    /// node stops: finish and close.
+    pub(crate) fn close_listeners_for_test(stop: &watch::Sender<u8>) {
+        let _ = stop.send(CLOSING);
     }
 }
 

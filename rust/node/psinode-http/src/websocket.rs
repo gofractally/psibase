@@ -1230,8 +1230,10 @@ mod close_frame_tests {
     //! What a service says in its socket's close frame
     //! (gofractally/psibase#2817). `socketSend` with the `close` flag
     //! gives the payload of the frame: 2 bytes of code, big-endian, then
-    //! the reason. The node keeps the two and writes them when the service
-    //! closes the socket, in place of 1000 and no reason.
+    //! the reason. The node keeps the two and writes them when the socket
+    //! closes, in place of 1000 and no reason, unless the node gave that
+    //! close a code of its own. A payload that is not of this form fails
+    //! the send where the service made it, whatever socket it names.
     //!
     //! Each test has a node with an empty database and one WebSocket in
     //! its socket set. It does what a service's `socketSend` and
@@ -1243,7 +1245,10 @@ mod close_frame_tests {
     //! [`Sockets::send`]: psinode_native::socket::Sockets::send
     //! [`Sockets::set_flags`]: psinode_native::socket::Sockets::set_flags
     use super::*;
-    use psinode_native::socket::{socket_flags, SocketAutoCloseSet};
+    use psinode_native::error::Cause;
+    use psinode_native::socket::{
+        socket_flags, SocketAutoCloseSet, SocketRouter, Sockets, WASI_ERRNO_BADF,
+    };
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     /// `WebSocketFlags` (`WebSocket.hpp`), as a service passes them.
@@ -1288,6 +1293,50 @@ mod close_frame_tests {
         }
     }
 
+    /// Jobs for the node's thread, kept until the test runs them.
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<Vec<crate::node::Job>>);
+
+    impl crate::node::Executor for Kept {
+        fn post(&self, job: crate::node::Job) -> bool {
+            self.0.lock().unwrap().push(job);
+            true
+        }
+    }
+
+    /// A second socket set, as the thread that executes blocks has one: it
+    /// holds no connection's socket, so the WebSocket's number names a
+    /// socket of another thread there, and a send to it becomes plain data
+    /// for the node's thread (`SocketRouter`). Both sets are the test's own
+    /// thread's here; the way from one to the other is the one between
+    /// threads.
+    struct Elsewhere {
+        sockets: Rc<Sockets>,
+        /// What was given to the node's thread and is not done yet.
+        given: Arc<Kept>,
+    }
+
+    impl Elsewhere {
+        /// `socketSend(fd, data, flags)` of a service that runs there.
+        fn send(&self, held: &Held, data: &[u8], flags: u32) -> Result<i32> {
+            self.sockets
+                .send(&held.node.writer, held.fd, data, flags, None)
+        }
+
+        /// How many sends the node's thread was given and has not done.
+        fn given(&self) -> usize {
+            self.given.0.lock().unwrap().len()
+        }
+
+        /// The node's thread does what it was given.
+        fn arrive(&self, held: &Held) {
+            let jobs = std::mem::take(&mut *self.given.0.lock().unwrap());
+            for job in jobs {
+                job(&held.node);
+            }
+        }
+    }
+
     /// A node and one WebSocket that a service holds.
     struct Held {
         node: Rc<Node>,
@@ -1301,6 +1350,17 @@ mod close_frame_tests {
 
     impl Held {
         fn new() -> Held {
+            Held::make(false).0
+        }
+
+        /// The same, and a second socket set that does not hold the
+        /// WebSocket ([`Elsewhere`]).
+        fn and_elsewhere() -> (Held, Elsewhere) {
+            let (held, elsewhere) = Held::make(true);
+            (held, elsewhere.expect("asked for"))
+        }
+
+        fn make(elsewhere: bool) -> (Held, Option<Elsewhere>) {
             let dir = tempfile::tempdir().unwrap();
             let shared = psinode_native::db::SharedDatabase::open(
                 &dir.path().join("db"),
@@ -1308,6 +1368,9 @@ mod close_frame_tests {
                 psinode_storage::OpenMode::CreateNew,
             )
             .unwrap();
+            // (Before the node is made: each set looks for a socket table
+            // that starts empty.)
+            let other = elsewhere.then(|| Sockets::new(shared.clone()).unwrap());
             let system = Rc::new(psinode_native::system_context::SystemContext::new(
                 shared.clone(),
                 psinode_native::vm_engine::WasmCache::new(16, None).unwrap(),
@@ -1323,6 +1386,16 @@ mod close_frame_tests {
                 Box::new(|_, _| {}),
             )
             .unwrap();
+            // As `attach_block_thread` and the node binary do it, before
+            // the node has a socket another thread could name.
+            let other = other.map(|sockets| {
+                let router = SocketRouter::new();
+                let given = Arc::new(Kept::default());
+                sockets.attach_router(router.clone());
+                sockets.set_reserved_only();
+                node.attach_router(&router, given.clone()).unwrap();
+                Elsewhere { sockets, given }
+            });
             // As `accept_web_socket` does it: the WebSocket replaces the
             // request's socket, under a lock that is held until the
             // connection says it is a WebSocket.
@@ -1339,13 +1412,14 @@ mod close_frame_tests {
             on_ready(&node, link.key);
             let fd = socket.base.id.get();
             assert!(node.sockets.get(fd).is_some());
-            Held {
+            let held = Held {
                 node,
                 socket,
                 fd,
                 link: Some(link),
                 _dir: dir,
-            }
+            };
+            (held, other)
         }
 
         /// A service's `socketSend(fd, data, flags)`.
@@ -1361,11 +1435,13 @@ mod close_frame_tests {
             self.send(&[&code.to_be_bytes()[..], reason].concat(), CLOSE)
         }
 
-        /// A service's ordinary close: `x-http::asyncClose` sets the
-        /// socket's `autoClose` flag, and the socket closes because
-        /// nothing holds it open. (It also asks to be told of the close,
-        /// `notifyClose`; there is no x-http here to tell.)
-        fn close(&self) {
+        /// A service's ordinary close, as far as the service's own run
+        /// takes it: `x-http::asyncClose` sets the socket's `autoClose`
+        /// flag, and the socket's close begins because nothing holds it
+        /// open. (It also asks to be told of the close, `notifyClose`;
+        /// there is no x-http here to tell.) The socket is in the set
+        /// until the node's thread has done the rest ([`Held::close`]).
+        fn ask_close(&self) {
             let owner = SocketAutoCloseSet::new();
             let flag = socket_flags::AUTO_CLOSE;
             assert_eq!(
@@ -1374,6 +1450,12 @@ mod close_frame_tests {
                     .set_flags(self.fd, flag, flag, &owner, None),
                 0
             );
+            assert!(self.node.sockets.get(self.fd).is_some());
+        }
+
+        /// A service's ordinary close, all of it.
+        fn close(&self) {
+            self.ask_close();
             self.node.drain_local();
             assert!(
                 self.node.sockets.get(self.fd).is_none(),
@@ -1393,9 +1475,22 @@ mod close_frame_tests {
         /// `101`, against a client that reads to the end of the close
         /// frame and then goes. The bytes that client read.
         fn written(&mut self) -> Vec<u8> {
+            self.connection(false)
+        }
+
+        /// The same, when the node stops: its server tells the connection
+        /// so, and the node's thread tells it nothing.
+        fn written_at_stop(&mut self) -> Vec<u8> {
+            self.connection(true)
+        }
+
+        fn connection(&mut self, node_stops: bool) -> Vec<u8> {
             let link = self.link.take().expect("the connection runs once");
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
-            let (shared, _stop) = crate::server::Shared::for_test(Arc::new(NotTold));
+            let (shared, stop) = crate::server::Shared::for_test(Arc::new(NotTold));
+            if node_stops {
+                crate::server::Shared::close_listeners_for_test(&stop);
+            }
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
@@ -1456,10 +1551,14 @@ mod close_frame_tests {
         frame(8, &[&code.to_be_bytes()[..], reason.as_bytes()].concat())
     }
 
-    /// The send failed, with exactly these words.
+    /// The send failed, with exactly these words, and the failure is of
+    /// what the caller gave (the cause `argument`), not the node's own.
     fn refused(result: Result<i32>, words: &str) {
         match result {
-            Err(e) => assert_eq!(e.to_string(), words),
+            Err(e) => {
+                assert_eq!(e.to_string(), words);
+                assert_eq!(e.cause(), Some(Cause::Argument), "the cause of: {words}");
+            }
             Ok(answer) => panic!("accepted (answer {answer}); it is to be refused: {words}"),
         }
     }
@@ -1547,16 +1646,168 @@ mod close_frame_tests {
     }
 
     #[test]
-    fn a_close_the_node_asks_for_itself_carries_nothing_of_the_services() {
+    fn a_close_the_node_asks_for_itself_carries_what_the_service_kept() {
         // The node marks the socket for closing (`Sockets::async_close`;
-        // here as the peer manager does it): the close frame is the node's
-        // own, 1000 and no reason, whatever the service kept
+        // here as the peer manager does it) and gives the close no code
+        // of its own: the frame carries what the service kept
         let mut held = Held::new();
         assert_eq!(held.say(4003, b"mine").unwrap(), 0);
         ConnectionBase::close(&*held.socket, CloseCode::Error);
         held.node.drain_local();
         assert!(held.node.sockets.get(held.fd).is_none());
-        assert_eq!(held.written(), [0x88u8, 0x02, 0x03, 0xe8]);
+        assert_eq!(held.written(), close_frame(4003, "mine"));
+    }
+
+    #[test]
+    fn the_nodes_stop_closes_with_what_the_service_kept() {
+        // The node stops: the connection closes by itself, with no code
+        // of the node's. (Nothing waits to be written, so the stop is all
+        // the connection has to act on.)
+        let mut held = Held::new();
+        assert_eq!(held.say(4007, b"kept").unwrap(), 0);
+        assert_eq!(held.written_at_stop(), close_frame(4007, "kept"));
+        // With nothing kept: 1000 and no reason
+        let mut held = Held::new();
+        assert_eq!(held.written_at_stop(), close_frame(1000, ""));
+    }
+
+    #[test]
+    fn a_payload_given_after_the_close_was_asked_is_checked_and_not_kept() {
+        // With something kept before the close was asked, and with
+        // nothing: the frame carries that, or 1000 and no reason
+        for before in [Some((4001, "before")), None] {
+            let mut held = Held::new();
+            assert_eq!(held.send(b"still to be written", TEXT).unwrap(), 0);
+            if let Some((code, reason)) = before {
+                assert_eq!(held.say(code, reason.as_bytes()).unwrap(), 0);
+            }
+            // The service closes the socket. Its close has begun; the
+            // socket is in the set until the node's thread has done the
+            // rest, and the message waits for the connection
+            held.ask_close();
+            // A payload given now is checked like any other
+            refused(held.say(1000, b"late"), NOT_A_SERVICES_CODE);
+            // and one of the right form is taken, and not kept
+            assert_eq!(held.say(4002, b"late").unwrap(), 0);
+            held.node.drain_local();
+            // The socket has left the set: there is none to give one to
+            assert!(held.node.sockets.get(held.fd).is_none());
+            assert_eq!(held.say(4003, b"later").unwrap(), WASI_ERRNO_BADF);
+            let (code, reason) = before.unwrap_or((1000, ""));
+            assert_eq!(
+                held.written(),
+                [frame(1, b"still to be written"), close_frame(code, reason)].concat()
+            );
+        }
+    }
+
+    #[test]
+    fn a_payload_that_breaks_two_rules_is_refused_for_the_first() {
+        // The checks are made in the order length, code, reason.
+        let held = Held::new();
+        // A code that is not a service's, and a reason that is too long
+        // or is not UTF-8: the code's sentence
+        refused(held.say(999, &[b'a'; 124]), NOT_A_SERVICES_CODE);
+        refused(held.say(999, &[0xff]), NOT_A_SERVICES_CODE);
+        // One byte, which begins no code of a service: the length's
+        refused(held.send(&[0x03], CLOSE), NO_CODE);
+    }
+
+    #[test]
+    fn a_close_payload_for_a_socket_of_another_thread_is_refused_at_the_call() {
+        let (mut held, elsewhere) = Held::and_elsewhere();
+        // A payload that is refused fails the send where it is made, in
+        // the payload's sentence, and nothing is given to the socket's
+        // thread
+        refused(elsewhere.send(&held, &[0x0f], CLOSE), NO_CODE);
+        refused(
+            elsewhere.send(&held, &[0x03, 0xe8], CLOSE),
+            NOT_A_SERVICES_CODE,
+        );
+        let too_long = [&[0x0f, 0xa5][..], &[b'a'; 124]].concat();
+        refused(elsewhere.send(&held, &too_long, CLOSE), REASON);
+        assert_eq!(elsewhere.given(), 0);
+        // One that is taken goes to the socket's thread as any send does,
+        // and is kept there
+        assert_eq!(
+            elsewhere
+                .send(&held, b"\x0f\xa5from elsewhere", CLOSE)
+                .unwrap(),
+            0
+        );
+        assert_eq!(elsewhere.given(), 1);
+        elsewhere.arrive(&held);
+        held.close();
+        assert_eq!(held.written(), close_frame(4005, "from elsewhere"));
+    }
+
+    #[test]
+    fn a_close_payload_sent_in_a_blocks_callback_is_refused_at_the_call() {
+        let (mut held, elsewhere) = Held::and_elsewhere();
+        // As while a block's `onBlock` runs: what its services send to
+        // sockets of other threads is held until the block is the head
+        let block = || psibase::Checksum256::from([7; 32]);
+        elsewhere.sockets.hold_for_block(7, block());
+        // A payload that is refused fails the send where it is made, and
+        // nothing is held
+        refused(elsewhere.send(&held, &[0x0f], CLOSE), NO_CODE);
+        refused(
+            elsewhere.send(&held, &[0x03, 0xe8], CLOSE),
+            NOT_A_SERVICES_CODE,
+        );
+        let not_utf8 = [0x0f, 0xa6, 0xff];
+        refused(elsewhere.send(&held, &not_utf8, CLOSE), REASON);
+        assert_eq!(elsewhere.sockets.block_hold_len(), 0);
+        // One that is taken is held like any send
+        assert_eq!(
+            elsewhere.send(&held, b"\x0f\xa6in a block", CLOSE).unwrap(),
+            0
+        );
+        assert_eq!(elsewhere.sockets.block_hold_len(), 1);
+        assert_eq!(elsewhere.given(), 0);
+        elsewhere.sockets.end_block_hold();
+        // The block is the head: the socket's thread is given it
+        elsewhere
+            .sockets
+            .release_block_hold(7, &|_| Some(block()), &Vec::new);
+        assert_eq!(elsewhere.given(), 1);
+        elsewhere.arrive(&held);
+        held.close();
+        assert_eq!(held.written(), close_frame(4006, "in a block"));
+    }
+
+    #[test]
+    fn a_bad_close_payload_for_a_number_that_is_no_socket_fails_in_the_payloads_sentence() {
+        let held = Held::new();
+        let no_socket = held.fd + 1000;
+        let send = |data: &[u8], flags| {
+            held.node
+                .sockets
+                .send(&held.node.writer, no_socket, data, flags, None)
+        };
+        // The payload's form is checked before the socket is looked up
+        refused(send(&[0x0f], CLOSE), NO_CODE);
+        refused(send(b"\x03\xe8bye", CLOSE), NOT_A_SERVICES_CODE);
+        // A payload of the right form, like any other send: no such socket
+        assert_eq!(send(b"\x0f\xa1bye", CLOSE).unwrap(), WASI_ERRNO_BADF);
+        assert_eq!(send(b"bye", TEXT).unwrap(), WASI_ERRNO_BADF);
+    }
+
+    #[test]
+    fn the_sockets_own_check_of_a_close_payload_refuses_in_the_same_words() {
+        // What the socket set refuses never reaches a socket. The socket
+        // reads the payload with the same check all the same: here it is
+        // given one directly
+        let held = Held::new();
+        let given = |data: &[u8]| {
+            held.socket
+                .clone()
+                .send(&held.node.writer, data, CLOSE)
+                .map(|()| 0)
+        };
+        refused(given(&[0x0f]), NO_CODE);
+        refused(given(&[0x03, 0xe8]), NOT_A_SERVICES_CODE);
+        refused(given(&[0x0f, 0xa0, 0xff]), REASON);
     }
 
     #[test]
