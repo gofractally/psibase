@@ -848,6 +848,18 @@
                 font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
             }
 
+            /*
+             * ON THE PAGE ITSELF (no dock around it) these are a simple form's fields, 16px at every width: a
+             * phone's browser zooms the whole page in when a field whose text is smaller takes the caret. The key's
+             * box keeps its own face and line height. (In the dock's frame, further down, the sizes are the dock's.)
+             */
+            #signin:not([data-layout="dock"]) .si-input,
+            #signin:not([data-layout="dock"]) .si-input:focus,
+            #signin:not([data-layout="dock"]) textarea.si-textarea,
+            #signin:not([data-layout="dock"]) textarea.si-textarea:focus {
+                font-size: 16px;
+            }
+
             #signin #mg-body {
                 display: grid;
                 grid-template-columns: minmax(0, 1fr);
@@ -1267,6 +1279,17 @@
                 #signin[data-layout="dock"] .si-tab.si-current {
                     color: var(--si-accent);
                     border-top-color: var(--si-accent);
+                }
+            }
+
+            /*
+             * A touch screen wider than that (a phone on its side): the fields as at 759px or less, since a phone's
+             * browser zooms the whole page in when a field whose text is under 16px takes the caret. A desk with a
+             * mouse keeps the smaller size.
+             */
+            @media (pointer: coarse) {
+                #signin[data-layout="dock"] .si-input {
+                    font-size: 17px;
                 }
             }
 
