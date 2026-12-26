@@ -8,6 +8,7 @@ mod helpers;
 use helpers::*;
 mod keys;
 mod signer;
+mod status;
 mod types;
 
 use trust::*;
@@ -24,7 +25,7 @@ use bindings::exports::auth_sig::plugin::{
     api::Guest as Api,
     keyvault::Guest as KeyVault,
     partner::Guest as Partner,
-    queries::{AccountStatus, Guest as Queries, KeyInfo, PendingChange, RecoveryRequest},
+    queries::{AccountStatus, Guest as Queries},
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -59,15 +60,25 @@ psibase::define_trust! {
 
 struct AuthSig;
 
+/// A key's claim as the host's record carries it: the 8 bytes of the id of
+/// the code that checks the key, as the account's record holds them, and
+/// the key. Nothing beside the two.
+fn key_claim(checker: psibase::CodeId, raw_data: Vec<u8>) -> Claim {
+    Claim {
+        checker: checker.to_vec(),
+        raw_data,
+    }
+}
+
 /// The reads of `signer`, as this plugin makes them.
 struct Chain;
 
 impl signer::Keys for Chain {
     type Error = Error;
 
-    fn key_record(&mut self, account: &str) -> Result<(String, String), Error> {
-        let record = get_key_record(account)?;
-        Ok((record.key, record.verifier))
+    fn key_record(&mut self, account: &str) -> Result<(String, psibase::CodeId), Error> {
+        let key = sign_in_key(account)?;
+        Ok((key.key, key.checker))
     }
 
     fn claim_der(&mut self, key: String) -> Result<Vec<u8>, Error> {
@@ -85,11 +96,8 @@ impl HookUserAuth for AuthSig {
             return Err(Unauthorized("on_user_auth_claim".to_string()).into());
         }
 
-        let (verify_service, raw_data) = signer::claim_of(&mut Chain, &account_name)?;
-        Ok(Some(Claim {
-            verify_service,
-            raw_data,
-        }))
+        let (checker, raw_data) = signer::claim_of(&mut Chain, &account_name)?;
+        Ok(Some(key_claim(checker, raw_data)))
     }
 
     fn on_user_auth_proof(
@@ -360,68 +368,35 @@ impl Queries for AuthSig {
 
     fn get_status(account: String) -> Result<Option<AccountStatus>, HostTypes::Error> {
         assert_authorized(FunctionName::get_status)?;
-        Ok(helpers::get_status(&account)?.map(Into::into))
+        Ok(statuses(Asked::Account(&account))?.pop())
     }
 
     fn get_partner_accounts(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::get_partner_accounts, partner_callers())?;
-        Ok(helpers::get_partner_list("accountsByPartner", &partner)?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        statuses(Asked::PartnerOf(&partner))
     }
 
     fn get_partner_requests(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::get_partner_requests, partner_callers())?;
-        Ok(helpers::get_partner_list("requestsForPartner", &partner)?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        statuses(Asked::WaitingOn(&partner))
     }
 }
 
-impl From<types::StatusKey> for KeyInfo {
-    fn from(k: types::StatusKey) -> Self {
-        KeyInfo {
-            key: k.key,
-            verifier: k.verifier,
-            seq: k.seq,
-        }
+/// The records asked for, as auth-sig's own page is handed them: each key
+/// with its checker's 8 bytes and, for showing, the checker account that
+/// holds that code now. The node's list of checkers is read only where
+/// there is a record; where it cannot be read nothing is answered, so that
+/// no key is shown as if no account held its code.
+fn statuses(asked: Asked<'_>) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+    let records = read_records(asked)?;
+    if records.is_empty() {
+        return Ok(Vec::new());
     }
-}
-
-impl From<types::Status> for AccountStatus {
-    fn from(s: types::Status) -> Self {
-        AccountStatus {
-            account: s.account,
-            owner: s.owner.into(),
-            active: s.active.into(),
-            partner: s.partner.filter(|p| !p.is_empty()),
-            pause_seconds: s.pauseSeconds,
-            freeze_seconds: s.freezeSeconds,
-            state: s.state.to_lowercase(),
-            state_since: s.stateSince,
-            state_until: s.stateUntil,
-            pending: s.pending.map(|p| PendingChange {
-                kind: p.kind,
-                owner: p.owner.map(Into::into),
-                partner: p.partner.filter(|p| !p.is_empty()),
-                pause_seconds: p.pauseSeconds,
-                freeze_seconds: p.freezeSeconds,
-                requested: p.requested,
-            }),
-            recovery_requests: s
-                .recoveryRequests
-                .into_iter()
-                .map(|r| RecoveryRequest {
-                    id: r.id,
-                    owner: r.owner.into(),
-                    active: r.active.into(),
-                    time: r.time,
-                })
-                .collect(),
-        }
-    }
+    let checkers = current_checkers()?;
+    Ok(records
+        .into_iter()
+        .map(|record| status::account_status(record, &checkers))
+        .collect())
 }
 
 // THE AUTH PLUGIN CONTRACT (supervisor:roles): what a send that unwinds to
@@ -429,7 +404,6 @@ impl From<types::Status> for AccountStatus {
 // stack: its own key signs, and nothing is asked on a page.
 mod roles {
     pub use crate::bindings::exports::supervisor::roles::roles_hook_auth::Guest;
-    pub use crate::bindings::host::types::types::Claim;
     pub use crate::bindings::supervisor::roles::types::{
         Action, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
     };
@@ -469,13 +443,11 @@ impl roles::Guest for AuthSig {
         if bindings::host::client::api::get_sender() != "home" {
             return Err(Unauthorized("wrap".to_string()).into());
         }
-        // The account's sign-in key, with the verifier it stored: 1 of 1.
-        let record = get_key_record(&account)?;
+        // The account's sign-in key, under the id of its checker's code as
+        // the record holds it: 1 of 1.
+        let key = sign_in_key(&account)?;
         Ok(roles::WrapAnswer::Keys(roles::KeySet {
-            keys: vec![roles::Claim {
-                verify_service: record.verifier,
-                raw_data: HostCrypto::to_der(&record.key)?,
-            }],
+            keys: vec![key_claim(key.checker, HostCrypto::to_der(&key.key)?)],
             needed: 1,
         }))
     }
@@ -520,3 +492,18 @@ impl roles::Guest for AuthSig {
 }
 
 bindings::export!(AuthSig with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    /// THE FAULT: a key's claim handed to the host with anything for its
+    /// checker but the 8 bytes the record holds, or with the key changed.
+    /// (The host's reader takes exactly 8 bytes and the key, and nothing
+    /// beside them.)
+    #[test]
+    fn a_keys_claim_is_the_records_8_bytes_and_the_key() {
+        let stored = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+        let claim = super::key_claim(stored, vec![0x30, 0x56, 0x30]);
+        assert_eq!(claim.checker, stored);
+        assert_eq!(claim.raw_data, [0x30, 0x56, 0x30]);
+    }
+}

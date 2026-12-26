@@ -56,9 +56,22 @@ struct Args {
     )]
     api: url::Url,
 
-    /// Sign with this key (repeatable)
+    /// Sign with this key (repeatable). Which code checks its signature
+    /// is read from the chain with the head: from the record of --funder
+    /// or of a --key-of account that holds the key, otherwise from the
+    /// node's list of the chain's key checkers.
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
+
+    /// An account whose key a --sign key is, beside --funder: the account
+    /// whose key authorizes `root`, which creates the accounts (the
+    /// producer's). Repeatable. For a key it holds its record decides,
+    /// before --funder's: if --funder holds the same key under another
+    /// checker, the setup is taken and the transfers are refused. Records
+    /// of auth-multi (a shared account's member keys) are not read, and
+    /// this option does not reach them.
+    #[clap(long, value_name = "ACCOUNT", value_parser = psibase::AccountNumber::from_exact)]
+    key_of: Vec<psibase::AccountNumber>,
 
     /// Token id
     #[clap(required = true)]
@@ -133,6 +146,24 @@ fn account_names(accounts: &[psibase::AccountName]) -> String {
         .join(", ")
 }
 
+/// What is read from the node before a transaction is formed: the head to
+/// sign for, and each --sign key with the id its claim names
+/// (doc/consensus/claims-build.md, 3.4). The id is the one stored with
+/// the key for --funder or a --key-of account, else the one the key
+/// type's checker account holds now. Read with every head, never kept.
+/// `auth-sig` is asked about those accounts only: not about `root`,
+/// which sends the setup, and not about the accounts the setup makes,
+/// which send transfers.
+async fn read_signing(
+    args: &Args,
+    client: &reqwest::Client,
+) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
+    let signs_for = psibase::SignsFor::of_accounts(&[args.funder], &args.key_of).with_key_of();
+    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
+    let head = psibase::get_signing_head(&args.api, client.clone()).await?;
+    Ok((head, keys))
+}
+
 // Hash mode (gofractally/psibase#2512): the tapos is read just before each
 // burst and the expiration is that head's time + 8 seconds.
 fn build_transaction(
@@ -150,6 +181,7 @@ async fn push_setup(
     args: &Args,
     new_accounts: &[psibase::AccountName],
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -166,7 +198,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -198,7 +230,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -213,6 +245,7 @@ async fn transfer_impl(
     token_id: u32,
     counter: &AtomicI32,
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -243,7 +276,7 @@ async fn transfer_impl(
     psibase::push_transaction_optimistic(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -253,12 +286,25 @@ async fn transfer_impl(
     Ok(())
 }
 
+/// A transfer's push that failed, as it is printed. The library's push
+/// has named the failure ("Failed to push transaction"), so it is not
+/// named again: only the line of a key that signed as a key no account
+/// holds is added, where the node refused what was sent
+/// (`psibase::refused_key_line`).
+fn failed_transfer(keys: &[psibase::CheckedKey], failure: anyhow::Error) -> anyhow::Error {
+    match psibase::refused_key_line(keys, &failure) {
+        Some(line) => failure.context(line),
+        None => failure,
+    }
+}
+
 async fn transfer(
     args: &Args,
     accounts: &[psibase::AccountNumber],
     token_id: u32,
     counter: &AtomicI32,
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     repeat: bool,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
@@ -267,18 +313,19 @@ async fn transfer(
         if quota_exhausted() {
             return Err(anyhow!("stopped after {} errors", MAX_ERRORS));
         }
-        let transferred =
-            match transfer_impl(args, accounts, token_id, counter, ref_block, client, afmt)
-                .await
-                .context("Failed to push transaction")
-            {
-                Ok(()) => true,
-                Err(e) => {
-                    println!("Transfer error | {:?}", e);
-                    record_error()?;
-                    false
-                }
-            };
+        let transferred = match transfer_impl(
+            args, accounts, token_id, counter, ref_block, keys, client, afmt,
+        )
+        .await
+        .map_err(|failure| failed_transfer(keys, failure))
+        {
+            Ok(()) => true,
+            Err(e) => {
+                println!("Transfer error | {:?}", e);
+                record_error()?;
+                false
+            }
+        };
         if !repeat {
             return Ok(usize::from(transferred));
         }
@@ -324,20 +371,27 @@ async fn main() -> Result<(), anyhow::Error> {
     let mut accounts: Vec<psibase::AccountNumber> = Vec::with_capacity(args.account_count);
 
     while accounts.len() < args.account_count {
-        let ref_block = psibase::get_signing_head(&args.api, client.clone())
+        let signing = read_signing(&args, &client)
             .await
             .context("Failed to get tapos");
-        match ref_block {
+        match signing {
             Err(e) => {
                 println!("TAPOS error | {:?}", e);
                 record_error()?;
             }
-            Ok(ref_block) => {
+            Ok((ref_block, keys)) => {
                 let n = std::cmp::min(ACCOUNTS_PER_SETUP, args.account_count - accounts.len());
                 let new_accounts: Vec<_> = (0..n).map(|_| random_account_name()).collect();
-                match push_setup(&args, &new_accounts, &ref_block, &client, &afmt)
+                // The setup is sent as `root`, by the producer's key. Where
+                // the node refuses it, the error names a key that signed as
+                // a key no account holds: --key-of was not given, or the
+                // account it named does not hold the key. It names the
+                // accounts `auth-sig` was asked about (--funder and the
+                // named ones), and `root` is not one of them.
+                const FAILED: &str = "Failed to push setup transaction";
+                match push_setup(&args, &new_accounts, &ref_block, &keys, &client, &afmt)
                     .await
-                    .context("Failed to push setup transaction")
+                    .map_err(|failure| psibase::failed_send(FAILED, &keys, failure))
                 {
                     Err(e) => {
                         println!("Setup error | {:?}", e);
@@ -362,20 +416,21 @@ async fn main() -> Result<(), anyhow::Error> {
 
     loop {
         let batch_start = tokio::time::Instant::now();
-        let ref_block = psibase::get_signing_head(&args.api, client.clone())
+        let signing = read_signing(&args, &client)
             .await
             .context("Failed to get tapos");
-        match ref_block {
+        match signing {
             Err(e) => {
                 println!("TAPOS error | {:?}", e);
                 record_error()?;
             }
-            Ok(ref_block) => {
+            Ok((ref_block, keys)) => {
                 let repeat = args.delay == 0;
                 let mut transfers = Vec::new();
                 for _ in 0..args.burst_size {
                     transfers.push(transfer(
-                        &args, &accounts, tok.id, &counter, &ref_block, repeat, &client, &afmt,
+                        &args, &accounts, tok.id, &counter, &ref_block, &keys, repeat, &client,
+                        &afmt,
                     ));
                 }
                 if repeat {
@@ -397,5 +452,89 @@ async fn main() -> Result<(), anyhow::Error> {
                 tokio::time::sleep(remaining).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::str::FromStr;
+
+    /// A node, on the loopback, that answers one push by refusing it
+    /// (status 500, the words as text). Gives the address it listens on.
+    fn a_node_that_refuses(words: &'static str) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // The request's head; the push below has no body
+            let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
+            while !request.windows(4).any(|four| four == b"\r\n\r\n") {
+                let read = stream.read(&mut piece).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&piece[..read]);
+            }
+            let reply = format!(
+                "HTTP/1.1 500 Played\r\nContent-Type: text/plain\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{words}",
+                words.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_refused_transfer_is_named_once_and_names_the_key() {
+        const WORDS: &str = "Authorization for a1b2c3d4 failed";
+        let address = a_node_that_refuses(WORDS);
+        // The chain's address as the tool is given it; the push service's
+        // name is found on the loopback and nowhere else.
+        let url = url::Url::parse(&format!("http://node.test:{}/", address.port())).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("transact.node.test", address)
+            .build()
+            .unwrap();
+        let afmt = ActionFormatter::new(HttpSchemaFetcher {
+            client: &client,
+            base_url: &url,
+        });
+        // A key that took the list's id: `auth-sig` holds it for none of
+        // the accounts it was asked about.
+        let key = psibase::generate_k1_private_key();
+        let wif = psibase::wif_encode(&key.secret, key.compressed, key.network).unwrap();
+        let asked = psibase::SignsFor::of_accounts(&[], &[]).with_key_of();
+        let keys = [AnyPrivateKey::from_str(&wif)
+            .unwrap()
+            .checked_by_the_list([7; 8], &asked)];
+
+        // The push a transfer makes (what it sends is nothing to a node
+        // that refuses it), and what is printed of its failure.
+        let failure = psibase::push_transaction_optimistic(
+            &url,
+            client.clone(),
+            vec![],
+            TraceFormat::Error,
+            false,
+            None,
+            &afmt,
+        )
+        .await
+        .unwrap_err();
+        let printed = format!("{:?}", failed_transfer(&keys, failure));
+        assert!(printed.contains(WORDS), "{printed}");
+        assert_eq!(
+            printed.matches("Failed to push transaction").count(),
+            1,
+            "{printed}"
+        );
+        assert!(
+            printed.contains("signed as a key no account holds"),
+            "{printed}"
+        );
     }
 }

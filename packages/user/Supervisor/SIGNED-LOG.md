@@ -358,8 +358,8 @@ No page of an app and no plugin can reach that object.
   passes this origin, so neither has a row. The second is the person's own and belongs in the
   log; the walk says so on every run. (A way: the vault's window hands its bytes and the
   node's answer on with the rest of what it carries to Home.)
-- Any other page that signs and sends by itself with the page library's `rpc.ts`
-  (`signAndPushTransactionToBlock`): it holds its own key and does not pass this origin.
+- Any other page that signs and sends by itself: it holds its own key and does not pass this
+  origin. (The page library gives no signer; its `rpc.ts` only pushes bytes already signed.)
 - Telling the person of a transaction applied as them that this browser did not send, and one
   device telling the person's others what it sent ("no surprises", the owner, 2026-12-19).
 - A log in the command-line client.

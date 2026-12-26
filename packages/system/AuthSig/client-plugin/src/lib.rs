@@ -1,19 +1,34 @@
 //! auth-sig's client plugin: the reads of the account page, for a terminal
 //! and (next) for the web page. See the interface crate for what it is.
 //!
-//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING of this plugin is the
-//! block below (`*_query`, `read_*`): when auth-sig answers pql, that
-//! block is what changes.
+//! THREE PARTS, AND ONLY THE FIRST ASKS THE KEY SERVICE:
+//!
+//! - THE ONE READ ([`read_records`]): the records the key service answers,
+//!   each as plain members ([`Record`]). A key's checker is there as its 8
+//!   bytes. What is asked and how the answer's bytes are read is not this
+//!   crate's: the request is made and the answer read by the crate
+//!   `auth-sig-record` (`../record`), which the older plugin links too.
+//! - THE ONE READ OF THE NODE'S LIST OF CHECKERS ([`current_checkers`]):
+//!   which account holds which checker's code now.
+//! - EVERYTHING ELSE works on those two answers and asks nothing: what a
+//!   screen is told of a record ([`status_about`], [`status_of`]), and the
+//!   name a key's checker is shown under ([`checker_account`]).
+//!
+//! A KEY'S CHECKER IS AN ID: the first 8 bytes of the hash of the code that
+//! checks the key's signatures (doc/consensus/claims-build.md, 3.3 and
+//! 3.4). It is read, held and handed on as those 8 bytes. An id is no
+//! account's number and is never written as a name. What a person is SHOWN
+//! is the account that holds that code now, where one of the chain's
+//! checker accounts does: a name for showing, looked up by the id.
 
 pub use auth_sig_client_api as api;
 
 use api::{ApiHandler, KeyInfo, Pending, Status};
-use psibase_client_plugin::{host, kind, Error, Result};
-use serde_json::Value;
+use psibase_client_plugin::{host, kind, AccountNumber, Error, Result};
 
 struct AuthSig;
 
-/// What an account name may be: checked before it is put into a query.
+/// What an account name may be: checked before anything is asked about it.
 pub fn is_account(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 24
@@ -22,82 +37,239 @@ pub fn is_account(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-// ------------------------------------------------- query text and parsing
-
-const STATUS_FIELDS: &str = "account state stateUntil partner pauseSeconds freezeSeconds owner { key verifier seq } active { key verifier seq } pending { kind partner pauseSeconds freezeSeconds requested } recoveryRequests { id }";
-
-pub fn status_query(account: &str) -> Result<String> {
-    if !is_account(account) {
-        return Err(Error::new(format!("{account:?} is not an account name")));
-    }
-    Ok(format!(
-        "query {{ account(name: \"{account}\") {{ {STATUS_FIELDS} }} }}"
-    ))
-}
-
-/// One page of `accountsByPartner` or `requestsForPartner`.
-pub fn partner_query(list: &str, partner: &str, after: Option<&str>) -> Result<String> {
-    if !is_account(partner) {
-        return Err(Error::new(format!("{partner:?} is not an account name")));
-    }
-    let after = match after {
-        Some(cursor) => {
-            serde_json::to_string(cursor).map_err(|_| bad("a cursor that is not text"))?
-        }
-        None => "null".to_string(),
-    };
-    Ok(format!(
-        "query {{ {list}(partner: \"{partner}\", first: 100, after: {after}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {STATUS_FIELDS} }} }} }} }}"
-    ))
-}
-
 fn bad(what: &str) -> Error {
     Error::new(format!("the account service's answer: {what}"))
 }
 
-fn data(answer: &str) -> Result<Value> {
-    let mut value: Value = serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
-    if let Some(errors) = value
-        .get("errors")
-        .and_then(|errors| errors.as_array())
-        .filter(|errors| !errors.is_empty())
-    {
-        let text = errors[0]["message"].as_str().unwrap_or("refused");
-        return Err(if text.starts_with("permission denied") {
-            Error::of(kind::NOT_SIGNED_IN, text)
-        } else {
-            bad(text)
-        });
+// ------------------------------------------------------ the plain record
+
+/// A key as an account's record holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredKey {
+    /// The key's text (PEM).
+    pub key: String,
+    /// The id of the code that checks signatures made with the key: its 8
+    /// bytes, as they are stored with the key.
+    pub checker: [u8; 8],
+    /// The sequence value the key was derived with.
+    pub seq: u64,
+}
+
+/// A change that waits for the recovery partner, or for the wait to run
+/// out, as the record holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingChange {
+    /// "ownerKeys", "partner" or "delays".
+    pub kind: String,
+    /// partner: who is asked for; none: no partner.
+    pub partner: Option<String>,
+    /// delays: the waits asked for.
+    pub pause_seconds: Option<u32>,
+    pub freeze_seconds: Option<u32>,
+    /// When it was asked: the chain's time, as it writes it.
+    pub requested: String,
+}
+
+/// An account's record as the key service answers it, as of the current
+/// block: plain members, nothing worked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    /// The account, as the service says one: the text of its number (for
+    /// an account whose name does not fit its number that is `#...`, never
+    /// the name).
+    pub account: String,
+    /// `normal`, `paused` or `frozen`, in the service's own letters.
+    pub state: String,
+    /// When the pause or the freeze ends by itself; none: no such time.
+    pub state_until: Option<String>,
+    pub owner: StoredKey,
+    /// The key the account signs in with.
+    pub active: StoredKey,
+    /// The recovery partner; none: none.
+    pub partner: Option<String>,
+    pub pause_seconds: u32,
+    pub freeze_seconds: u32,
+    pub pending: Option<PendingChange>,
+    /// How many sets of new keys wait for the partner while the account is
+    /// frozen. None: NOT READ. The read of one account's record
+    /// ([`Asked::Account`]) does not select them, and what was not read is
+    /// not 0. An entry of a partner's lists always has it: the sets are
+    /// read with the entry, and this is how many there are.
+    pub recovery_requests: Option<u32>,
+}
+
+/// Which records a read asks the key service for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked<'a> {
+    /// The record of one account, by its name. No record: nothing.
+    Account(&'a str),
+    /// The records of the accounts this account is the recovery partner
+    /// of. The service answers it to that account alone.
+    PartnerOf(&'a str),
+    /// Those of them that wait on it: paused, or frozen.
+    WaitingOn(&'a str),
+}
+
+/// THE ONE READ OF THE KEY SERVICE: the records `asked` names.
+///
+/// Every one of the three is asked of the key service's query side
+/// (`auth-sig+1`) as a compiled query, through the host (`host::query_as`,
+/// [`host::PQL`]: the host posts the bytes to the service's `/pql` and
+/// hands back the bytes of the answer). Each request is made and each
+/// answer is read by `auth_sig_record`, the one maker and the one reader
+/// of those bytes, held to the service's own vector
+/// (packages/system/AuthSig/test/vectors/record-pql.json); this function
+/// reads none of them. Nothing is asked by the text door, and `verifier`
+/// (a member the service no longer has) is not asked.
+///
+/// ONE ACCOUNT'S RECORD ([`Asked::Account`]) is one request. The sets of
+/// new keys that wait for its partner are not in it: the record is handed
+/// on with their number not read.
+///
+/// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) are
+/// read WHOLE, page after page, [`auth_sig_record::PAGE`] accounts to a
+/// page: the crate says which page to ask next and when the list is whole,
+/// and a list is handed on whole or not at all. Each account of a list
+/// comes with the sets of new keys that wait for it, as they were read.
+/// The service answers a list to the partner's own session alone.
+///
+/// What is no record fails the read, in words ([`not_read`]): a key whose
+/// stored id is 8 zero bytes (they name no code), a request the service
+/// refused, a field it could not answer, an answer that is not one, the
+/// record of another account, a page a list cannot be read on from. "No
+/// record" and "no account" are said only where the service says so. A
+/// call the host could not make, or that the node did not answer, fails
+/// the read as the host said it, with the host's kind, and nothing here
+/// reads those words.
+async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
+    use auth_sig_record::{List, Listing};
+    let (Asked::Account(name) | Asked::PartnerOf(name) | Asked::WaitingOn(name)) = asked;
+    let account = AccountNumber::from_text(name)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))?
+        .value;
+    let list = match asked {
+        Asked::Account(_) => {
+            let answer = host::query_as(host::PQL, auth_sig_record::request(account)).await?;
+            let record = auth_sig_record::read(account, &answer).map_err(not_read)?;
+            return Ok(record
+                .map(|record| plain(record, None))
+                .into_iter()
+                .collect());
+        }
+        Asked::PartnerOf(_) => List::Accounts,
+        Asked::WaitingOn(_) => List::Waiting,
+    };
+    let mut page = auth_sig_record::first_page(list, account, auth_sig_record::PAGE);
+    loop {
+        let answer = host::query_as(host::PQL, page.request().to_vec()).await?;
+        match page.answered(&answer).map_err(not_read)? {
+            Listing::More(next) => page = next,
+            Listing::Whole(listed) => {
+                return listed
+                    .into_iter()
+                    .map(|entry| {
+                        let sets = u32::try_from(entry.recovery_requests.len())
+                            .map_err(|_| bad("more sets of new keys than can be counted"))?;
+                        Ok(plain(entry.record, Some(sets)))
+                    })
+                    .collect()
+            }
+        }
     }
-    Ok(value["data"].take())
 }
 
-fn text(row: &Value, name: &str) -> Result<String> {
-    row[name]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| bad(&format!("{name} is missing")))
-}
-
-/// Text, or empty where the chain has nothing.
-fn text_or_none(row: &Value, name: &str) -> Result<String> {
-    match &row[name] {
-        Value::Null => Ok(String::new()),
-        Value::String(text) => Ok(text.clone()),
-        _ => Err(bad(&format!("{name} is not text"))),
+/// Why a record was not read, as this plugin fails: "you may not be told"
+/// (the service's reason begins `permission denied`) is the failure
+/// [`kind::NOT_SIGNED_IN`], in the service's own words; every other
+/// refusal is said in the reader's words, an account written as a person
+/// reads one.
+fn not_read(why: auth_sig_record::NotRecord) -> Error {
+    match why.reason() {
+        Some(reason) if why.permission_denied() => Error::of(kind::NOT_SIGNED_IN, reason),
+        _ => Error::new(format!(
+            "the account's record cannot be read: {}",
+            why.words(|account| AccountNumber::new(account).text())
+        )),
     }
 }
 
-fn number(row: &Value, name: &str) -> Result<u64> {
-    row[name]
-        .as_u64()
-        .or_else(|| row[name].as_str().and_then(|digits| digits.parse().ok()))
-        .ok_or_else(|| bad(&format!("{name} is not a number")))
+/// A record as its one reader gave it, in this plugin's plain members: an
+/// account as the text of its number, a key as its text, a time as the
+/// chain writes it, a state and a kind in the service's own letters.
+/// `sets`: how many sets of new keys were read with it; none: they were
+/// not read (one account's record does not ask for them: see [`Record`]).
+fn plain(record: auth_sig_record::Record, sets: Option<u32>) -> Record {
+    let name = |account: u64| AccountNumber::new(account).text();
+    let key = |key: &auth_sig_record::Key| StoredKey {
+        key: key.pem(),
+        checker: key.checker,
+        seq: key.seq,
+    };
+    Record {
+        account: name(record.account),
+        state: record.state.name().to_string(),
+        state_until: record.state_until.map(|at| at.text()),
+        owner: key(&record.owner),
+        active: key(&record.active),
+        partner: record.partner.map(name),
+        pause_seconds: record.pause_seconds,
+        freeze_seconds: record.freeze_seconds,
+        pending: record.pending.map(|pending| PendingChange {
+            kind: pending.kind.name().to_string(),
+            partner: pending.partner.map(name),
+            pause_seconds: pending.pause_seconds,
+            freeze_seconds: pending.freeze_seconds,
+            requested: pending.requested.text(),
+        }),
+        recovery_requests: sets,
+    }
 }
 
-fn seconds(row: &Value, name: &str) -> Result<u32> {
-    u32::try_from(number(row, name)?).map_err(|_| bad(&format!("{name} is too long a time")))
+// ------------------------------------------------ a key's checker, by name
+
+/// One entry of the node's list of checkers (`GET /common/checkers`), as
+/// the list's one reader gives it: an account's number, and the id of the
+/// code that account holds now.
+pub use psibase_checker_list::Entry as Checker;
+
+/// The account of `checkers` that holds the code of the id `checker` now:
+/// the first entry with that id, in the list's order (two accounts may
+/// hold the same code). None: no entry has it (the key is checked by code
+/// that no checker account holds any more).
+pub fn checker_account(checkers: &[Checker], checker: &[u8; 8]) -> Option<u64> {
+    checkers
+        .iter()
+        .find(|entry| &entry.code_id == checker)
+        .map(|entry| entry.account)
 }
+
+/// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`).
+///
+/// The host hands over the bytes of the node's answer and reads nothing
+/// of them (`host::key_checkers`: one request a call, as nobody, nothing
+/// kept). They have ONE reader, the crate `psibase_checker_list`, which
+/// the library wraps for its own types (`psibase::Checkers::of_bytes`)
+/// and which this module links as it is: the crate has no dependencies,
+/// so the module stays built for wasm32-unknown-unknown with no chain
+/// crate in it. The reader is called here, and nothing else in this
+/// plugin reads those bytes.
+///
+/// A call that fails (the node could not be read; a host without the
+/// call) fails this in the call's own words, and an answer the reader
+/// refuses fails it in the reader's: then a record with a key is not
+/// answered, and no key's checker is shown under a guessed name, or as if
+/// no account held its code.
+pub async fn current_checkers() -> Result<Vec<Checker>> {
+    let answer = host::key_checkers().await?;
+    psibase_checker_list::of_bytes(&answer).map_err(|why| {
+        Error::new(format!(
+            "the node's list of this chain's checkers cannot be read: {}",
+            why.words(AccountNumber::new)
+        ))
+    })
+}
+
+// --------------------------------------------- what a screen is told of it
 
 /// The last characters of a key's text, without its frame and padding.
 pub fn ending(pem: &str) -> String {
@@ -111,101 +283,76 @@ pub fn ending(pem: &str) -> String {
     body.get(from..).unwrap_or("").to_string()
 }
 
-fn key(row: &Value, name: &str) -> Result<KeyInfo> {
-    let key = &row[name];
-    if !key.is_object() {
-        return Err(bad(&format!("{name} is missing")));
+/// A key as a screen says it: its checker as the 8 bytes of the record,
+/// and, for showing only, the account of `checkers` that holds that code
+/// now (empty: none does).
+pub fn key_info(key: &StoredKey, checkers: &[Checker]) -> KeyInfo {
+    KeyInfo {
+        checker: key.checker.to_vec(),
+        checker_account: checker_account(checkers, &key.checker)
+            .map_or_else(String::new, |account| AccountNumber::new(account).text()),
+        sequence: key.seq,
+        ending: ending(&key.key),
     }
-    Ok(KeyInfo {
-        verifier: text(key, "verifier")?,
-        sequence: number(key, "seq")?,
-        ending: ending(&text(key, "key")?),
-    })
 }
 
-fn status_of(row: &Value) -> Result<Status> {
-    let state = text(row, "state")?.to_lowercase();
+/// What a screen is told of a record, under the account as the service
+/// says it. `checkers`: the node's list, for the names the keys' checkers
+/// are shown under.
+pub fn status_of(record: &Record, checkers: &[Checker]) -> Result<Status> {
+    let state = record.state.to_lowercase();
     if !matches!(state.as_str(), "normal" | "paused" | "frozen") {
         return Err(bad("a state that is none of normal, paused, frozen"));
     }
-    let pending = match &row["pending"] {
-        Value::Null => None,
-        p => Some(Pending {
-            kind: text(p, "kind")?,
-            partner: text_or_none(p, "partner")?,
-            pause_seconds: if p["pauseSeconds"].is_null() {
-                0
-            } else {
-                seconds(p, "pauseSeconds")?
-            },
-            freeze_seconds: if p["freezeSeconds"].is_null() {
-                0
-            } else {
-                seconds(p, "freezeSeconds")?
-            },
-            requested: text(p, "requested")?,
-        }),
-    };
     Ok(Status {
-        account: text(row, "account")?,
+        account: record.account.clone(),
         found: true,
         state,
-        until: text_or_none(row, "stateUntil")?,
-        sign_in: key(row, "active")?,
-        owner: key(row, "owner")?,
-        partner: text_or_none(row, "partner")?,
-        pause_seconds: seconds(row, "pauseSeconds")?,
-        freeze_seconds: seconds(row, "freezeSeconds")?,
-        pending,
-        recovery_requests: row["recoveryRequests"]
-            .as_array()
-            .ok_or_else(|| bad("recoveryRequests is not a list"))?
-            .len() as u32,
+        until: record.state_until.clone().unwrap_or_default(),
+        sign_in: key_info(&record.active, checkers),
+        owner: key_info(&record.owner, checkers),
+        partner: record.partner.clone().unwrap_or_default(),
+        pause_seconds: record.pause_seconds,
+        freeze_seconds: record.freeze_seconds,
+        pending: record.pending.as_ref().map(|pending| Pending {
+            kind: pending.kind.clone(),
+            partner: pending.partner.clone().unwrap_or_default(),
+            pause_seconds: pending.pause_seconds.unwrap_or(0),
+            freeze_seconds: pending.freeze_seconds.unwrap_or(0),
+            requested: pending.requested.clone(),
+        }),
+        recovery_requests: record.recovery_requests,
     })
 }
 
-/// The answer to `status_query(account)`.
-pub fn read_status(account: &str, answer: &str) -> Result<Status> {
-    let data = data(answer)?;
-    let row = &data["account"];
-    if row.is_null() {
+/// What a screen is told about the account that was asked by the name
+/// `account`: `record` is what the key service answered for it (none: it
+/// has no record, and nothing else is said).
+pub fn status_about(
+    account: &str,
+    record: Option<&Record>,
+    checkers: &[Checker],
+) -> Result<Status> {
+    let Some(record) = record else {
         return Ok(Status {
             account: account.to_string(),
             ..Status::default()
         });
-    }
-    let mut status = status_of(row)?;
+    };
+    let mut status = status_of(record, checkers)?;
     // WHOSE THE ANSWER IS, IS SAID BY NUMBER. `account` is the NAME that
-    // was asked (who is signed in, or what a person typed); the answer's
+    // was asked (who is signed in, or what a person typed); the record's
     // account is the text of the record's NUMBER, which for an account
     // whose name does not fit the number (a hashed one) is `#...` and
     // never that name: the two texts are not compared
     // (`psibase_client_plugin::names`, gofractally/psibase#2718).
-    let number = psibase_client_plugin::AccountNumber::from_text;
+    let number = AccountNumber::from_text;
     if number(account).is_none() || number(&status.account) != number(account) {
         return Err(bad("not the account that was asked about"));
     }
     // Said under the name it was asked by, as "no record" is above.
     status.account = account.to_string();
     Ok(status)
-}
-
-/// One page of a partner's list: its accounts, and the cursor of the next page if there is one.
-pub fn read_partner_page(list: &str, answer: &str) -> Result<(Vec<Status>, Option<String>)> {
-    let data = data(answer)?;
-    let connection = &data[list];
-    let rows = connection["edges"]
-        .as_array()
-        .ok_or_else(|| bad("no list"))?
-        .iter()
-        .map(|edge| status_of(&edge["node"]))
-        .collect::<Result<Vec<_>>>()?;
-    let next = match connection["pageInfo"]["hasNextPage"].as_bool() {
-        Some(true) => Some(text(&connection["pageInfo"], "endCursor")?),
-        Some(false) => None,
-        None => return Err(bad("no page information")),
-    };
-    Ok((rows, next))
 }
 
 // ----------------------------------------------------------------- the API
@@ -216,24 +363,6 @@ fn signed_in() -> Result<String> {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
     Ok(user)
-}
-
-/// Every account of one of the partner's two lists (they are short: the accounts one person invited).
-async fn partner_list(list: &str) -> Result<Vec<Status>> {
-    let user = signed_in()?;
-    let mut all = Vec::new();
-    let mut after: Option<String> = None;
-    // (At most 20 pages: a list that never ends is the service's fault, not a reason to spin.)
-    for _ in 0..20 {
-        let answer = host::query(partner_query(list, &user, after.as_deref())?).await?;
-        let (rows, next) = read_partner_page(list, &answer)?;
-        all.extend(rows);
-        match next {
-            Some(cursor) => after = Some(cursor),
-            None => break,
-        }
-    }
-    Ok(all)
 }
 
 impl ApiHandler for AuthSig {
@@ -247,20 +376,40 @@ impl ApiHandler for AuthSig {
         } else {
             account
         };
-        let answer = host::query(status_query(&account)?).await?;
-        read_status(&account, &answer)
+        if !is_account(&account) {
+            return Err(Error::new(format!("{account:?} is not an account name")));
+        }
+        let records = read_records(Asked::Account(&account)).await?;
+        // The names of the keys' checkers: asked only where there is a
+        // record to show. Where the list cannot be read, the record is not
+        // shown with a name missing as if no account held the code.
+        let checkers = match records.first() {
+            Some(_) => current_checkers().await?,
+            None => Vec::new(),
+        };
+        status_about(&account, records.first(), &checkers)
     }
 
     async fn partner_of(&self) -> Result<Vec<String>> {
-        Ok(partner_list("accountsByPartner")
+        let user = signed_in()?;
+        Ok(read_records(Asked::PartnerOf(&user))
             .await?
             .into_iter()
-            .map(|status| status.account)
+            .map(|record| record.account)
             .collect())
     }
 
     async fn waiting(&self) -> Result<Vec<Status>> {
-        partner_list("requestsForPartner").await
+        let user = signed_in()?;
+        let records = read_records(Asked::WaitingOn(&user)).await?;
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let checkers = current_checkers().await?;
+        records
+            .iter()
+            .map(|record| status_of(record, &checkers))
+            .collect()
     }
 }
 

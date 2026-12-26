@@ -44,6 +44,16 @@ pub mod server {
         api::get_json(endpoint)
     }
 
+    /// Used to call a GET endpoint on the app's own http server to retrieve a payload of
+    /// bytes (`application/octet-stream`). It reaches what `get_json` reaches and nothing
+    /// else: only the type of the body differs.
+    ///
+    /// Parameters
+    /// * `endpoint` - The subpath being requested (e.g. `/common/checkers`)
+    pub fn get_bytes(endpoint: &str) -> Result<Vec<u8>, Error> {
+        api::get_bytes(endpoint)
+    }
+
     /// Used to make a post request to the app's own http server.
     ///
     /// Parameters

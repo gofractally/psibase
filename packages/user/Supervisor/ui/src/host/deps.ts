@@ -3,6 +3,8 @@
 // `window`, a document or localStorage, so the same function serves a host
 // in the supervisor's frame and a host in a worker. What only a document
 // has (who is signed in, the key store) is passed in.
+import { type NotTheCheckers, fetchCheckersBytes } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
+import { failedAnswer } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
 import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { door } from "./door";
@@ -10,7 +12,7 @@ import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { OWN_NAMES, createPql } from "./pql";
-import { refusedQuery } from "./refused-query";
+import { QUERY_WORDS_SHOWN, refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
@@ -57,6 +59,29 @@ export const loadBroker = (url: string): Promise<WebAssembly.Module> => {
     // A load that failed is tried again by the next host.
     loading.catch(() => broker === loading && (broker = undefined));
     return loading;
+};
+
+/**
+ * WHY THE LIST OF KEY CHECKERS WAS NOT HAD, as a client plugin is told (its `key_checkers`): a failure of the
+ * kind `host` (the host could not get what was asked: the kind the terminal's host gives `account_of` where the
+ * node could not be read), so that it is never taken for the plugin's own words. Not `refused`: that is said of
+ * a query of the plugin's OWN service, which this is not. ONE KIND, AND THE WORDS TELL THE THREE APART. Which of
+ * the three it is, is read from what the one reader carries as data (common-lib checkers.ts `NotTheCheckers`),
+ * never from its words:
+ *  - the node ANSWERED with another status (404: it has no such path): the status, and the node's own words as
+ *    any refused query's are read (refused-query.ts);
+ *  - it answered 200 as something that is not bytes: the content type it came as. One that is missing, empty
+ *    or only spaces is said as `no content type`, never as `()`: a browser hands an empty header and a missing
+ *    one alike, so no host tells them apart;
+ *  - it was NOT REACHED (nothing is carried): why, in the words of what was thrown.
+ */
+const checkersNotRead = (e: unknown): string => {
+    const not = "the node did not say which code checks a key";
+    const answered = e as Partial<NotTheCheckers> | null | undefined;
+    if (typeof answered?.status !== "number") return failure("host", `${not}: it was not reached (${String((e as Error)?.message ?? e)})`);
+    if (answered.status === 200) return failure("host", `${not}: its answer is not bytes (${answered.type?.trim() ? answered.type : "no content type"})`);
+    const words = Array.from(failedAnswer(answered.status, answered.said ?? "").words).slice(0, QUERY_WORDS_SHOWN).join("");
+    return failure("host", `${not} (${answered.status})${words ? `: ${words}` : ""}`);
 };
 
 export const makeDeps = async (env: Environment): Promise<HostDeps> => {
@@ -197,6 +222,15 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             if (res.ok && chain) chain(await res.text().catch(() => ""));
             return res.ok && Number.isSafeInteger(block) && block > 0 ? block : 0;
         },
+        // WHICH CODE CHECKS A KEY, for a plugin's `key_checkers` (host.ts): the body of `GET /common/checkers` as
+        // transact's host gives it, through the ONE request path there is for it (common-lib checkers.ts: for
+        // bytes, never out of a cache), UNREAD. AS NOBODY: no token goes with it, whoever is signed in (every
+        // host answers the list to anybody), so an answer that refuses it says nothing about the user's sign-in.
+        // NOTHING IS KEPT: each asking is a request. Whatever is not the list, as bytes, fails in words.
+        keyCheckers: () =>
+            fetchCheckersBytes(env.sibling("transact", "/")).catch((e: unknown) => {
+                throw new Error(checkersNotRead(e));
+            }),
         submit: env.submit,
         socket: {
             codec: socketCodec,

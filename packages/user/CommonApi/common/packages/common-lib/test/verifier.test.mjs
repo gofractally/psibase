@@ -11,6 +11,7 @@ import { test } from "node:test";
 import {
     allowedVerifiers,
     allowedVerifiersForKeyType,
+    checkerAccounts,
     isAllowedVerifier,
     requireVerifierFor,
     verifiedKeyType,
@@ -68,6 +69,10 @@ for (const { type, curve, coordinate, verifiers } of types) {
         }
     });
 }
+
+test("every checker account of the table, read as one list: each type's accounts in the table's order, the default first within a type, each once, and no other name", () => {
+    assert.deepEqual([...checkerAccounts()], ["verify-k1", "verify-r1", "verify-br1", "verify-384"]);
+});
 
 test("P-384: the key the C++ and Rust tests use, 72 and 120 bytes", () => {
     assert.equal(p384Compressed.length, 72);

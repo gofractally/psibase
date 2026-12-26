@@ -76,9 +76,11 @@ pub mod service {
         claims: Vec<Claim>,
     ) -> bool {
         let has_key = |key: &SubjectPublicKeyInfo| {
-            // A claim counts only if it names a verifier allowed for this key's type.
+            // A claim counts only if the code its id names is what a verifier
+            // allowed for this key's type holds now.
             claims.iter().any(|claim| {
-                claim.rawData == key.0 && psibase::is_allowed_verifier(claim.service, &key.0)
+                claim.rawData == key.0
+                    && psibase::is_current_checker(psibase::claimed_code_id(claim), &key.0)
             })
         };
         let row = AuthTable::read()

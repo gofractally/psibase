@@ -3,7 +3,7 @@ package transact:query-auth;
 interface hook-handlers {
     use host:types/types.{error, plugin-ref, claim};
 
-    /// The verify-service specified in the claim is the service that knows how to verify that
+    /// The code the claim names by its id (`checker`) is what verifies that
     /// a proof actually proves the claim.
     record proof {
         signature: list<u8>,

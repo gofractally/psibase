@@ -1,8 +1,10 @@
 //! The `auth-sig` service: the auth service for accounts controlled by
-//! keys. The Rust form of `../../src/AuthSig.cpp` and of the state machine
-//! in `../../include/services/system/AuthSig.hpp`: the same tables, rows,
-//! order of checks and texts. What the service decides, and why, is
-//! written there.
+//! keys. The state machine of an account is written out in the C++ build
+//! (`../../src/AuthSig.cpp`, `../../include/services/system/AuthSig.hpp`),
+//! and this build has its tables, rows, order of checks and texts, with
+//! one difference until that build has moved: a stored key's `verifier` is
+//! the id of its checker's CODE, a claim counts for a key by that id, and
+//! the service holds that code (doc/consensus/claims-build.md, 3.3).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -245,10 +247,16 @@ pub mod service {
     }
 
     // A key is stored only with a verifier that accepts it, and only if
-    // that verifier is a verify service of this chain; otherwise nothing
-    // could ever authorize with it. The table of verifiers
-    // (psibase::verifier) says which services may verify a type of key;
-    // which of them a chain has is the chain's choice of packages.
+    // that verifier holds code this chain runs; otherwise nothing could
+    // ever authorize with it. The table of verifiers (psibase::verifier)
+    // says which services may verify a type of key; which of them a chain
+    // has is the chain's choice of packages.
+    //
+    // WHAT IS STORED WITH THE KEY IS THE ID OF THAT CODE, not the
+    // verifier's account (doc/consensus/claims-build.md, 3.3, checks K1 to
+    // K3): the key goes on being checked by the code it was stored with,
+    // whatever its verifier's account is given later. Storing the key
+    // again takes the id of the code the account holds then.
     fn resolve(spec: KeySpec) -> AuthKey {
         let Some(default_verifier) = verifier_for(&spec.key.0) else {
             abort_message("unsupported public key")
@@ -258,21 +266,17 @@ pub mod service {
             is_allowed_verifier(verifier, &spec.key.0),
             "verifier is not allowed for this type of key",
         );
-        let code = kv_get::<CodeRow, _>(
-            &KvHandle::new(DbId::Native, &[], KvMode::Read),
-            &code_key(verifier),
-        )
-        .unwrap();
-        if !code.is_some_and(|code| {
-            code.codeHash != Checksum256::default() && code.flags & CodeRow::IS_VERIFY != 0
-        }) {
+        let Some(code) = checker_code(verifier) else {
             abort_message(&format!(
                 "this chain has no {verifier} service: {} keys cannot be used here",
                 key_type_name(verified_key_type(verifier).unwrap())
             ))
-        }
+        };
+        // This service holds the code from here on, so that the key can be
+        // checked whatever the verifier's account is given later.
+        hold_checker_code(&code);
         AuthKey {
-            verifier,
+            verifier: code_id(&code.codeHash),
             key: spec.key,
             seq: spec.seq,
         }
@@ -336,37 +340,46 @@ pub mod service {
         action.service == get_service() && action.method == method(name)
     }
 
+    // The roles the claims of a transaction hold in an account's record.
+    // One pair (id, key) can be in the record more than once, most plainly
+    // as the active key and as a replaced owner key (an owner key change
+    // that keeps the old key as the active key): a claim for it holds
+    // every one of those roles, and may do what any of them may
+    // (gofractally/psibase#3322).
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Role {
-        None,
-        Active,
-        // A replaced owner key still in the record: its index in priorOwners
-        Prior(usize),
-        Owner,
+    struct Roles {
+        owner: bool,
+        // A replaced owner key still in the record: its index in
+        // priorOwners (the first one the claims count for)
+        prior: Option<usize>,
+        active: bool,
     }
 
-    fn claimed(verifier: AccountNumber, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
+    impl Roles {
+        // An owner key, current or replaced
+        fn any_owner(&self) -> bool {
+            self.owner || self.prior.is_some()
+        }
+    }
+
+    fn claimed(verifier: CodeId, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
         claims
             .iter()
-            .any(|claim| claim.service == verifier && claim.rawData[..] == key.0[..])
+            .any(|claim| claimed_code_id(claim) == verifier && claim.rawData[..] == key.0[..])
     }
 
-    // The strongest key of the account that the claims count for. A claim
-    // counts for a key only if it carries exactly that key and names the
-    // verifier stored with it.
-    fn authority(r: &AuthRecord, claims: &[Claim]) -> Role {
-        if claimed(r.owner.verifier, &r.owner.key, claims) {
-            return Role::Owner;
+    // The keys of the account that the claims count for: every role, not
+    // the strongest one alone. A claim counts for a key only if it carries
+    // exactly that key and names the code stored with it, by its id.
+    fn authority(r: &AuthRecord, claims: &[Claim]) -> Roles {
+        Roles {
+            owner: claimed(r.owner.verifier, &r.owner.key, claims),
+            prior: r
+                .priorOwners
+                .iter()
+                .position(|prior| claimed(prior.verifier, &prior.key, claims)),
+            active: claimed(r.active.verifier, &r.active.key, claims),
         }
-        for (i, prior) in r.priorOwners.iter().enumerate() {
-            if claimed(prior.verifier, &prior.key, claims) {
-                return Role::Prior(i);
-            }
-        }
-        if claimed(r.active.verifier, &r.active.key, claims) {
-            return Role::Active;
-        }
-        Role::None
     }
 
     // The claims of the transaction that the current action is part of. An
@@ -415,15 +428,16 @@ pub mod service {
         Loaded { table, record, now }
     }
 
-    // The sender's record and the key the transaction was signed with
-    fn load_own() -> (Loaded, Role) {
+    // The sender's record and the roles of the keys the transaction was
+    // signed with
+    fn load_own() -> (Loaded, Roles) {
         let loaded = load(get_sender());
         let role = authority(&loaded.record, &transaction_claims());
         (loaded, role)
     }
 
-    fn require_owner(role: Role) {
-        check(role == Role::Owner, "this action requires the owner key");
+    fn require_owner(role: Roles) {
+        check(role.owner, "this action requires the owner key");
     }
 
     fn require_normal(r: &AuthRecord) {
@@ -453,7 +467,7 @@ pub mod service {
     }
 
     // A pending change pauses the account.
-    fn request(own: &mut Loaded, role: Role, mut change: PendingChange) {
+    fn request(own: &mut Loaded, role: Roles, mut change: PendingChange) {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
@@ -506,20 +520,20 @@ pub mod service {
         };
         let r = effective(row, current_time());
         let key = authority(&r, &claims);
-        // An owner key, current or replaced
-        let any_owner = matches!(key, Role::Owner | Role::Prior(_));
         match r.state {
-            AccountState::Normal => match key {
-                Role::Owner => true,
-                Role::Active => !is_control_action(&action),
-                Role::Prior(prior) => {
-                    is_method(&action, "freeze")
-                        || (is_method(&action, "pause") && !r.priorOwners[prior].paused)
-                }
-                Role::None => false,
-            },
-            AccountState::Paused => any_owner && is_method(&action, "freeze"),
-            AccountState::Frozen => any_owner && is_method(&action, "proposeRecovery"),
+            // What any of the roles the claims hold may do: the owner key
+            // everything; the active key what is no control action; a
+            // replaced owner key `freeze`, and `pause` once.
+            AccountState::Normal => {
+                key.owner
+                    || (key.active && !is_control_action(&action))
+                    || key.prior.is_some_and(|prior| {
+                        is_method(&action, "freeze")
+                            || (is_method(&action, "pause") && !r.priorOwners[prior].paused)
+                    })
+            }
+            AccountState::Paused => key.any_owner() && is_method(&action, "freeze"),
+            AccountState::Frozen => key.any_owner() && is_method(&action, "proposeRecovery"),
         }
     }
 
@@ -671,12 +685,15 @@ pub mod service {
     fn pause() {
         let (mut own, role) = load_own();
         require_normal(&own.record);
-        if let Role::Prior(index) = role {
-            let prior = &mut own.record.priorOwners[index];
-            check(!prior.paused, "a replaced owner key may pause only once");
-            prior.paused = true;
-        } else {
-            require_owner(role);
+        // The owner key pauses as often as it likes; a replaced owner key
+        // that is not also the owner key, once.
+        match role.prior {
+            Some(index) if !role.owner => {
+                let prior = &mut own.record.priorOwners[index];
+                check(!prior.paused, "a replaced owner key may pause only once");
+                prior.paused = true;
+            }
+            _ => require_owner(role),
         }
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
@@ -685,10 +702,7 @@ pub mod service {
     #[action]
     fn freeze() {
         let (mut own, role) = load_own();
-        check(
-            matches!(role, Role::Owner | Role::Prior(_)),
-            "this action requires an owner key",
-        );
+        check(role.any_owner(), "this action requires an owner key");
         let r = &mut own.record;
         check(r.state != AccountState::Frozen, "account is frozen");
         // Whatever was pending must not take effect: the freeze may be the
@@ -703,14 +717,13 @@ pub mod service {
     #[action]
     fn proposeRecovery(owner: KeySpec, active: KeySpec) -> u32 {
         let (mut own, role) = load_own();
-        check(
-            matches!(role, Role::Owner | Role::Prior(_)),
-            "this action requires an owner key",
-        );
+        check(role.any_owner(), "this action requires an owner key");
         let r = &mut own.record;
         check(r.state == AccountState::Frozen, "account is not frozen");
-        let signed_by = match role {
-            Role::Prior(index) => {
+        // The owner key where the claims count for it; else the replaced
+        // owner key they count for.
+        let signed_by = match role.prior {
+            Some(index) if !role.owner => {
                 let prior = &r.priorOwners[index];
                 AuthKey {
                     verifier: prior.verifier,

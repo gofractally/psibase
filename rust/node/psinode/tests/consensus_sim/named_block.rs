@@ -47,13 +47,23 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
     assert!(named >= psibase::FIRST_BLOCK);
 
     let key = test_key();
-    let claim = key.claim();
+    // The prover knows its key by the account of the standard verifier;
+    // the transaction's claim names the code that account holds, by its id
+    let own = key.claim();
+    let claim = psibase::Claim {
+        service: verify_k1_id(),
+        rawData: own.rawData.clone(),
+    };
+    // The budget one check by `verify-k1` needs under the pair this chain
+    // is held to: a transaction with a claim states one
+    let budget =
+        psibase::signature_budget(psibase::claim_gas::DEFAULT_PAIR, &[psibase::VERIFY_K1]).unwrap();
     let transaction = |index: u8| Transaction {
         tapos: Tapos {
             expiration: TimePointSec::from_ticks(i64::from(fork1.info().header.time.ticks()) + 60),
             flags: 0,
             refBlockIndex: index,
-            claimBudget: 0,
+            claimBudget: budget,
         },
         actions: Vec::new(),
         claims: vec![claim.clone()],
@@ -63,7 +73,7 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
         let packed = psio::to_pssz(transaction);
         let id = psibase::sha256(&packed);
         let proof = key
-            .prove(&psibase::signed_hash_preimage(block, &id), &claim)
+            .prove(&psibase::signed_hash_preimage(block, &id), &own)
             .unwrap();
         assert!(!proof.is_empty());
         SignedTransaction {
@@ -99,7 +109,10 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
     node.send_block(&on2);
     assert_eq!(node.head_id(), fork2.id());
     let refusal = said_since(before);
-    assert!(!refusal.is_empty(), "the node refused a block and said nothing");
+    assert!(
+        !refusal.is_empty(),
+        "the node refused a block and said nothing"
+    );
     // The slot is there: the refusal is the key's, not the record's
     assert!(!refusal.contains(psibase::NAMES_NO_BLOCK), "{refusal}");
 

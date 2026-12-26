@@ -17,10 +17,22 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 pub const SERVICE: &str = "auth-sig";
 
 /// A key of an account, as far as a screen says it.
+///
+/// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of the code that checks
+/// signatures made with the key, as the account's record holds it (hex
+/// text to a page, as every client plugin's bytes are). The name beside it
+/// is for showing only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct KeyInfo {
-    /// The service that verifies signatures made with the key.
-    pub verifier: String,
+    /// The id of the code that checks signatures made with the key: 8
+    /// bytes. (Empty only where nothing is said of the account: `found` is
+    /// false.)
+    pub checker: Vec<u8>,
+    /// FOR SHOWING ONLY. The checker account of this chain that holds the
+    /// code of `checker` now, by name; empty where no checker account
+    /// holds that code any more. It is never read back, and no id is made
+    /// of it.
+    pub checker_account: String,
     /// The sequence value the key was derived with.
     pub sequence: u64,
     /// The last characters of the key's text: enough to tell two keys apart by eye.
@@ -58,8 +70,10 @@ pub struct Status {
     pub pause_seconds: u32,
     pub freeze_seconds: u32,
     pub pending: Option<Pending>,
-    /// How many sets of new keys wait for the partner while the account is frozen.
-    pub recovery_requests: u32,
+    /// How many sets of new keys wait for the partner while the account is frozen. None: NOT READ.
+    /// `status` does not ask for it; what was not read is not 0, and a screen claims nothing of
+    /// it. An entry of `waiting` always has it: the sets are read with the entry.
+    pub recovery_requests: Option<u32>,
 }
 
 interface! {
@@ -70,7 +84,8 @@ interface! {
         /// The accounts the signed-in account is the recovery partner of.
         /// The chain answers it to that account alone.
         fn partner_of() -> Vec<String>;
-        /// Those of them that wait on it: paused (with what is pending) or frozen.
+        /// Those of them that wait on it: paused (with what is pending) or frozen (with how
+        /// many sets of new keys wait). Answered to that account alone, as `partner_of`.
         fn waiting() -> Vec<Status>;
     }
 }

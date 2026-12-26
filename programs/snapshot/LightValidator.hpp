@@ -294,15 +294,18 @@ namespace psibase
                else if (auto pos = code.find(key); pos != code.end())
                {
                   const auto& [prefix, index, codeHash, vmType, vmVersion] = key;
+                  // (a header states no size: it is read from the
+                  // stream, by the tester's decoder; code that is no
+                  // stream is a header that does not hold)
+                  const auto size = psibase::inflatedSizeOfHeaderCodeOrNone(pos->second->code);
+                  if (!size)
+                     return false;
                   after.kvPut(CodeByHashRow::db, key,
-                              // (a header states no size: it is read
-                              // from the stream, by the tester's decoder)
-                              CodeByHashRow{.codeHash  = codeHash,
-                                            .vmType    = vmType,
-                                            .vmVersion = vmVersion,
-                                            .inflatedSize =
-                                                psibase::inflatedSizeOfHeaderCode(pos->second->code),
-                                            .code = pos->second->code});
+                              CodeByHashRow{.codeHash     = codeHash,
+                                            .vmType       = vmType,
+                                            .vmVersion    = vmVersion,
+                                            .inflatedSize = *size,
+                                            .code         = pos->second->code});
                }
                else
                {
@@ -318,7 +321,8 @@ namespace psibase
       }
       // Whether updateServices would go through (it ends the program
       // where the code a header came with is not the code of the
-      // services it announces)
+      // services it announces, or is not one stream of at most the
+      // limit)
       static bool canUpdateServices(const std::vector<BlockHeaderAuthAccount>& oldServices,
                                     const std::vector<BlockHeaderAuthAccount>& newServices,
                                     const std::vector<BlockHeaderCode>&        authCode)
@@ -332,8 +336,14 @@ namespace psibase
                                     code | std::views::transform([](auto& arg) -> auto&
                                                                  { return arg.first; })))
             return false;
-         return std::ranges::all_of(added,
-                                    [&](const auto& key) { return code.find(key) != code.end(); });
+         return std::ranges::all_of(
+             added,
+             [&](const auto& key)
+             {
+                auto pos = code.find(key);
+                return pos != code.end() &&
+                       psibase::inflatedSizeOfHeaderCodeOrNone(pos->second->code).has_value();
+             });
       }
       // verifySignature that says no where that ends the program
       static bool signatureHolds(std::uint32_t            services,

@@ -540,7 +540,10 @@ fn live_tables() {
     let service = Builder::service().build();
     std::fs::write(&file, &service).expect("written");
     let file = file.to_str().expect("a UTF-8 path");
-    for version in [0u8, 1, 2, 255] {
+    // (Not version 2: the Rust node has its tail calls first, and the
+    // native node program written in C++ refuses the version until its half
+    // is built. Then 2 belongs here: doc/consensus/tail-calls.md.)
+    for version in [0u8, 1, 3, 255] {
         for (scope, name) in [(Scope::Chain, "service"), (Scope::Module, "module")] {
             let cpp = run(&["--mode", name, "--vm-version", &version.to_string(), file]);
             let rust = line(

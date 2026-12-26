@@ -188,6 +188,49 @@ def claim_budget(limit, setup, needs):
             lo = mid + 1
     return lo
 
+# Which code checks a key's signature on a TRANSACTION, as a signer reads
+# it from the node (doc/consensus/claims-build.md, 3.4). A transaction's
+# claim names its checker by the id of its code, 8 bytes: never by an
+# account. Nothing here turns an account's name or number into an id: a
+# signer that cannot read the id does not sign. (A BLOCK's claim, a
+# producer's key, names the account of a verify service and is not formed
+# here.) The twins of rust/psibase/src/checkers.rs and
+# libraries/psibase/common/include/psibase/checker.hpp.
+
+def unpack_checkers(packed):
+    '''The answer of GET /common/checkers: the checker accounts of this
+    chain's keys and the id of the code each holds now, as a dict from
+    AccountNumber to the id (8 bytes), in the answer's order. The bytes are
+    16 for each entry and nothing else: the account's number (8 bytes,
+    least significant first), then the id (8 bytes, in order). No bytes
+    are the empty list. An account the reader does not know is kept as it
+    is; two accounts may hold the same id. An answer is taken whole or
+    refused whole (ValueError): a size that is no multiple of 16, an id of
+    8 zero bytes (it names no code), an account that is there twice.'''
+    packed = bytes(packed)
+    if len(packed) % 16:
+        raise ValueError('its %d bytes are no whole number of 16-byte entries' % len(packed))
+    held = {}
+    for at in range(0, len(packed), 16):
+        account = AccountNumber(int.from_bytes(packed[at:at + 8], 'little'))
+        code_id = packed[at + 8:at + 16]
+        if code_id == bytes(8):
+            raise ValueError('the id it gives `%s` is 8 zero bytes, which name no code' % account)
+        if account in held:
+            raise ValueError('it lists `%s` twice' % account)
+        held[account] = code_id
+    return held
+
+def key_claim(code_id, key):
+    '''The claim a TRANSACTION carries for a key: the id of the code that
+    checks the key (8 bytes, read from the chain) and the key. The id's
+    bytes stand, as they are, where a claim has its 8 bytes for the
+    checker (as a number: least significant byte first).'''
+    code_id = bytes(code_id)
+    if len(code_id) != 8 or code_id == bytes(8):
+        raise ValueError('a code id is 8 bytes that are not all zero')
+    return Claim(AccountNumber(int.from_bytes(code_id, 'little')), key)
+
 @dataclass(init=False)
 class Transaction:
     tapos: Tapos

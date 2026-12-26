@@ -400,7 +400,6 @@ mod service {
         unimplemented!()
     }
 
-
     /// Emitted at the start of each block
     #[event(history, public)]
     fn blockStart(blockNum: crate::BlockNum, blockTime: crate::BlockTime) {

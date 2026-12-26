@@ -10,7 +10,22 @@
 //! Nothing here calls the host: `lib.rs` asks for the root host, the claim,
 //! the head and the proof.
 
+use crate::bindings::host::types::types::Claim as HandedClaim;
+use crate::packed_claim;
 use psibase::{AccountNumber, Claim, SigningHead, Tapos, TimePointSec, Transaction, NO_BLOCK_ID};
+
+/// The sign-in's claims: the one the user's auth plugin handed in, packed
+/// with the id of the code that checks it as it came (`packed_claim::of`);
+/// none where the plugin gave none. A claim whose checker is not an id
+/// gives no claims at all, and the reason: the sign-in is not made without
+/// it.
+pub fn claims(handed: Option<HandedClaim>) -> Result<Vec<Claim>, String> {
+    Ok(handed
+        .map(packed_claim::of)
+        .transpose()?
+        .into_iter()
+        .collect())
+}
 
 /// The header's budget for a sign-in with `claims` claims: the pattern for
 /// that many checks of a signature under the pair of the node's signing
@@ -72,6 +87,47 @@ mod tests {
         AccountNumber::from_exact(name).unwrap()
     }
 
+    fn handed(checker: &[u8], raw_data: &[u8]) -> HandedClaim {
+        HandedClaim {
+            checker: checker.to_vec(),
+            raw_data: raw_data.to_vec(),
+        }
+    }
+
+    /// THE FAULT: the auth plugin's claim left out of the sign-in (nothing
+    /// would sign it, and the node refuses it), or a claim made where the
+    /// plugin gave none.
+    ///
+    /// (A packed claim is 12 as a u32, the 8 bytes, 12 as a u32, and the
+    /// data: `claim` in the vectors' generator.)
+    #[test]
+    fn the_sign_ins_claims_are_the_auth_plugins_one_as_handed_in_or_none() {
+        let (id, key) = ([0xc5, 1, 2, 3, 4, 5, 6, 7], [9, 8, 7]);
+        assert_eq!(
+            [None, Some(handed(&id, &key))].map(|given| claims(given).map(|claims| claims
+                .iter()
+                .map(|claim| psio::to_pssz(claim))
+                .collect::<Vec<_>>())),
+            [
+                Ok(vec![]),
+                Ok(vec![
+                    [&[12, 0, 0, 0][..], &id, &[12, 0, 0, 0], &key].concat()
+                ])
+            ]
+        );
+    }
+
+    /// THE FAULT: the refusal passed over, and the sign-in made without
+    /// the claim whose checker is not an id: signed by nothing, where the
+    /// person should be told why no sign-in was made.
+    #[test]
+    fn a_claim_whose_checker_is_not_an_id_ends_the_sign_in() {
+        assert_eq!(
+            [7, 9].map(|length| claims(Some(handed(&vec![0xc5; length], &[9, 8, 7])))),
+            [7, 9].map(|length| Err(packed_claim::not_an_id(length)))
+        );
+    }
+
     /// THE FAULT: a sign-in made in the form before gofractally/psibase#3275
     /// (the number of the sign-in in the header, where the budget now is;
     /// the host alone in the action's data), or with a header that says it
@@ -82,7 +138,9 @@ mod tests {
         let bytes = unhex(&written["transaction"]);
         // (The claim is the vector's own: the key is not this crate's.)
         let claims = psio::from_pssz::<Transaction>(&bytes).unwrap().claims;
-        let budget = budget(claims.len(), || Ok::<_, ()>(head())).unwrap().unwrap();
+        let budget = budget(claims.len(), || Ok::<_, ()>(head()))
+            .unwrap()
+            .unwrap();
         let made = transaction(
             account("alice"),
             account("transact"),

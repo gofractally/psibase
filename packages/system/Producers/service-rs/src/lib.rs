@@ -1,7 +1,10 @@
 //! The `producers` service: the candidates, the changes of the producers
 //! and of the form of finality, and the auth service of the producers'
 //! accounts. The Rust form of `../../src/Producers.cpp`: the same tables,
-//! rows, order of checks and texts. Privileged: it writes the status row.
+//! rows, order of checks and texts, with one difference until that build
+//! has moved: a checker's yes is the `true` it returns, for a candidate's
+//! key and for a finality key alike (doc/consensus/claims-build.md, 3.3).
+//! Privileged: it writes the status row.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -567,12 +570,18 @@ pub mod service {
         } else {
             check_is_verify(claim.service);
             // The proof that the account holds the key: the key's signature
-            // of a digest made here, for this account and this claim. The
-            // verify service aborts if it is not one.
-            verify_k1::Wrapper::call_to(claim.service).verifySys(
-                candidate_key_digest(sender, &claim),
-                claim.clone(),
-                proof,
+            // of a digest made here, for this account and this claim. A
+            // verify service accepts by answering `true` and by nothing
+            // else (doc/consensus/claims-build.md, 3.3): one that answers
+            // anything else has not proven the key, whether it aborts or
+            // not.
+            check(
+                verify_k1::Wrapper::call_to(claim.service).verifySys(
+                    candidate_key_digest(sender, &claim),
+                    claim.clone(),
+                    proof,
+                ),
+                "the claim's code did not accept the proof",
             );
             proven = true;
         }
@@ -626,11 +635,14 @@ pub mod service {
                 }
             }
             // The proof of possession, made for this account. The service
-            // aborts if it is not one.
-            verify_bls::Wrapper::call_to(finality.service).verifyPop(
-                sender,
-                finality.rawData.clone(),
-                proof,
+            // aborts if it is not one, and a yes is `true` and nothing else.
+            check(
+                verify_bls::Wrapper::call_to(finality.service).verifyPop(
+                    sender,
+                    finality.rawData.clone(),
+                    proof,
+                ),
+                "the claim's code did not accept the proof",
             );
             keys.put(&FinalityKeyRow {
                 key: id,

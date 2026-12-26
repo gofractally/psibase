@@ -320,6 +320,14 @@ pub fn verify_k1() -> Vec<u8> {
     include_bytes!("../../../psinode-native/tests/data/verify-k1-service.wasm").to_vec()
 }
 
+/// What a transaction's claim names to be checked by that code on a chain
+/// of [`make_boot_keyed`]: the id of the code as the first block stores
+/// it, as the number its 8 bytes are (doc/consensus/claims-build.md, 3.2).
+pub fn verify_k1_id() -> AccountNumber {
+    let code_hash = psibase::CodeByHashRow::of_module(&verify_k1(), 0, 0).codeHash;
+    AccountNumber::new(u64::from_le_bytes(psibase::code_id(&code_hash)))
+}
+
 /// [`make_boot`] of a chain whose `transact` is `transact`.
 pub fn make_boot_with(producers: &ConsensusData, transact: Vec<u8>) -> Vec<SignedTransaction> {
     make_boot_of(producers, transact, false)
@@ -337,9 +345,19 @@ fn make_boot_of(
     transact: Vec<u8>,
     keyed: bool,
 ) -> Vec<SignedTransaction> {
-    let mut services = vec![GenesisService::of_module(account("transact"), CodeRow::IS_PRIVILEGED, 0, &transact)];
+    let mut services = vec![GenesisService::of_module(
+        account("transact"),
+        CodeRow::IS_PRIVILEGED,
+        0,
+        &transact,
+    )];
     if keyed {
-        services.push(GenesisService::of_module(psibase::VERIFY_K1, CodeRow::IS_VERIFY, 0, &verify_k1()));
+        services.push(GenesisService::of_module(
+            psibase::VERIFY_K1,
+            CodeRow::IS_VERIFY,
+            0,
+            &verify_k1(),
+        ));
     }
     let data = GenesisActionData {
         debug: None,

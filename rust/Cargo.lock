@@ -853,6 +853,7 @@ dependencies = [
  "psibase_client_plugin",
  "psibase_vault",
  "psio",
+ "psio-pql-macros",
  "reqwest",
  "ring",
  "rpassword",
@@ -3755,6 +3756,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_checker_list",
  "psibase_code",
  "psibase_macros",
  "psibase_names",
@@ -3950,6 +3952,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_checker_list"
+version = "0.29.0"
+
+[[package]]
 name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
@@ -4073,6 +4079,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

@@ -47,7 +47,6 @@ describe("what crosses is read strictly", () => {
     });
     it("a plugin's answer: one of the four, with the sender left to the host; anything else is a refusal in the host's words", () => {
         expect(answerOf({ tag: "parent-actions", val: [{ sender: "mallory", service: "auth-multi", method: "propose", rawData: Uint8Array.from([1]) }] })).toEqual({ kind: "parent-actions", actions: [{ sender: "", service: "auth-multi", method: "propose", data: "01" }] });
-        expect(answerOf({ tag: "keys", val: { keys: [{ verifyService: "verify-sig", rawData: Uint8Array.from([2, 3]) }], needed: 1 } })).toEqual({ kind: "keys", keys: [{ service: "verify-sig", data: "0203" }], needed: 1 });
         expect(answerOf({ tag: "refused", val: "View only" })).toEqual({ kind: "refused", reason: "View only" });
         expect(answerOf({ tag: "ask", val: { path: "/ask.html?account=larimerllc" } })).toEqual({ kind: "ask", path: "/ask.html?account=larimerllc" });
         expect(answerOf({ tag: "ask", val: { path: "//evil.example/" } }).kind).toBe("refused");
@@ -129,13 +128,61 @@ describe("names in a send in a role, by the tree's shared rules (#2845)", () => 
         for (const service of [...NO_SERVICE, null]) expect(actionsOf([propose, { ...propose, service }]), String(service)).toBeUndefined();
         expect(actionsOf([{ ...propose, service: LONGEST_APP }])).toEqual([{ ...propose, service: LONGEST_APP }]);
     });
-    it("a plugin's answer: the service of an action its parent must send, and the verify service of a key, are held to an app's name the same way", () => {
+    it("a plugin's answer: the service of an action its parent must send is held to an app's name the same way", () => {
         const one = Uint8Array.from([1]);
-        for (const service of [...NO_SERVICE, null]) {
-            expect(answerOf({ tag: "parent-actions", val: [{ service, method: "propose", rawData: one }] }).kind, `an action of ${service}`).toBe("refused");
-            expect(answerOf({ tag: "keys", val: { keys: [{ verifyService: service, rawData: one }], needed: 1 } }).kind, `a key of ${service}`).toBe("refused");
-        }
+        for (const service of [...NO_SERVICE, null]) expect(answerOf({ tag: "parent-actions", val: [{ service, method: "propose", rawData: one }] }).kind, `an action of ${service}`).toBe("refused");
         expect(answerOf({ tag: "parent-actions", val: [{ service: LONGEST_APP, method: "propose", rawData: one }] })).toEqual({ kind: "parent-actions", actions: [{ sender: "", service: LONGEST_APP, method: "propose", data: "01" }] });
-        expect(answerOf({ tag: "keys", val: { keys: [{ verifyService: LONGEST_APP, rawData: one }], needed: 1 } })).toEqual({ kind: "keys", keys: [{ service: LONGEST_APP, data: "01" }], needed: 1 });
+    });
+});
+
+// A KEY OF A LAYER'S SET (gofractally/psibase#3275). It was told to the dock with the NAME of a verify service, held to
+// an app's name. A key's checker is the id of the code that checks its signatures: 8 bytes beside the key, and an id
+// names no account.
+describe("a key of a layer's set comes with the id of the code that checks it, never with a name", () => {
+    const ID = Uint8Array.from([0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72]);
+    const key = Uint8Array.from([2, 3]);
+    const keys = (...of: unknown[]) => answerOf({ tag: "keys", val: { keys: of, needed: 1 } });
+    it("the 8 bytes and the key are told to the dock as they are, each in its own member, the bytes in their order", () => {
+        expect(keys({ checker: ID, rawData: key })).toEqual({ kind: "keys", keys: [{ checker: "98a79e4eef215b72", data: "0203" }], needed: 1 });
+    });
+    it("REFUSED, in the host's words: the name of a verify service (the record as it was, or a name where the id belongs); an id that is not 8 bytes as bytes; a name beside the id", () => {
+        const not = { kind: "refused", reason: "its auth plugin's answer could not be read" };
+        const told: [string, unknown][] = [
+            ["the record as it was: a verify service's name", { verifyService: "verify-sig", rawData: key }],
+            ["a name where the id belongs", { checker: "verify-sig", rawData: key }],
+            ["the id as hex text", { checker: "98a79e4eef215b72", rawData: key }],
+            ["the id as a list of numbers", { checker: [...ID], rawData: key }],
+            ["7 bytes", { checker: ID.slice(0, 7), rawData: key }],
+            ["9 bytes", { checker: Uint8Array.from([...ID, 0]), rawData: key }],
+            ["a name beside the id", { checker: ID, verifyService: "verify-sig", rawData: key }],
+        ];
+        for (const [what, one] of told) expect(keys({ checker: ID, rawData: key }, one), what).toEqual(not);
+    });
+});
+
+// WHY A LAYER ASKS (supervisor:roles `ask-page.reason`, gofractally/psibase#3275). An auth plugin that could not look
+// at the account's own keys (its record, a member of it, the vault) still asks on its page, and says what it could
+// not read. Those words are the plugin's, for the person: they cross to the dock with the page's path.
+describe("an ask page's reason is told to the dock in the plugin's own words", () => {
+    const PATH = "/ask.html?account=acme";
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503: try later)";
+    const ask = (reason?: unknown) => answerOf({ tag: "ask", val: reason === undefined ? { path: PATH } : { path: PATH, reason } });
+    it("the words cross as they were given, beside the path", () => {
+        expect(ask(WHY)).toEqual({ kind: "ask", path: PATH, reason: WHY });
+    });
+    it("NONE: the answer has no reason at all (no member, and no empty text that a page could draw as a line)", () => {
+        for (const none of [undefined, null, "", "  \n "]) expect(ask(none), JSON.stringify(none)).toEqual({ kind: "ask", path: PATH });
+        expect(answerOf({ tag: "ask", val: { path: PATH, reason: undefined } })).toEqual({ kind: "ask", path: PATH });
+    });
+    it("they cross as ONE LINE of at most 200 characters, as a refusal's reason does", () => {
+        expect(ask("  its record\n\tcould not   be read ")).toEqual({ kind: "ask", path: PATH, reason: "its record could not be read" });
+        expect(ask("x".repeat(300))).toEqual({ kind: "ask", path: PATH, reason: "x".repeat(200) });
+        expect(answerOf({ tag: "refused", val: `  no\n\t${"x".repeat(300)}` })).toEqual({ kind: "refused", reason: `no ${"x".repeat(197)}` });
+    });
+    it("what is not text is no reason, and no answer: the host's own refusal, and no page is put up", () => {
+        for (const said of [7, true, { text: WHY }, [WHY], new TextEncoder().encode(WHY)]) expect(ask(said), JSON.stringify(said)).toEqual({ kind: "refused", reason: "its auth plugin's answer could not be read" });
+    });
+    it("a reason does not make a path that is refused acceptable", () => {
+        expect(answerOf({ tag: "ask", val: { path: "//evil.example/", reason: WHY } })).toEqual({ kind: "refused", reason: "its auth plugin's answer could not be read" });
     });
 });

@@ -84,6 +84,27 @@ namespace
       return result;
    }
 
+   // The trace of the action of verify-bls, wherever it is in the trace.
+   const ActionTrace* ownTrace(const ActionTrace& action)
+   {
+      if (action.action.service == VerifyBls::service)
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = ownTrace(*below))
+               return found;
+      return nullptr;
+   }
+   // What the action of verify-bls returned, byte for byte; three bytes
+   // ff, which no answer is, if the trace has no such action.
+   std::vector<char> answerOf(const TransactionTrace& trace)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* found = ownTrace(action))
+            return found->rawRetval;
+      return {'\xff', '\xff', '\xff'};
+   }
+
    psio::json_value vectors()
    {
       auto contents = readWholeFile("bls.json");
@@ -116,7 +137,18 @@ namespace
              .rawData = std::move(args),
          }}));
          if (!trace.error)
+         {
+            // `verifySys` and `verifyPop` accept by answering `true`, the
+            // one byte 01, and by nothing else: whoever asks takes that and
+            // does not go on for "it returned"
+            // (doc/consensus/claims-build.md, 3.2 and 3.3). `verifyAgg` has
+            // no caller among the services and still accepts by returning.
+            if (method == "verifyAgg")
+               REQUIRE(answerOf(trace).empty());
+            else
+               REQUIRE(answerOf(trace) == std::vector<char>{'\x01'});
             return {};
+         }
          REQUIRE(!trace.error->empty());
          // Anything but the service's own refusal is a fault of this test:
          // a service's abort (cause 0), and of this service.

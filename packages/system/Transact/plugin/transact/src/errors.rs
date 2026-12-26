@@ -9,4 +9,7 @@ plugin_error! {
     ConnectionChanged(msg: &'a str) => "Transaction account guard: {msg}",
     PrePublishHook(msg: &'a str) => "Pre-publication hook: {msg}",
     InvalidActionAccount(name: &'a str) => "Invalid action account: {name}",
+    // (Why a claim was not taken, in the words of `packed_claim`. Added
+    // last: the codes of the errors above are as they were.)
+    BadClaim(why: String) => "Claim refused: {why}",
 }

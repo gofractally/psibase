@@ -80,8 +80,9 @@ is the page's own app's (the branch OWN of `consent.ts`).
   it asks with the host call `verifiers`), and `consent.ts` asks the list again
   before signing, for the page's app (`stores.verifiers(page)`), and compares each
   piece's `verifyService` with it by name. No list (it could not be read): every
-  evidence is refused. A key verifier (`verify-sig`, `verify-k1`, `verify-r1`,
-  `verify-br1`) is refused whatever the list says.
+  evidence is refused. A key verifier (a checker account of the one table of
+  key types: `verify-k1`, `verify-r1`, `verify-br1`, `verify-384`) is refused
+  whatever the list says.
 - The list is read from the chain with nothing the plugin said
   (`host/verifiers.ts` `readVerifiers`; clpsi `driver.rs` `verifiers_of`,
   `package_accounts`, `allowed_verifiers`: one rule, mirrored). For app `a` it is:

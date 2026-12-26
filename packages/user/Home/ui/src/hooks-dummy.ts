@@ -13,8 +13,13 @@
 // which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
 // hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
+//
+// ERASING WHAT THIS BROWSER KEPT (hooks.ts `EraseHooks`) is answered as the supervisor's frame answers Home: it takes
+// the word and says that all is gone, and then its records in the sample ARE gone (the switches, the lines, the rows
+// above). The test's or the mock's hand puts it to say otherwise: that it does not take the word or has not come up
+// (`eraseTakes`), a failure, or nothing yet (`eraseSays`: an erasing that runs).
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
@@ -24,7 +29,7 @@ export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | 
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "eraseKept";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
 export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** The supervisor's own word for a refusal of each. */
@@ -137,6 +142,25 @@ export const hooksDummy = () => {
         const up = signedAsks.filter((one) => one.app === app);
         signedAsks = signedAsks.filter((one) => one.app !== app);
         for (const one of up) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
+    };
+    /**
+     * ERASING WHAT THIS BROWSER KEPT. Whether the supervisor's frame takes the word (undefined: it has not come up, and
+     * says nothing), and whoever asked. What it answers the word (undefined: nothing yet), and the erasings that run
+     * meanwhile: each the way to end it.
+     */
+    let eraseTaken: boolean | undefined = true;
+    const eraseHeard = new Set<(taken: boolean) => void>();
+    let eraseSaid: ErasedSaid | undefined = { ok: true };
+    const erasings: ((said: ErasedSaid) => void)[] = [];
+    /** The frame's answer to an erasing, as it says it. ALL OF IT IS GONE: the supervisor's records of the sample are, and whoever watches its lists is handed them. */
+    const erasedAs = (word: ErasedSaid): ErasedSaid => {
+        if (word.ok) {
+            data.background = [];
+            data.signed = [];
+            data.elsewhere = [];
+            for (const list of ["backgroundList", "signedList"] as const) said(list);
+        }
+        return { ...word };
     };
     /** Whoever is told of each transaction an app submits in the background. */
     const acts = new Set<(event: BackgroundActed) => void>();
@@ -319,6 +343,20 @@ export const hooksDummy = () => {
                 for (const row of data.elsewhere) if (row.account === data.account && ids.includes(row.id)) row.told = true;
                 return undefined;
             }),
+
+        // ---- erasing what this browser kept, as the supervisor's frame answers Home (Supervisor host/erase-dock.ts) ----
+        eraseTaken: (onSaid) => {
+            eraseHeard.add(onSaid);
+            if (eraseTaken !== undefined) onSaid(eraseTaken);
+            return () => void eraseHeard.delete(onSaid);
+        },
+        eraseKept: () => {
+            done.push({ did: "eraseKept", with: undefined });
+            // (A frame that does not take the word, or has not come up, is sent nothing.)
+            if (eraseTaken !== true) return Promise.resolve<ErasedSaid>({ ok: false, why: "not-taken" });
+            // (Its answer where it has one; else the erasing runs until one is put.)
+            return eraseSaid ? Promise.resolve(erasedAs(eraseSaid)) : new Promise<ErasedSaid>((end) => void erasings.push((word) => end(erasedAs(word))));
+        },
     };
 
     return {
@@ -427,6 +465,16 @@ export const hooksDummy = () => {
             named = [...calls];
             said("signedList");
         },
+        /** Whether the supervisor's frame takes the word that erases what this browser kept, from here on. None: it has not come up, and says nothing. Whoever asked is told what it says. */
+        eraseTakes(taken: boolean | undefined) {
+            eraseTaken = taken;
+            if (taken !== undefined) for (const hear of [...eraseHeard]) hear(taken);
+        },
+        /** What the frame answers that word from here on. None: NOTHING YET (an erasing runs). An answer that is put ends every erasing that runs, with that answer. */
+        eraseSays(word?: ErasedSaid) {
+            eraseSaid = word;
+            if (word) for (const end of erasings.splice(0)) end(word);
+        },
         /** What the supervisor refuses from here on, whatever is asked: nothing changes. No `why`: it refuses that no longer. */
         refuse<What extends Turned>(what: What, why?: WhyOf<What>) {
             if (why === undefined) refusals.delete(what);
@@ -439,6 +487,10 @@ export const hooksDummy = () => {
         reset() {
             data = sample();
             named = NAMES;
+            // (Its frame takes the word that erases, and answers that all is gone; an erasing that ran is answered by nobody.)
+            eraseTaken = true;
+            eraseSaid = { ok: true };
+            erasings.length = 0;
             shown.clear();
             answers.clear();
             refusals.clear();

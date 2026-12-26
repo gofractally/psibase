@@ -96,7 +96,12 @@ fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT).unwrap())],
+        services: vec![GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &wat::parse_str(TRANSACT).unwrap(),
+        )],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -1705,6 +1710,8 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
         (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
         (nt::RECENT_BLOCK_TABLE, "RecentBlockRow"),
+        (nt::CODE_ID_TABLE, "CodeIdRow"),
+        (nt::CLAIM_GAS_TABLE, "ClaimGasRow"),
         (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
     ] {
         assert_eq!(
@@ -1783,7 +1790,14 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "slot {slot}, block {block}"
         );
     }
-    for (slot, block) in [(3u8, 387u32), (2, 2), (128, 2), (0, 8192), (129, 8192), (127, 255)] {
+    for (slot, block) in [
+        (3u8, 387u32),
+        (2, 2),
+        (128, 2),
+        (0, 8192),
+        (129, 8192),
+        (127, 255),
+    ] {
         let row = recent(slot, block);
         assert!(
             put(psio::to_key(&row.key()), psio::to_pssz(&row)).is_ok(),
@@ -1795,6 +1809,70 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
         "state delta: native table 30: Unrecognized key in nativeConstrained"
     );
+    // The binding of code ids (table 31, doc/consensus/claims-build.md
+    // 3.1), which the node alone writes when a code row is put: the row
+    // under its id's key, its id the first 8 bytes of its hash and not
+    // zero. The rows are the vector file's, which the C++ node reads too.
+    // FAULT: a delta that gives an id to code whose hash does not begin
+    // with it, which a claim naming that id would then be checked by.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-id.json"
+    ))
+    .unwrap();
+    let unhex = |text: &serde_json::Value| -> Vec<u8> {
+        let text = text.as_str().unwrap();
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    assert_eq!(file["table"]["number"].as_u64(), Some(31));
+    let mut texts = std::collections::BTreeSet::new();
+    let mut taken = 0;
+    for case in file["table"]["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let result = put(unhex(&case["key"]), unhex(&case["value"]));
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert!(result.is_ok(), "{name}: {result:?}");
+                taken += 1;
+            }
+            "refused" => {
+                let why = case["why"].as_str().unwrap();
+                assert_eq!(
+                    result.err(),
+                    Some(format!("state delta: native table 31: {why}")),
+                    "{name}"
+                );
+                texts.insert(why.to_string());
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert_eq!((taken, texts.len()), (2, 3), "form, key, id: {texts:?}");
+    // A binding is never removed.
+    let bound = unhex(&file["table"]["row"]["key"]);
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &bound)).unwrap_err(),
+        "state delta: native table 31: Unrecognized key in nativeConstrained"
+    );
+    // THE CHECK IS OF THE ROW ALONE, as every check of a delta's row
+    // (state-deltas.md, 3a: without the row before): another well-formed
+    // row over an id the first block bound is taken. That an id is bound
+    // once is held by the nodes that ran the blocks and signed the state.
+    let first_bound = {
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _reading = database.start_read().unwrap();
+        database
+            .kv_greater_equal_raw(nt::DbId::Native, &[0, 31, 0], 3)
+            .unwrap()
+            .expect("the first block bound its code")
+    };
+    let mut other_hash = first_bound.value.clone();
+    other_hash[39] ^= 1;
+    assert_ne!(other_hash, first_bound.value);
+    let taken = put(first_bound.key.clone(), other_hash);
+    assert!(taken.is_ok(), "{taken:?}");
     // A limit of the write check.
     config.maxKeySize = 129;
     assert_eq!(
@@ -2003,6 +2081,90 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         }
     });
     assert_eq!(applied, Ok([5, 1, 0]));
+}
+
+/// The claim gas record (native table 32, doc/consensus/claims-build.md,
+/// 4.2) in a delta a joiner applies: its row is held to its form and its
+/// key, by the cases of the vector file (`table.rows` of `claim-gas.json`,
+/// which the node program written in C++ is to read too), and is never
+/// removed. That the record changed by its rule is not seen in one row:
+/// the nodes that ran the blocks held to it. What a delta brought is the
+/// record the node reads.
+#[test]
+fn a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key() {
+    let mut node = Node::new("claim-gas-rows");
+    node.produce(Vec::new());
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let unhex = |text: &serde_json::Value| -> Vec<u8> {
+        let text = text.as_str().unwrap();
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let table = &file["table"];
+    assert_eq!(table["number"].as_u64(), Some(32));
+    let mut texts = std::collections::BTreeSet::new();
+    let mut taken = 0;
+    for case in table["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let (key, value) = (unhex(&case["key"]), unhex(&case["value"]));
+        let result = apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value));
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(result, Ok([1, 0, 0]), "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                let why = case["why"].as_str().unwrap();
+                assert_eq!(
+                    result.err(),
+                    Some(format!("state delta: native table 32: {why}")),
+                    "{name}"
+                );
+                texts.insert(why.to_string());
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert_eq!((taken, texts.len()), (3, 2), "form, key: {texts:?}");
+    // The row is never removed.
+    let key = unhex(&table["key"]);
+    assert_eq!(key, psio::to_key(&psibase::claim_gas_key()));
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &key)).unwrap_err(),
+        "state delta: native table 32: Unrecognized key in nativeConstrained"
+    );
+    // What a delta brought is the record the node reads from that state.
+    let row = unhex(&table["row"]["value"]);
+    let mut delta = state_delta::Writer::new(3, 3);
+    delta.put(state_delta::NATIVE, &key, &row);
+    let bytes = delta.finish();
+    let writer = node.shared.create_writer();
+    let database = Database::new(node.shared.clone(), node.shared.get_head());
+    let _session = database.start_write(writer.clone()).unwrap();
+    let read = |database: &Database| {
+        psinode_native::native_functions::claim_gas_record(database).map_err(|e| e.to_string())
+    };
+    assert_eq!(read(&database), Ok(psibase::claim_gas::DEFAULT_RECORD));
+    state_deltas::apply(&database, &bytes).unwrap();
+    let brought: psibase::ClaimGasRow = psio::from_pssz(&row).unwrap();
+    assert_ne!(brought.record(), psibase::claim_gas::DEFAULT_RECORD);
+    assert_eq!(read(&database), Ok(brought.record()));
 }
 
 /// A database that holds a join by deltas that did not finish is opened

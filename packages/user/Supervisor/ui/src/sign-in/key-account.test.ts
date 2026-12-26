@@ -7,10 +7,30 @@
 //
 // The vault's frame, the node and the plugins are stand-ins. A visit to the vault's page is seen as the address the
 // page leaves for (`leave`): nothing is waited for by the clock.
+//
+// FOR A SIGN-IN THE CHAIN BEARS OUT (`claimByName`) THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR
+// IT: the account signed in to is one of the auth service's own vectors
+// (packages/system/AuthSig/test/vectors/record-pql.json, read, not copied: each answer was written by the running
+// service). The node has two doors and answers each for what it is: the prepared query at the service's `/pql`, with
+// the file's packed bytes for the account asked, and the recovery requests at its `/graphql`, of which none waits. A
+// request to any other address fails with words that name the address. The vault's frame says the account's keys
+// under what was used are the two that record names, made with the record's two numbers.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+type PlainKey = { key: string; seq: number };
+type Case = { account: string; answer: string; record: null | { owner: PlainKey; active: PlainKey } };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+/** The account the sign-ins are made to: one of the file's that is in use. */
+const SIGNED = "alice";
+const RECORD = file.cases.find((each) => each.account === SIGNED)!.record!;
+
 /** The vault's frame: an account's keys under what was used are the keys the chain has; a visit to its page is begun. */
-const KEYS = { owner: { key: "aa".repeat(40), seq: "0" }, active: { key: "bb".repeat(40), seq: "0" } };
+const KEYS = { owner: { key: RECORD.owner.key, seq: String(RECORD.owner.seq) }, active: { key: RECORD.active.key, seq: String(RECORD.active.seq) } };
 vi.mock("../vault-client", () => ({
     shareVaultFrame: () => undefined,
     warmVault: () => undefined,
@@ -32,6 +52,7 @@ vi.mock("@psibase/common-lib", async (original) => ({
     getSupervisor: () => ({ functionCall: async () => undefined }),
 }));
 
+import { recordRequest } from "../auth-record";
 import { chooserRow } from "./chooser-row";
 import { type Network, chooseWayFor, claimByName, credentialFor, fetchRecord, keptKeyReplaced, loadDevice, openedHereBy, recheckDevice, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
 import { vaultPageAddress } from "./enter";
@@ -45,7 +66,10 @@ const PASSKEY = "cGFzc2tleS1pZA";
 const keep = (accounts: object[]) => window.localStorage.setItem(DEVICE, JSON.stringify({ accounts }));
 const entryOf = (name: string) => loadDevice().accounts.find((a) => a.name === name);
 const listed = (name: string, more: object = {}) => ({ name, ownerSeq: "0", activeSeq: "0", held: true, ...more });
+/** `SIGNED`'s entry as a sign-in the chain bears out writes it: with the two numbers its keys are made with. */
+const signedIn = (more: object) => listed(SIGNED, { ownerSeq: KEYS.owner.seq, activeSeq: KEYS.active.seq, ...more });
 
+const AUTH = "https://auth-sig.net.test";
 const net: Network = { siblingOrigin: (service) => `https://${service}.net.test`, token: "t" };
 /** What the vault says of what was just used: `byKey`, a secret key typed in a passkey's place. */
 const used = (credentialId: string, byKey: boolean): Unlocked => ({
@@ -74,35 +98,40 @@ beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     leaveWayToVault();
-    // (The chain: the account's record holds the keys the vault's frame says, and the account is in use.)
-    vi.stubGlobal("fetch", async () => ({
-        ok: true,
-        json: async () => ({ data: { account: { account: "kay", owner: KEYS.owner, active: KEYS.active, state: "NORMAL", pauseSeconds: 0, freezeSeconds: 0, recoveryRequests: [] } } }),
-    }));
+    // (The chain, by door: the account's record as the auth service packed it, and no recovery request that waits.)
+    vi.stubGlobal("fetch", async (url: string, init: { body: Uint8Array | string }) => {
+        if (url === `${AUTH}/pql`) {
+            const asked = typeof init.body === "string" ? "" : hex(init.body);
+            const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
+            return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+        }
+        if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+        throw new Error(`The stand-in for the node has no door at ${url}.`);
+    });
 });
 
 describe("the record of an account, by what opened it here (`claimByName`: a sign-in the chain bears out)", () => {
     it("SIGNED IN TO WITH ITS SECRET KEY: the account is marked as one that signs in here with its key", async () => {
-        await claimByName(net, used(STAND_IN, true), "kay");
-        expect(entryOf("kay")).toEqual(listed("kay", { credentialId: STAND_IN, byKey: true }));
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        expect(entryOf(SIGNED)).toEqual(signedIn({ credentialId: STAND_IN, byKey: true }));
     });
     it("SIGNED IN TO WITH A PASSKEY: its id, and no mark", async () => {
-        await claimByName(net, used(PASSKEY, false), "kay");
-        expect(entryOf("kay")).toEqual(listed("kay", { credentialId: PASSKEY }));
+        await claimByName(net, used(PASSKEY, false), SIGNED);
+        expect(entryOf(SIGNED)).toEqual(signedIn({ credentialId: PASSKEY }));
     });
     it("A PASSKEY THAT LATER OPENS THE SAME ACCOUNT HERE TAKES THE MARK AWAY", async () => {
-        await claimByName(net, used(STAND_IN, true), "kay");
-        await claimByName(net, used(PASSKEY, false), "kay");
-        expect(signsInHere("kay")).toBe("passkey");
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        await claimByName(net, used(PASSKEY, false), SIGNED);
+        expect(signsInHere(SIGNED)).toBe("passkey");
     });
     it("A RECORD FROM BEFORE THE KIND WAS TOLD (a stand-in id, no mark) is read as it stands, with no guess: a passkey's", () => {
         keep([listed("kay", { credentialId: STAND_IN })]);
         expect(signsInHere("kay")).toBe("passkey");
     });
     it("and is marked once the vault says the id is a key's: at the account's next sign-in with its key", async () => {
-        keep([listed("kay", { credentialId: STAND_IN })]);
-        await claimByName(net, used(STAND_IN, true), "kay");
-        expect(signsInHere("kay")).toBe("key");
+        keep([listed(SIGNED, { credentialId: STAND_IN })]);
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        expect(signsInHere(SIGNED)).toBe("key");
     });
     it("THE MARK GOES ON WITH THE ID when the account's entry is written again from the chain's facts", () => {
         keep([listed("kay", { credentialId: STAND_IN, byKey: true })]);
@@ -240,17 +269,18 @@ describe("WHAT THE VAULT'S PAGE IS ASKED on a press of a chooser's row (account.
 // (keys-replaced.test.ts). So a key account is told that its keys were replaced as any other account is, and the
 // screen names its secret key as the way back in, never a passkey.
 describe("A KEY ACCOUNT WHOSE KEYS WERE REPLACED is told so as any other account is, in the words for its key", () => {
-    // (This browser's record has the signing key's number 1; the chain's record names 0 and 0.)
-    beforeEach(() => keep([listed("kay", { activeSeq: "1", credentialId: STAND_IN, byKey: true })]));
+    // (This browser's record has the signing key's number one less than the account's record names now: the signing
+    // key was replaced since.)
+    beforeEach(() => keep([signedIn({ activeSeq: String(RECORD.active.seq - 1), credentialId: STAND_IN, byKey: true })]));
     it("THE ACCOUNTS' CHECK (`recheckDevice`) marks it as not held", async () => {
         await recheckDevice(net);
-        expect(entryOf("kay")?.held).toBe(false);
+        expect(entryOf(SIGNED)?.held).toBe(false);
     });
     it("THE PAGE AN APP SENT THE VISITOR BACK TO (`keptKeyReplaced`) says the same of it", async () => {
-        expect(keptKeyReplaced(true, loadDevice().accounts, "kay", await fetchRecord(net.siblingOrigin("auth-sig"), "kay", net.token))).toBe(true);
+        expect(keptKeyReplaced(true, loadDevice().accounts, SIGNED, await fetchRecord(AUTH, SIGNED, net.token))).toBe(true);
     });
     it("AND THE SCREEN THAT SAYS SO NAMES ITS SECRET KEY: after the check it is still an account that signs in here with its key", async () => {
         await recheckDevice(net);
-        expect(replacedWords("kay", signsInHere("kay"))).toBe("The keys of kay were replaced on another device, so this browser can no longer sign as kay. Log in with kay's secret key to use it here again.");
+        expect(replacedWords(SIGNED, signsInHere(SIGNED))).toBe(`The keys of ${SIGNED} were replaced on another device, so this browser can no longer sign as ${SIGNED}. Log in with ${SIGNED}'s secret key to use it here again.`);
     });
 });

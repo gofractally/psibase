@@ -234,9 +234,9 @@ function curveFor(keyType: number): elliptic.ec {
     throw new Error("unsupported key type");
 }
 
-// 64-byte signature r || s in the low-S form (s <= n/2), the only form
-// verify-sig accepts. (r, n - s) is the same signature in its other encoding,
-// so a high-S signature is converted rather than refused.
+// 64-byte signature r || s in the low-S form (s <= n/2), the only form a
+// key's checker accepts. (r, n - s) is the same signature in its other
+// encoding, so a high-S signature is converted rather than refused.
 export function signatureToBin({ keyType, signature }: any) {
     const n = curveFor(keyType).n!;
     const lowS = signature.s.cmp(n.shrn(1)) > 0 ? n.sub(signature.s) : signature.s;
@@ -245,8 +245,8 @@ export function signatureToBin({ keyType, signature }: any) {
     return new Uint8Array(r.concat(s));
 }
 
-// Sign a 32-byte digest with {keyType, keyPair}; returns the proof verify-sig
-// expects for that key.
+// Sign a 32-byte digest with {keyType, keyPair}; returns the proof the key's
+// checker expects for that key.
 export function signDigest(
     key: { keyType: number; keyPair: elliptic.ec.KeyPair },
     digest: Uint8Array | number[],

@@ -32,15 +32,26 @@ pub fn get_pubkey(account_name: &str) -> Result<Pem, CommonTypes::Error> {
     Ok(summary_val.data.account.pubkey)
 }
 
-/// The claim for a key given as a DER SubjectPublicKeyInfo. The key decides
-/// which service verifies it.
-pub fn to_claim(pubkey: Vec<u8>) -> Claim {
-    Claim {
-        verify_service: psibase::verifier_for(&pubkey)
-            .expect("unsupported public key")
-            .to_string(),
+/// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`):
+/// which checker account holds which code now. It is read each time a claim
+/// is made and never kept. The answer's bytes have one reader, the
+/// library's (`psibase::Checkers::of_bytes`): it is called here, and
+/// nothing else in this plugin reads them.
+fn current_checkers() -> Result<psibase::Checkers, CommonTypes::Error> {
+    let answer = server::get_bytes("/common/checkers")?;
+    psibase::Checkers::of_bytes(&answer).map_err(|why| CheckersNotRead(why.to_string()).into())
+}
+
+/// The claim for a key given as a DER SubjectPublicKeyInfo. It names the
+/// code that checks the key by its id, as the chain lists it now for the
+/// key's type (`claim`): `auth-recover` stores no id with a key. No id, no
+/// claim.
+pub fn to_claim(pubkey: Vec<u8>) -> Result<Claim, CommonTypes::Error> {
+    let checker = crate::claim::checker_of(&current_checkers()?, &pubkey).map_err(NoChecker)?;
+    Ok(Claim {
+        checker: checker.to_vec(),
         raw_data: pubkey,
-    }
+    })
 }
 
 pub fn from_transact() -> bool {

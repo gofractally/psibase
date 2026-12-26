@@ -1586,19 +1586,142 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
+# A system service whose Rust build is the one the chain runs
+# (gofractally/psibase#3275), for a package that psibase_package puts
+# together: the service's module and schema come from its crate
+# (packages/system/<Package>/service-rs), and the package keeps its C++ query
+# service and everything else as it was.
+#
+#   cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name>
+#                         WASM <variable> SCHEMA <variable>)
+#
+# builds the crate with `cargo-psibase build`, as the crate's own build.sh
+# does, and sets the two variables to the files that leaves: the module
+# (<crate>.wasm) and its schema (<crate>.schema.json). <target> depends on
+# both. The package gives the two files as WASM and SCHEMA and names
+# <target> in DEPENDS.
+#
+# - THE COMMAND RUNS IN THE CRATE'S DIRECTORY. That directory is taken from
+#   MANIFEST here and cannot be given apart from it. Such a crate is a
+#   workspace of its own with a .cargo/config.toml (the size of its stack,
+#   which decides how much memory the service starts with), and cargo looks
+#   for that file from the working directory, not from --manifest-path: run
+#   anywhere else, the service is linked with the default stack and nothing
+#   says so. For the same reason RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS are
+#   taken out of the command's environment: cargo takes rustflags from one
+#   place only, and with either variable set that place is not the crate's
+#   file (the stack is the default one again, as silently).
+# - rustup starts from the working directory too: these crates are built by
+#   the toolchain packages/rust-toolchain.toml names (the toolchain of record
+#   for services), unless RUSTUP_TOOLCHAIN names one. The packages that
+#   cargo-psibase builds from the build directory get the machine's default.
+# - The module is removed first, as build.sh removes it: cargo-psibase keeps
+#   a module whose library has not changed, and a module left by an earlier
+#   link must not be taken for this one's.
+# - The target directory is the crate's own, in the build directory (the
+#   crate is a member of no workspace but its own).
+# - The lock file is the one checked in (`--locked`, as the build's other
+#   cargo commands have it). `cargo-psibase build` hands no argument on to
+#   cargo, so the check is the `cargo metadata --locked` that runs first (as
+#   tools/check-workspace-hack.sh checks a lock file): it fails where the
+#   build would have written the lock file again. Whether cargo may fetch is
+#   the environment's to say (CARGO_NET_OFFLINE), as for every other cargo
+#   command of the build.
+# - The C compiler for wasm32-wasip1 is the one of the wasi-sdk the C++
+#   services are built with, set as VerifyBls/service-rs/build.sh sets it
+#   (blst is C). A crate with no C in it never starts it.
+# - What the module is built from is listed as cargo_psibase_package lists a
+#   package's (cargo-package-inputs.mjs, _psibase_crate_files): every file
+#   of the crate, its .cargo/config.toml among them, and of every crate it
+#   depends on by path (rust/psibase, psio, ...), with their workspaces'
+#   manifests and lock files; cargo-psibase; and the tester, which writes
+#   the schema. So a change in the SDK builds the service again.
+# - One of these commands runs at a time (the pool): each is a cargo build
+#   of its own in a target directory of its own, and ninja would otherwise
+#   start all of them at once.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo_psibase_service=1)
+function(cargo_psibase_service target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA" "")
+    if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_MANIFEST OR NOT ARG_CRATE OR NOT ARG_WASM OR NOT ARG_SCHEMA)
+        message(FATAL_ERROR "cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name> WASM <variable> SCHEMA <variable>)")
+    endif()
+    get_filename_component(manifest ${ARG_MANIFEST} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    get_filename_component(crate-dir ${manifest} DIRECTORY)
+    file(RELATIVE_PATH crate-path ${CMAKE_CURRENT_SOURCE_DIR} ${crate-dir})
+    set(target-dir ${CMAKE_CURRENT_BINARY_DIR}/${crate-path}/target)
+    set(wasm ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.wasm)
+    set(schema ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.schema.json)
+
+    find_program(PSIBASE_NODE node REQUIRED)
+    get_property(metadata-files GLOBAL PROPERTY PSIBASE_CARGO_METADATA_FILES)
+    execute_process(
+        COMMAND ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/libraries/psibase/sdk/cargo-package-inputs.mjs
+            ${manifest} ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages/metadata ${metadata-files}
+        OUTPUT_VARIABLE listed
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    set(inputs)
+    string(REPLACE "\n" ";" listed "${listed}")
+    foreach(line IN LISTS listed)
+        if(line MATCHES "^crate\t(.+)$")
+            set(crate ${CMAKE_MATCH_1})
+            _psibase_crate_files(${crate} files)
+            list(APPEND inputs ${files})
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${crate}/Cargo.toml)
+        elseif(line MATCHES "^input\t(.+)$")
+            list(APPEND inputs ${CMAKE_MATCH_1})
+        elseif(line MATCHES "^metadata\t(.+)$")
+            set_property(GLOBAL APPEND PROPERTY PSIBASE_CARGO_METADATA_FILES ${CMAKE_MATCH_1})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES inputs)
+
+    set(environment --unset=RUSTFLAGS --unset=CARGO_ENCODED_RUSTFLAGS)
+    if(DEFINED WASI_SDK_PREFIX)
+        list(APPEND environment
+            CC_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/clang
+            AR_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/llvm-ar
+            CFLAGS_wasm32_wasip1=--sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot)
+    endif()
+    add_custom_command(
+        OUTPUT ${wasm} ${schema}
+        COMMAND cargo metadata --locked --format-version 1 --manifest-path ${manifest} > /dev/null
+        COMMAND ${CMAKE_COMMAND} -E rm -f ${wasm}
+        COMMAND ${CMAKE_COMMAND} -E env ${environment}
+            ${PSIBASE_CARGO_PSIBASE} build
+            --manifest-path ${manifest}
+            --target-dir ${target-dir}
+            --psitest ${PSIBASE_TESTER_EXECUTABLE}
+        WORKING_DIRECTORY ${crate-dir}
+        DEPENDS ${PSIBASE_CARGO_PSIBASE} cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} psibase-tester ${wasm-deps} ${inputs}
+        JOB_POOL cargo_psibase_service
+        COMMENT "Building ${ARG_CRATE} (the Rust build of a system service) with cargo-psibase"
+        VERBATIM
+    )
+    add_custom_target(${target} DEPENDS ${wasm} ${schema})
+    set(${ARG_WASM} ${wasm} PARENT_SCOPE)
+    set(${ARG_SCHEMA} ${schema} PARENT_SCOPE)
+endfunction()
+
+cargo_psibase_service(AuthSigRust
+    MANIFEST packages/system/AuthSig/service-rs/Cargo.toml
+    CRATE auth-sig-service
+    WASM AUTH_SIG_RUST_WASM
+    SCHEMA AUTH_SIG_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthSigService.psi
     NAME AuthSigService
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthSig.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthSig-schema.json
+        WASM ${AUTH_SIG_RUST_WASM}
+        SCHEMA ${AUTH_SIG_RUST_SCHEMA}
         SERVER auth-sig+1
     SERVICE auth-sig+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
-    DEPENDS wasm
+    DEPENDS wasm AuthSigRust
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
 )
 
@@ -1606,30 +1729,43 @@ psibase_package(
 # use. auth-sig depends on those of the two 256-bit curves, so that an
 # account can choose any verifier allowed for such a key. (VerifyP384 is
 # not one of its dependencies: above.)
+cargo_psibase_service(VerifyK1Rust
+    MANIFEST packages/system/VerifyK1/service-rs/Cargo.toml
+    CRATE verify-k1-service
+    WASM VERIFY_K1_RUST_WASM
+    SCHEMA VERIFY_K1_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyK1.psi
     NAME VerifyK1
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies signatures made with secp256k1 keys"
     SERVICE verify-k1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyK1.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyK1-schema.json
+        WASM ${VERIFY_K1_RUST_WASM}
+        SCHEMA ${VERIFY_K1_RUST_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm
+    DEPENDS wasm VerifyK1Rust
 )
 
+cargo_psibase_service(VerifyR1Rust
+    MANIFEST packages/system/VerifyR1/service-rs/Cargo.toml
+    CRATE verify-r1-service
+    WASM VERIFY_R1_RUST_WASM
+    SCHEMA VERIFY_R1_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyR1.psi
     NAME VerifyR1
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies signatures made with secp256r1 (P-256) keys, using Botan"
     SERVICE verify-r1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyR1.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyR1-schema.json
+        WASM ${VERIFY_R1_RUST_WASM}
+        SCHEMA ${VERIFY_R1_RUST_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm
+    DEPENDS wasm VerifyR1Rust
 )
 
+# (verify-br1 has no Rust build: its module is the C++ one.)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyBr1.psi
     NAME VerifyBr1
@@ -1644,16 +1780,22 @@ psibase_package(
 
 # Not a dependency of any package: a network that proves finality with one
 # aggregated signature (gofractally/psibase#2399) installs it.
+cargo_psibase_service(VerifyBlsRust
+    MANIFEST packages/system/VerifyBls/service-rs/Cargo.toml
+    CRATE verify-bls-service
+    WASM VERIFY_BLS_RUST_WASM
+    SCHEMA VERIFY_BLS_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyBls.psi
     NAME VerifyBls
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies BLS12-381 signatures, alone or one signature of several keys"
     SERVICE verify-bls
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyBls.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyBls-schema.json
+        WASM ${VERIFY_BLS_RUST_WASM}
+        SCHEMA ${VERIFY_BLS_RUST_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm
+    DEPENDS wasm VerifyBlsRust
 )
 
 psibase_package(
@@ -1991,14 +2133,20 @@ psibase_package(
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
+cargo_psibase_service(ProducersRust
+    MANIFEST packages/system/Producers/service-rs/Cargo.toml
+    CRATE producers-service
+    WASM PRODUCERS_RUST_WASM
+    SCHEMA PRODUCERS_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Producers.psi
     NAME Producers
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Manages the active producers"
     SERVICE producers
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/Producers.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Producers-schema.json
+        WASM ${PRODUCERS_RUST_WASM}
+        SCHEMA ${PRODUCERS_RUST_SCHEMA}
         SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
@@ -2006,7 +2154,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RProducers.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RProducers-schema.json
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm
+    DEPENDS wasm ProducersRust
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2030,14 +2178,20 @@ psibase_package(
     DEPENDS wasm
 )
 
+cargo_psibase_service(SetCodeRust
+    MANIFEST packages/system/SetCode/service-rs/Cargo.toml
+    CRATE setcode-service
+    WASM SETCODE_RUST_WASM
+    SCHEMA SETCODE_RUST_SCHEMA
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/SetCode.psi
     NAME SetCode
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "All compiled code is uploaded to the chain through this service"
     SERVICE setcode
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/SetCode.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/SetCode-schema.json
+        WASM ${SETCODE_RUST_WASM}
+        SCHEMA ${SETCODE_RUST_SCHEMA}
         SITE ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
         FLAGS isPrivileged
         SERVER setcode+1
@@ -2045,7 +2199,7 @@ psibase_package(
     SERVICE setcode+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RSetCode.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RSetCode-schema.json
-    DEPENDS wasm
+    DEPENDS wasm SetCodeRust
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
 )

@@ -56,11 +56,58 @@ asks the node's JSON packer nothing. Also new here: Home's quiet return after th
 was started again and the sign-in pages' carried key (#3308), and a test that hands a
 plugin its answers through the real broker module and the real host (#3305).
 
-**Not yet true of the code:** a claim still names an account (the second part of step 3
-makes it the hash of the verify code; that part is built and tested in the Rust node
-program and the Rust builds of the key services on its own branch, and is not here yet),
-and the budget is stated but not metered or billed (step 4).
-`doc/consensus/claims-build.md` has the steps.
+**New in this tip: A CLAIM NAMES THE CODE OF ITS CHECKER** (the second part of step 3; #3275).
+The 8 bytes of a claim that held an account's number hold the id of the verify code: the
+first 8 bytes of the hash of the stored (compressed) code. The node runs that code, whichever
+account holds it. Rules and bytes: `doc/consensus/claims.md`, and `claims-build.md` 3.3 and
+3.4. What a builder meets:
+
+- Verify code is entered by the action `verifySys` and accepts only by returning `true`.
+- `GET /common/checkers` lists this chain's checkers: 16 bytes an entry, an account's number
+  and the id of the code that account holds now.
+- The key service's record gives `checker` (8 bytes) beside each key. The member `verifier`
+  (an account's name) is gone from its query. A signer names the id the record holds, read
+  for each signing, and never works an id out from an account's name.
+- `setcode` lets an account hold stored code without running it (`holdCode`, `releaseCode`).
+  The key services hold the code of every id they store a key with, so giving a standard
+  checker's account other code leaves every stored key checked by the code it was stored
+  with.
+- A record is read by a prepared query at `POST /pql` (`application/x-pql`): by the
+  browser's host, by the terminal client and by the key service's two plugins (the http
+  plugin has `post-pql`). Ids travel as bytes there. The service's text door (`/graphql`)
+  still answers; it writes an id as a list of eight numbers (#3368): build nothing on that.
+- The key service's two plugins read ONE account's record and a recovery partner's two
+  lists (the accounts it stands for, the accounts that wait on it), each list whole, page
+  by page, or not at all. Added after the package set of this tip was built: a set built
+  before it has the plugin that refuses the lists in words, and the key service's page
+  then shows "This account could not be read." on its security tab. When the wrong person
+  asks for a partner's list the service still aborts (the node answers 500); it becomes an
+  answer of the query in a later step.
+- A test chain is told of a transaction that its proof check refused (the Rust tester ran
+  no `rejectTransaction` callback for it before).
+
+**Not yet true of the code:** the budget a transaction states for its proofs is held at the
+door to the setup of its claims, but a check's run is not yet counted against it and
+nothing is billed (step 4; built in the Rust node program on its own branch, not here
+yet). A signer on a page states one figure for every check; the terminal client states the
+library's figure for the checker. The relay's test library still states the old budget, so
+its tests and the bridge's are red here (below). `doc/consensus/claims-build.md` has the
+steps; the table of steps at its top is behind this page.
+
+**New in this tip: tail calls, for code stored under code version 2** (#2260;
+`doc/consensus/tail-calls.md`, vectors in `doc/consensus/vectors/tail-calls.json` and
+`vectors/tail-calls/`). They are ON in the Rust node program. Only code stored under code
+version 2 may use the tail-call operators; code stored under versions 0 and 1 is admitted,
+compiled and run as before, so nothing a chain holds today changes. Verify code cannot be of
+version 2: the node refuses such a code row. Every engine, of every version, now has one
+limit of native stack for one entry, 160 MiB (it was 128), and a thread maps 288 MiB. What
+that limit rests on and what is not shown (ordinary frames within 8 native bytes for a byte
+of the budget, #2279; the host's own frames; one guard page) is said plainly in section 5
+of the rule text. Read twice by a second reader against the code. Run on macOS: the whole
+test set of the Rust node, 1259 passed, the four tests of the old captures red as named
+below. The stack measurements ran on aarch64 and on x86_64 Linux and gave the figures the
+rule text predicts. NOT run: a whole build with it on the Linux build machine, a chain
+that holds code of version 2.
 
 **What the node program written in C++ lacks on this branch.** Stored code is built in it,
 and its tests of stored code pass (the vector file, and the count of a code row written
@@ -80,12 +127,55 @@ tests of the Rust node that read them are expected red here
 Rust test `psio_twins` is red until the C++ list of twins is written again with the new
 member. Tracked in #3275.
 
-**Where this tip stands.** The code of this tip (`1ba28b891d`; the commit after it changes
-this page only) was built as a whole on the Linux build machine on 25 December (both node
-programs, every package, warnings denied). Its tests were run, 30 of 32 entries passed and
-the two red ones are expected and named below, and one chain was run on the Rust node
-program from its packages (see "What was run"). No browser has run against a chain of this
-tip, and no chain has run on the node program written in C++.
+Since a claim names code (this tip), of the node program written in C++: it builds, and
+the C++ tests of the new form pass on the Linux build machine with the Rust tester
+(Transact, AuthSig, XKeys, Producers, XSignup, the general test program). Not in it: the
+native rows the Rust node program writes for stored code by id, so its `nativeRoot` differs
+from the Rust node program's from the second block on (`IndexBlockVectorsTests` is red) and
+the two programs cannot run one chain at this tip. `setcode`'s `holdCode` and `releaseCode`
+are in the Rust build of the service only (the packaged one). The tester written in C++ is
+not built in this tree, and its host still tells no one of a transaction its proof check
+refused. No chain has been run on it.
+
+The node program written in C++ does NOT have tail calls: nothing of section 10 of
+`doc/consensus/tail-calls.md` is built in it. It does not admit code of version 2, so it
+cannot follow a chain from the first block that stores such code. Its limit of native
+stack for one entry is still 128 MiB where the Rust node program's is 160: the two differ
+only for a run that meets 128 MiB of native stack before its budget ends, which needs
+frames beyond the margin of #2279. Tracked in #2260.
+
+**Where this tip stands.** The code of this tip (`78c6020377`; the commits after it change
+this page only) was built as a whole on the Linux build machine on 26 December (both node
+programs, every package, warnings denied). The round before it (`06c997bae7`, the same day)
+ran one chain on the Rust node program from its packages, and a sign-up, the admin's sign-in
+and a sign-in by key passed against it. What was red in that round and what became of each
+is in "What was run", last paragraphs. One browser run was made on this tip's packages
+(Chromium, on macOS), on a chain started from them. In it a person made an account with a
+passkey and was signed in to an app by key (the wallet's page live as that person); three
+signed transactions were applied in blocks; the same person entered three more apps by key,
+signed out and in again; a second account was made and entered; and the key service's record
+was read through `/pql` (104 requests, every one answered). The run as a whole is NOT green:
+of 69 steps 52 passed, 16 failed and one was skipped. Fourteen of the 16 are the run's own
+decoder of a sent transaction, written for head's 15 leading bytes where this branch has 13,
+and one step that could not run after it; one is a stale expectation of a page's words; and
+ONE IS NOT EXPLAINED: the step "a sign-in renewed" expects the node to refuse a host's token
+before it is renewed, and the node answered the request. It was seen on a loaded machine and
+is being run again; until it is explained, treat the refusal of an old sign-in token as not
+shown on this tip. The node program of that run was built at `6651ee0133`, an earlier commit
+of this line: the node's sources differ between it and this tip only in the tester and in
+tests. No chain has run on the node program written in C++ since a claim names code.
+
+Red on this tip, and known:
+
+- `rs-test-Relay` and `rs-test-Bridge`: "the budget is under the setup of its claims" (the
+  relay's test library states the old budget; the relay's own checker comes to claims by
+  code id in a step of its own).
+- `rs-test-Ipfs`: one test, "no such version" (`Ipfs/service/src/tests/deploy.rs`).
+- `rs-test-VirtualServer`, 29 tests: they count a code row by its stored length where the
+  service counts it as the node does. The tests are mended on the budget's branch.
+- `rs-tests`: two tests of `psio_twins` (the C++ list of twins lacks `holdCode` and
+  `releaseCode`). `rs-test-terminal`: one test of the vault process, red on Linux (#2716).
+- Of the node program written in C++: `IndexBlockVectorsTests` (below).
 
 - A transaction that names a slot of the record never written is refused in ONE wording, by
   both nodes and both Transacts: "the transaction names a block this chain does not hold".
@@ -101,6 +191,74 @@ tip, and no chain has run on the node program written in C++.
   `vectors/stored-code.json`) is acted on since `01e6cd7189`.
 - New in this tip: the browser's sign-in pages and the terminal client take a stored key's
   checker from the account's record ("New in this tip", above).
+
+## Since round 5, for PsiDE
+
+For the agent that owns the branch `codex/pside-next` (`99a1c33035`). It stands on `2568f8061e`
+with 38 commits of its own. This branch is 110 commits past that point today, and its next move
+(the tree published as `claude/verify-code-joined`) adds about 350 more. Written 26 December
+from a reading of both trees by commit. Nothing below was built or run.
+
+**A merge of this tip into yours has no conflict in the text of any file.** Twelve files changed
+on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
+`desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
+`keystore.ts`; the file store's service `lib.rs`; `driver.rs`, `main.rs` and `vaultd.rs` of
+`rust/clpsi`; `rust/Cargo.lock` and `packages/user/Cargo.lock`. Run Home's page tests for
+`main.ts`.
+
+To follow now, for what is on this branch today:
+
+- **Two lock files.** Your branch adds `base64` to `rust/psibase_vault/Cargo.toml` and to that
+  crate's entry in `rust/Cargo.lock`. The crate's entry in `rust/node/Cargo.lock` and in
+  `rust/node/psibrowser/Cargo.lock` does not have it, and the Rust node program is built with
+  `--locked` (top `CMakeLists.txt`), so that build is expected to refuse. Add it to
+  both. Run `sh tools/check-workspace-hack.sh` too: you added 19 workspace members.
+- **Deploy: nothing to change.** Your path stores files and has the App Store release a folder;
+  it sends no code, so `inflatedSize` (code stored as one Brotli stream with a stated size)
+  does not reach it.
+- **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
+  a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
+  from the account's record.
+- **The test-chain kit.** `test-chain/native/export.py` compares the hash of each package
+  module with the chain's `codeHash`. That is now the hash of the COMPRESSED bytes, so a fresh
+  capture will stop there: compare the inflated modules. `kit/native.json` has no
+  `transactionFormat`, so it is a capture under the old header.
+- **The kit's list of plugin calls.** The Accounts plugin's `set_code` has taken
+  `inflated_size` since your base (`ide/test/client-api.test.mjs` pins the old form).
+- **Templates, the skill, tail calls: nothing.** The first two teach plugin calls and name no
+  checker, key or `setCode`. Verify code cannot be stored under code version 2.
+
+At this branch's next move a claim names the CODE of its checker: 8 bytes, the beginning of the
+hash of the stored code, where today it is an account's number (`doc/consensus/claims.md` and
+`claims-build.md`, 3.3 and 3.4, in that tree). It will require of your branch:
+
+- `tickets` admits by `c.service == VERIFY_TKT` (`services/tickets.rs`, `tickets_host.rs`).
+  Those 8 bytes will be a code id: decide by the id of the code your checker's account holds.
+- `verify_tkt.rs` compares the claim with its own account, returns nothing, and calls
+  `verify-r1` by account. A checker will accept only by returning `true`, and one checker
+  reaches another by the id of its code.
+- `Tickets/verify/Cargo.toml` asks the flag `isVerify`. Only the chain's own authority sets
+  it, and code that a claim names does not need it.
+- The plugin's `tx.evidence("verify-tkt", ...)` stays as it is: the host writes the id.
+- `Chain::signature_budget` will take the verifiers' accounts, not a count
+  (`Tickets/tests/tickets.rs`, `test-chain/native/generate.rs` will not compile as they are).
+- The test chain takes only a claim that names the account `verify-tkt` (`src/wire.rs`), and it
+  embeds `rust/node/psinode-native/tests/data/transact-service.wasm`, which is other bytes
+  in that tree. A test chain left as it is would go on passing apps under rules the chain no
+  longer has.
+- The Tickets example pins `verify-r1`'s `verifySys` with no result; it will return `bool`.
+  Tickets' sources are kept three times (also under `ide/examples` and `ide/test`).
+- The four artifacts `ide/source-setup.json` pins (`clpsi`, `vault.wasm`, `common-lib.js`,
+  `supervisor.wasm`) are all made again then.
+- Two conflicts, one import line each, in Home's `main.ts` and `approvals.test.ts`: keep both
+  names (`layerBody` and `approvalAddress`). Nine more files change on both sides there and
+  merge by text; they have not been read for their meaning yet.
+
+The kit's capture changes again at that move, so capturing it once, after the move, is enough.
+
+You bring your branch up yourself, by merging this branch into yours; nobody else pushes to
+your branch. This branch takes PsiDE in by a merge of your branch once it has caught up and its
+own tests pass; that merge is made on the project lead's word, not before.
 
 ## What is on it
 
@@ -126,8 +284,11 @@ tip, and no chain has run on the node program written in C++.
 | A signer takes a stored key's checker from the account's record: sign-in pages, terminal client | #3311, #3316 | #3275 | whole |
 | Home's quiet return after a restart; the sign-in pages' carried key | #3308 | #3208 | whole |
 | A plugin's answers through the real broker module and the real host (a test) | #3305 | #3303 | whole |
-| Claims by code id | to come | #3275 | not yet (built in Rust on its own branch) |
-| The budget metered and billed | to come | #3275 | not yet |
+| Tail calls for code stored under code version 2 | to come | #2260 | whole on the Rust node program; not in the node program written in C++ |
+| Claims by code id: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ builds, its native rows differ (above) |
+| A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record and for a partner's two lists; the refusal of a list as an answer to come |
+| The tester tells a test chain of a refused proof check | to come | #3275 | whole (Rust tester) |
+| The budget metered and billed | to come | #3275 | not yet (built in Rust on its own branch) |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
 
 ## What was run
@@ -145,6 +306,7 @@ tip, and no chain has run on the node program written in C++.
 | + the two hosts fill the answers | whole, Linux, warnings denied (inside `01e6cd7189`) | see below |
 | + code stored compressed | whole, Linux, warnings denied (`01e6cd7189`) | see below |
 | + the count mend in the node program written in C++, three test mends, the checker from the record, the restart return | whole, Linux, warnings denied (`1ba28b891d`) | see below |
+| + tail calls for code stored under code version 2 | the Rust node, macOS; NOT yet in a whole build on the Linux build machine | the whole test set of the Rust node: 1259 passed, the four tests of the old captures red; the stack measurements on aarch64 and on x86_64 Linux: passed, the figures the rule text predicts |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
@@ -285,8 +447,51 @@ stating one byte more refused; a package installed by the node's own install and
 service used. The terminal client's walk on a node of the same packages: a sign-in under
 another key refused; a sign-in taken, the balance answered with the token and refused
 without; two transactions applied, and the plugin handed the answer of its action in
-each. NOT run on this tip: the whole test set, a chain on the node program written in
-C++, the own tests of the tester written in C++, any browser.
+each. NOT run there on this tip: the whole test set, a chain on the node program written
+in C++, the own tests of the tester written in C++.
+
+A browser on macOS against that package set (the browser session's figures), 25 December:
+Chromium, headless, a chain of the production set on the Rust node program, which was
+built on macOS from the same tree (only the packages are the Linux build machine's). The
+admin page booted the chain; its steps, a sign-up, a restart and an unlock passed (26 of
+26). Then the keys walk of pull request #3320 (a draft, not on this branch) to its step
+11 (11 of 11): each of the five owner-level actions after one use of the passkey on the
+vault's page (the signing key replaced, a pause for two accounts, a freeze, a change of
+the recovery partner asked for), the sign-up service's approval that makes a second
+account the first one's partner, the keys' panel, the export of the signing key, and the
+page's offer for a frozen account. NOT shown: the walk's steps 12 to 19; WebKit; the
+`psibase` tool signing with an exported key; the terminal client and the vault program,
+which were not started in this run; an account whose name is stored hashed. Open and not
+explained: the partner's approval failed once in three tries, on an earlier package set,
+and has not failed on this one.
+
+Claims by code id on the Linux build machine, 26 December (`06c997bae7`): built whole in one
+pass. One chain on the Rust node program, booted by the `psibase` tool from the built
+packages: a sign-up, the admin's sign-in and a sign-in by key each passed against it. Of 73
+test entries 59 passed. Not checked there: the node program written in C++ on a chain, the
+tester written in C++, a browser. What was red, and what became of it:
+
+- Five entries of C++ tests that sign with a key (Transact's sign-in case, XKeys, AuthSig,
+  Producers, the general test program) and XSignup. Two faults of the Rust tester (it gave a
+  check's run no budget where a test runs one by hand; it told no one of a transaction its
+  proof check refused) and three slips in the tests' own text. All mended; at `9d3c699c79`
+  all six pass on that machine (XSignup 21 of 21, the general test program 146 of 146), with
+  the tester's own tests (36 passed).
+- `rs-test-MultiAuth`, one case that compared a key as hex text, and `rs-test-VerifyP384`:
+  mended in this tip, not run again on that machine.
+- `rs-test-VirtualServer`, `IndexBlockVectorsTests`, `psio_twins`: red on this tip, as said
+  under "Where this tip stands".
+
+This tip on the Linux build machine, 26 December (`78c6020377`): built whole (694 s, no
+failed step). By name: `t-AuthSig-test` passed (1,386 assertions); `plugin-components-tests`
+passed (the key service's page plugin 15, the http plugin 17, Transact's plugins 13 and
+40); `plugin-login-prompt-tests` 16 passed; `AuthSig-client-tests` 21 passed; `rs-tests`
+498 passed, the two `psio_twins` tests red; `rs-test-terminal` 505 passed, the one test of
+#2716 red. Its package set differs from the round before in five packages (AuthSig, Host,
+HostLoginPrompt, Invite, Supervisor). The key service's query vectors were then written
+there by its C++ test from the running service (20,508 assertions passed; one planted
+byte made it fail). NOT run on this tip: a chain on that machine, the native unit set, the
+Python tests, the whole test set of the Rust node.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.

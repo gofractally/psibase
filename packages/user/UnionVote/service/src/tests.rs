@@ -39,11 +39,11 @@ fn public(key: &SigningKey) -> Vec<u8> {
         .to_vec()
 }
 
-fn claim(key: &SigningKey) -> Claim {
-    Claim {
-        service: psibase::verifier_for(&public(key)).unwrap(),
-        rawData: public(key).into(),
-    }
+/// A transaction's claim for `key`: it names the code that checks the key
+/// by the id of that code, read from the chain (never the checker
+/// account's number).
+fn claim(chain: &Chain, key: &SigningKey) -> Claim {
+    chain.key_claim(&public(key))
 }
 
 fn sign(key: &SigningKey, digest: &[u8]) -> Vec<u8> {
@@ -64,10 +64,16 @@ fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transactio
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(k)).collect(),
+        claims: keys.iter().map(|k| claim(chain, k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
-    tx.tapos.claimBudget = chain.signature_budget(keys.len());
+    // (A claim names code by its id here, and no need goes by an id: the
+    // budget is for the verifier of each key's type.)
+    let verifiers: Vec<_> = keys
+        .iter()
+        .map(|k| psibase::verifier_for(&public(k)).unwrap())
+        .collect();
+    tx.tapos.claimBudget = chain.signature_budget(&verifiers);
     let bytes = psio::to_pssz(&tx);
     // The keys sign for the block the header names (the head), by its
     // whole id (gofractally/psibase#3275)

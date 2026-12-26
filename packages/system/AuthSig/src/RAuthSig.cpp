@@ -1,7 +1,9 @@
 #include <services/system/RAuthSig.hpp>
 
+#include <psibase/claims.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psibase/servePql.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/HttpServer.hpp>
@@ -19,16 +21,126 @@ namespace SystemService
 {
    namespace AuthSig
    {
-      // An account as the queries report it: its record as of the current
-      // block (see `effective`), not as it was last written, and the
-      // recovery requests waiting for its partner.
-      struct AccountStatus
+      // WHAT THE QUERIES HAND OUT. A record as it is stored, except that
+      // every key carries `checker`: the id of the code that checks
+      // signatures made with the key (psibase::CodeId: the first 8 bytes of
+      // the hash of that code), which is what a claim for the key names
+      // (doc/consensus/claims-build.md, 3.3 and 3.4, row 1). It is 8 bytes
+      // in a packed answer and never an account: the id stored with a key
+      // may be of code no account holds any more.
+      //
+      // The rows are read as the RUST build of `auth-sig` stores them
+      // (../service-rs/src/lib.rs: `AuthRecord`, `AuthKey`,
+      // `PriorOwnerKey`, `PendingChange`, `RecoveryRequest`), where the
+      // first member of a key is those 8 bytes (`verifier: CodeId`). The
+      // types of AuthSig.hpp pack to the same bytes, member for member:
+      // their `verifier` is declared as an account's number, which is the
+      // same 8 bytes, little-endian. `checkerOf` is the one place that
+      // reads them as what they are.
+      //
+      // The member was `verifier`, an account's name. It is gone from the
+      // query: a reader that still asks it is refused (no such field) and
+      // is never answered with an id under the old name.
+      namespace view
       {
-         AuthRecord record;
-         /// Keys proposed for the account while it is frozen
-         std::vector<RecoveryRequest> recoveryRequests;
-         PSIO_REFLECT(AccountStatus, attr(record, psio::graphql::flatten), recoveryRequests)
-      };
+         /// A key of an account
+         struct AuthKey
+         {
+            /// The id of the code that checks signatures made with the
+            /// key. A claim counts for this key only if it names this id.
+            psibase::CodeId      checker = {};
+            SubjectPublicKeyInfo key;
+            /// See KeySpec::seq
+            std::uint64_t seq = 0;
+         };
+         PSIO_REFLECT(AuthKey, checker, key, seq)
+
+         /// An owner key that was replaced without the recovery partner's
+         /// confirmation
+         struct PriorOwnerKey
+         {
+            psibase::CodeId       checker = {};
+            SubjectPublicKeyInfo  key;
+            std::uint64_t         seq = 0;
+            psibase::TimePointSec expires;
+            bool                  paused = false;
+         };
+         PSIO_REFLECT(PriorOwnerKey, checker, key, seq, expires, paused)
+
+         /// A change that was requested and has not taken effect
+         struct PendingChange
+         {
+            ChangeKind                            kind = ChangeKind::ownerKeys;
+            std::optional<AuthKey>                owner;
+            std::optional<AuthKey>                active;
+            std::optional<psibase::AccountNumber> partner;
+            std::optional<std::uint32_t>          pauseSeconds;
+            std::optional<std::uint32_t>          freezeSeconds;
+            psibase::TimePointSec                 requested;
+         };
+         PSIO_REFLECT(PendingChange,
+                      kind,
+                      owner,
+                      active,
+                      partner,
+                      pauseSeconds,
+                      freezeSeconds,
+                      requested)
+
+         /// The record of an account
+         struct AuthRecord
+         {
+            psibase::AccountNumber                account;
+            AuthKey                               owner;
+            AuthKey                               active;
+            std::optional<psibase::AccountNumber> partner;
+            std::uint32_t                         pauseSeconds  = 0;
+            std::uint32_t                         freezeSeconds = 0;
+            AccountState                          state         = AccountState::normal;
+            std::optional<psibase::TimePointSec>  stateSince;
+            std::optional<psibase::TimePointSec>  stateUntil;
+            std::optional<PendingChange>          pending;
+            std::vector<PriorOwnerKey>            priorOwners;
+            std::uint32_t                         nextRequestId = 1;
+         };
+         PSIO_REFLECT(AuthRecord,
+                      account,
+                      owner,
+                      active,
+                      partner,
+                      pauseSeconds,
+                      freezeSeconds,
+                      state,
+                      stateSince,
+                      stateUntil,
+                      pending,
+                      priorOwners,
+                      nextRequestId)
+
+         /// Keys proposed for a frozen account
+         struct RecoveryRequest
+         {
+            psibase::AccountNumber account;
+            std::uint32_t          id = 0;
+            AuthKey                owner;
+            AuthKey                active;
+            /// The owner key, current or replaced, that signed the proposal
+            AuthKey               signedBy;
+            psibase::TimePointSec time;
+         };
+         PSIO_REFLECT(RecoveryRequest, account, id, owner, active, signedBy, time)
+
+         // An account as the queries report it: its record as of the
+         // current block (see `effective`), not as it was last written, and
+         // the recovery requests waiting for its partner.
+         struct AccountStatus
+         {
+            AuthRecord record;
+            /// Keys proposed for the account while it is frozen
+            std::vector<RecoveryRequest> recoveryRequests;
+            PSIO_REFLECT(AccountStatus, attr(record, psio::graphql::flatten), recoveryRequests)
+         };
+      }  // namespace view
 
       namespace
       {
@@ -37,16 +149,82 @@ namespace SystemService
             return std::chrono::time_point_cast<Seconds>(getStatus().current.time);
          }
 
-         AccountStatus status(AuthRecord stored)
+         // The 8 bytes stored with a key: the id of its checker's code.
+         psibase::CodeId checkerOf(AccountNumber stored)
          {
-            AccountStatus result{effective(std::move(stored), currentTime()), {}};
+            psibase::CodeId id;
+            for (std::size_t i = 0; i < id.size(); ++i)
+               id[i] = static_cast<std::uint8_t>(stored.value >> (8 * i));
+            return id;
+         }
+
+         view::AuthKey handOut(AuthKey key)
+         {
+            return {checkerOf(key.verifier), std::move(key.key), key.seq};
+         }
+
+         std::optional<view::AuthKey> handOut(std::optional<AuthKey> key)
+         {
+            if (!key)
+               return std::nullopt;
+            return handOut(std::move(*key));
+         }
+
+         view::RecoveryRequest handOut(RecoveryRequest request)
+         {
+            return {request.account,
+                    request.id,
+                    handOut(std::move(request.owner)),
+                    handOut(std::move(request.active)),
+                    handOut(std::move(request.signedBy)),
+                    request.time};
+         }
+
+         view::AuthRecord handOut(AuthRecord record)
+         {
+            view::AuthRecord result{
+                .account       = record.account,
+                .owner         = handOut(std::move(record.owner)),
+                .active        = handOut(std::move(record.active)),
+                .partner       = record.partner,
+                .pauseSeconds  = record.pauseSeconds,
+                .freezeSeconds = record.freezeSeconds,
+                .state         = record.state,
+                .stateSince    = record.stateSince,
+                .stateUntil    = record.stateUntil,
+                .nextRequestId = record.nextRequestId,
+            };
+            if (record.pending)
+               result.pending = view::PendingChange{
+                   .kind          = record.pending->kind,
+                   .owner         = handOut(std::move(record.pending->owner)),
+                   .active        = handOut(std::move(record.pending->active)),
+                   .partner       = record.pending->partner,
+                   .pauseSeconds  = record.pending->pauseSeconds,
+                   .freezeSeconds = record.pending->freezeSeconds,
+                   .requested     = record.pending->requested,
+               };
+            result.priorOwners.reserve(record.priorOwners.size());
+            for (auto& prior : record.priorOwners)
+               result.priorOwners.push_back(view::PriorOwnerKey{
+                   checkerOf(prior.verifier), std::move(prior.key), prior.seq, prior.expires,
+                   prior.paused});
+            return result;
+         }
+
+         view::AccountStatus status(AuthRecord stored)
+         {
+            auto       record  = effective(std::move(stored), currentTime());
+            const auto account = record.account;
+            const bool frozen  = record.state == AccountState::frozen;
+            view::AccountStatus result{handOut(std::move(record)), {}};
             // Requests exist only while an account is frozen.
-            if (result.record.state == AccountState::frozen)
+            if (frozen)
                for (auto row : AuthSig::Tables{AuthSig::service, KvMode::read}
                                    .open<AuthSig::RecoveryTable>()
                                    .getIndex<0>()
-                                   .subindex(result.record.account))
-                  result.recoveryRequests.push_back(std::move(row));
+                                   .subindex(account))
+                  result.recoveryRequests.push_back(handOut(std::move(row)));
             return result;
          }
 
@@ -106,7 +284,7 @@ namespace SystemService
          // reaches this query from nobody. If this query is ever closed to a
          // reader with no session, that page refuses and hands over nothing
          // (packages/user/Vault/README.md).
-         auto account(AccountNumber name) const -> std::optional<AccountStatus>
+         auto account(AccountNumber name) const -> std::optional<view::AccountStatus>
          {
             auto row = authTable().get(name);
             if (!row)
@@ -165,6 +343,12 @@ namespace SystemService
          // `/proxy/auth-sig/...`, comes from http-server as nobody's.)
          if (getSender() != SystemService::HttpServer::service)
             user.reset();
+         // Two doors, one root with the one `user`: who is answered what
+         // is the same rule at both. pql first (`POST /pql`,
+         // `GET /pql-schema`): a compiled query, answered in bytes, where
+         // `checker` is its 8 bytes.
+         if (auto result = servePql(request, AuthQuery{user}))
+            return result;
          if (auto result = serveGraphQL(request, AuthQuery{user}))
             return result;
 
@@ -180,12 +364,13 @@ namespace SystemService
 // The connections keep the names they had
 template <>
 struct psio::graphql::type_name<
-    psio::graphql::connection<SystemService::AuthSig::AccountStatus>>
+    psio::graphql::connection<SystemService::AuthSig::view::AccountStatus>>
 {
    static constexpr std::string_view value = "AuthConnection";
 };
 template <>
-struct psio::graphql::type_name<psio::graphql::edge<SystemService::AuthSig::AccountStatus>>
+struct psio::graphql::type_name<
+    psio::graphql::edge<SystemService::AuthSig::view::AccountStatus>>
 {
    static constexpr std::string_view value = "AuthEdge";
 };
