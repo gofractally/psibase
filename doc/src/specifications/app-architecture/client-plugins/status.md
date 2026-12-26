@@ -40,6 +40,28 @@ Keep each entry with its test coverage and outstanding gaps.
   _Not built:_ a wording helper for a plugin's sentences; one request shared by two calls of
   an app that ask the same number at the same time (each makes its own).
 
+- **[Which code checks a key](hosts.md#which-code-checks-a-key)** (#3275, 26 December 2026): `host::key_checkers` in the runtime
+  (`psibase_client_plugin/src/host.rs`): no argument, and the body of the node's
+  `GET /common/checkers` as bytes, which the host does not read. Answered by the browser's
+  host (`Supervisor/ui/src/host/host.ts` through `deps.ts` and common-lib `checkers.ts`,
+  `fetchCheckersBytes`): one request a call to the host of `transact`, as nobody, nothing
+  kept, the bytes handed on as hex text, and each of the three failures of the rule in its
+  sentence, of the kind `host`. Asked by the client plugins of auth-multi and auth-sig
+  (`MultiAuth/client-plugin`, `AuthSig/client-plugin`: the name a key's checker is shown
+  under, and in auth-multi the id a new key is given), which read the bytes with the one
+  reader, `psibase_checker_list`. Tests:
+  `psibase_client_plugin/tests/key_checkers.rs` (the host played by hand); the two plugins'
+  `tests/checkers.rs` and `MultiAuth/client-plugin/tests/new_keys.rs` (a played host, a host
+  that fails, a host without the call); `host/key-checkers.test.ts` and common-lib
+  `test/checkers.test.mjs` (a played node).
+  The plugins that are components read the same list with the http plugin's `get-bytes`:
+  the browser's plugin host (`Supervisor/ui/src/plugin/plugin-host.ts`) asks the node for it
+  every time, from neither of its two memories of a plugin's queries, and hands an empty list
+  (a 2xx of bytes with no body) on as zero bytes
+  (`plugin/checkers-request.test.ts`, `plugin/empty-bytes.test.ts`: the browser's request played).
+  With a played node or a played host only: NOT yet run through the built `supervisor.wasm`,
+  against a node or in a browser. _Not built:_ `clpsi`'s answer to the call.
+
 - Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
   `not-signed-in`, `host`, `needs-user`, `refused`; `needs-user: no-terminal: …` is the
   terminal host's word for "nobody is there to be asked", which is not `declined`); a subscription's end too (`no-place`,
