@@ -9813,7 +9813,31 @@ impl Node {
 ///   MARKED INVALID, and is the block the node holds as one it could not
 ///   take (`ForkDb::untaken`, to be tried again), with what making the
 ///   engines said.
-#[test]
+///
+/// COMPILED WITH THE FEATURE `test-faults` ONLY, as the other tests of a
+/// planted failure are: the cache whose engines for claims cannot be made
+/// (`WasmCache::new_without_claim_engines_for_test`) is behind it, so
+/// that a node as it is built has no way to make one. A run of this
+/// crate's tests without the feature does not have it; a run of the
+/// workspace with `psinode`'s `crash-points` has it, and so has
+/// `cargo test -p psinode-native --features test-faults`.
+///
+/// NOT A TEST OF ITS OWN: `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`
+/// runs it first, on its own thread, before it opens a store. A store
+/// reserves a great range of addresses for as long as it is open, the
+/// tests of this file run side by side in one process, and a process
+/// that has no addresses left for an instance's memory ends
+/// (`node_failure` in psizam/src/engine/cache.rs). As a test of its own
+/// this one held a store while the first tests of the file all opened
+/// theirs, and the program ended so in three runs of five; without it,
+/// in none of five. Run from a test that is there in every build it
+/// adds no thread that holds a store.
+///
+/// THIS IS A STOPGAP. The cure is that a store a test opens does not
+/// reserve what a node's store reserves
+/// (https://github.com/gofractally/psibase/issues/3375); with it this
+/// is a test of its own again.
+#[cfg(feature = "test-faults")]
 fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
     use psibase::claim_gas::{self, DEFAULT_PAIR};
     const WHY: &str = "the system has no room for the engines for claims";
@@ -9828,12 +9852,9 @@ fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
             &psio::to_pssz(&burner_row),
         )),
     );
-    // ONE NODE AT A TIME: a node's store reserves a great range of
-    // addresses for as long as it is open, the tests of this file run side
-    // by side in one process, and a process that has no addresses left
-    // for an instance's memory ends (`psizam::engine`, `node_failure`). So
-    // the producer's store is closed once its blocks are made, and each
-    // node's before the next is opened.
+    // ONE NODE AT A TIME, for the same cause as this is no test of its
+    // own: the producer's store is closed once its blocks are made, and
+    // each node's before the next is opened.
     let (first, second, third) = {
         let mut producer = Node::new("claim-engines-unmade-made");
         let first = producer.produce(Vec::new(), Vec::new());
@@ -9920,6 +9941,11 @@ fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
 fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
     use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
     use psinode_native::block_context::claim_work;
+    // The other side of the question, on the same path: a failure that is
+    // the node's own refuses no block. (Run here and not as a test of its
+    // own: see there. Its stores are closed before this test opens one.)
+    #[cfg(feature = "test-faults")]
+    a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken();
     const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
     const NO_CODE: &str = "a transaction's claim names no code";
     const NOT_HELD: &str = "the claim names code this chain does not hold";

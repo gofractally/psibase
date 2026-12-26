@@ -4315,7 +4315,11 @@ node asks them is below ("What a check costs a node").
       is applied sets none.)
     - line 14, the engines for claims cannot be made: `Error::Engine`. The block is
       left untaken, and is the block the node holds to try again (`ForkDb::untaken`):
-      `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken`. AS FIRST
+      `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken` (compiled
+      with the feature `test-faults` only, and run by
+      `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`: the cache it
+      makes, one whose engines for claims cannot be made, is behind that feature and in
+      no node). AS FIRST
       BUILT THIS WAS RAISED AS `Error::Other`. A node that could not make those
       engines marked a good block with a claim invalid, and every later block with a
       claim the same way, since the failure is kept for the process: it left its

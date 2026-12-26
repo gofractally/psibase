@@ -75,8 +75,8 @@ pub fn set_code(
 /// refuse good blocks for a fault of its own.
 ///
 /// One place for the three sets of engines below, and for a cache made
-/// to fail so by a test
-/// ([`WasmCache::new_without_claim_engines_for_test`]).
+/// to fail so by a test (`WasmCache::new_without_claim_engines_for_test`,
+/// behind the feature `test-faults`).
 fn engines_unmade(why: &str) -> Error {
     Error::Engine(why.to_string())
 }
@@ -179,10 +179,12 @@ pub struct WasmCache {
     /// made when the first such run is. A cache of those engines has none:
     /// it is that cache.
     claims: std::rc::Rc<std::cell::OnceCell<WasmCache>>,
-    /// Set by a test only
-    /// ([`WasmCache::new_without_claim_engines_for_test`]): the engines
-    /// for claims cannot be made for this cache, and this is what making
-    /// them said.
+    /// Test only (the feature `test-faults`, which `psinode`'s
+    /// `crash-points` turns on; a node built without it has no trace of
+    /// this): the engines for claims cannot be made for this cache, and
+    /// this is what making them said
+    /// ([`WasmCache::new_without_claim_engines_for_test`]).
+    #[cfg(feature = "test-faults")]
     claim_engines_unmade: Option<&'static str>,
 }
 
@@ -237,16 +239,20 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::Nothing,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
             claim_engines_unmade: None,
         })
     }
-    /// FOR TESTS: a cache as [`WasmCache::new`] makes it, of a node that
-    /// cannot make its engines for claims. Asked for the cache of those
-    /// engines ([`WasmCache::claims`]) it fails as a node does whose
-    /// system gave it no room for them ([`engines_unmade`]), every time,
-    /// with `why` for what making them said. The engines of a process
-    /// are made once for all its caches, so a test cannot fail them for
-    /// one node of several without this.
+    /// Test only (the feature `test-faults`): a cache as
+    /// [`WasmCache::new`] makes it, of a node that cannot make its
+    /// engines for claims. Asked for the cache of those engines
+    /// ([`WasmCache::claims`]) it fails as a node does whose system gave
+    /// it no room for them ([`engines_unmade`]), every time, with `why`
+    /// for what making them said. The engines of a process are made once
+    /// for all its caches, so a test cannot fail them for one node of
+    /// several without this. A node built without the feature has no way
+    /// to make a cache without its engines.
+    #[cfg(feature = "test-faults")]
     pub fn new_without_claim_engines_for_test(size: usize, why: &'static str) -> Result<WasmCache> {
         let mut cache = WasmCache::new(size, None)?;
         cache.claim_engines_unmade = Some(why);
@@ -262,6 +268,7 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::IndexGas,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
             claim_engines_unmade: None,
         })
     }
@@ -278,6 +285,7 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::ClaimGas,
             claims: Default::default(),
+            #[cfg(feature = "test-faults")]
             claim_engines_unmade: None,
         })
     }
@@ -300,6 +308,7 @@ impl WasmCache {
         if let Some(cache) = self.claims.get() {
             return Ok(cache.clone());
         }
+        #[cfg(feature = "test-faults")]
         if let Some(why) = self.claim_engines_unmade {
             return Err(engines_unmade(why));
         }
