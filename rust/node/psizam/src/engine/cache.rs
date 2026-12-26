@@ -17,7 +17,9 @@
 //! memory).
 
 use crate::admission::{admit_with, FloatProfile, Refusal, Scope, VmOptions};
-use crate::engine::config::{build_identity, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES};
+use crate::engine::config::{
+    build_identity, Costs, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
+};
 use crate::engine::error::CallError;
 use crate::engine::host::Import;
 use crate::engine::runtime::{
@@ -53,25 +55,41 @@ impl<T: 'static> Runtimes<T> {
         pool_instances: u32,
         imports: &[Import<T>],
     ) -> Result<Runtimes<T>, String> {
-        Runtimes::make(debug, pool_instances, false, imports)
+        Runtimes::make(debug, pool_instances, None, imports)
     }
 
-    /// Engines whose code counts fuel ([`EngineOptions::fuel`]).
+    /// Engines whose code counts fuel ([`EngineOptions::fuel`]), by the
+    /// engine's own table: the gas of the index threads.
     pub fn metered(
         debug: bool,
         pool_instances: u32,
         imports: &[Import<T>],
     ) -> Result<Runtimes<T>, String> {
-        Runtimes::make(debug, pool_instances, true, imports)
+        Runtimes::make(debug, pool_instances, Some(Costs::Engine), imports)
     }
 
+    /// Engines whose code counts fuel, one for every operator
+    /// ([`Costs::EveryOperator`]): the gas of a claim's run.
+    pub fn metered_every_operator(
+        debug: bool,
+        pool_instances: u32,
+        imports: &[Import<T>],
+    ) -> Result<Runtimes<T>, String> {
+        Runtimes::make(debug, pool_instances, Some(Costs::EveryOperator), imports)
+    }
+
+    /// `costs`: what the code counts, `None` for engines that count nothing.
     fn make(
         debug: bool,
         pool_instances: u32,
-        fuel: bool,
+        costs: Option<Costs>,
         imports: &[Import<T>],
     ) -> Result<Runtimes<T>, String> {
-        let with = |options: EngineOptions| if fuel { options.metered() } else { options };
+        let with = |options: EngineOptions| match costs {
+            None => options,
+            Some(Costs::Engine) => options.metered(),
+            Some(Costs::EveryOperator) => options.metered_every_operator(),
+        };
         let pooled = |profile| {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time
@@ -544,7 +562,7 @@ pub fn artifact_key(key: &CodeKey, options: &EngineOptions) -> [u8; 32] {
     if options.fuel {
         // (only then: the keys of every other engine are as they were)
         field(b"fuel");
-        if options.costs == crate::engine::config::Costs::EveryOperator {
+        if options.costs == Costs::EveryOperator {
             // (and only then: the keys of the index threads' engines too)
             field(b"every operator");
         }
