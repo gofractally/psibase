@@ -170,13 +170,16 @@ In each of these the header is what tells an ended sign-in from none. On a node 
 must sign in, any other request with an ended token is refused as one with no token is (`401`,
 "sign-in required"), and that refusal carries the header.
 
-**On the socket of `x-events`** there is no response header. The holder is told in one of two
-ways, with the same word, `invalid_token`:
+**On the socket of `x-events`** there is no response header. A socket is somebody by a `token`
+message and by nothing else: nothing of the request that opens it is read for who it is, neither
+a cookie nor an `Authorization` header, so a socket that reads as an account keeps that
+account's token. The holder is told in one of two ways, with the same word, `invalid_token`:
 
-- The token a socket is signed in with (a `token` message) is looked at again each time the
-  socket asks a query without a token of its own. One that is no longer a session closes the
-  socket with a close code of its own, `4401`, and the reason `invalid_token`; the query is not
-  answered as nobody first. The client signs in again and opens a new socket.
+- The token a socket keeps is looked at again each time the socket sends a message that brings
+  no token of its own and asks a subscription or a query. One that is no longer a session closes
+  the socket with a close code of its own, `4401`, and the reason `invalid_token`; nothing of
+  the message is applied, and the query is not answered as nobody first. The client signs in
+  again and opens a new socket. A message that only unsubscribes is applied without a look.
 - A message that brings a `token` whose value is no session is refused whole. Nothing of it is
   applied: the socket keeps whom it was signed in as and what it was subscribed to, and no
   subscription is made. Where the message asks a query, the query is answered in the ordinary
@@ -237,11 +240,10 @@ other account's:
   producers, each with its own account's keys. A change of the producers, or of a producer's
   keys, does not move the number of either account.
 - The open socket of `x-events`, while it only listens: the account is taken from the token
-  when the socket is opened or the token is sent on it, and what was subscribed then goes on
-  being delivered after the token has ended, until the socket closes
-  (https://github.com/gofractally/psibase/issues/3381). The socket is closed at its next query,
-  as said above. A socket that was signed in when it was opened, by a header or a cookie, keeps
-  no token: its queries are read as nobody, and nothing closes it.
+  when the token is sent on it, and what was subscribed then goes on being delivered after the
+  token has ended, until the socket closes
+  (https://github.com/gofractally/psibase/issues/3381). The socket is closed when it next asks
+  a subscription or a query, as said above.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 
