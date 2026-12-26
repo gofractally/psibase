@@ -9354,6 +9354,35 @@ fn auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom() {
         ("one member rejects for the team that needs two of two", says(true)),
     ];
     assert_eq!(seen, meant);
+    // THE STEPS THAT RAN BEFORE THIS RULE (gofractally/psibase#3339), and the
+    // one beside them that nobody stands behind, each by its own name: what
+    // the list above says of them is not dropped with the list.
+    let said = |step: &str| {
+        let found = seen.iter().find(|(name, _)| *name == step);
+        found.map(|(_, ran)| ran.1.clone())
+    };
+    let not_by_a_walk = Some(Err(NOT_BY_A_WALK.to_string()));
+    assert_eq!(
+        said("the member asks transact to change the auth service of the team that needs two"),
+        not_by_a_walk
+    );
+    assert_eq!(
+        said(
+            "the member asks transact to change the auth service of the team that needs one, two for control"
+        ),
+        not_by_a_walk
+    );
+    assert_eq!(said("somebody who is no member asks the same"), not_by_a_walk);
+    // (the record: the walk refuses first where the control rule is two;
+    // where a walk is enough, the service refuses in its own words)
+    assert_eq!(
+        said("the member asks transact to change the record of the team that needs two"),
+        not_by_a_walk
+    );
+    assert_eq!(
+        said("a member with no key asks transact to change the record of a team that needs one"),
+        Some(Err("changing who controls the account needs its control rule".to_string()))
+    );
     // Both teams are under the service still, each with the record it had
     assert_eq!(team_is_under, taken_as_multi());
     assert_eq!(of_one_is_under, taken_as_multi());
@@ -9672,19 +9701,29 @@ fn auth_multi_goes_on_from_a_proposal_as_it_is_after_a_definers_code_ran() {
             Err("no such proposal".to_string()),
         ),
     ];
-    assert_eq!(seen, meant);
     let names = |names: &[&str]| names.iter().map(|name| account(name)).collect::<Vec<_>>();
-    // Withdrawn while it was approved: closed, and not written back
-    assert_eq!(votes_of(&withdrawn_meanwhile), None);
-    // The definer's rejection and the member's approval, both
-    assert_eq!(votes_of(&both_votes), Some((names(&[ONE, TWO]), names(&[DEFINER]))));
-    // Two rejections of three approvers where two are needed: closed
-    assert_eq!(votes_of(&both_rejections), None);
-    // The send was refused whole, so the withdrawal in it is undone with it:
-    // the proposal is as it was, and nothing of it ran
+    // (the answers and the rows are compared together, so that every part
+    // shows where one is wrong)
     assert_eq!(
-        votes_of(&after_the_send),
-        Some((names(&[SENDS_DEFINER, ONE]), Vec::new()))
+        (
+            seen,
+            votes_of(&withdrawn_meanwhile),
+            votes_of(&both_votes),
+            votes_of(&both_rejections),
+            votes_of(&after_the_send),
+        ),
+        (
+            meant,
+            // Withdrawn while it was approved: closed, and not written back
+            None,
+            // The definer's rejection and the member's approval, both
+            Some((names(&[ONE, TWO]), names(&[DEFINER]))),
+            // Two rejections of three approvers where two are needed: closed
+            None,
+            // The send was refused whole, so the withdrawal in it is undone
+            // with it: the proposal is as it was, and nothing of it ran
+            Some((names(&[SENDS_DEFINER, ONE]), Vec::new())),
+        )
     );
 }
 
