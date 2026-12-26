@@ -6,6 +6,12 @@
 //! that is pending), and what a recovery partner is told about the
 //! accounts it stands for. Every read is of the chain; nothing is kept.
 //!
+//! WHO IS ANSWERED: auth-sig's own view (its page, its view in a terminal),
+//! and nobody else. Another app's plugin that asks is told so in words and
+//! nothing is read for it (gofractally/psibase#3383): what is read here is
+//! read as the signed-in person, signed in to auth-sig, and a partner's two
+//! lists are answered by the chain to that person alone.
+//!
 //! It changes nothing yet. What only the account's owner key may sign is
 //! done where that key is (the sign-in page's "Account & keys"); what a
 //! recovery partner answers is still sent by the older plugin
@@ -70,8 +76,12 @@ pub struct Status {
     pub pause_seconds: u32,
     pub freeze_seconds: u32,
     pub pending: Option<Pending>,
-    /// How many sets of new keys wait for the partner while the account is frozen.
-    pub recovery_requests: u32,
+    /// How many sets of new keys wait for the partner while the account is frozen. It is read
+    /// WITH the record, in the same request, by `status` and by `waiting` alike: of a record
+    /// that is told it is always a number, and 0 says that none waits. None: nothing was read
+    /// of it, which is so only where no record is told (`found` is false). What was not read
+    /// is not 0, and a screen claims nothing of it.
+    pub recovery_requests: Option<u32>,
 }
 
 interface! {
@@ -82,7 +92,8 @@ interface! {
         /// The accounts the signed-in account is the recovery partner of.
         /// The chain answers it to that account alone.
         fn partner_of() -> Vec<String>;
-        /// Those of them that wait on it: paused (with what is pending) or frozen.
+        /// Those of them that wait on it: paused (with what is pending) or frozen (with how
+        /// many sets of new keys wait). Answered to that account alone, as `partner_of`.
         fn waiting() -> Vec<Status>;
     }
 }

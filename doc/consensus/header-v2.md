@@ -1,22 +1,28 @@
 # The block header with `trxHash` and `previousDelta`
 
+The [deployment directory](deployment-directory.md) specifies the deployment root that every
+block's header carries, the tree it is the root of, and the encoding of a proof.
+
+
 Two changes to a block's header were built apart and are one definition
 here: block sections (`block-sections.md`: `trxHash`, over a tree of the
 body and a hash of the proofs, in place of the Merkle root of
 transactions, the body in three sections, the stored block)
 and state deltas (`state-deltas.md`: `previousDelta`, the canonical bytes,
 merging). This file is what the two have in common: the header, the id,
-where a header is held and in which bytes, what the C++ node has to build,
-and what had to change in either piece of work for both to stand in one
-node. The detail of each stays in its own file.
+where a header is held and in which bytes, what the node program written
+in C++ has to build, and what had to change in either piece of work for
+both to stand in one node. The detail of each stays in its own file.
 
 **State:** the Rust node implements it, together with index threads
 (branch `claude/rs-index-v2`; section 10 is where the two meet). The
-C++ node has the header too, in its twin (`trxHash`, `previousDelta`,
-`deltaSet`, the id, the vectors of section 3), and does not yet run index
-requests: section 12 says what a C++ node does on a chain that makes
-them. There are no chains of an earlier
-form to carry over: a node accepts this header and no other.
+codec of the node program written in C++ supports the same fields and
+IDs, including `deploymentRoot` and the vectors of section 3. The node
+program written in C++ has that codec and not the rule of the
+deployment root (section 1, rules 5 and 6; `deployment-directory.md`):
+it keeps no tree, makes no root and checks none, and it gets the rule
+after the Rust node. It does not yet run index requests. Section 12
+describes how it handles chains that make those requests.
 
 Owner, 2026-12-09, on landing index threads and this header as one change:
 "together, index databases are just state their deltas need streamed like
@@ -40,7 +46,9 @@ BlockHeader {
     eventMerkleRoot: Checksum256
     newConsensus:    optional<Consensus>
     authCode:        optional<vector<BlockHeaderCode>>
-    previousDelta:   optional<StateDeltaRef>           // new, last
+    previousDelta:   optional<StateDeltaRef>
+    deltaSet:        optional<DeltaSetRef>
+    deploymentRoot:  optional<Checksum256>
 }
 
 StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
@@ -63,7 +71,10 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 4. The bytes are the PSSZ of the record, with the rule for trailing
    optionals: the optionals that are absent *at the end* are left out, and
    the four-byte fixed size that begins the record says how many places
-   are there. So:
+   are there. This table is of headers without `deltaSet` and without
+   `deploymentRoot`: the sizes of the codec. No block's header is
+   without `deploymentRoot` (rule 6), and with it the fixed part is
+   that of rule 5.
 
    | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
    |---|---|---|---|
@@ -81,6 +92,52 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
    hold each case; a twin is read against them, not against this
    paragraph.
 
+5. `deploymentRoot` is the fifth optional place, after `deltaSet`. With
+   it the fixed part has 172 bytes (`ac 00 00 00`): the 152 of rule 1
+   and five places of four bytes. The root is the header's last 32
+   bytes. An absent `newConsensus`, `previousDelta` or `deltaSet` before
+   it takes its place and no bytes; an absent `authCode` takes its place
+   and the one byte `00` (rule 4). A root of 32 zero bytes is a root
+   like any other: it has its 32 bytes and it is in the id. The packed
+   type also reads and writes a header without the member: with
+   `deltaSet` present its fixed part has 168 bytes, and without it the
+   sizes of rule 4. Such bytes are a header to the codec. Rule 6 refuses
+   them as the header of a block.
+6. Every block's header has `deploymentRoot`, 32 bytes: the root of the
+   deployment tree as the block leaves it (`deployment-directory.md`).
+   A header without it is refused wherever a node takes a header
+   (`rust/node/psinode-native/src/header_validation.rs`,
+   `deployment_root`). There is no switch: no setting of a node and no
+   row of a chain's state turns the rule on or off, and it holds from a
+   chain's first block. The member stays optional in the packed type;
+   the rule is that every block has it. A node never copies the root of
+   a block it is sent. It makes the root from its own state and the id
+   from its own header, and a block with another id is refused
+   (`rust/node/psinode-native/src/block_context.rs`, `write_revision`;
+   `fork_db.rs`, "blockId does not match"). In
+   `vectors/block-header-v2.json` the seven `cases` have no member: they
+   stay as cases of the codec, each marked `"use": "codec"`, a header no
+   block may carry. The four `deploymentCases` are marked
+   `"use": "rule"` and have the form a block's header has. An exact
+   reader built before the member refuses a header with it. A reader
+   that skips what it does not know reads the members it knows, and
+   cannot make the signed bytes again by packing only those.
+
+   With a root in every header, exact packing (section 4, L3) is the
+   only rule of a header's form that refuses a sixth place after the
+   root, whether the place holds a member no node knows or holds
+   nothing. The rule above does not: the header has its root. A reader
+   that skips what it does not know would take each such form as a
+   header, the one it was made from, with an id of its own. What refuses
+   is the comparison of the bytes given with the packing of what was
+   read from them: `exact_by_packing_again`,
+   `rust/psibase/src/block_id.rs:61-70`, behind `exact_pssz` (lines
+   37-57), asked for a header's bytes at lines 340-342. The two forms
+   are `unknownSixthAfterDeploymentRoot` and
+   `sixthEmptyAfterDeploymentRoot` of `refused` in the vectors, made at
+   `rust/node/psinode-net/tests/block_header_v2.rs:244-249` and held at
+   lines 549-597 of that file.
+
 ## 2. The id
 
 ```
@@ -89,8 +146,9 @@ id     = SHA-256(hashed), then blockNum, most significant byte first,
          written over the first four bytes
 ```
 
-`previousDelta` is in the hash. `newConsensus` is in the hash. `authCode`
-is not: a header with it and the same header without it have one id. The
+The hash includes `newConsensus`, `previousDelta` and `deltaSet`
+whenever present, and `deploymentRoot`, which every block's header has
+(section 1, rule 6). Removing `authCode` preserves the ID. The
 body is in the id only through `trxHash`; the state before the block is in
 it through `previousDelta`.
 
@@ -139,7 +197,14 @@ the id is the hash of) and `id`:
 | `newConsensusAndPreviousDelta` | 7 | yes | | yes | |
 | `all` | 7 | yes | yes | yes | the id of `newConsensusAndPreviousDelta` |
 
-The cases of block 7 differ in nothing but the three members. The test
+The seven cases above have no `deploymentRoot`. They are marked
+`"use": "codec"`: cases of the packing and of the id, which no block may
+carry (section 1, rule 6). The four `deploymentCases` of the same file
+are marked `"use": "rule"` and have the form a block's header has: a
+zero root, a root after `authCode`, a root after `previousDelta`, and
+all five places.
+
+The cases of block 7 above differ in nothing but the three members. The test
 holds every case to section 2 from the file's bytes alone, then requires
 the node's functions to agree. `rust/node/psinode/tests/light_records.rs`
 (`the_worked_examples_of_the_write_up`) reads the same file: what a light
@@ -158,7 +223,7 @@ left out: the same bytes and ids), `state-deltas.json` and
 | The block log (`DbId::blockLog`, key the block number) | the stored block (`block-sections.md`, section 11): `01`, `le32(n)`, then the PSSZ of the header at bytes 5 to 5 + n, plain in every form of the row | as the block has it |
 | `BlockMessage` (34), `BlockHeaderMessage`, the snapshot messages | PSSZ of `SignedBlock`; a header message has `Block::header_only` (empty sections, `proofHash` zero, `proofs` absent) | as the block has it |
 | `BlockPartsMessage` (47) | the stored block form | as the block has it |
-| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. `previousDelta` is kept. A reader refuses a header with `authCode` | absent |
+| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. Both delta fields and `deploymentRoot` are kept. A reader refuses a header with `authCode` | absent |
 | A snapshot file | rows of the block log as the PSSZ of `Block` (not the stored form), header-only without `--blocks` | as the block has it |
 | The `db` service (`blockHeader`, `blockHeaders`: `BlockHeaderRead.header`) | the header's bytes as they lie in the block log row (S2) | as the block has it |
 | State deltas for a joiner (`/native/admin/rs/state-delta/<N>/next-header`, the delta message of the stream) | `hashed` of block N + 1 | absent |
@@ -209,8 +274,9 @@ for the same bytes with or without it; L3 keeps a second byte string
 for the same object from existing at all.
 
 Why both: PSSZ lets a reader skip places it does not know. A header with
-five places whose fourth (`deltaSet`) and fifth hold nothing reads as
-the header without them, but its bytes hash to another id. A node that
+six places whose fourth (`deltaSet`), fifth (`deploymentRoot`) and unknown
+sixth hold nothing can be read as the header without them, but its bytes
+hash to another id. A node that
 hashed the bytes and a node that packed what it read would disagree
 about the block; a node that packed and hashed would still store and
 send on the other bytes under the first id. (Found by the C++ twinning
@@ -299,13 +365,13 @@ What L3 does not reach, and why that is sound:
 | How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
 | Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
 
-Vectors: `refused` of `block-header-v2.json` (ten forms that are not a
-header: a fifth place no node knows, packed as a later program would
-pack it, holding a number, bytes or nothing, after an absent `deltaSet`
-and after one that is there; four places with the fourth empty; one
-empty place) and `notExact` of `delta-attest.json` (a commit with a
-second place, empty and not; message 48 and a stored block row with
-it). Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
+The 22 `refused` cases of `block-header-v2.json` include an unknown sixth
+place after an absent `deploymentRoot`, with and without `deltaSet`, and
+after a root. They
+also exercise a redundant empty fourth or first place. The `notExact`
+cases of `delta-attest.json` cover a commit with a
+second place, empty or populated, in message 48 and a stored block row.
+Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
 `bytes_that_are_not_exactly_a_packed_header_are_refused` (L3 on the
 file's forms) and
 `a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused`
@@ -506,7 +572,7 @@ read it does not start and says:
 
     the status row of this database cannot be read (<the reader's words>): it was not written by a node of this version
 
-The C++ node reads the row through a read-only opening of the store
+The node program written in C++ reads the row through a read-only opening of the store
 before it opens it to write (`psinode`, `checkStatusAtOpen`), so a
 database it refuses is left as it was, byte for byte, and the node that
 wrote it still runs it. One that was not closed cleanly is first
@@ -544,7 +610,7 @@ in no delta, and neither are the light records, which are not written
 through a block's session at all; 96 to 98 are not numbers of the delta
 form (`state_delta.rs`, test `what_is_not_a_delta_is_refused`).
 
-## 6. What the C++ node builds
+## 6. What the node program written in C++ builds
 
 One list; the section named has the rule and its vectors.
 
@@ -942,7 +1008,7 @@ Python node harness boots a chain on the Rust node again (Explorer's
 
 ### 11.1 Made again by the Rust node (14 of the 16)
 
-The fixtures below were captures of a C++ node in the old block form. They
+The fixtures below were captures of the node program written in C++ in the old block form. They
 are now captures of the **Rust node** of this branch (2026-12-09). They pin
 what the Rust node writes, sends and signs. They do not compare it with
 another node. Tests and files whose names said "cpp" are renamed.
@@ -965,8 +1031,8 @@ What changed in the vector file `peer-messages.json`, for its second reader
    `StateChecksumMessage` and `SnapshotVerifyMessage` and in the
    `state-signature` vector: `eventsRoots` (`null`, or `events1`,
    `events2`, `events3`) and `headDelta` (`null`, or `id` and `size`).
-3. The C++ reader does not pass on this file until the C++ node has the
-   header and `StateChecksum` has the two members.
+3. The C++ reader does not pass on this file until the node program
+   written in C++ has the header and `StateChecksum` has the two members.
 
 What the capture found in the node, fixed in the same commit: a BFT
 producer sent the block it had just produced without its
@@ -982,7 +1048,7 @@ from BFT to CFT stopped at the block that ends the joint consensus
 
 | Test | Why | What unblocks it |
 |---|---|---|
-| `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | The fixture (`psinode-config/fixtures/log`) is the log of a C++ node. Some of its records hold a block header as JSON without `trxHash`. It was **not** made again by the Rust node: `log_capture.py --psinode-rs` runs, but the Rust node writes no record with `TransactionId` in that workload (the C++ node logs `Transaction succeeded` on the `transaction` channel; the Rust node logs only failures, on `chain`) and no record with console output (`flt-console`), so the test's "every attribute is in some record" fails. Passing it would take removing checks. | Either a C++ node with the header (then the capture is made again as it was), or the owner's word that the Rust node's log is the reference, with the two kinds of record either added to the node or taken out of the test. |
+| `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | The fixture (`psinode-config/fixtures/log`) is the log of the node program written in C++. Some of its records hold a block header as JSON without `trxHash`. It was **not** made again by the Rust node: `log_capture.py --psinode-rs` runs, but the Rust node writes no record with `TransactionId` in that workload (the node program written in C++ logs `Transaction succeeded` on the `transaction` channel; the Rust node logs only failures, on `chain`) and no record with console output (`flt-console`), so the test's "every attribute is in some record" fails. Passing it would take removing checks. | Either the node program written in C++ with the header (then the capture is made again as it was), or the owner's word that the Rust node's log is the reference, with the two kinds of record either added to the node or taken out of the test. |
 
 Not red any more: the `verify_schema` tests of the `psibase` crate (43 of
 43 with `PSIBASE_DATADIR` naming the packages of a build of this branch).
@@ -995,7 +1061,7 @@ services' own tree).
 
 ### 11.3 `ctest -L rust-node` entries that were red with a C++ build that did not have the header
 
-The C++ node's twin has the header now. The table is the run named
+The twin in the node program written in C++ has the header now. The table is the run named
 below, made with C++ programs built before the twin; it has not been made
 again with the twin's programs.
 
@@ -1005,7 +1071,7 @@ program in it that reads or writes a form this branch changed.
 
 | Entry | What fails | What unblocks it |
 |---|---|---|
-| `rust-node-capture-corpus`, `-capture-kept`, `-capture-logs`, `rust-node-live-p2p`; `rust-node-crates` and `rust-node-admission-live` (not run: they need the captures) | The scripts boot a **C++ node** through the Python harness. The harness waits for Explorer's `blocks` query. On the C++ node the `db` service answers `block log row is not a block`: the C++ node writes a block's PSSZ in the block log, the services read a stored block (`packages/system/Db/include/services/system/BlockLogRow.hpp`). Boot times out. | A C++ node that writes the stored block and the header, or these entries moved to Rust-only nodes. |
+| `rust-node-capture-corpus`, `-capture-kept`, `-capture-logs`, `rust-node-live-p2p`; `rust-node-crates` and `rust-node-admission-live` (not run: they need the captures) | The scripts boot **the node program written in C++** through the Python harness. The harness waits for Explorer's `blocks` query. On the node program written in C++ the `db` service answers `block log row is not a block`: the node program written in C++ writes a block's PSSZ in the block log, the services read a stored block (`packages/system/Db/include/services/system/BlockLogRow.hpp`). Boot times out. | The node program written in C++, once it writes the stored block and the header, or these entries moved to Rust-only nodes. |
 | `rust-node-live-single`, `-live-produce`, `-live-snapshot`, `-live-snapshot-make`, `-live-run-pool` (two of its checks) | `psibase create-snapshot` (the C++ snapshot program, run by the C++ `psitest`) on a directory of this branch. Without `--blocks` it stops: `view: the bytes are not a frame of the type`. With `--blocks` it writes a file, but each block row is the stored row copied as it is (first byte `01`), not the block; `psinode-rs-create-snapshot` writes the block. So the byte-for-byte comparisons fail, `psinode-replay` cannot read the C++ file (`block row: pssz: record fixed region truncated`), and the checks that look for a pushed transaction's bytes in the C++ file's block rows find none ("in 0 blocks"). | The C++ snapshot program on the stored block and the new status row, or the scripts reading the Rust program's file where they only need a block log. |
 | `rust-node-psitest-compare` | 248 cases, 232 equal, 16 different. 9 are `Db` and `Explorer` cases that pass on `psitest-rs` and stop on the C++ `psitest` (no stored block there). 6 are `push_transaction` cases that pass on both with other transaction and block ids (the header differs). 1 is `replay subjective` (`packages/psibase_tests/test/test_subjective.cpp`): it reads a row of the block log as a `Block` (`t.kvGet<Block>(DbId::blockLog, i)`), which it is not on `psitest-rs` (`pssz: partial unknown optional slot`). | The C++ tester with the header for the 15. For `replay subjective`: the test taking the block another way than decoding the block log's row. |
 
@@ -1015,15 +1081,22 @@ engine holds `database-max-size` against the segment file alone
 (`state/segs`, 224 MiB), so no node reached the limit. The script now
 takes the segment file's size (`sync_live.py`, `segment_bytes`).
 
-## 12. A C++ node at header-v2 and index requests
+## 12. The node program written in C++ at header-v2 and index requests
 
-The C++ node's twin has this header and everything in sections 1 to 9.
-It does not yet run index requests (section 10, `INDEX-THREADS.md`). On a
-chain where nothing asks for them the two kinds of node make and accept
-the same blocks. Where something does, a C++ node refuses, at the first
-place the difference could reach its state:
+The twin in the node program written in C++ has this header and
+everything in sections 1 to 9, except the rule of the deployment root
+(section 1, rule 6). It does not yet run index requests (section 10,
+`INDEX-THREADS.md`). On a chain where nothing asks for them the two node
+programs make and accept the same blocks, except under the rule of the
+deployment root: the node program written in C++ makes no root
+(`libraries/psibase/common/include/psibase/block.hpp:543-546`;
+`libraries/psibase/native/src/BlockContext.cpp` sets no `deploymentRoot`
+in the header it makes), so it cannot make or follow a chain under that
+rule until its twin of the rule is written. Where something does ask
+for index requests, the node program written in C++ refuses, at the
+first place the difference could reach its state:
 
-| What a chain does | A C++ node |
+| What a chain does | The node program written in C++ |
 |---|---|
 | `setCode` of a module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` | refuses the action: the transaction fails on it |
 | A block with a `failedEvents` section | refuses the block |
@@ -1031,7 +1104,7 @@ place the difference could reach its state:
 
 So a network of both kinds does not go on past such a block as one
 network: it stops, or it splits by the kind of node at that block (the
-Rust nodes take it, the C++ nodes do not). A C++ node never computes
-another state silently: it holds no state that a Rust node would not
-hold for the same blocks, because it holds no block that needed an index
-request run.
+Rust nodes take it, the node program written in C++ does not). The node
+program written in C++ never computes another state silently: it holds
+no state that a Rust node would not hold for the same blocks, because
+it holds no block that needed an index request run.

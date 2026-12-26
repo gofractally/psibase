@@ -2,7 +2,7 @@
 // A quiet round into an app this page's record has entered as the account (quiet-entry.ts; gofractally/psibase#3208).
 import { describe, expect, it } from "vitest";
 
-import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, noteMark, takesLoginBack, tellsVault } from "./quiet-entry";
+import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, noteMark, takesLoginBack, tellsVault } from "./quiet-entry";
 
 /** The round that puts back what was there: nobody pressed, and this page's record has the app entered as the account. */
 const back = { quiet: true, entered: true };
@@ -21,6 +21,24 @@ describe("whether the vault is told that this page's record has the app entered 
     it("NOT where the record does not have the app entered as the account (the app was logged out of on its own page, is entered as another account, or was never chosen for)", () => {
         expect(tellsVault(stranger)).toBe(false);
         expect(tellsVault({ quiet: false, entered: false })).toBe(false);
+    });
+});
+
+// (gofractally/psibase#3359, rule 5. What the vault's own page then does with the note is held in dock-round-note.test.ts.)
+describe("whether the note is left for the visit to the vault's own page (`leavesNote`)", () => {
+    /** What the address says: the dock's own round, and a request of the vault's frame with it. */
+    const dockWithRequest = { dock: true, withRequest: true };
+    it("in a round nobody pressed for, where the record has the app entered as the account, whatever the address says: as it was", () => {
+        expect([leavesNote(back, { dock: false, withRequest: false }), leavesNote(back, { dock: false, withRequest: true })]).toEqual([true, true]);
+    });
+    it("ALSO in the dock's own round that came with the vault's request, where the record had the dock entered as the account", () => {
+        expect(leavesNote(pressed, dockWithRequest)).toBe(true);
+    });
+    it("NOT in the dock's round without the vault's request, and NOT in another app's round with one: both must hold", () => {
+        expect([leavesNote(pressed, { dock: true, withRequest: false }), leavesNote(pressed, { dock: false, withRequest: true }), leavesNote(pressed, { dock: false, withRequest: false })]).toEqual([false, false, false]);
+    });
+    it("NOT where the record does not have the app entered as the account, in the dock's round with the request or in a round nobody pressed for", () => {
+        expect([leavesNote({ quiet: false, entered: false }, dockWithRequest), leavesNote(stranger, dockWithRequest), leavesNote(stranger, { dock: false, withRequest: false })]).toEqual([false, false, false]);
     });
 });
 

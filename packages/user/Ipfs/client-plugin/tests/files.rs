@@ -694,6 +694,7 @@ impl Host {
             block,
             answer: None,
             events,
+            time: None,
         };
         broker::reply(
             plugin,

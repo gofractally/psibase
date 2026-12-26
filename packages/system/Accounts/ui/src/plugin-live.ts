@@ -12,14 +12,17 @@
 import { type ClientPlugin, type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { type PqlArtifact, PqlPrepared, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
-import type { Asking, Live, TrustedApp } from "./hooks";
+import type { Asking, AskingPages, Live, TrustedApp, TrustedPages } from "./hooks";
+import pageRequestsQuery from "./queries/page-requests.graphql";
 import requestsQuery from "./queries/requests.graphql";
+import trustedPagesQuery from "./queries/trusted-pages.graphql";
 import trustedQuery from "./queries/trusted.graphql";
 
 /** WHAT THE PERSON DOES, and nothing else: the plugin has no call that reads. */
 export type Methods = {
     answer_request: { args: { id: string; allow: boolean; always: boolean }; result: null };
     distrust: { args: { account: string; app: string }; result: null };
+    distrust_entry: { args: { account: string; app: string; kind: number }; result: null };
 };
 
 // (Made when first asked for: at its own address the page leaves for Home and asks nothing, `home.leaving`.)
@@ -31,6 +34,8 @@ export const plugin = () => (made ??= clientPlugin<Methods, Record<string, never
 type Seconds = number | bigint | string;
 type RequestsData = { requests: { id: string; app: string; account: string; codeHash: string; size: number; question: string; always: string; askedAt: Seconds }[] | null };
 type TrustedData = { trusted: { account: string; app: string; since: Seconds }[] | null };
+type PageRequestsData = { pageRequests: { id: string; app: string; account: string; question: string; note: string; always: string; folderId: string; askedAt: Seconds }[] | null };
+type TrustedPagesData = { trustedPages: { account: string; app: string; kind: number; since: Seconds }[] | null };
 
 const UPDATED = "Accounts was updated. Reload this page.";
 
@@ -95,3 +100,11 @@ export const watchRequests = (onItem: (item: Live<Asking[]>) => void) =>
 /** The apps the person always trusts: now, and whenever one is trusted or its trust taken back. */
 export const watchTrusted = (onItem: (item: Live<TrustedApp[]>) => void) =>
     watch<TrustedData, TrustedApp[]>(trustedQuery, (data) => data.trusted?.map((row) => ({ ...row, since: Number(row.since) })), onItem);
+
+/** The requests about an account's pages that wait for the person's decision, oldest first: now, and whenever one comes or is decided. */
+export const watchPageRequests = (onItem: (item: Live<AskingPages[]>) => void) =>
+    watch<PageRequestsData, AskingPages[]>(pageRequestsQuery, (data) => data.pageRequests?.map((row) => ({ ...row, askedAt: Number(row.askedAt) })), onItem);
+
+/** The apps the person always trusts to publish an account's pages: now, and whenever one is trusted or its trust taken back. */
+export const watchTrustedPages = (onItem: (item: Live<TrustedPages[]>) => void) =>
+    watch<TrustedPagesData, TrustedPages[]>(trustedPagesQuery, (data) => data.trustedPages?.map((row) => ({ ...row, kind: Number(row.kind), since: Number(row.since) })), onItem);

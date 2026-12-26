@@ -14,8 +14,20 @@ export const account = {
     signIn: () => {},
 };
 export const ownsTab = () => true;
+// (Shown or not: the account page asks to hear of a change. A test tells one by `world.shown`.)
+const hearShown = new Set<(shown: boolean) => void>();
+world.shown = (shown) => {
+    for (const handler of [...hearShown]) handler(shown);
+};
+export const dock = { onVisibility: (handler: (shown: boolean) => void) => (hearShown.add(handler), () => void hearShown.delete(handler)) };
 export const getSupervisor = () => ({
     functionCall: (call: Parameters<typeof world.functionCall>[0]) => world.functionCall(call),
     preLoadPlugins: (plugins: Parameters<typeof world.preLoadPlugins>[0]) => world.preLoadPlugins(plugins),
 });
-export const clientPlugin = () => ({ call: (method: string, args: Record<string, unknown> = {}) => world.read(method, args), on: () => () => {} });
+export const clientPlugin = () => ({
+    call: (method: string, args: Record<string, unknown> = {}) => world.read(method, args),
+    on: () => () => {},
+    live: (...args: Parameters<typeof world.plugin.live>) => world.plugin.live(...args),
+    onState: (...args: Parameters<typeof world.plugin.onState>) => world.plugin.onState(...args),
+    onSession: (...args: Parameters<typeof world.plugin.onSession>) => world.plugin.onSession(...args),
+});

@@ -27,6 +27,20 @@ html {
     font-size: 14px;
 }
 
+/* A field a person types into is 16 px at least on a phone, upright or on its side: a phone's browser zooms the whole
+   page in when a field whose text is smaller takes the caret. In px: the root above turns every rem into 14 px, and
+   with it the shared components' `text-base`. No class is needed to win: this rule is in no layer, and the size
+   classes of a field (`text-base`, `md:text-sm`, `text-[14.5px]`: Tailwind's layer `utilities`) and the forms
+   plugin's 1rem (layer `base`) are in one, so by the cascade's order of layers this one is taken, whatever the weight
+   of a selector. A desk with a mouse, 768 px or wider, keeps the smaller sizes. */
+@media (max-width: 767px), (pointer: coarse) {
+    input,
+    textarea,
+    select {
+        font-size: 16px;
+    }
+}
+
 /* A phone: what is read is 17 pt (a post's text; a topic's title in the list says the same in its own class). */
 @media (max-width: 767px) {
     .md {

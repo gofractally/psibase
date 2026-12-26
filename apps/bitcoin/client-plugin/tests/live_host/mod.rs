@@ -109,6 +109,7 @@ pub fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) {
         block,
         answer: None,
         events,
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     settle();

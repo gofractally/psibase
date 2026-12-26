@@ -20,12 +20,6 @@ pub struct FixedDetailsResponse {
     pub expiryDate: String,
 }
 
-#[derive(psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
-pub struct FixedDetails {
-    pub expiry_date: String,
-    pub private_key: String,
-}
-
 #[allow(non_snake_case)]
 #[derive(
     psio::PsszPack,
@@ -39,19 +33,8 @@ pub struct CurrentDetailsResponse {
     pub numAccounts: u16,
 }
 
-#[derive(
-    Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText,
-)]
-pub struct DeviceDetails {
-    // Whether this device created an account with this invite
-    pub account_created: bool,
-
-    // Whether the invite was accepted on this device
-    pub accepted: bool,
-
-    // Whether this invite was rejected on this device
-    pub rejected: bool,
-}
+// (What this device KEEPS about invites, and its shapes, is in token.rs:
+// `DeviceDetails`, `FixedDetails`, `CurrentDetails`.)
 
 #[allow(non_snake_case)]
 #[derive(Deserialize)]

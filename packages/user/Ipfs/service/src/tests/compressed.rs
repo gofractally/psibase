@@ -540,6 +540,7 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
     Wrapper::push_from(&chain, alice)
         .setPath("/site".into(), id.to_string())
         .get()?;
+    publish_site(&chain, alice);
     chain.finish_block();
     let version = id.to_string();
 
@@ -687,6 +688,7 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
     Wrapper::push_from(&chain, alice)
         .setPath("/site/_csp.br".into(), squeezed_id.to_string())
         .get()?;
+    publish_site(&chain, alice);
     chain.finish_block();
     let reply = ask(&chain, "alice", "GET", "/logo.png", &[]);
     assert_eq!(

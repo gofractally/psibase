@@ -3,8 +3,11 @@ import { ExternalLink } from "lucide-react";
 import { siteOf } from "@/lib/words";
 
 /**
- * "This folder is your website": shown in `site` and in every folder
- * inside it (`Opened.site`), with the link to `<account>.<network>`.
+ * "This folder keeps the files of your website": shown in `site` and in
+ * every folder inside it (`Opened.site`), with the link to
+ * `<account>.<network>`, where the folder is shown once it is published.
+ * Its owner is told how to publish it. The page does not read what is
+ * published: it says where the site is kept, never that it is shown.
  */
 export const SiteBanner = ({
     account,
@@ -24,7 +27,8 @@ export const SiteBanner = ({
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="flex items-center gap-2 font-medium">
                     <span aria-hidden className="size-2 rounded-full bg-emerald-500" />
-                    This folder is {mine ? "your" : `${account}'s`} website.
+                    This folder keeps the files of{" "}
+                    {mine ? "your" : `${account}'s`} website.
                 </span>
                 <a
                     href={site.url}
@@ -39,8 +43,9 @@ export const SiteBanner = ({
             </p>
             {mine && (
                 <p className="text-muted-foreground mt-1 text-xs">
-                    What you put here is live at {site.name} as soon as it
-                    is uploaded. The address opens the folder&apos;s
+                    It is shown at {site.name} once it is published. To
+                    publish it, run psibase files upload --to site or psibase
+                    files deploy. The address opens the folder&apos;s
                     index.html.
                 </p>
             )}

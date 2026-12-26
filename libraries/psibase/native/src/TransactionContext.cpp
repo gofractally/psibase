@@ -18,6 +18,9 @@
 #include <ctime>
 #include <boost/container/flat_set.hpp>
 #include <map>
+#include <string>
+#include <utility>
+#include <vector>
 
 // Optional call profile: with PSIBASE_CALL_PROFILE set, the time spent in each
 // service (excluding the services it calls) and in setting up execution
@@ -125,6 +128,47 @@ namespace psibase
       ~ScopedAtomic() { location.store(saved); }
       std::atomic<T>& location;
       T               saved;
+   };
+
+   // What a transaction's context knows of aborts (TransactionContext.hpp:
+   // serviceAbort, abortError, aborting, firstAbort), set aside for a run
+   // whose failure the node drops: a call in the callback mode on a node
+   // that applies a block (execCalledAction with flags, below;
+   // doc/consensus/host-api.md, section 4; gofractally/psibase#3326).
+   //
+   // While this lives the context has none of the four, as when its
+   // transaction began: the run begins with no abort. When it is destroyed
+   // the context has again what it had before, and whatever the run left of
+   // them is gone with the run. That is on every way out of the scope: the
+   // run returned, it failed, or what handles its failure threw.
+   //
+   // The Rust node's twin is take_abort_marks and put_back_abort_marks in
+   // rust/node/psinode-native/src/transaction_context.rs.
+   struct AbortMarksAside
+   {
+      explicit AbortMarksAside(TransactionContext& tc)
+          : context(tc),
+            serviceAbort(std::exchange(tc.serviceAbort, false)),
+            abortError(std::exchange(tc.abortError, {})),
+            aborting(std::exchange(tc.aborting, false)),
+            firstAbort(std::exchange(tc.firstAbort, std::nullopt))
+      {
+      }
+      ~AbortMarksAside()
+      {
+         context.serviceAbort = serviceAbort;
+         context.abortError   = std::move(abortError);
+         context.aborting     = aborting;
+         context.firstAbort   = std::move(firstAbort);
+      }
+      AbortMarksAside(const AbortMarksAside&)            = delete;
+      AbortMarksAside& operator=(const AbortMarksAside&) = delete;
+
+      TransactionContext&        context;
+      bool                       serviceAbort;
+      std::vector<char>          abortError;
+      bool                       aborting;
+      std::optional<std::string> firstAbort;
    };
 
    struct TransactionContextImpl
@@ -345,7 +389,10 @@ namespace psibase
          }
          for (auto& service : data.services)
          {
-            check(service.service.value, "account 0 is reserved");
+            // An account whose primary is 0 is no account: the numbers 0 to 255
+            // (verifyCodeRowAccount, NativeFunctions.cpp).
+            check(service.service.base().value != 0,
+                  "an account whose primary is 0 is no account");
             check(!db.kvGet<CodeRow>(CodeRow::db, codeKey(service.service)),
                   "account already created");
             CodeRow account{
@@ -655,10 +702,44 @@ namespace psibase
          {
             if (flags == CallFlags::runModeCallback)
             {
+               // What this node's run of the call does is the node's own
+               // business: it may run code of its own in place of the
+               // chain's, and the transaction is answered what the block
+               // recorded. So the run leaves no mark of an abort on the
+               // transaction (gofractally/psibase#3326): what the context
+               // knows of aborts is set aside for the run and put back
+               // when the run has ended, however it ended. Left in place,
+               // a dropped abort of which a callee had been told kept the
+               // transaction aborting (the caller's `call` then failed it,
+               // NativeFunctions.cpp, callService, and the node refused a
+               // block its producer had made); and any dropped abort made
+               // the node's next failure pass for a service's own, so that
+               // its caller was told of an abort, with the dropped one's
+               // bytes, and a later abort was named by the dropped one.
+               //
+               // Declared before the `try`, so that it outlives the handler
+               // below: the handler throws (the timeout, out of
+               // clearAltExecutionContexts), and the marks are put back on
+               // that way out as on the others.
+               AbortMarksAside marks{*this};
                try
                {
                   auto mode = scopedChangeMode();
                   execCalledAction(callerFlags, action, atrace);
+                  // A service that was told of an abort inside the run and
+                  // returned went on: the run's failure, dropped like the
+                  // others, and what this node's trace has at the call.
+                  // (Seen here, while the run's marks are still in place:
+                  // the caller's `call` looks only after this.)
+                  try
+                  {
+                     failIfAborting();
+                  }
+                  catch (std::exception& e)
+                  {
+                     atrace.error = e.what();
+                     throw;
+                  }
                }
                catch (...)
                {

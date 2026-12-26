@@ -4,8 +4,10 @@
 // key's claim (the account's auth plugin does, inside the signing); it holds what leaves to this: the claim the key
 // store adds carries
 //   - an id the network's list of key checkers holds NOW (`GET /common/checkers`: common-lib checkers.ts), or
-//   - an id THE SENDER'S OWN RECORD holds beside a key (the auth service's record, through ../stored-checker.ts: a
-//     key that was stored before its checker account was given other code keeps the id it was stored with).
+//   - an id THE SENDER'S OWN RECORD holds beside a key (the auth service's record, read by ../auth-record.ts and
+//     through ../stored-checker.ts: a key that was stored before its checker account was given other code keeps the
+//     id it was stored with). EVERY key of the record: an owner key that was replaced still signs for the account
+//     while it counts, with the id it was stored with, which the list may hold no more.
 // ONE FUNCTION makes that set (`keyClaimIds`), for both of its uses: the key store's own claim carries one of them,
 // and no evidence does (consent.ts `whyNotSigned`).
 //
@@ -18,6 +20,7 @@
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Checker, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { codeId } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { AUTH_SERVICE, type AuthRecord, keysOf, recordOf, recordRequest } from "../auth-record";
 import { storedChecker } from "../stored-checker";
 
 /** One GraphQL query of a service, as the check's other readers ask it (./verifiers.ts); undefined: the node did not answer it. */
@@ -40,29 +43,27 @@ export const keyClaimIds = (listed: readonly Checker[], recorded: readonly unkno
     return [...ids];
 };
 
-/** The service that keeps an account's keys. */
-const AUTH_SERVICE = "auth-sig";
+/** One prepared query of a service, POSTed to its `/pql`: the answer's bytes; undefined: the node did not answer it. */
+export type AskPrepared = (service: string, request: Uint8Array) => Promise<Uint8Array | undefined>;
 /** What is said where the sender's record did not come: not the same as an account the service holds no record of. */
 export const NO_RECORD_READ = "the account's record could not be read";
 
 /**
- * What `user`'s record answers beside each key it holds (the owner key, the key its devices sign with), as it
- * came. None: the auth service holds no record of the account (it signs another way), so no key of it is stored.
- * Throws `NO_RECORD_READ` where the node did not answer, or answered what is no answer to the question.
+ * What `user`'s record answers beside EVERY key it holds (../auth-record.ts `keysOf`: the owner key, the key its
+ * devices sign with, the keys of a change that waits, each owner key that was replaced), as it came: the 8 bytes of
+ * a checker's id. None: the auth service holds no record of the account (it signs another way), so no key of it is
+ * stored. Throws `NO_RECORD_READ` where the node did not answer, or answered what is no answer to the question.
  */
-const recordedOf = async (user: string, ask: Ask): Promise<unknown[]> => {
-    const text = await ask(AUTH_SERVICE, `{ account(name: ${JSON.stringify(user)}) { owner { verifier } active { verifier } } }`);
-    let said: unknown;
+const recordedOf = async (user: string, ask: AskPrepared): Promise<unknown[]> => {
+    const answer = await ask(AUTH_SERVICE, recordRequest(user));
+    let record: AuthRecord | null | undefined;
     try {
-        said = text === undefined ? undefined : JSON.parse(text);
+        record = answer === undefined ? undefined : recordOf(answer);
     } catch {
-        said = undefined;
+        record = undefined;
     }
-    const answer = typeof said === "object" && said !== null ? (said as { data?: unknown; errors?: unknown }) : undefined;
-    const data = answer?.data;
-    if (!answer || answer.errors !== undefined || typeof data !== "object" || data === null || !("account" in data)) throw new Error(NO_RECORD_READ);
-    const record = (data as { account: { owner?: { verifier?: unknown } | null; active?: { verifier?: unknown } | null } | null }).account;
-    return record ? [record.owner?.verifier, record.active?.verifier] : [];
+    if (record === undefined) throw new Error(NO_RECORD_READ);
+    return record === null ? [] : keysOf(record).map((key) => key.checker);
 };
 
 /**
@@ -70,7 +71,7 @@ const recordedOf = async (user: string, ask: Ask): Promise<unknown[]> => {
  * out of a cache), then the user's record. Throws in the list's reader's words where the list did not come, and
  * `NO_RECORD_READ` where the record did not: neither reading stands in for the other.
  */
-export const readKeyIds = async (user: string, ask: Ask, listed: () => Promise<Checker[]> = () => fetchCheckers()): Promise<bigint[]> => {
+export const readKeyIds = async (user: string, ask: AskPrepared, listed: () => Promise<Checker[]> = () => fetchCheckers()): Promise<bigint[]> => {
     const checkers = await listed();
     return keyClaimIds(checkers, await recordedOf(user, ask));
 };

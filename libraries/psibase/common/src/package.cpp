@@ -460,10 +460,14 @@ namespace psibase
          result.emplace_back(account, std::move(files));
       return result;
    }
-   void PackagedService::storeSite(std::vector<Action>& actions) const
+   void PackagedService::storeSite(std::vector<Action>&                              actions,
+                                   std::vector<std::pair<std::size_t, std::size_t>>& whole) const
    {
       for (const auto& plan : sitePlans())
-         plan.actions(actions);
+      {
+         auto n = plan.actions(actions);
+         whole.push_back({actions.size() - n, actions.size()});
+      }
    }
    void PackagedService::regServer(std::vector<Action>& actions) const
    {

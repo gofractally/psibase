@@ -96,7 +96,8 @@ describe("the round an app's page asks for is the sign-in page's: the bar's own,
 describe("the place of a page that asked for somebody, while the dock's words are over it", () => {
     it("NOT DRAWN, AND NO PRESS OR KEY REACHES IT: the one place a frame becomes visible or pressable holds a frame that asked as it holds a covered slot", () => {
         const slot = body("slotIs");
-        expect(slot).toContain("const covered = !!slot.cover || atSignIn.has(frame);");
+        // (And, since gofractally/psibase#2905, the app the dock's note is over because this device cannot sign: key-round.ts.)
+        expect(slot).toContain("const covered = !!slot.cover || atSignIn.has(frame) || keys.note()?.app === app;");
         expect(slot).toContain('if (covered) frame.dataset.waiting = "1";');
         expect(slot).toContain('frame.toggleAttribute("inert", covered || underAsk || underBackground);');
         expect(slot).toContain("if (covered && document.activeElement === frame) frame.blur();");

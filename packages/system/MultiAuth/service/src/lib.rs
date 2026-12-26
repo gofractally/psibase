@@ -116,20 +116,20 @@
 //! WITH ENOUGH KEYS, AND NOT BY A WALK. `transact::runAs` and the
 //! staged-transaction service act for an account on the word of its
 //! members, whom they find by a walk of who stands behind whom
-//! (`getDlgsSys`, `isAuthSys`). FROM A WALK THIS SERVICE COUNTS AT MOST
-//! ONE SEAT: `isAuthSys` says yes for one member where the number asked
-//! is one, and never where it is two or more. A walk cannot tell two acts
-//! of two people from one act of one person who stands behind two
-//! members: an account that one member owns is found behind that member's
-//! one signature. `isRejectSys` by the same rule: one seat, only where a
-//! member rejected, weighed against every approving seat of the record,
-//! its keys included; and THE ACCOUNT'S OWN WORD REJECTS, whatever the
-//! method. A question with NO METHOD NAMED asks about every action: the
-//! larger of the two numbers, and the account's own word is not taken.
-//! (Transact asks this service nothing where the account itself asks it
-//! to run an action, or the base account of a shared account that is a
-//! SUB-ACCOUNT, and a service with the PRIVILEGE calls as any sender:
-//! those are the chain's rules, for the account as for a member, above.)
+//! (`getDlgsSys`, `isAuthSys`). FROM A WALK THIS SERVICE COUNTS AT MOST ONE
+//! SEAT: `isAuthSys` says yes for one member where the number asked is one,
+//! and never where it is two or more. A walk cannot tell two acts of two
+//! people from one act of one person behind two members: an account one
+//! member owns is found behind that member's one signature. `isRejectSys`
+//! by the same rule: one seat, only where a member that is an account and
+//! may approve rejected, weighed against every approving seat, keys
+//! included; and THE ACCOUNT'S OWN WORD REJECTS, whatever the method. A
+//! question with NO METHOD NAMED asks about every action: the larger of the
+//! two numbers, and the account's own word is no acceptance of it (its own
+//! rejection is taken, as always). (Transact asks this service nothing
+//! where the account itself asks it to run an action, or the base account
+//! of a SUB-ACCOUNT, and a service with the PRIVILEGE calls as any sender:
+//! the chain's rules, for the account as for a member, above.)
 //!
 //! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 //! (doc/consensus/claims-build.md, 3.3), in the action and in the record
@@ -2276,14 +2276,14 @@ pub mod service {
         }
     }
 
-    /// Every approving seat of a set: its Approve members that are
-    /// accounts, each once, and its keys (a key is always an approver),
-    /// each key once (`compressed_key`). For a STORED record these are the
-    /// seats `validate` counts toward `needed`. A DEFINER'S ANSWER is
-    /// never seen by `validate` (`read::set_of`): an account or a key it
-    /// names twice is one seat here, while the direct path (`claims_meet`)
-    /// takes every Approve entry of the answer, and pairs a key that is
-    /// there twice once.
+    /// Every approving seat of a set: its Approve members that are accounts
+    /// and its keys (always approvers), each once (a key by
+    /// `compressed_key`). For a STORED record these are the seats
+    /// `validate` counts toward `needed`. A DEFINER'S ANSWER is taken as it
+    /// is (`read::set_of`): an account or a key named twice is one seat
+    /// here, while `claims_meet` takes every Approve entry and pairs a key
+    /// named twice once. (The main line's mend of gofractally/psibase#3339
+    /// pairs no keys: two seats there. At the join this count stands.)
     fn approving_seats(set: &MemberSet) -> usize {
         let mut keys: Vec<Vec<u8>> = Vec::new();
         for member in &set.members {
@@ -2299,18 +2299,18 @@ pub mod service {
 
     /// Whether the accounts a walk found may act for `sender`:
     /// `authorizers` are those a caller found by a walk of who stands
-    /// behind whom. THE CALLERS: transact's `check_auth`, for the requester
-    /// of a `runAs` and for `transact::isAuth` (whose answers change with
-    /// this rule too), in both builds of transact (`service-rs/src/auth.rs`
-    /// and `src/Transact.cpp` of `packages/system/Transact`); the
-    /// staged-transaction service's policy, `does_auth` and `does_reject`,
-    /// at its four call places; auth-delg, with this account alone, for an
-    /// account it owns that stands behind the question itself; and the
-    /// library's `psibase::auth::is_auth` (two query services, each about
-    /// the one account that is signed in: their answers do not change).
+    /// behind whom. THE CALLERS: transact's `check_auth` (both builds), for
+    /// the requester of a `runAs` and for `transact::isAuth`, whose answers
+    /// change with this rule too; the staged-transaction service's policy
+    /// (`does_auth`, `does_reject`) at its four call places; auth-delg,
+    /// with this account alone, for an account it owns that stands behind
+    /// the question itself; and the library's `psibase::is_auth` (two query
+    /// services, each about the one account signed in: unchanged).
     ///
-    /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
-    /// where
+    /// FROM A WALK AT MOST ONE SEAT IS COUNTED: a walk cannot tell two acts
+    /// of two people from one act of one person who stands behind two
+    /// members (an account one member owns is found behind that member's
+    /// one signature). The answer is yes only where
     /// - the account itself is among them, for what `needed` may do: a
     ///   method that is named and changes no control
     ///   (gofractally/psibase#2666); or
@@ -2319,23 +2319,23 @@ pub mod service {
     ///
     /// WITH NO METHOD NAMED the question is about every action, the control
     /// actions among them: the number asked is the larger of the two, and
-    /// the account's own word is not taken, as it is not for a control
-    /// action. (Answered at `needed` with the own word taken, one member
-    /// of an account that needs one, and two for a change of control,
-    /// stood behind "all actions". Only `transact::isAuth` asks so, and
-    /// nothing in the tree but tests calls that.)
-    ///
-    /// The reason: a walk cannot tell two acts of two people from one act
-    /// of one person who stands behind two members (an account one member
-    /// owns is found behind that member's one signature).
+    /// the account's own word is not taken as an acceptance, as it is not
+    /// for a control action (as a REJECTION it always is: `isRejectSys`).
+    /// Only `transact::isAuth` asks so, and only tests call that; where its
+    /// target is among the accounts given, it answers yes by itself and
+    /// asks nothing here, so through it the half about the account's own
+    /// word is never seen, only the number. ONE INPUT WHERE THE LETTER IS
+    /// NOT MET, by reading: a definer's answer may name the account itself
+    /// as an Approve member (a stored record cannot); asked about the
+    /// account behind itself, with no method named or a control method, the
+    /// answer is then yes by the count of members where the number asked is
+    /// 1. Nothing is gained: one approval is asked.
     ///
     /// So BY THIS SERVICE'S ANSWERS an account that needs two or more is
     /// acted for only (i) by its own transaction with enough keys
     /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
-    /// by seat, and not by a walk. (Transact asks the auth service nothing
-    /// where the account itself asks it to run an action, or the base
-    /// account of an account that is a sub-account
-    /// (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
+    /// by seat. (Transact asks no auth service where the account itself, or
+    /// a sub-account's base account, asks it to run an action, and a
     /// service with the privilege calls as any sender: the chain's rules.)
     #[action]
     fn isAuthSys(
@@ -2364,26 +2364,26 @@ pub mod service {
     /// Whether the rejecters a walk found close the question for `sender`.
     ///
     /// THE ACCOUNT'S OWN WORD REJECTS: yes where the account itself is
-    /// among `rejecters`, whatever the method. A refusal needs no control
-    /// rule; the account rejects by a transaction of its own with enough
-    /// keys or by a proposal of its own. (Without this, where not every
-    /// seat is needed nothing closed what was asked for the account.)
+    /// among `rejecters`, whatever the method (a refusal needs no control
+    /// rule). It rejects by its own transaction with enough keys, by its
+    /// own proposal and, where it needs one, by one member's
+    /// `transact::runAs`: such a member so closes any staged transaction of
+    /// the account, a change of control too. Nothing that could run is
+    /// lost: with control two or more no acceptance runs a staged change of
+    /// control; with control one, one member acts for it in everything.
     ///
-    /// Otherwise, by the rule of `isAuthSys`, A WALK GIVES ONE SEAT,
-    /// however many members it found behind whoever rejected. The answer
-    /// is yes only where
-    /// - an Approve member that is an account is among `rejecters`
-    ///   (nobody rejecting closes nothing); and
-    /// - with that one seat taken away, fewer approving seats are left
-    ///   than the number asked (`needed_for_method`: the larger of the two
-    ///   where no method is named). The seats are EVERY approving seat of
-    ///   the record, its keys included (`approving_seats`). A key rejects
-    ///   nothing through a walk, which finds accounts; it is a seat that
-    ///   may still approve.
+    /// Otherwise A WALK GIVES ONE SEAT (the rule of `isAuthSys`), however
+    /// many members it found behind whoever rejected: yes only where
+    /// - an Approve member that is an account is among `rejecters` (nobody
+    ///   rejecting closes nothing); and
+    /// - with that one seat taken away, fewer approving seats are left than
+    ///   the number asked (`needed_for_method`). The seats are EVERY
+    ///   approving seat of the record, its keys included
+    ///   (`approving_seats`): a key rejects nothing through a walk, and is
+    ///   a seat that may still approve.
     ///
-    /// (Weighed against the accounts alone, an account of one account and
-    /// one key that needs two "rejected" whatever was staged for it with
-    /// nobody rejecting, and nothing could be staged for it:
+    /// (Weighed against the accounts alone, one account and one key that
+    /// need two "rejected" all that was staged, with nobody rejecting:
     /// gofractally/psibase#3339.)
     #[action]
     fn isRejectSys(

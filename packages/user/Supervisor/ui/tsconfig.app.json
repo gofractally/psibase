@@ -2,7 +2,19 @@
     "extends": "../../../tsconfig.app.json",
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
-        "baseUrl": "./"
+        "baseUrl": "./",
+        // The first four are ../../../tsconfig.base.json's, said again: a `paths` here takes the place of the one
+        // it extends. The fifth is this package's own. The run time of a prepared query (src/generated/*.pql.ts
+        // imports it by this name) is PSIO's source, where this package takes all of PSIO's JavaScript from
+        // (src/host/pql.ts), and not the built copy of the workspace `psio`: one copy of it and of its error
+        // classes in the pages, and no package to install for it.
+        "paths": {
+            "@/*": ["./src/*"],
+            "@shared/*": ["../../../shared-ui/*"],
+            "@psibase/common-lib": ["../../../user/CommonApi/common/packages/common-lib/src"],
+            "@psibase/common-lib/*": ["../../../user/CommonApi/common/packages/common-lib/src/*"],
+            "psio/pql-runtime": ["../../../../external/psio/js/src/pql-runtime.ts"]
+        }
     },
     "include": ["src"]
 }

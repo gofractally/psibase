@@ -190,6 +190,71 @@ const SIGNED_FIXED = 8;
 export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
     join([u32(SIGNED_FIXED), u32(SIGNED_FIXED), u32(SIGNED_FIXED + transaction.length), transaction, packList(proofs)]);
 
+/**
+ * A packed list of byte strings, read strictly: its items, each as bytes of
+ * its own. Null: the bytes are not one. A list of no item is no bytes; any
+ * other is a table of one 4-byte place for each item, counted from the
+ * list's start, then the items, each from its place to the next and the
+ * last to the end. So the first place is the size of the table, and no
+ * place is before the one in front of it or beyond the end.
+ */
+const readByteList = (list: Uint8Array): Uint8Array[] | null => {
+    if (list.length === 0) return [];
+    if (list.length < 4) return null;
+    const view = viewOf(list);
+    const table = view.getUint32(0, true);
+    if (table === 0 || table % 4 !== 0) return null;
+    const places: number[] = [];
+    let previous = table;
+    for (let at = 0; at < table; at += 4) {
+        const here = view.getUint32(at, true);
+        if (here < previous || here > list.length) return null;
+        places.push(here);
+        previous = here;
+    }
+    return places.map((here, i) => list.slice(here, i + 1 < places.length ? places[i + 1] : list.length));
+};
+
+/**
+ * A packed `SignedTransaction`, read strictly: the twin of
+ * `packSignedTransaction`. What it gives is what that was given: the packed
+ * `Transaction` (what the id is the hash of, and what `readTransaction`
+ * reads) and the proofs, in the claims' order, each as bytes of its own (a
+ * copy: nothing given back is a view of `packed`). As the record, it does
+ * not look inside the transaction.
+ *
+ * Throws on anything `packSignedTransaction` could not have written:
+ *   - a record that carries `subjectiveData`, or any member beside the two
+ *     (the fixed part is exactly the two places). A pushed transaction has
+ *     none, and a node refuses one that does;
+ *   - a place that is not where that member is written: the transaction
+ *     directly after the fixed part, the proofs directly after the
+ *     transaction and inside the bytes;
+ *   - proofs that are not one list in its one form (`readByteList`).
+ * The record has no lengths: each member ends where the next begins, and
+ * the last where the bytes end. So bytes after the last proof ARE that
+ * proof's, and a caller that has more bytes than the record hands in the
+ * record alone. Bytes that are no member's are refused: after a record
+ * with no proof, before the transaction, in the list's table.
+ *
+ * The places are checked before anything is copied: the work is in
+ * proportion to the bytes given, whatever they hold.
+ */
+export const readSignedTransaction = (packed: Uint8Array): { transaction: Uint8Array; proofs: Uint8Array[] } => {
+    const NOT_ONE = "not a packed signed transaction";
+    /** The heading: 4 bytes in front of the fixed part, which every place is counted from. */
+    const HEADING = 4;
+    if (packed.length < HEADING + SIGNED_FIXED) throw new Error(NOT_ONE);
+    const view = viewOf(packed);
+    if (view.getUint32(0, true) !== SIGNED_FIXED) throw new Error(NOT_ONE);
+    if (view.getUint32(HEADING, true) !== SIGNED_FIXED) throw new Error(NOT_ONE);
+    const proofsAt = view.getUint32(HEADING + 4, true);
+    if (proofsAt < SIGNED_FIXED || proofsAt > packed.length - HEADING) throw new Error(NOT_ONE);
+    const proofs = readByteList(packed.subarray(HEADING + proofsAt));
+    if (proofs === null) throw new Error(NOT_ONE);
+    return { transaction: packed.slice(HEADING + SIGNED_FIXED, HEADING + proofsAt), proofs };
+};
+
 // ---- the id, and what a key signs (sections 2 and 3) ----
 
 const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));

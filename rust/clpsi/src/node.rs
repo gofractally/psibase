@@ -35,13 +35,57 @@ impl reqwest::dns::Resolve for LocalhostResolver {
     }
 }
 
+/// THE ONE HOLDER OF A SESSION'S TOKEN. A node gives a token at a sign-in,
+/// and the host may come to hold another for the same session (a quiet
+/// renewal, another terminal's taken at a look: `driver/renewal.rs`).
+/// WHATEVER SENDS THE TOKEN READS IT HERE AT THE MOMENT IT SENDS. A
+/// [`Node`], and the arguments another connection is made from
+/// ([`crate::apps::NodeArgs`]), hold THE SAME holder where one is cloned or
+/// made from the other, so no copy of a token outlives a renewal: not in an
+/// app's file fetched on a thread of its own, not in the event socket's
+/// next hello, not on the home's side of a carry.
+///
+/// Two things take a holder of their own: a request that has to know
+/// afterwards which token it went with (a plugin's read: what the node
+/// refused is that token, whatever is held by then: [`Node::fixed`]), and a
+/// sign-in, which is made as nobody ([`Node::as_nobody`]).
+#[derive(Clone, Default)]
+pub struct Held(Arc<std::sync::Mutex<Option<String>>>);
+
+impl Held {
+    /// A holder of its own, with `token`.
+    pub fn of(token: Option<String>) -> Held {
+        Held(Arc::new(std::sync::Mutex::new(token)))
+    }
+
+    /// The token as it is now.
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// From now on, for everything that holds this holder.
+    pub fn set(&self, token: Option<String>) {
+        *self.0.lock().unwrap() = token;
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+}
+
 #[derive(Clone)]
 pub struct Node {
     pub api: Url,
     proxy: Option<Url>,
     authority: Option<Vec<u8>>,
     client: reqwest::Client,
-    pub token: Option<String>,
+    /// The session's token: one holder for every clone of this client
+    /// ([`Held`]).
+    pub token: Held,
     /// Which services take compiled queries, and their schemas: one for
     /// the session, whichever app asks ([`crate::pql`]).
     pub doors: crate::pql::Doors,
@@ -285,8 +329,9 @@ fn not_found_words(error: &str) -> Option<&str> {
 pub const KEY_REFUSED: &str = "sign-in refused";
 
 /// The words of a query the node did not answer, as they are put after
-/// "query refused (<status>): " and, for a subscription, "the node refused
-/// the query (<status>): ": the plain words of the failed answer
+/// "query refused (<status>): " (clpsi's own sentence: [`QueryRefused`])
+/// and after "the node refused the query (<status>): " (what a client
+/// plugin is told: [`refused_query`]): the plain words of the failed answer
 /// ([`crate::refusal::failed_words`]), at most 200 characters of them.
 pub fn query_refused_words(status: u16, body: &[u8]) -> String {
     crate::refusal::failed_words(status, &String::from_utf8_lossy(body))
@@ -294,6 +339,84 @@ pub fn query_refused_words(status: u16, body: &[u8]) -> String {
         .take(200)
         .collect()
 }
+
+/// HOW A CLIENT PLUGIN IS TOLD OF A QUERY THE NODE DID NOT ANSWER, asked
+/// over http or as a subscription: a failure of the kind `refused`, "the
+/// node refused the query (<status>): <words>", the status as a number
+/// and the words as [`query_refused_words`] gives them. The one place that
+/// words it for both. It is word for word what the browser's host says
+/// (the Supervisor's `refusedQuery`), so a plugin reads the same kind and
+/// the same words after it on either host.
+pub fn refused_query(status: u16, words: &str) -> String {
+    psibase_client_plugin::failure(
+        psibase_client_plugin::kind::REFUSED,
+        format!("the node refused the query ({status}): {words}"),
+    )
+}
+
+/// What the browser's host says where the node answers a plugin's query
+/// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
+const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
+
+/// How a client plugin is told that the network no longer takes the
+/// sign-in its request was made with: `not-signed-in`, in the browser
+/// host's words.
+pub fn sign_in_not_taken() -> String {
+    psibase_client_plugin::failure(
+        psibase_client_plugin::kind::NOT_SIGNED_IN,
+        SIGN_IN_NOT_TAKEN,
+    )
+}
+
+/// A QUERY THE NODE ANSWERED WITH A STATUS THAT IS NO SUCCESS: the service
+/// that was asked, the status, and the answer's plain words
+/// ([`query_refused_words`]). As an error it reads as clpsi's own sentence
+/// for its own reads, with the service's name: "forum: query refused (500
+/// Internal Server Error): no such thread: 7". What a client plugin is
+/// told of a query of its own service is [`QueryRefused::told_plugin`]:
+/// taken from what is carried here, never read back out of that sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryRefused {
+    pub service: String,
+    pub status: reqwest::StatusCode,
+    pub words: String,
+}
+
+impl QueryRefused {
+    /// What the plugin that asked this of ITS OWN service is told, as the
+    /// browser's host tells it: for 401 and 403, and for these two alone,
+    /// that the network no longer takes the sign-in (`not-signed-in`);
+    /// for every other status the refusal ([`refused_query`]). Nothing
+    /// becomes of the sign-in by this: whether it is renewed first, and
+    /// the query sent again, is the driver's (`driver/renewal.rs`).
+    pub fn told_plugin(&self) -> String {
+        match self.of_the_sign_in() {
+            true => sign_in_not_taken(),
+            false => refused_query(self.status.as_u16(), &self.words),
+        }
+    }
+
+    /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
+    /// with: status 401 or 403, the two the browser's host reads so (the
+    /// Supervisor's `send`), and no other. The one place that names them:
+    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
+    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    pub fn of_the_sign_in(&self) -> bool {
+        matches!(self.status.as_u16(), 401 | 403)
+    }
+}
+
+impl std::fmt::Display for QueryRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: query refused ({}): {}",
+            self.service, self.status, self.words
+        )
+    }
+}
+
+impl std::error::Error for QueryRefused {}
 
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,9 +545,29 @@ impl Node {
             proxy,
             authority,
             client: builder.build()?,
-            token: None,
+            token: Held::default(),
             doors: Default::default(),
         })
+    }
+
+    /// This client with the token it holds NOW, in a holder of its own:
+    /// for one request that has to know afterwards which token it went
+    /// with. What the session comes to hold meanwhile is not this
+    /// request's.
+    pub fn fixed(&self) -> Node {
+        Node {
+            token: Held::of(self.token.get()),
+            ..self.clone()
+        }
+    }
+
+    /// This client as nobody, with an empty holder of its own: a sign-in is
+    /// made without the token the session holds, and takes none away.
+    pub fn as_nobody(&self) -> Node {
+        Node {
+            token: Held::default(),
+            ..self.clone()
+        }
     }
 
     pub fn root_host(&self) -> &str {
@@ -451,7 +594,7 @@ impl Node {
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.token {
+        match self.token.get() {
             Some(token) => request.bearer_auth(token),
             None => request,
         }
@@ -679,6 +822,8 @@ impl Node {
     /// GraphQL text and whatever else, and for a pql request or the pql
     /// schema the door the plugin library names (`host::door`: `/pql`,
     /// `/pql-schema`). The request and the answer are carried as they are.
+    /// What a request posted to such a door says its body is, is
+    /// [`crate::pql::posted_as`]: to `/pql`, `application/x-pql`.
     async fn send_query(
         &self,
         service: &str,
@@ -702,7 +847,7 @@ impl Node {
                 .post(self.url(service, door.path)?)
                 .header(
                     "Content-Type",
-                    door.content_type.unwrap_or("application/octet-stream"),
+                    crate::pql::posted_as(&door).unwrap_or("application/octet-stream"),
                 )
                 .body(body),
         };
@@ -712,10 +857,12 @@ impl Node {
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
             // (The plain words: of a run that failed the refusal's, refusal.rs.)
-            bail!(
-                "{service}: query refused ({status}): {}",
-                query_refused_words(status.as_u16(), &body)
-            );
+            return Err(QueryRefused {
+                service: service.to_string(),
+                status,
+                words: query_refused_words(status.as_u16(), &body),
+            }
+            .into());
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
@@ -842,9 +989,10 @@ impl Node {
     pub async fn stored_keys(&self, account: AccountNumber) -> Result<crate::checker::StoredKeys> {
         use crate::checker::StoredKeys;
         let unread = |why: String| StoredKeys::unread(account, why);
-        let query = StoredKeys::query(account);
+        let query = StoredKeys::query(account)?;
+        let token = self.token.get();
         let (mut status, mut body) = self
-            .record_asked(&query, self.token.as_deref())
+            .record_asked(&query, token.as_deref())
             .await
             .map_err(|error| unread(format!("{error:#}")))?;
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -891,12 +1039,15 @@ impl Node {
                 .await?;
             let status = reply.status().as_u16();
             // (The content type AS IT CAME, whatever its bytes: one that
-            // is not ASCII text is still a content type, read with a mark
-            // where a byte is no text.)
-            let content_type = reply
-                .headers()
-                .get("Content-Type")
-                .map(|ty| String::from_utf8_lossy(ty.as_bytes()).into_owned());
+            // is not ASCII text is still a content type, read BYTE FOR
+            // BYTE, each byte one character, as a browser's fetch reads a
+            // header.)
+            let content_type = reply.headers().get("Content-Type").map(|ty| {
+                ty.as_bytes()
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect::<String>()
+            });
             Ok::<_, anyhow::Error>((status, content_type, reply.bytes().await?))
         };
         match asked.await {
@@ -961,17 +1112,23 @@ impl Node {
     }
 
     /// One asking of auth-sig for a record, as `token`'s or as nobody: the
-    /// status and the body of its answer.
+    /// prepared question ([`crate::checker::StoredKeys::query`]) posted to
+    /// the service's `/pql` as the bytes it is, and the status and the body
+    /// of its answer. Nothing is asked of how the service takes a question
+    /// (no `/pql-schema`): the question was prepared when clpsi was built.
+    /// The request says what its body is in the one spelling a pql request
+    /// has on the wire, the plugin library's name for one (`host::PQL`);
+    /// the answer is bytes as before.
     async fn record_asked(
         &self,
-        query: &str,
+        query: &[u8],
         token: Option<&str>,
     ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut request = self
             .client
-            .post(self.url("auth-sig", "/graphql")?)
-            .header("Content-Type", psibase_client_plugin::host::GRAPHQL)
-            .body(query.to_string());
+            .post(self.url("auth-sig", "/pql")?)
+            .header("Content-Type", psibase_client_plugin::host::PQL)
+            .body(query.to_vec());
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
@@ -1835,7 +1992,89 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     ) {
+        node_playing_with_sockets(play, None).await
+    }
+
+    /// The node's end of an event socket a client opened at a test's node.
+    pub(crate) type FarEnd = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// As [`node_playing`], at a node that HAS AN EVENT SOCKET where
+    /// `sockets` is given: a request to make the connection a WebSocket is
+    /// not played. It is taken as a node takes it (the handshake) and the
+    /// node's end of the socket is handed to the test, which says what the
+    /// node does on it: reads, answers, closes, or drops it.
+    pub(crate) async fn node_playing_with_sockets(
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        node_holding_back(play, sockets, None).await
+    }
+
+    /// The status a play gives for a request WHOSE ANSWER THE NODE HOLDS
+    /// BACK ([`node_holding_back`]): nothing is written for it.
+    pub(crate) const HELD_BACK: &str = "held back";
+
+    /// A REQUEST A TEST'S NODE HOLDS BACK: the node got it whole and
+    /// answers nothing. The connection stays open, and its client waits,
+    /// until the test says what the node answers ([`HeldBack::answered`]),
+    /// or drops this.
+    pub(crate) struct HeldBack {
+        /// The request, whole, as the node got it.
+        pub(crate) request: Vec<u8>,
+        socket: tokio::net::TcpStream,
+    }
+
+    impl HeldBack {
+        /// The node answers now: a status, header lines (each ended) and a
+        /// body, as a play says them.
+        pub(crate) async fn answered(mut self, answer: (&'static str, String, Vec<u8>)) {
+            answer_on(&mut self.socket, answer).await
+        }
+    }
+
+    /// A test's node writes its answer to a request and ends the
+    /// connection.
+    async fn answer_on(
+        socket: &mut tokio::net::TcpStream,
+        (status, head, body): (&'static str, String, Vec<u8>),
+    ) {
+        use tokio::io::AsyncWriteExt;
+        // (Text, unless the play says what its body is.)
+        let ty = match head.to_ascii_lowercase().contains("content-type:") {
+            true => "",
+            false => "Content-Type: text/plain\r\n",
+        };
+        let reply = format!(
+            "HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = socket.write_all(reply.as_bytes()).await;
+        let _ = socket.write_all(&body).await;
+        let _ = socket.shutdown().await;
+    }
+
+    /// As [`node_playing_with_sockets`], at a node that CAN HOLD AN ANSWER
+    /// BACK where `held` is given: a request the play answers with the
+    /// status [`HELD_BACK`] is counted as every request is and then handed
+    /// to the test as it is ([`HeldBack`]), unanswered, and the node goes
+    /// on to its next request. (A node serves its requests one after
+    /// another otherwise: this is the one way an answer comes after a
+    /// later request's.)
+    pub(crate) async fn node_holding_back(
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+        held: Option<tokio::sync::mpsc::UnboundedSender<HeldBack>>,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1873,18 +2112,41 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
                 let line = text.lines().next().unwrap_or_default().to_string();
-                let (status, head, body) = play(&line, &request);
+                // The event socket: the key the client sent is answered as
+                // the protocol says, and the test has the node's end.
+                let key = text.lines().find_map(|l| {
+                    let (name, value) = l.split_once(':')?;
+                    name.eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| value.trim().to_string())
+                });
+                if let (Some(sockets), Some(key)) = (&sockets, key) {
+                    let accept = derive_accept_key(key.as_bytes());
+                    let reply = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+                    if socket.write_all(reply.as_bytes()).await.is_ok() {
+                        lines.lock().unwrap().push(line);
+                        requests.lock().unwrap().push(request);
+                        let far_end = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                            socket,
+                            Role::Server,
+                            None,
+                        )
+                        .await;
+                        let _ = sockets.send(far_end);
+                    }
+                    continue;
+                }
+                let answer = play(&line, &request);
                 lines.lock().unwrap().push(line);
-                requests.lock().unwrap().push(request);
-                // (Text, unless the play says what its body is.)
-                let ty = match head.to_ascii_lowercase().contains("content-type:") {
-                    true => "",
-                    false => "Content-Type: text/plain\r\n",
-                };
-                let reply = format!("HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = socket.write_all(reply.as_bytes()).await;
-                let _ = socket.write_all(&body).await;
-                let _ = socket.shutdown().await;
+                requests.lock().unwrap().push(request.clone());
+                if answer.0 == HELD_BACK {
+                    // (Where the test takes none, the connection ends
+                    // unanswered.)
+                    if let Some(held) = &held {
+                        let _ = held.send(HeldBack { request, socket });
+                    }
+                    continue;
+                }
+                answer_on(&mut socket, answer).await;
             }
         });
         (
@@ -1904,16 +2166,22 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// service's own host, as the signed-in user, and its answer comes back
     /// as it is with the block it was read at: GraphQL text to `/graphql`
     /// as before, a pql request to `/pql`, the pql schema from `/pql-schema`.
+    ///
+    /// A PQL REQUEST SAYS ON THE WIRE WHAT IT IS, `application/x-pql`, byte
+    /// for byte and once, on both roads a plugin's own compiled query takes
+    /// (`read`, `query`): a door that takes pql requests may refuse a body
+    /// that says it is plain bytes. THE FAULT: the type the plugin
+    /// library's door names for `/pql` sent as it is.
     #[tokio::test]
     async fn a_query_goes_to_the_door_of_its_content_type_with_the_session() {
         use psibase_client_plugin::host;
-        let (mut node, seen, whole) = node_serving(
+        let (mut node, seen, requests) = node_serving(
             "200 OK",
             "Psibase-Block: 60\r\nPsibase-Block-Id: ab\r\n",
             "the answer",
         )
         .await;
-        node.token = Some("the-session".into());
+        node.token = Held::of(Some("the-session".into()));
         // (A service known to take text: how that is found out is the next tests'.)
         node.doors.set("forum", crate::pql::Door::Text);
         let pql = vec![0xffu8, 0x00, 0xc3, 0x28, 0x80];
@@ -1941,7 +2209,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             );
         }
         // (A copy: the node keeps what it is asked next under the same lock.)
-        let whole = whole.lock().unwrap().clone();
+        let whole = requests.lock().unwrap().clone();
         let heads: Vec<String> = whole
             .iter()
             .map(|request| String::from_utf8_lossy(request).to_ascii_lowercase())
@@ -1954,7 +2222,6 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             assert!(head.contains("\r\nhost: forum.psibase.localhost"), "{head}");
         }
         assert!(heads[0].contains("content-type: application/graphql\r\n"));
-        assert!(heads[1].contains("content-type: application/octet-stream\r\n"));
         assert!(!heads[2].contains("content-type:"));
         // The compiled query's bytes arrive as they are.
         assert!(whole[1].ends_with(&pql));
@@ -1964,7 +2231,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             node.query("forum", host::PQL, pql).await.unwrap(),
             b"the answer"
         );
+        let whole = requests.lock().unwrap().clone();
         assert_eq!(seen.lock().unwrap().len(), 4);
+        // What each of the two compiled queries said its body is (`read`'s,
+        // then `query`'s).
+        assert_eq!(
+            [content_types_of(&whole[1]), content_types_of(&whole[3])],
+            [["application/x-pql"], ["application/x-pql"]]
+        );
     }
 
     /// The body of a request the test node kept.
@@ -1974,6 +2248,25 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             .position(|w| w == b"\r\n\r\n")
             .map_or(request.len(), |at| at + 4);
         request[end..].to_vec()
+    }
+    /// The `Content-Type` lines of a request the test node kept: the value
+    /// of each BYTE FOR BYTE as it came (what follows the name and its
+    /// `: `; the name in whatever case the http library writes it). A
+    /// request that says once what its body is has one.
+    fn content_types_of(request: &[u8]) -> Vec<String> {
+        let end = request
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(request.len());
+        let head: String = request[..end]
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect();
+        head.split("\r\n")
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.to_string())
+            .collect()
     }
     fn signed_in(request: &[u8]) -> Option<&'static str> {
         String::from_utf8_lossy(request)
@@ -1987,11 +2280,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// is compiled here and answered through `/pql`: no text goes to the
     /// node, the schema is fetched once for all queries, the session goes
     /// with the query, and the answer is a GraphQL answer with its block.
+    /// What this host compiled says on the wire what it is,
+    /// `application/x-pql`, byte for byte and once. THE FAULT: the type the
+    /// plugin library's door names for `/pql` sent as it is.
     #[tokio::test]
     async fn text_for_a_service_with_a_schema_is_compiled_here_and_sent_as_pql() {
         use crate::pql::tests::{answer_of_root, schema_of_root};
         use psibase_client_plugin::host;
-        let (mut node, seen, _) = node_playing(|line, request| match line {
+        let (mut node, seen, whole) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
             "POST /pql HTTP/1.1" => (
                 "200 OK",
@@ -2030,7 +2326,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             )
         );
         // Signed in: the same text, as the session's account. (The schema is not asked for again.)
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let (answer, _) = ask(node.clone(), "{ mine }").await;
         assert_eq!(answer, serde_json::json!({ "data": { "mine": "alice" } }));
         // A text the schema does not have is sent to the text door; this node has none for the
@@ -2058,6 +2354,15 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 "POST /graphql HTTP/1.1"
             ]
         );
+        // What each of the two compiled queries said its body is.
+        let said: Vec<Vec<String>> = whole
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with(b"POST /pql "))
+            .map(|request| content_types_of(request))
+            .collect();
+        assert_eq!(said, [["application/x-pql"], ["application/x-pql"]]);
     }
 
     /// A published schema is no promise that it holds every field: a
@@ -2635,13 +2940,24 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// request, as whoever this client is to the node: every key of the
     /// record with what stands beside it (the owner key's, the active
     /// key's and the prior owner keys': the key that signs may be any of
-    /// them).
+    /// them). The request is the question prepared when clpsi was built,
+    /// with the account's number after it, posted to the service's `/pql`
+    /// as the bytes it is: the service is not asked first how it takes a
+    /// question (one request, and it is the question). The request says
+    /// what its body is, once and in the one spelling a pql request has on
+    /// the wire (`application/x-pql`): a door that takes pql requests may
+    /// refuse a body of any other type. THE FAULT: the question sent as
+    /// text, or to `/graphql`; another account asked about; the schema
+    /// asked for before it; the body said to be bytes of no stated kind
+    /// (`application/octet-stream`), or its type in another spelling.
     #[tokio::test]
     async fn the_stored_keys_are_asked_of_auth_sig_in_one_request_with_this_clients_token() {
-        use crate::checker::tests::{pem, r1, record_answer, record_holding, RECORD_LINE};
+        use crate::checker::tests::{
+            pem, r1, record_answer, record_holding, the_question_for, RECORD_LINE,
+        };
         let record = record_holding(&pem(&r1(0x11)), "verify-br1");
         let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         node.stored_keys(AccountNumber::from_exact("alice").unwrap())
             .await
             .unwrap();
@@ -2651,18 +2967,111 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             (
                 seen.lock().unwrap().clone(),
                 head.contains("\r\nhost: auth-sig.psibase.localhost"),
-                head.contains("content-type: application/graphql\r\n"),
                 head.contains("authorization: bearer alices-session\r\n"),
-                String::from_utf8_lossy(&body_of(&whole[0])).to_string(),
+                body_of(&whole[0]),
             ),
             (
                 vec![RECORD_LINE.to_string()],
                 true,
                 true,
-                true,
-                r#"{ account(name: "alice") { owner { key verifier } active { key verifier } priorOwners { key verifier } } }"#.to_string(),
+                the_question_for("alice"),
             )
         );
+        // (The value as it came, not folded to one case: byte for byte.)
+        assert_eq!(content_types_of(&whole[0]), ["application/x-pql"]);
+    }
+
+    /// THE TERMINAL'S ASKING AND READING OF AN ACCOUNT'S RECORD, HELD TO THE
+    /// BYTES OF A RUNNING SERVICE: the `narrow` pair of each of the five
+    /// cases of packages/system/AuthSig/test/vectors/record-pql.json, which
+    /// the service's own test wrote. The terminal asks by a question
+    /// prepared when it was built and reads by the types made with it:
+    /// both are its own, not the library's reader (which prepares the
+    /// question when it runs, and is held to the same pair by the library's
+    /// own test). So, for each case:
+    ///
+    /// WHAT LEAVES THIS CLIENT for the account is the vector's request, byte
+    /// for byte: the prepared question, and after it the account's number
+    /// as a prepared request carries its one parameter.
+    ///
+    /// THE VECTOR'S ANSWER, PLAYED AS THE NODE'S, COMES OUT AS WHAT THE
+    /// TERMINAL THEN SIGNS BY AND SAYS: for each key the record was written
+    /// with, its claim names the 8 bytes written beside that key, and the
+    /// log says the place it stands at; for the account with no record a
+    /// key is no record's, the log says so, and its claim names the code
+    /// its type's default checker holds now.
+    ///
+    /// THE FAULT: another account asked about; what stands beside one key
+    /// claimed for another (the last case holds another id beside its owner
+    /// key than beside its active key).
+    #[tokio::test]
+    async fn the_record_is_asked_and_read_as_the_running_service_was_asked_and_answered() {
+        use crate::checker::tests::{
+            bytes_of, hex, id, r1, record_answer, the_account_of, the_vectors_cases, unhex,
+        };
+        use crate::checkers::tests::{table, the_standard_checkers, R1_HOLDS};
+        // What the terminal makes of a key: the 8 bytes its claim names
+        // (hex), and what its log says of where they were taken from.
+        type Claimed = Result<(String, String), String>;
+        let (mut posted, mut asked) = (Vec::new(), Vec::new());
+        let (mut claimed, mut written): (Vec<Claimed>, Vec<Claimed>) = (Vec::new(), Vec::new());
+        for case in &the_vectors_cases() {
+            let (account, record) = (the_account_of(case), &case["record"]);
+            let answer = unhex(case["narrow"]["answer"].as_str().unwrap());
+            let (node, _, whole) = node_playing(move |_, _| record_answer(answer.clone())).await;
+            let read = node
+                .stored_keys(account)
+                .await
+                .map(|stored| {
+                    crate::checker::ForClaim::new(stored, Ok(table(&the_standard_checkers())))
+                })
+                .map_err(|error| format!("{error:#}"));
+            posted.push(hex(&body_of(&whole.lock().unwrap()[0])));
+            asked.push(case["narrow"]["request"].as_str().unwrap().to_string());
+            // The keys the record was written with, each with what was
+            // written beside it and the place it stands at; where there is
+            // no record, a key of nobody's.
+            let beside = |place: &str, pair: &serde_json::Value| {
+                (
+                    unhex(pair["key"].as_str().unwrap()),
+                    pair["checker"].as_str().unwrap().to_string(),
+                    format!("the claim's checker for {account}: the one its record holds beside the {place} key"),
+                )
+            };
+            let keys = match record.is_null() {
+                true => vec![(
+                    r1(0x11),
+                    hex(&id(R1_HOLDS)),
+                    format!("the claim's checker for {account}: no record holds this key"),
+                )],
+                false => {
+                    let mut keys = vec![
+                        beside("owner", &record["owner"]),
+                        beside("active", &record["active"]),
+                    ];
+                    let priors = record["priorOwners"].as_array().unwrap();
+                    keys.extend(priors.iter().map(|prior| beside("prior owner", prior)));
+                    keys
+                }
+            };
+            for (key, checker, words) in keys {
+                claimed.push(match &read {
+                    Ok(read) => read
+                        .claim_checker(&key)
+                        .map(|(checker, from)| {
+                            (
+                                hex(&bytes_of(&checker.claim(key.clone()))),
+                                from.to_string(),
+                            )
+                        })
+                        .map_err(|error| format!("{error:#}")),
+                    Err(why) => Err(why.clone()),
+                });
+                written.push(Ok((checker, words)));
+            }
+        }
+        assert_eq!((posted.len(), posted), (5, asked));
+        assert_eq!((claimed.len(), claimed), (11, written));
     }
 
     /// A NODE THAT TELLS ITS CALLERS APART answers nobody 401, and a
@@ -2693,7 +3102,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let alice = AccountNumber::from_exact("alice").unwrap();
         let key = r1(0x11);
         let record = record_holding(&pem(&key), "verify-br1");
-        let (node, seen, _) = node_playing(move |line, request| {
+        let (node, seen, whole) = node_playing(move |line, request| {
             let as_guest = String::from_utf8_lossy(request)
                 .to_ascii_lowercase()
                 .contains("authorization: bearer a-guests-token\r\n");
@@ -2722,6 +3131,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     RECORD_LINE.to_string()
                 ]
             )
+        );
+        // The guest's asking is the same question, and says so in the same
+        // words as nobody's (byte for byte, each once).
+        let whole = whole.lock().unwrap().clone();
+        assert_eq!(
+            [content_types_of(&whole[0]), content_types_of(&whole[2])],
+            [["application/x-pql"], ["application/x-pql"]]
         );
         // The guest is refused as nobody was.
         let (node, seen, _) = node_playing(|line, _| match line {
@@ -2760,7 +3176,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         };
         let (mut node, seen, whole) =
             node_playing(|_, _| checkers_answer(&the_standard_checkers())).await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let read = node.checkers().await;
         let whole = whole.lock().unwrap().clone();
         let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
@@ -2787,7 +3203,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// what is read. THE FAULT: the rows' flags asked for with them.
     #[tokio::test]
     async fn the_code_of_the_evidences_accounts_is_asked_of_setcode_in_one_request() {
-        use crate::checker::tests::{code_answer, code_row, A_HASH, RECORD_LINE};
+        use crate::checker::tests::{code_answer, code_row, A_HASH, CODE_LINE};
         use crate::checker::EvidenceCode;
         let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
         let answer = code_answer(&[code_row(A_HASH, 0), serde_json::Value::Null]);
@@ -2800,7 +3216,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             )
         })
         .await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let read = node.evidence_code(&asked).await;
         let whole = whole.lock().unwrap().clone();
         let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
@@ -2815,7 +3231,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ),
             (
                 EvidenceCode::read(&asked, &answer),
-                vec![RECORD_LINE.to_string()],
+                vec![CODE_LINE.to_string()],
                 true,
                 true,
                 true,
@@ -2847,7 +3263,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// nobody knows), or asked again.
     #[tokio::test]
     async fn where_setcode_does_not_answer_that_is_said_of_every_account_and_it_is_asked_once() {
-        use crate::checker::tests::RECORD_LINE;
+        use crate::checker::tests::CODE_LINE;
         use crate::checker::EvidenceCode;
         let (node, seen, _) =
             node_serving("500 Internal Server Error", "", "service unavailable").await;
@@ -2860,7 +3276,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     &asked,
                     "setcode: query refused (500 Internal Server Error): service unavailable"
                 ),
-                vec![RECORD_LINE.to_string()]
+                vec![CODE_LINE.to_string()]
             )
         );
     }
@@ -2988,13 +3404,16 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .unwrap()
     }
 
-    /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes. A byte that
-    /// is not ASCII in a parameter leaves a list a list (its media type is
+    /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes: BYTE FOR
+    /// BYTE, each byte one character, as a browser's fetch reads a header
+    /// (so the two hosts say the same of the same reply). A byte that is
+    /// not ASCII in a parameter leaves a list a list (its media type is
     /// bytes all the same), and a content type that is not bytes is quoted
-    /// with what can be read of it, a byte that is no text shown by the
-    /// mark for one. THE FAULT: a header that is not ASCII text read as no
-    /// header at all (`no content type`), so that this host says "no list"
-    /// where another host hands the list on.
+    /// with every byte as its character (0xff: U+00FF). THE FAULT: a header
+    /// that is not ASCII text read as no header at all (`no content type`),
+    /// so that this host says "no list" where another host hands the list
+    /// on; or its bytes read as UTF-8, a byte that is none shown by the
+    /// mark for one (another text than the browser's host quotes).
     #[tokio::test]
     async fn a_content_type_with_a_byte_that_is_not_ascii_is_read_as_it_came() {
         use crate::checkers::tests::the_standard_checkers;
@@ -3021,7 +3440,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ],
             [
                 Ok(list.clone()),
-                Err("the node did not say which code checks a key: its answer is not bytes (text/html; x=\u{fffd})".to_string()),
+                Err("the node did not say which code checks a key: its answer is not bytes (text/html; x=\u{ff})".to_string()),
             ]
         );
     }
