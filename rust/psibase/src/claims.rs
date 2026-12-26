@@ -191,17 +191,22 @@ pub mod claim_gas {
     /// GOING: ONE FIGURE FOR EVERY CHECK, which is what a signer states
     /// that counts its claims ([`crate::SigningHead::signature_budget`])
     /// and has not moved to what the checks of its keys need
-    /// ([`crate::SigningHead::key_signature_budget`]). It covers the check
-    /// of a K1 signature (7,000,000) or of an R1 one (13,000,000) several
-    /// times over. IT DOES NOT COVER the check of a P-384 signature
+    /// ([`crate::SigningHead::key_signature_budget`]). Under the default
+    /// pair it covers the check of a K1 signature by verify-k1 (a need of
+    /// 7,000,000) or of an R1 one by verify-r1 (13,000,000) several times
+    /// over. IT DOES NOT COVER the check of a P-384 signature
     /// (131,000,000) or of a BLS one (390,000,000): a transaction whose
     /// one claim is such a check uses more than the budget it states, and
     /// a node that holds transactions to their budgets refuses it; among
-    /// more claims it is taken only where the others leave it room. Who
-    /// still states it, and the types of key each of them can sign with:
+    /// more claims it is taken only where the others leave it room.
+    /// Whether it covers a check that is not measured (one by verify-br1,
+    /// one of a claim that is for no key) is not known. Who still states
+    /// it, and the types of key each of them can sign with:
     /// doc/consensus/claims-build.md, 3.4, "Signers that state their
     /// budget by a count of claims". The signers of this library
-    /// (`sign_transaction`, `sign_login`) do not use it.
+    /// (`sign_transaction`, `sign_login`) do not use it. (The library's
+    /// test `the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_
+    /// p384_or_bls_one` holds these words to the runs measured.)
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
 
     /// The pattern a signer states for a transaction whose claims' runs
@@ -465,15 +470,18 @@ pub mod claim_gas {
         }
     }
 
-    /// What one claim's run may use at most beyond its setup, in a
-    /// transaction of `claims` claims that states `pattern`: the budget less
-    /// every claim's setup. The runs together may use no more than this
-    /// either. THE VERDICT IS THE SAME EITHER WAY a node counts: it may
-    /// give each run this much and add up afterwards ([`settle`]), or give
-    /// each run only what the runs before it left. The Rust node gives each
-    /// run only what is left, so that the work for one transaction's proofs
-    /// stays within the budget it states (doc/consensus/claims-build.md,
-    /// 4.3).
+    /// What the budget leaves for the runs, in a transaction of `claims`
+    /// claims that states `pattern`: the gas the pattern states under the
+    /// pair's limit, less one `setup` for each claim. It is the most one
+    /// claim's run may have used beyond its setup, and the most the runs
+    /// may have used together ([`settle`] holds what they used to both).
+    /// Refused: a budget other than 0 with no claim; a budget under the
+    /// setups of its claims.
+    ///
+    /// This is the number and no more. How a node hands it to the runs as
+    /// it makes them is the node's, and is written where the node's rules
+    /// are: doc/consensus/claims-build.md, "The budget of a transaction:
+    /// the checks, in their order".
     pub fn run_limit(pair: Pair, pattern: u16, claims: usize) -> Result<u64, Refusal> {
         let stated = gas(pair.limit, pattern);
         if claims == 0 {
@@ -684,7 +692,8 @@ impl SigningHead {
     /// and that states this is over its budget, and a node that holds
     /// transactions to their budgets refuses it (`a run is over the
     /// budget`); among more claims it is taken only where the others leave
-    /// it room. The figure holds a check of a K1 or an R1 signature. It
+    /// it room. Under the default pair the figure holds a check of a K1 or
+    /// an R1 signature by the default verifier of its type. It
     /// stays for the signers that still count their claims
     /// (doc/consensus/claims-build.md, 3.4, "Signers that state their
     /// budget by a count of claims"). A signer that holds its keys states
