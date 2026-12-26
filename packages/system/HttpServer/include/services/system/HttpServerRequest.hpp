@@ -479,7 +479,10 @@ namespace SystemService::http_detail
    /// is a second function and not a look inside the first: no request to
    /// an app's host passes through here. The service that asks knows that
    /// it is one of the node's own; nothing here reads that out of the
-   /// host's name.
+   /// host's name. x-http asks it too, for who is CHARGED for a request to
+   /// such a host (its `identifyUser`, which knows from the node's own
+   /// tables that the host's account is node-local code): an account is
+   /// charged only for a request that is served as that account.
    ///
    /// x-admin has a narrower rule of its own for its cookie (AdminLogin,
    /// `fromAdminPage` and `cookieMayAct`): a request with no Origin counts

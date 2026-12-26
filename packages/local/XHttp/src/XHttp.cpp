@@ -525,6 +525,15 @@ namespace
    // second reading is theirs; a host any other node-local service answers
    // is not held to it).
    //
+   // `nodeHost`: the host is that of one of the node's own services (the
+   // account the host names is node-local code). Those services serve by a
+   // first reading that asks one thing more (nodeSessionUser): a cookie is
+   // nobody there also on a request that names no origin and that the
+   // browser labels as caused by a page of another host. So that is the
+   // reading the request is charged by at such a host. At every other host
+   // it is sessionUser: an app's host has to take the cookie on those
+   // requests, and serves them as the account.
+   //
    // WHAT IT ANSWERS: whether the request carried a sign-in token that was
    // passed over, for the sign on its reply (signPassedOver). The same one
    // call says it (`lookupSession`), so a request that carries no
@@ -537,7 +546,8 @@ namespace
                      const HttpRequestRef& req,
                      std::string_view      rootHost,
                      AccountNumber         host,
-                     bool                  chainHost)
+                     bool                  chainHost,
+                     bool                  nodeHost)
    {
       // A browser that is not signed in carries the node's id for it
       // (`__Secure-ANON`): its requests are counted against that visitor
@@ -556,10 +566,13 @@ namespace
                                  .headers     = req.headers};
          auto        found   = to<RTransact>().lookupSession(std::move(credentials));
          auto&       session = found.session;
-         user    = SystemService::http_detail::sessionUser(session.user, session.bearer, req);
+         user = nodeHost
+                    ? SystemService::http_detail::nodeSessionUser(session.user, session.bearer, req)
+                    : SystemService::http_detail::sessionUser(session.user, session.bearer, req);
          visitor = std::move(session.anon);
-         // (a cookie is spoken of where it speaks: the one rule, of which
-         // sessionUser above is the account's half)
+         // (a cookie is spoken of where it speaks by the rule of every
+         // host, sessionSpeaks. The node rule above says who is charged; it
+         // changes nothing of what is answered, the sign neither.)
          tokenPassedOver =
              found.bearerPassedOver ||
              (found.cookiePassedOver && SystemService::http_detail::sessionSpeaks(false, req));
@@ -1464,10 +1477,14 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
    bool chainHost = service != AccountNumber{} &&
                     (server ? server->server == AccountNumber{"x-proxy"} && service != server->server
                             : !(code && !(code->flags & CodeRow::isReplacement)));
+   // A host of the node's own services: the account it names is node-local
+   // code, and no request to it is passed on to the chain's HTTP service.
+   // (Not an app's host that a node-local server is registered for.)
+   bool nodeHost = !chainHost && code && !(code->flags & CodeRow::isReplacement);
 
    // (from here on every answer says so if the request's sign-in token
    // was passed over: signPassedOver)
-   const bool tokenPassedOver           = identifyUser(sock, req, rootHost, service, chainHost);
+   const bool tokenPassedOver = identifyUser(sock, req, rootHost, service, chainHost, nodeHost);
    const std::optional<bool> passedOver = tokenPassedOver ? std::optional{true} : std::nullopt;
 
    if (service != AccountNumber{})

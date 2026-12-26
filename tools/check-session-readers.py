@@ -435,10 +435,12 @@ def cases_on_lines():
          '// why\n'
          '// and more\n'
          'user = http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
-        ("a looked-up session, held two lines below (the node's HTTP service's read)", ANYWHERE,
-         'auto  found   = to<RTransact>().lookupSession(std::move(credentials));\n'
-         'auto& session = found.session;\n'
-         'user = SystemService::http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
+        ("a looked-up session, held by the rule of the host asked (the node's HTTP service's read)", ANYWHERE,
+         'auto        found   = to<RTransact>().lookupSession(std::move(credentials));\n'
+         'auto&       session = found.session;\n'
+         'user = nodeHost\n'
+         '           ? SystemService::http_detail::nodeSessionUser(session.user, session.bearer, req)\n'
+         '           : SystemService::http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
         ("held by the rule of a host of the node's own services", ANYWHERE,
          'auto session = to<RTransact>().getSession(credentials);\n'
          'if (auto user = http_detail::nodeSessionUser(session.user, session.bearer, request))\n'
