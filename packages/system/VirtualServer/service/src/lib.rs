@@ -195,26 +195,35 @@ mod tx_cache;
 ///   128 slots for the low 7 bits of a block's number, and 128 for the chain's
 ///   first block and the multiples of 8,192. So at most 256 rows for a chain's
 ///   life, 54 each as a row is counted (a key of 4 bytes, a value of 33):
-///   13,824.
+///   13,824. (The bound is the key's and the row's form: a slot is one byte
+///   and the row is 33 bytes. A state delta's put is held to both and its
+///   removal is refused, doc/consensus/claims-build.md 2.2.)
 /// - `CODE_ID_TABLE` (31): what each id of code is bound to, put by the node
 ///   when a row of stored code (table 3) is written whose id was not bound
 ///   (native_functions.rs `bind_code`; the node program written in C++ does
-///   not have it yet), never changed and never removed, and no service can
-///   put or remove there. One row for each code the chain ever stored, 73 as
-///   a row is counted (a key of 11 bytes, a value of 40). It has no bound, and
-///   is left out for another reason. After the first block A BINDING IS PUT
-///   ONLY WITH A COUNTED CODE ROW, in the one write
+///   not have it yet). No service can put or remove there, and BY EXECUTION
+///   a binding is never changed and never removed. (A state taken from
+///   another node is taken as it is: a state delta's removal of a binding is
+///   refused, but its put of a well-formed row over one is not,
+///   doc/consensus/claims-build.md 3.1.) One row for each code the chain
+///   ever stored, 73 as a row is counted (a key of 11 bytes, a value of 40).
+///   It has no bound, and is left out for another reason. After the first
+///   block A BINDING IS PUT ONLY WITH A COUNTED CODE ROW, in the one write
 ///   (rust/node/psinode-native/src/native_functions.rs:1663-1669: the binding
 ///   after the row's checks and before its count; a put whose condition does
-///   not hold binds nothing). And THE CODE'S COUNT IS NEVER GIVEN BACK: a code
-///   row is never counted as removed (doc/consensus/storage-billing.md), and
-///   what a payer gets back is what the node counted as removed
-///   (`Disk::settle_root_action`). So the 73 left for good stand behind at
-///   least 337 paid and never returned: the smallest service there is, 41
-///   bytes, is counted with 37 + 4 * 41 = 201, which costs 201 + 136. (By
-///   the node's rule alone the least is 123, still more than 73: a row of
-///   another vmType with an empty stream, 37 + 47 = 84, which costs
-///   84 + 12 + 27. `setcode` stores no such row.)
+///   not hold binds nothing), AND THAT COUNT IS NEVER TAKEN BACK: a code row
+///   is never counted as removed (doc/consensus/storage-billing.md). So the
+///   73 of a binding stand behind at least 337 counted: the smallest service
+///   there is, 41 bytes, is counted with 37 + 4 * 41 = 201, which costs
+///   201 + 136. (By the node's rule alone the least is 123, still more than
+///   73: a row of another vmType with an empty stream, 37 + 47 = 84, which
+///   costs 84 + 12 + 27. `setcode` stores no such row.) COUNTED, NOT PAID:
+///   the node counts, and where a transaction has no payer nobody pays
+///   (billing.rs `settle_storage`: a transaction of the boot, which stores
+///   every service but the first block's by `setCode`, or billing not
+///   enabled). Where an account is billed, the count is what it paid, and it
+///   gets nothing back for the code: what a payer gets back is what the node
+///   counted as removed (`Disk::settle_root_action`).
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
@@ -305,6 +314,14 @@ mod service {
     /// What is stored already when billing starts: every row of the two
     /// objective databases but the node's own rows, which are outside
     /// "consumed" (`NODE_OWN_NATIVE_TABLES` has the rule).
+    ///
+    /// So that list is part of what the service records, not only of what
+    /// the tests scan: `init` keeps this figure as the chain's prealloc and
+    /// puts it on the curve as bytes nobody paid for. A table that joins
+    /// the list lowers both, on a chain whose `init` runs afterwards, by
+    /// what its rows that are there at `init` are counted as (54 for each
+    /// row of table 30, 73 for each of table 31): the node's own rows are
+    /// in neither the prealloc nor what is counted after it.
     fn get_prealloc() -> u64 {
         let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
         let service = db_used_bytes(DbId::Service, |_| true);

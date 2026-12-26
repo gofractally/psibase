@@ -1175,12 +1175,14 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         psibase::CodeRow::IS_VERIFY,
     )?;
     chain.finish_block();
-    // THE CODE'S ROW IS CHARGED BY MORE THAN ITS BYTES
+    // THE CODE'S ROW IS COUNTED BY MORE THAN ITS BYTES
     // (doc/consensus/storage-billing.md, "A row of stored code"). By the
     // owner's rule the transaction that stores code is counted 4 times
     // what the code inflates to, where that is more than the row's own
     // length (the compiled form a node keeps is about that); the scan
-    // counts the bytes that are stored. So "consumed" stands above the scan
+    // counts the bytes that are stored. (Counted, and here paid by nobody:
+    // billing is not enabled in this test, so the count goes on the curve
+    // as bytes nobody paid for.) So "consumed" stands above the scan
     // by exactly the difference of the two figures for the row this upload
     // wrote, which is read here from the row itself: the exact figure, so a
     // row that is counted otherwise fails this. (And it stays above for

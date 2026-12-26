@@ -25,8 +25,13 @@ counters, unsigned 64-bit:
   abort, not a call that fails. (A failed transaction leaves no state, so its
   counts are seen by no one.)
 - A write to any other database changes none of them.
-- The node's own writes (the rows it writes when a block starts or ends, the
-  rows of genesis) are not made through `kvPut` and are not counted.
+- The node's own writes are not made through `kvPut` and are not counted:
+  the rows it writes when a block starts or ends (the status row and the
+  record of recent blocks, native table 30, among them), the rows of
+  genesis, and the binding of a code's id (native table 31), which the node
+  itself puts beside a row of stored code that a `kvPut` writes: that
+  `kvPut` is counted for the code row alone (`claims-build.md`, 2.2 and
+  3.1).
 
 `writeOnlyRemoved` is always zero today. It is in the result so that the
 encoding does not change if removals there are ever counted.
