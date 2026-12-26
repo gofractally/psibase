@@ -1558,10 +1558,11 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual((kind, fixed, at), (RESULT, 14, 14))
             return sub, block, status, bytes(message[5 + at:])
         async def events(ws):
-            # The next message, a packed EventsOfBlock: (sub, [text])
+            # The next message, a packed EventsOfBlock: (sub, [text]). (Its
+            # fixed part is 16 bytes: the block's time is its last member.)
             message = await asyncio.wait_for(ws.recv(), 15)
             kind, fixed, _, sub, at = struct.unpack_from('<BIIII', message, 0)
-            self.assertEqual((kind, fixed, at), (EVENTS, 12, 12))
+            self.assertEqual((kind, fixed, at), (EVENTS, 16, 16))
             return sub, [data.decode() for _, _, data in parse(message)[2]]
         async def head():
             # The block an answer is read at now: what a query that is
