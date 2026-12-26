@@ -7011,12 +7011,11 @@ const KEY_TWICE: &str = "the same key is a member twice";
 // apart by whole claims, so a key came in a second time under the id of a
 // second checker of its type, or, once its checker's account had been
 // given other code, under the id of that code beside the id it was stored
-// with. A definer's answer that holds a key twice is refused whole: it is
-// not taken into the record, and while the definer is named no claim
-// meets it.
+// with. (A definer's answer is not a record: a key it holds twice counts
+// once, the test `auth_multi_counts_a_key_a_definer_answers_twice_once`.)
 #[test]
 fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
-    let (a, d1) = (k1_key(62), k1_key(63));
+    let a = k1_key(62);
     let p256 = p256_spki(64);
     let first = genesis_id(VERIFY_K1_WASM);
     let by_first = id_number(first);
@@ -7028,44 +7027,15 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
         key_member(psibase::code_id(&r1_hash), &p256),
         key_member(psibase::code_id(&br1_hash), &p256),
     ];
-    let answers_members = |members: Vec<MultiMember>| {
-        answering(&psio::to_pssz(&MultiSet {
-            members,
-            needed: 1,
-            control: 1,
-        }))
-    };
     // ON THIS CHAIN `verify-br1` IS A CHECKER (the flag, from the first
     // block): a P-256 key has two checkers, and the code of either can be
     // named for it.
-    let (mut chain, mut now) = multi_chain_with(
-        "auth-multi-one-key-twice",
-        CodeRow::IS_VERIFY,
-        vec![
-            // A definer whose answer holds that key twice, beside a key
-            // it holds once
-            (
-                "def-twice",
-                0,
-                answers_members(vec![
-                    key_member(first, &d1.spki),
-                    twice[0].clone(),
-                    twice[1].clone(),
-                ]),
-            ),
-            // and one that answers the same but for the second of the two
-            (
-                "def-once",
-                0,
-                answers_members(vec![key_member(first, &d1.spki), twice[0].clone()]),
-            ),
-        ],
-    );
+    let (mut chain, mut now) =
+        multi_chain_with("auth-multi-one-key-twice", CodeRow::IS_VERIFY, Vec::new());
     let mut nonce = 0u32;
     const TEAM: &str = "team";
     const NEW: &str = "newteam";
     const ONE: &str = "oneteam";
-    const DEFINED: &str = "defined";
 
     // The key under the second checker's code, by itself, is taken and
     // that code held
@@ -7082,19 +7052,7 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
 
     let stored = vec![key_member(first, &a.spki)];
     multi_team(&mut chain, &mut now, TEAM, &stored, 1);
-    multi_team(&mut chain, &mut now, DEFINED, &stored, 1);
     plain_account(&mut chain, &mut now, NEW);
-    assert_eq!(
-        run_naming(
-            &mut chain,
-            &mut now,
-            &mut nonce,
-            by_first,
-            set_definer(DEFINED, DEFINED, Some("def-twice")),
-            &[&a]
-        ),
-        (Ok(()), Ok(Vec::new()))
-    );
 
     // (each step with what the node said of the proofs and what the action
     // answered; a step that is no transaction has no proofs)
@@ -7108,28 +7066,6 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
     seen.push((
         "beside the stored key, by the control rule",
         run_naming(&mut chain, &mut now, &mut nonce, by_first, set_record(TEAM, &beside, 1), &[&a]),
-    ));
-    // A DEFINER'S ANSWER THAT HOLDS A KEY TWICE IS REFUSED WHOLE. While
-    // the definer is named no claim meets it: also not the claim of a key
-    // it holds once.
-    seen.push((
-        "a definer's answer with the key twice, used",
-        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(DEFINED), &[&d1]),
-    ));
-    // And it does not become the record
-    let back = by_itself(&mut chain, &mut now, set_definer("def-twice", DEFINED, None));
-    seen.push(("that answer, given back to the record", (Ok(()), back)));
-    // The same answer but for the second of the two: the key it holds
-    // once approves
-    let handed = by_itself(
-        &mut chain,
-        &mut now,
-        set_definer("def-twice", DEFINED, Some("def-once")),
-    );
-    seen.push(("the account handed to the other definer", (Ok(()), handed)));
-    seen.push((
-        "a definer's answer with each key once, used",
-        run_naming(&mut chain, &mut now, &mut nonce, by_first, asks_its_auth(DEFINED), &[&d1]),
     ));
     // THE KEY THE RECORD HAS, A SECOND TIME: its checker's account is
     // given other code, and the key is named under the id it is stored
@@ -7150,13 +7086,6 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
         ("as a first record", (Ok(()), refused.clone())),
         ("beside the stored key, by the control rule", (Ok(()), refused.clone())),
         (
-            "a definer's answer with the key twice, used",
-            (Ok(()), not_approved(DEFINED, "accounts", "getAuthOf")),
-        ),
-        ("that answer, given back to the record", (Ok(()), refused.clone())),
-        ("the account handed to the other definer", (Ok(()), Ok(Vec::new()))),
-        ("a definer's answer with each key once, used", (Ok(()), taken_as_multi())),
-        (
             "the stored key again, under the code its checker's account holds now",
             (Ok(()), refused),
         ),
@@ -7166,7 +7095,6 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
     // Nothing of them stayed, and no code is held for them
     assert_eq!(multi_record(&chain, NEW), None);
     assert_eq!(members_of(&chain, TEAM), Some((stored, None)));
-    assert_eq!(members_of(&chain, DEFINED), Some((Vec::new(), Some(account("def-once")))));
     assert!(!held(&chain, "auth-multi", &r1_hash) && !held(&chain, "auth-multi", &second_hash));
 }
 
@@ -8192,4 +8120,141 @@ fn auth_multi_takes_a_key_in_either_of_its_forms_for_one_key() {
     assert_eq!(seen, meant);
     assert_eq!(members_of(&chain, ONE), Some((in_two_forms[..1].to_vec(), None)));
     assert_eq!(multi_record(&chain, NEW), None);
+}
+
+// A KEY A DEFINER ANSWERS TWICE COUNTS ONCE, for one member, and the
+// account goes on by its other keys. A stored record never holds one key
+// twice (refused at the write, the test above); a definer's answer is
+// taken as it is, each time it is needed. FAULT (before this change): an
+// answer that held a key twice met no claims at all, so one repeated key
+// stopped the account for every transaction of its own; and the answer
+// could not be given back to the record.
+#[test]
+fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
+    let (a, d1, d2, d3) = (k1_key(95), k1_key(96), k1_key(97), k1_key(98));
+    let shared = p256_key(99);
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let r1_hash = genesis_hash(VERIFY_R1_WASM);
+    let br1_hash = genesis_hash(&accepts_anything_too());
+    let (r1, br1) = (psibase::code_id(&r1_hash), psibase::code_id(&br1_hash));
+    // (code that accepts everything, under an account the table of
+    // verifiers does not name: the id of no checker)
+    let nobodys = genesis_id(&accepts_anything());
+    // THE DEFINER'S ANSWER, two of its members needed: a key once; ONE KEY
+    // UNDER THE IDS OF ITS TYPE'S TWO CHECKERS; THE SAME WHOLE CLAIM
+    // TWICE; and one key under an id that is no checker's and then under
+    // its checker's.
+    let answer = vec![
+        key_member(k1, &d1.spki),
+        key_member(r1, &shared.spki),
+        key_member(br1, &shared.spki),
+        key_member(k1, &d2.spki),
+        key_member(k1, &d2.spki),
+        key_member(nobodys, &d3.spki),
+        key_member(k1, &d3.spki),
+    ];
+    // (`verify-br1` is a checker of this chain: a P-256 key has two)
+    let (mut chain, mut now) = multi_chain_with(
+        "auth-multi-definer-key-twice",
+        CodeRow::IS_VERIFY,
+        vec![(
+            "def-twice",
+            0,
+            answering(&psio::to_pssz(&MultiSet {
+                members: answer.clone(),
+                needed: 2,
+                control: 2,
+            })),
+        )],
+    );
+    let mut nonce = 0u32;
+    const DEFINED: &str = "defined";
+    multi_team(&mut chain, &mut now, DEFINED, &[key_member(k1, &a.spki)], 1);
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            id_number(k1),
+            set_definer(DEFINED, DEFINED, Some("def-twice")),
+            &[&a]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+
+    let by_r1 = (r1, Signs::P256(&shared));
+    let by_br1 = (br1, Signs::P256(&shared));
+    let (by_d1, by_d2, by_d3) = (
+        (k1, Signs::K1(&d1)),
+        (k1, Signs::K1(&d2)),
+        (k1, Signs::K1(&d3)),
+    );
+    let no = not_approved(DEFINED, "accounts", "getAuthOf");
+    // An ordinary action of the account, by these claims: what the node
+    // said of the proofs and what the action answered
+    let mut by = |chain: &mut Chain, now: &mut i64, claims: &[(psibase::CodeId, Signs)]| {
+        run_claims(chain, now, &mut nonce, asks_its_auth(DEFINED), claims)
+    };
+    let mut seen = Vec::new();
+
+    // THE REPEATED KEY IS ONE APPROVAL: its two claims, and the claim that
+    // is answered twice, carried twice
+    seen.push((
+        "the key under two ids, both claims",
+        by(&mut chain, &mut now, &[by_r1, by_br1]),
+    ));
+    seen.push((
+        "the claim answered twice, carried twice",
+        by(&mut chain, &mut now, &[by_d2, by_d2]),
+    ));
+    // THE ACCOUNT GOES ON BY ITS OTHER KEYS, and a repeated key is one of
+    // two
+    seen.push((
+        "a key answered once and the key under two ids",
+        by(&mut chain, &mut now, &[by_d1, by_br1]),
+    ));
+    seen.push(("the two repeated keys", by(&mut chain, &mut now, &[by_r1, by_d2])));
+    seen.push((
+        "the key under its checker's id and a key answered once",
+        by(&mut chain, &mut now, &[by_d3, by_d1]),
+    ));
+
+    // GIVEN BACK TO THE RECORD, which never holds one key twice: each key
+    // stays once, under the id it counted by
+    let back = by_itself(&mut chain, &mut now, set_definer("def-twice", DEFINED, None));
+    seen.push(("the answer given back to the record", (Ok(()), back)));
+    let stored = vec![
+        answer[0].clone(),
+        answer[1].clone(),
+        answer[3].clone(),
+        answer[6].clone(),
+    ];
+    let record = multi_record(&chain, DEFINED)
+        .map(|record| (record.members, record.needed, record.control, record.definer));
+    // The record's key is met by its own whole claim, as every stored key
+    seen.push((
+        "the record, the key under the id that left",
+        by(&mut chain, &mut now, &[by_d1, by_br1]),
+    ));
+    seen.push((
+        "the record, the key under the id that stayed",
+        by(&mut chain, &mut now, &[by_d1, by_r1]),
+    ));
+
+    let taken = || -> (Result<(), String>, Result<Vec<u8>, String>) { (Ok(()), taken_as_multi()) };
+    let meant = vec![
+        ("the key under two ids, both claims", (Ok(()), no.clone())),
+        ("the claim answered twice, carried twice", (Ok(()), no.clone())),
+        ("a key answered once and the key under two ids", taken()),
+        ("the two repeated keys", taken()),
+        ("the key under its checker's id and a key answered once", taken()),
+        ("the answer given back to the record", (Ok(()), Ok(Vec::new()))),
+        ("the record, the key under the id that left", (Ok(()), no)),
+        ("the record, the key under the id that stayed", taken()),
+    ];
+    assert_eq!(seen, meant);
+    assert_eq!(record, Some((stored, 2, 2, None)));
+    // The code of each key that stayed is held, and no code for one that
+    // left
+    assert!(held(&chain, "auth-multi", &r1_hash) && !held(&chain, "auth-multi", &br1_hash));
 }

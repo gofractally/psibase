@@ -131,9 +131,10 @@
 //!   its forms each has it. (A claim is an id and a key's bytes: one key
 //!   under two ids, or in its two forms, would be two claims, and its one
 //!   holder two approvals.) Such a list is refused as a record
-//!   (`validate`). A definer's answer that is one is refused whole: it is
-//!   not taken as the record, and while the definer is named no claims
-//!   meet it (`claims_meet`), which STOPS THE ACCOUNT (not closed yet).
+//!   (`validate`). A DEFINER's answer is taken as it is and may be one:
+//!   THE KEY THEN COUNTS ONCE, FOR ONE MEMBER, and the account goes on by
+//!   its other keys (`claims_meet`); given back to the record, each key
+//!   stays once (`each_key_once`).
 //!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`) or anything sent
@@ -581,6 +582,16 @@ pub fn matching(
 /// in force now. An account's record names its definer (`setDefiner`).
 /// It is asked by `auth-multi` (and its query service) every time the
 /// members are needed; nothing of the answer is stored.
+///
+/// THE ANSWER IS TAKEN AS IT IS; it is not refused for what a record is
+/// refused for. Where it names ONE KEY TWICE (the same claim in two
+/// members; one key under two ids, or in its two forms), THE KEY COUNTS
+/// ONCE, FOR ONE MEMBER: its holder is one approval, and the account goes
+/// on by its other keys (`claims_meet`). A key of the answer counts only
+/// under the id of a current checker of its type. When the members are
+/// given back to the record (`setDefiner` with none), each key stays once
+/// (`each_key_once`), and the list that stays is held to the rule of
+/// `setRecord`.
 pub fn ask_definer(definer: AccountNumber, account: AccountNumber) -> MemberSet {
     #[derive(psio::PsszPack)]
     struct AuthSet {
@@ -1433,12 +1444,11 @@ pub mod service {
         if needed == 0 || keys.is_empty() || approvers.len() < needed {
             return false;
         }
-        // A DEFINER'S ANSWER THAT HOLDS ONE KEY TWICE IS REFUSED WHOLE: no
-        // claims meet it, also not those of its other members. (A stored
-        // record never holds one: `validate`.)
-        if defined && one_key_twice(&set.members) {
-            return false;
-        }
+        // (A DEFINER'S ANSWER MAY HOLD ONE KEY TWICE: the same claim in
+        // two members, one key under two ids or in its two forms. A stored
+        // record never does: `validate`. The key is one thing to pair
+        // with, above: it counts once, for one of them, and the other
+        // members of the answer are met as they always are.)
         stack.push(account.value);
         // Whether `claim` is this member's: ITS OWN WHOLE CLAIM, the id and
         // the key.
@@ -1614,6 +1624,53 @@ pub mod service {
             .map(|key| compressed_key(&key.rawData))
             .collect();
         (1..keys.len()).any(|at| keys[..at].contains(&keys[at]))
+    }
+
+    /// A DEFINER'S ANSWER AS THE MEMBERS OF A RECORD: EACH KEY ONCE. Where
+    /// several members that are keys have one key (`compressed_key`), one
+    /// of them stays and the others leave: the first that the key counts
+    /// by while the definer is named (it may approve, and its id is that
+    /// of the code a verifier allowed for the key's type holds now:
+    /// `claims_meet`), or the first of them where it counts by none (and
+    /// the rule of `setRecord` then refuses it as it refuses any such key).
+    fn each_key_once(members: Vec<Member>) -> Vec<Member> {
+        let keys: Vec<Option<Vec<u8>>> = members
+            .iter()
+            .map(|member| member.key.as_ref().map(|key| compressed_key(&key.rawData)))
+            .collect();
+        let counts = |member: &Member| {
+            member.level == APPROVE
+                && member
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| is_current_checker(claimed_code_id(key), &key.rawData))
+        };
+        let mut stays = vec![true; members.len()];
+        for at in 0..members.len() {
+            if keys[at].is_none() || keys[..at].contains(&keys[at]) {
+                continue;
+            }
+            // (the first member of this key: which of them stays)
+            let same: Vec<usize> = (at..members.len())
+                .filter(|other| keys[*other] == keys[at])
+                .collect();
+            if same.len() > 1 {
+                let one = same
+                    .iter()
+                    .copied()
+                    .find(|other| counts(&members[*other]))
+                    .unwrap_or(at);
+                for other in same {
+                    stays[other] = other == one;
+                }
+            }
+        }
+        members
+            .into_iter()
+            .zip(stays)
+            .filter(|(_, stays)| *stays)
+            .map(|(member, _)| member)
+            .collect()
     }
 
     fn validate(account: AccountNumber, members: &[Member], needed: u8, control: u8) {
@@ -2203,7 +2260,8 @@ pub mod service {
     /// Names the service that defines this account's members (then no
     /// list is stored here, and the definer is asked each time), or with
     /// none gives the members back to the record: the definer's answer at
-    /// that moment becomes the stored list.
+    /// that moment becomes the stored list, each key of it once
+    /// (`each_key_once`).
     ///
     /// Sent by the account, as a change of control, while it has no
     /// definer; by the definer once it has one.
@@ -2234,7 +2292,10 @@ pub mod service {
                 record.members = Vec::new();
             }
             None => {
-                let set = read::set_of(&record);
+                let mut set = read::set_of(&record);
+                // A RECORD NEVER HOLDS ONE KEY TWICE, and a definer's
+                // answer may: each key stays once, as it counted.
+                set.members = each_key_once(set.members);
                 validate(account, &set.members, set.needed, set.control);
                 // The answer becomes the stored list by the rule of
                 // `setRecord`. No members are stored while a definer is

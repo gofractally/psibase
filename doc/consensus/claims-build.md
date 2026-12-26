@@ -699,7 +699,7 @@ a key in an `auth-multi` record that this build of the service wrote (nothing ma
 before it is carried over: this set starts on a new chain), not of these two (nor of a
 key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 20 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 21 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -740,14 +740,24 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   approvals. FOUND by the second reading: members were told apart by whole claims, so a
   key came in a second time under the id of a second checker of its type, or, once its
   checker's account held other code, under the id of that code beside the id it was
-  stored with. A DEFINER's answer that holds a key twice is refused WHOLE: it does not
-  become the record (`setDefiner` aborts, as for every answer `validate` refuses), and
-  while the definer is named no claims meet it, also not those of its other members
-  (`claims_meet`: the answer is no, not an abort, so an account that has this one as a
-  member is still decided by its other members). NOT CLOSED YET: that STOPS THE ACCOUNT
-  for every transaction of its own until its definer answers otherwise, so a definer
-  that builds its answer from what others register must not let one party repeat
-  another's key. The approvals of a proposal are of members that are accounts: below.
+  stored with.
+
+  A DEFINER's answer (`authSet`) is taken as it is each time the members are needed, and
+  it may hold a key twice: the same whole claim in two members, or one key under two ids
+  or in its two forms. THE KEY THEN COUNTS ONCE, FOR ONE MEMBER: a transaction's claims
+  of one key are one thing a member is paired with (`claims_meet`, below), so its holder
+  is one approval, and the account goes on by its other keys. GIVEN BACK TO THE RECORD
+  (`setDefiner` with none), which never holds one key twice, EACH KEY STAYS ONCE
+  (`each_key_once`): of the members that have one key, the first the key counted by (it
+  may approve, and its id is a current checker's), or the first of them where it counted
+  by none; the others leave, and no code is held for them. The list that stays is then
+  held to the rule of `setRecord`, as every answer given back is. So the approvals the
+  definer answered must be within the approvers that stay: an answer of one key twice
+  that needs two approvals could approve nothing while it was in force, and its giving
+  back is refused with `the approvals needed are from 1 to the number of approvers`.
+  FOUND by the second reading: as first built, an answer that held a key twice met no
+  claims at all, so one repeated key stopped the account for every transaction of its
+  own, and the answer could not be given back. Test 21.
 - ONE KEY IS ONE KEY IN EITHER OF ITS FORMS. A key of a curve has two forms that the
   checkers take, its point compressed (02 or 03, then X) or uncompressed (04, X, Y), and
   they are other bytes. Wherever this service tells keys apart it compares them in ONE
@@ -975,7 +985,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 20), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 21), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -1027,12 +1037,10 @@ one set of members to every `authSet`).
     `verify-br1` carries the flag (here a module that accepts everything), so a P-256 key
     has two checkers; the key under the second one's code alone is taken and that code
     held. The one key under both ids is refused with `the same key is a member twice`,
-    as an account's first record and beside the stored key by the control rule. A
-    definer that answers it twice, beside a key it answers once: that key's claim
-    approves nothing, and the answer does not become the record; handed to a definer
-    that answers the same without the second of the two, the key approves. Then
+    as an account's first record and beside the stored key by the control rule. Then
     `verify-k1` is given other code, and the stored key named again under the id of
-    that code, beside itself, is refused. Nothing of it is stored or held.
+    that code, beside itself, is refused. Nothing of it is stored or held. (A definer's
+    answer that holds a key twice: 21.)
 15. `auth_multi_counts_a_claim_a_transaction_carries_twice_once`. Three accounts under
     the service are the members of a team that needs two of them; the first two have the
     same key. That key's claim is one approval, also where the transaction lists it
@@ -1089,6 +1097,17 @@ one set of members to every `authSet`).
     refused as two members with `the same key is a member twice`, beside the stored key
     by the control rule and as an account's first record. The records keep the bytes
     they were given.
+21. `auth_multi_counts_a_key_a_definer_answers_twice_once`. On a chain where a P-256 key
+    has two checkers, a definer answers seven members, two of them needed: a key once;
+    one key under the ids of its type's two checkers; the same whole claim twice; and
+    one key under an id that is no checker's and then under its checker's. The key
+    under two ids is one approval by both its claims, and so is the claim answered
+    twice, carried twice. The account goes on: a key answered once with a repeated key,
+    the two repeated keys, and the key under its checker's id with a key answered once
+    are each two approvals. Given back, the record has four members, each key once, the
+    one under two ids by the first and the one under no checker's id by its checker's;
+    the code of the keys that stayed is held and none for a member that left. The
+    record's key is then met by its own whole claim and not under the id that left.
 
 How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
 against the module built from the service as
@@ -1102,9 +1121,9 @@ fault, every key asked for a current checker whether it is in the record or not,
 10 alone, where the record is set again with the key as it is.
 
 14 was run against the module as it was before its rule (the module of 8 to 13): the key
-under both ids was stored, as a first record and beside the stored key; the definer's
-answer that holds it twice approved by the key it holds once, and became the record; the
-stored key was taken a second time under the id of the code held now. The fourth key of
+under both ids was stored, as a first record and beside the stored key, and the stored
+key was taken a second time under the id of the code held now. (As first built it also
+had a definer whose answer holds the key twice, refused whole; that is 21 now.) The fourth key of
 12 did NOT fail there: the id was asked for the key's own type from the start. It fails
 where a fault is put into the service that asks whether the id is that of ANY checker's
 code, of whatever type of key. 15 was run against the module before its mend (the one of
@@ -1128,6 +1147,11 @@ action, the approval by its other form made a proposal's approvals two and the s
 through, and the key was stored in both forms, beside the stored key and as a first
 record. The library's function has its own test, for each type of key
 (`a_key_in_either_form_has_one_compressed_form`, `rust/psibase/src/verifier.rs`).
+
+21 was run against the module of 20, in which a definer's answer that holds a key twice
+met no claims: its three cases of two approvals were refused, the answer was not given
+back (`a member is named twice`), and so the account stayed with its definer and the
+last case was refused too.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1164,6 +1188,9 @@ Said above and shown by no test yet:
   checkers' accounts hold then);
 - of `auth-multi`: a P-256 or P-384 key in both forms (the test's key is K1; the
   library's own test has every type);
+- of a definer's answer to `auth-multi` that holds a key twice: one whose numbers
+  cannot be met by the keys that stay (its giving back is refused); one of its two
+  members a key that may not approve;
 - of `auth-multi`'s approvals: an approver that needs no key (it carries none); an
   approval given another way than in the approver's own transaction or by its own
   proposal (it carries every key of the transaction: "not closed yet", above); more than
@@ -1199,7 +1226,8 @@ built from the service as it was), new among the stored modules
 reading's mend of it (one key, one member): 306,074. With a claim listed twice taken
 once: 306,327. With one key counted as one approver: 306,513. With an approval that
 carries exactly its approver's keys, and through a member team: 311,652. With a key
-taken in either of its forms for one key: 312,838.
+taken in either of its forms for one key: 312,838. With a key a definer answers twice
+counted once: 315,054.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
