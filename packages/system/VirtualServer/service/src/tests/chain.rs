@@ -58,7 +58,7 @@ fn consumption_details(
 // shortfall tracking after consumption, capacity increases, and supply reductions
 /// An account's fuel, asked as that account (the action tells nobody
 /// else), as a read with no transaction, so that asking costs it nothing.
-fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
+pub(super) fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
     let has = psio::from_pssz::<psibase::services::virtual_server::Fuel>(
         &chain
             .run_action(

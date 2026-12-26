@@ -1,0 +1,190 @@
+//! THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS IS BILLED AS
+//! PROCESSOR TIME (doc/consensus/claims-build.md, 4.7;
+//! gofractally/psibase#3275).
+//!
+//! `useCpuSys(user, amount_ns, proof_gas)`: the third argument is billed as
+//! time at the rate the CPU pricing row keeps (picoseconds a unit: the
+//! library's default until `cpu_proof_rate` sets another), added to
+//! `amount_ns` and priced with it. The arithmetic is the library's
+//! (`psibase::claim_gas::billed_time`), held by the library's own test
+//! (`stated_proof_gas_is_billed_as_time_rounded_up_and_clamped`). These
+//! tests hold what THIS SERVICE does with it: which rate it bills at, who
+//! sets the rate, and that the time is priced as the rest of the
+//! transaction's time is.
+//!
+//! WHAT THEY SHOW AND WHAT THEY DO NOT. A chain booted from the packages
+//! runs the C++ build of `Transact`, which hands `useCpuSys` 0 for the
+//! proof gas of every transaction: that build bills no proof gas yet. So
+//! every test here calls `useCpuSys` AS `transact` ITSELF (in a transaction
+//! the producer stages and pays for), with a third argument that is not 0.
+//! They do NOT show that a real transaction with a claim is billed for its
+//! proofs on a packaged chain: that is NOT BUILT until the C++ Transact
+//! reads the budget. (What the Rust build of `Transact` hands is held in the
+//! node's crate: `transact_hands_the_billing_service_the_gas_a_transaction_
+//! states` in `rust/node/psinode-native/tests/system_services.rs`.)
+
+use super::chain::fuel_of;
+use super::helpers::{assert_error, buy_fuel, enable_billing, initial_setup};
+use crate::resource_type::ResourceType;
+use crate::tables::tables::{BufferConfig, RateLimitPricing, RateLimitPricingTable};
+use crate::Wrapper;
+use psibase::claim_gas::{billed_time, DEFAULT_PICOSECONDS_A_UNIT};
+use psibase::services::token_types::TID;
+use psibase::{
+    account, tester::PRODUCER_ACCOUNT, AccountNumber, Chain, ChainEmptyResult, Push, Table,
+};
+
+const ALICE: AccountNumber = account!("alice");
+
+/// The gas the tests state: what a signer that counts its claims states
+/// for one check (`claim_gas::SIGNATURE_CHECK`). At 80 picoseconds a unit
+/// it stands for 4 ms, four of the CPU row's billable units.
+const GAS: u64 = 50_000_000;
+
+/// A pricing row for a rate-limited resource, as the chain holds it.
+fn pricing(chain: &Chain, resource: ResourceType) -> RateLimitPricing {
+    chain
+        .open::<_, RateLimitPricingTable>()
+        .get_index_pk()
+        .get(&resource.as_id())
+        .expect("a pricing row")
+}
+
+/// What the service says `ns` nanoseconds of CPU cost now.
+fn cpu_cost(chain: &Chain, ns: u64) -> Result<u64, psibase::Error> {
+    Ok(Wrapper::push_from(chain, PRODUCER_ACCOUNT)
+        .get_cpu_cost(ns)
+        .get()?
+        .value)
+}
+
+/// A chain that bills, on which alice keeps no buffer: her fuel is what is
+/// bought for her, to the unit, and a charge she cannot pay is refused.
+fn chain_that_bills(chain: &Chain) -> Result<TID, psibase::Error> {
+    let token = initial_setup(chain)?;
+    Wrapper::push_from(chain, ALICE)
+        .conf_buffer(Some(BufferConfig {
+            threshold_percent: 0,
+            capacity: 0,
+        }))
+        .get()?;
+    enable_billing(chain, token)?;
+    Ok(token)
+}
+
+/// `transact` tells the service that alice's transaction ran `ns`
+/// nanoseconds and states `gas` for its proofs: sent as `transact`, in a
+/// transaction the producer stages and pays for.
+fn charge(chain: &Chain, ns: u64, gas: u64) -> ChainEmptyResult {
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, psibase::services::transact::SERVICE)
+        .useCpuSys(ALICE, ns, gas)
+}
+
+/// The service itself sets the rate (a transaction the producer stages).
+fn set_rate(chain: &Chain, ps_per_unit: u64) -> ChainEmptyResult {
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .cpu_proof_rate(ps_per_unit)
+}
+
+// THE STATED GAS IS BILLED AT THE RATE THE CPU ROW KEEPS, ADDED TO THE
+// TIME THE TRANSACTION RAN, AND PRICED WITH IT. `init` wrote the library's
+// default rate. Alice holds exactly what the service itself quotes for the
+// sum (`get_cpu_cost` of `billed_time`): the charge takes all of it. With
+// what the run's own time costs she cannot pay for the same charge, and
+// can pay for one that states nothing.
+// FAULT THIS CATCHES: the third argument dropped or billed at no rate
+// (alice would keep fuel after the first charge, and the second would not
+// be refused); `init` leaving the rate at 0 or at a figure of its own; the
+// proofs' time priced apart from the run's time, by another rule than the
+// one `get_cpu_cost` quotes (her fuel would not come to exactly 0).
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = chain_that_bills(&chain)?;
+    let cpu = pricing(&chain, ResourceType::Cpu);
+    assert_eq!(cpu.proof_ps_per_unit, DEFAULT_PICOSECONDS_A_UNIT);
+    assert!(cpu.proof_ps_per_unit > 0);
+    // (only the CPU row has a use for a rate)
+    assert_eq!(pricing(&chain, ResourceType::Net).proof_ps_per_unit, 0);
+
+    // 1 ns of the run and what the stated gas stands for, as one time
+    let ns = billed_time(1, GAS, cpu.proof_ps_per_unit);
+    let with = cpu_cost(&chain, ns)?;
+    assert!(
+        with > cpu_cost(&chain, 1)?,
+        "the stated gas shows in the price"
+    );
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, ALICE, with).get()?;
+    charge(&chain, 1, GAS).get()?;
+    assert_eq!(fuel_of(&chain, ALICE).value, 0);
+
+    // What the run's own nanosecond costs does not pay for the stated gas,
+    let alone = cpu_cost(&chain, 1)?;
+    assert!(cpu_cost(&chain, ns)? > alone);
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, ALICE, alone).get()?;
+    assert_error(
+        charge(&chain, 1, GAS),
+        "alice has insufficient resource balance",
+    );
+    // and pays for a transaction that states nothing, as it did before.
+    charge(&chain, 1, 0).get()?;
+    assert_eq!(fuel_of(&chain, ALICE).value, 0);
+    Ok(())
+}
+
+// THE RATE IS THE SERVICE'S OWN TO SET, AS ITS OTHER PRICES ARE; A CHANGED
+// RATE CHANGES WHAT THE SAME STATED GAS COSTS; A RATE OF 0 IS ALLOWED AND
+// BILLS NOTHING FOR PROOFS.
+// FAULT THIS CATCHES: the rate set by whoever asks; `cpu_proof_rate` not
+// storing the rate, or storing it in the network's row; the charge billed
+// at the default whatever the row says; a rate of 0 refused, or a charge
+// under it that still bills the stated gas.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = chain_that_bills(&chain)?;
+    let default = pricing(&chain, ResourceType::Cpu).proof_ps_per_unit;
+    assert!(default > 0);
+    let tripled = default * 3;
+
+    // Not the producer, who pays for the staged transaction that sets it.
+    assert_error(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT).cpu_proof_rate(tripled),
+        "Unauthorized",
+    );
+    assert_eq!(
+        pricing(&chain, ResourceType::Cpu).proof_ps_per_unit,
+        default
+    );
+
+    set_rate(&chain, tripled).get()?;
+    assert_eq!(
+        pricing(&chain, ResourceType::Cpu).proof_ps_per_unit,
+        tripled
+    );
+    assert_eq!(pricing(&chain, ResourceType::Net).proof_ps_per_unit, 0);
+    // The same gas costs more than it did, and alice is charged that.
+    let at_default = cpu_cost(&chain, billed_time(1, GAS, default))?;
+    let at_tripled = cpu_cost(&chain, billed_time(1, GAS, tripled))?;
+    assert!(at_tripled > at_default, "{at_tripled} {at_default}");
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, ALICE, at_tripled).get()?;
+    charge(&chain, 1, GAS).get()?;
+    assert_eq!(fuel_of(&chain, ALICE).value, 0);
+
+    // 0: the same charge costs what its nanosecond costs, and no more.
+    set_rate(&chain, 0).get()?;
+    assert_eq!(pricing(&chain, ResourceType::Cpu).proof_ps_per_unit, 0);
+    let alone = cpu_cost(&chain, 1)?;
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, ALICE, alone).get()?;
+    charge(&chain, 1, GAS).get()?;
+    assert_eq!(fuel_of(&chain, ALICE).value, 0);
+    assert_error(
+        charge(&chain, 1, GAS),
+        "alice has insufficient resource balance",
+    );
+    Ok(())
+}

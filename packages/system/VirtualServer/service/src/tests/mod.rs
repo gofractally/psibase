@@ -12,6 +12,7 @@ mod disk_market;
 mod disk_queries;
 mod helpers;
 mod measure;
+mod proof_gas;
 mod query;
 mod resource_providers;
 mod storage;
