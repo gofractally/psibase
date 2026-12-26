@@ -241,6 +241,13 @@ impl Page {
     /// account's record is ([`crate::read`]), each account of it with its
     /// sets of new keys.
     ///
+    /// A key of a set of new keys whose id is 8 zero bytes is refused as a
+    /// key of the record is. The service never stores one: with a key it
+    /// stores the id of code that the key's checker account holds
+    /// (`resolve` in `../service-rs`), and a node stores no code whose id
+    /// is 8 zero bytes (doc/consensus/claims-build.md, 3.1). The refusal is
+    /// for rows that are not of the service's making.
+    ///
     /// A list is never handed on cut short and never read without end: a
     /// page that says the list goes on must list an account and give the
     /// place it ended at, and every account must come after the one listed

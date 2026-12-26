@@ -20,7 +20,10 @@
 //! WHAT THE QUERY SELECTS is what that file's `query` selects, and nothing
 //! else: the sets of new keys that wait for the partner while an account is
 //! frozen (`recoveryRequests`) are not in it, so a record read here says
-//! nothing of them.
+//! nothing of them. WHICH SETS WAIT, by their ids and nothing else of them,
+//! is a query of its own ([`ids_request`], [`read_ids`]), held to
+//! `recovery.requests` of the same file: what is asked by whoever shows how
+//! many wait.
 //!
 //! A RECOVERY PARTNER'S TWO LISTS are asked and read here too, page after
 //! page ([`first_page`], [`Page`]): every account of a partner, and those
@@ -521,4 +524,39 @@ pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
         });
     }
     Ok(Some(record_of!(record)))
+}
+
+// ------------------------------------------- which sets of new keys wait
+
+psio_pql_macros::pql_query! {
+    mod ids,
+    schema = "../schema.bin",
+    scalars(AccountNumber = u64),
+    query = "query ($name: AccountNumber!) { account(name: $name) { recoveryRequests { id } } }",
+}
+
+/// THE ONE MAKER OF THE REQUEST FOR AN ACCOUNT'S SETS OF NEW KEYS BY ID:
+/// the body of the `POST /pql` that asks auth-sig's query service which
+/// sets of new keys wait for the recovery partner of `account` (its
+/// number). The account is the query's one parameter: its number follows
+/// the query. The service answers it to anybody.
+pub fn ids_request(account: u64) -> Vec<u8> {
+    ids::Variables { name: account }
+        .request()
+        .expect("an account's number fits a request")
+}
+
+/// THE ONE READER OF ITS ANSWER: the ids of the sets of new keys that wait,
+/// in the service's order; none of them: no set waits (an account that is
+/// not frozen has none). `Ok(None)`: the service holds no record of the
+/// account. The ids of an account need not be in a row: a set the partner
+/// turned down is gone.
+///
+/// A request the service refused, a field it could not answer and other
+/// definitions are each a refusal, never "no set waits".
+pub fn read_ids(answer: &[u8]) -> Result<Option<Vec<u32>>, NotRecord> {
+    let data: ids::Data = data_of(answer, ids::FIELDS)?;
+    Ok(data
+        .account
+        .map(|record| record.recovery_requests.iter().map(|set| set.id).collect()))
 }

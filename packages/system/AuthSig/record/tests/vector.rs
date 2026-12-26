@@ -15,8 +15,10 @@
 
 mod common;
 
-use auth_sig_record::{read, request, ChangeKind, Key, NotRecord, State, Time};
-use common::{file, hex, name, number, record_of, text, unhex};
+use auth_sig_record::{
+    ids_request, read, read_ids, request, ChangeKind, Key, NotRecord, State, Time,
+};
+use common::{file, hex, member, name, number, record_of, text, u32_of, unhex};
 use serde_json::Value;
 
 fn cases() -> Vec<Value> {
@@ -87,6 +89,87 @@ fn an_accounts_record_is_asked_and_read_as_auth_sigs_own_vector_has_it() {
         1
     );
     assert_eq!(records.iter().filter(|r| r.partner.is_some()).count(), 2);
+}
+
+/// THE FAULTS THIS CATCHES: a request for an account's sets of new keys
+/// that is not, byte for byte, the one the service's own test sent (the
+/// account written into the query and not given as its parameter; another
+/// selection); a reader that counts another number of sets than the
+/// service stores, or tells them in another order; "no record" and "no set
+/// waits" taken for each other.
+#[test]
+fn an_accounts_sets_of_new_keys_are_asked_and_read_by_id_as_the_vector_has_them() {
+    let part = member(member(&file(), "recovery"), "requests").clone();
+    let cases = member(&part, "cases").as_array().expect("`cases`");
+    assert_eq!(cases.len(), 3, "the cases of the file");
+    let mut read = Vec::new();
+    for case in cases {
+        let said = text(case, "name");
+        assert_eq!(
+            hex(&ids_request(number(text(case, "account")))),
+            text(case, "request"),
+            "the request of: {said}"
+        );
+        let ids: Option<Vec<u32>> = member(case, "ids")
+            .as_array()
+            .map(|ids| ids.iter().map(u32_of).collect());
+        assert_eq!(
+            read_ids(&unhex(text(case, "answer"))),
+            Ok(ids.clone()),
+            "the answer of: {said}"
+        );
+        read.push(ids);
+    }
+    // What the cases are there for: no record; a record and no set; two
+    // sets whose ids are not in a row.
+    assert_eq!(read, [None, Some(vec![]), Some(vec![1, 3])]);
+}
+
+/// THE FAULT THIS CATCHES: an answer that tells no set of new keys read as
+/// "no set waits" or as "no record", so that a frozen account whose sets
+/// could not be read is said to have asked for nothing.
+#[test]
+fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
+    let why = read_ids(b"\x01permission denied: only bob is told").unwrap_err();
+    assert_eq!(
+        why,
+        NotRecord::Refused("permission denied: only bob is told".to_string())
+    );
+    assert!(why.permission_denied());
+    assert_eq!(
+        read_ids(&failed("the table could not be read")),
+        Err(NotRecord::Failed {
+            at: "account".to_string(),
+            why: "the table could not be read".to_string()
+        })
+    );
+    assert_eq!(read_ids(&[2]), Err(NotRecord::OtherDefinitions));
+    let answer = |account: &str| {
+        let part = member(member(&file(), "recovery"), "requests").clone();
+        let case = member(&part, "cases")
+            .as_array()
+            .expect("`cases`")
+            .iter()
+            .find(|case| case["account"] == account)
+            .expect("the case")
+            .clone();
+        unhex(text(&case, "answer"))
+    };
+    let two = answer("frank");
+    for bytes in [
+        Vec::new(),
+        vec![3],
+        vec![0, 0, 0, 0, 0],
+        two[..two.len() - 1].to_vec(),
+        [two.as_slice(), &[0]].concat(),
+        // The whole record of an account is not its sets of new keys.
+        unhex(text(&case("alice"), "answer")),
+    ] {
+        match read_ids(&bytes) {
+            Err(NotRecord::NotAnAnswer(_)) => {}
+            other => panic!("{} read as {other:?}", hex(&bytes)),
+        }
+    }
 }
 
 /// `answer` with the `nth` place where the 8 bytes `id` stand made 8 zero
