@@ -698,6 +698,118 @@ fn the_writes_of_a_service_that_would_change_both() {
     assert_eq!(code_hashes(&header7), Some(vec![stored_hash(&other)]));
 }
 
+/// A SERVICE'S WRITE OF THE STATUS ROW LEAVES THE CONSENSUS IN OFFICE AS
+/// IT IS (doc/consensus/claims-build.md, 4.3, "Where limits are held").
+/// What is in office (`consensus.current`: the producers, the verify
+/// services, the limits for proofs that the signatures of blocks are
+/// checked under) is the node's to write, where a change ends and where a
+/// block announces its verify services. A service asks for a CHANGE
+/// (`consensus.next`), and what it asks is held there. Outside the first
+/// block a put of the status row whose `consensus.current` is not the
+/// row's as it was is refused, whatever it has as the change.
+///
+/// Without that a privileged service wrote limits into the consensus in
+/// office that nothing had asked anything of: alone, or with a change
+/// that has them too, which the check of a change takes for no change of
+/// the services' side. Each member of the consensus in office is tried
+/// both ways; the limits first, with ones a block could have written and
+/// with ones none could.
+///
+/// AND WHAT A NODE THAT LOADS THE STATE HOLDS AS IN OFFICE IS WHAT THE
+/// HEADERS ANNOUNCED (`BlockAuthState::load_current`, which takes
+/// `consensus.current` of the state and asks nothing of it): with no put
+/// that changes it, it is what a node that followed the chain's headers
+/// holds for the producers in office. Asserted of the block these puts
+/// were tried in; it is this rule that keeps it so, not a check of the
+/// load.
+#[test]
+fn a_service_does_not_write_the_consensus_in_office() {
+    const CURRENT_NOT_WRITTEN: &str =
+        "a service does not write the consensus in office: it asks for a change of it";
+    let x = verify_code(1);
+    let mut node = Producing::new("current-put");
+    let bc = node.start();
+    let status = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap()
+    };
+    let before = status(&bc);
+    assert!(before.consensus.next.is_none());
+    // (the row written again as it is: taken)
+    node.put(&bc, &[Put::Status(status(&bc))]);
+
+    type Change<'a> = &'a dyn Fn(&mut Consensus);
+    let changes: [(&str, Change); 5] = [
+        ("an execution memory more", &|consensus| {
+            consensus.wasmConfig.numExecutionMemories += 1
+        }),
+        ("no stack", &|consensus| {
+            consensus.wasmConfig.vmOptions.max_stack_bytes = 0
+        }),
+        ("other producers", &|consensus| {
+            consensus.data = producers(&["a", "b"], None)
+        }),
+        ("a verify service", &|consensus| {
+            consensus.services.push(psibase::BlockHeaderAuthAccount {
+                codeNum: account("verify-x"),
+                codeHash: stored_hash(&x),
+                vmType: 0,
+                vmVersion: 1,
+            })
+        }),
+        ("finality by one signature", &|consensus| {
+            consensus.aggregateFinality = Some(account("verify-x"))
+        }),
+    ];
+    let refused: Result<(), String> = Err(CURRENT_NOT_WRITTEN.to_string());
+    for (name, change) in changes {
+        // alone
+        let mut row = status(&bc);
+        change(&mut row.consensus.current);
+        assert_ne!(row.consensus.current, before.consensus.current, "{name}");
+        assert_eq!(
+            node.try_put(&bc, &[Put::Status(row.clone())]),
+            refused,
+            "{name}, alone"
+        );
+        // with a change that has it too
+        row.consensus.next = Some(PendingConsensus {
+            consensus: row.consensus.current.clone(),
+            blockNum: row.current.blockNum,
+        });
+        assert_eq!(
+            node.try_put(&bc, &[Put::Status(row)]),
+            refused,
+            "{name}, with a change that has it too"
+        );
+    }
+    assert_eq!(status(&bc).consensus, before.consensus);
+    // What a service may ask is asked as before: a change of the
+    // producers, which leaves the consensus in office as it is
+    node.put(&bc, &[Producing::set_producers(&bc)]);
+    assert_eq!(status(&bc).consensus.current, before.consensus.current);
+    let (header, state) = node.finish(bc);
+    assert!(state.is_some());
+    assert_eq!(
+        header.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a", "b", "c"], None))
+    );
+
+    // The state of that block, loaded as the current one
+    let head = node.chain.get_head_state();
+    let db = Database::new(node.shared.clone(), head.revision.clone().expect("a state"));
+    let _session = db.start_read().unwrap();
+    let loaded = BlockAuthState::load_current(&node.system_context, &db, None).unwrap();
+    let followed = &head.producers.consensus;
+    assert_eq!(
+        (&loaded.services, &loaded.wasm_config),
+        (&followed.services, &followed.wasmConfig)
+    );
+    assert_eq!(loaded.wasm_config, before.consensus.current.wasmConfig);
+}
+
 /// What a node that is sent a header makes of its `newConsensus`
 /// (`BlockHeaderState::next`), on a chain whose consensus is the producer
 /// `a` and the verify service `verify-x`.
