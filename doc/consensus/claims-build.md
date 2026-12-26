@@ -3695,6 +3695,19 @@ before: 4.9). Each can change as is said with it.
      and the six package tests that state a budget for the keys they sign with (five by
      the account their claims still name; `auth-multi`'s, whose claims name ids, by the
      verifier of each key's type).
+     THE TESTER'S PATH UNDER A WRITTEN PAIR IS RUN by one test,
+     `a_test_signs_under_the_pair_its_chain_wrote` (among the tests of the P-384
+     checker's package, `rs-test-VerifyP384`, which sign as an account with a key): the
+     chain's row is written, the tester's head (`Chain::signing_head`) carries the pair
+     written, what the tester states under it is taken, and the budget of the default
+     pair is refused there. (Seen failing with the tester as it was before it read the
+     row: its head carried the default pair.) THAT TEST PASSES WHERE A REAL SIGNER DOES
+     NOT: a signer reads the head from the chain, the chain's answer is `Transact`'s,
+     and the `Transact` of the packages is the C++ build, which answers the default
+     pair whatever the row says (4.2, "The head a signer reads"). The test compares
+     what the chain's own answer and the tester's head NAME and not their pairs; it is
+     to compare the pairs, and sign for the chain's own answer, when that build reads
+     the row.
    - **Who does not yet.** Some signers still state one figure for every claim
      (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
      and `hash_tapos_for(count)`; the three are marked GOING in the library). THE LIST
