@@ -170,8 +170,12 @@ In each of these the header is what tells an ended sign-in from none. On a node 
 must sign in, any other request with an ended token is refused as one with no token is (`401`,
 "sign-in required"), and that refusal carries the header.
 
-**Not on a socket.** A query sent over the open socket of `x-events` is answered on the socket,
-where there is no response header: see the socket, below.
+**On the socket of `x-events`** there is no response header, and the socket is closed instead.
+The token a socket is signed in with (a `token` message) is looked at again each time the socket
+asks a query. One that is no longer a session closes the socket with a close code of its own,
+`4401`, and the reason `invalid_token`; the query is not answered as nobody first. A `token`
+message whose value is no session closes the socket in the same way. The client signs in again
+and opens a new socket.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
@@ -222,9 +226,12 @@ other account's:
 - The producers' two accounts (`prods-weak`, `prods-strong`) are entered by enough of the
   producers, each with its own account's keys. A change of the producers, or of a producer's
   keys, does not move the number of either account.
-- The open socket of `x-events`: the account is taken from the token once, when the socket is
-  opened or the token is sent on it. What was subscribed then goes on being delivered after the
-  token has ended, until the socket closes. (Queries sent over the socket are checked each time.)
+- The open socket of `x-events`, while it only listens: the account is taken from the token
+  when the socket is opened or the token is sent on it, and what was subscribed then goes on
+  being delivered after the token has ended, until the socket closes
+  (https://github.com/gofractally/psibase/issues/3381). The socket is closed at its next query,
+  as said above. A socket that was signed in when it was opened, by a header or a cookie, keeps
+  no token: its queries are read as nobody, and nothing closes it.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 
