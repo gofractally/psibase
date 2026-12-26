@@ -20,19 +20,28 @@ export interface WireAction {
     /** The method's argument as its service packed it: lowercase hex. */
     data: string;
 }
+/**
+ * A KEY OF A LAYER'S SET, as the dock is told it: THE ID OF THE CODE THAT CHECKS ITS SIGNATURES (`checker`: the 8
+ * bytes a claim for the key carries) beside the key as that code reads it (`data`). Both lowercase hex, as every
+ * byte on this wire. An id names no account: no verify service's name crosses here, and nothing joins the two.
+ */
+export interface WireKey {
+    checker: string;
+    data: string;
+}
 /** A plugin's answer to `wrap`, as the dock is told it. */
 export type WireAnswer =
     | { kind: "parent-actions"; actions: WireAction[] }
-    | { kind: "keys"; keys: { service: string; data: string }[]; needed: number }
+    | { kind: "keys"; keys: WireKey[]; needed: number }
     | { kind: "refused"; reason: string }
     | { kind: "ask"; path: string };
 
 /**
  * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
  * AN ACCOUNT (the one acted as, its parent, a rung of the stack, an action's sender) is `accountNamePattern`: a name
- * may begin with a digit. A SERVICE (an action's, a key's verify service) is held to an app's name (`appNamePattern`:
- * the same, and a letter first), as the dock holds the service of every action it is handed and the broker every
- * service it loads a plugin of or takes evidence for (`valid_app`).
+ * may begin with a digit. A SERVICE (an action's) is held to an app's name (`appNamePattern`: the same, and a letter
+ * first), as the dock holds the service of every action it is handed and the broker every service it loads a
+ * plugin of or takes evidence for (`valid_app`). (A key's checker is no name: `CHECKER_BYTES`, below.)
  */
 const ACCOUNT = accountNamePattern;
 const SERVICE = appNamePattern;
@@ -67,6 +76,10 @@ export const workingOf = (service: string, said: unknown, headline: (said: unkno
 };
 export const MAX_DATA = 256 * 1024;
 export const MAX_SAID = 64 * 1024;
+/** How long the id of a checker's code is: the 8 bytes a claim carries (the beginning of the hash of the code). */
+const CHECKER_BYTES = 8;
+/** The members of a key as an auth plugin answers one (host:types `claim`): these two and no other. */
+const KEY_MEMBERS: readonly string[] = ["checker", "rawData"];
 
 export const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 export const fromHex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -128,10 +141,14 @@ export const answerOf = (said: unknown): WireAnswer => {
     if (v.tag === "keys") {
         const set = v.val as { keys?: unknown; needed?: unknown } | null;
         if (!set || !Array.isArray(set.keys) || set.keys.length > 32 || typeof set.needed !== "number" || !Number.isInteger(set.needed)) return not;
-        const keys: { service: string; data: string }[] = [];
-        for (const key of set.keys as { verifyService?: unknown; rawData?: unknown }[]) {
-            if (!key || !isService(key.verifyService) || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
-            keys.push({ service: key.verifyService, data: toHex(key.rawData) });
+        const keys: WireKey[] = [];
+        for (const key of set.keys as { checker?: unknown; rawData?: unknown }[]) {
+            // A KEY'S CHECKER IS THE ID OF ITS CODE: exactly 8 bytes, as bytes. A NAME IS NOT READ AS ONE, in the
+            // record as it was (`verifyService`), where the id belongs, or beside it: an id names no account, and a
+            // key told with a name could show one account and be checked by another's code.
+            if (!key || typeof key !== "object" || !Object.keys(key).every((member) => KEY_MEMBERS.includes(member))) return not;
+            if (!(key.checker instanceof Uint8Array) || key.checker.length !== CHECKER_BYTES || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
+            keys.push({ checker: toHex(key.checker), data: toHex(key.rawData) });
         }
         return { kind: "keys", keys, needed: set.needed };
     }

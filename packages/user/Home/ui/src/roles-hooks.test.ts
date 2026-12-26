@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -314,5 +314,22 @@ describe("where an account stands: an owner's name, by the tree's shared rules (
             owned("root", not);
             expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
         }
+    });
+});
+
+// A LAYER'S SET OF KEYS (gofractally/psibase#3275). Each key was made ONE TEXT here, a verify service's name joined to
+// the key. A key's checker is the id of the code that checks it, 8 bytes beside the key: the record is carried as the
+// supervisor's frame told it, and an id is never a name.
+describe("a layer's set of keys (roles-hooks wrap): the records as the supervisor's frame told them", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "alice", service: "tokens", method: "credit", data: "01" };
+    const told = (keys: unknown) => connectRolesSend(() => Promise.resolve({ service: "auth-sig", answer: { kind: "keys", keys, needed: 1 } }));
+    it("each key is carried as it came: the id of its checker's code in one member, the key in the other", async () => {
+        told([{ checker: "98a79e4eef215b72", data: "0203" }]);
+        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { keys: [{ checker: "98a79e4eef215b72", data: "0203" }], needed: 1 } });
+    });
+    it("a key told with a verify service's name is no set of keys: the layer's answer could not be read, and nothing is signed with it", async () => {
+        told([{ service: "verify-sig", data: "0203" }]);
+        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { refused: "" } });
     });
 });

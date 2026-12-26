@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, roleKeysOf, type RoleKey, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
-import { story as roles } from "./roles-story";
+import { story as roles, storyKey } from "./roles-story";
 
 const acme: Entered = { account: "acme-treasury", name: "Acme Treasury", level: "approve" };
 const payroll: Entered = { account: "payroll", name: "Payroll", level: "approve", ownedBy: "acme-treasury" };
@@ -164,6 +164,12 @@ describe("the Roles section and who pays", () => {
 const union: Entered = { account: "dockers-union", name: "Dockers Union", level: "approve" };
 const pay: Action = { sender: "", service: "wallet", method: "pay", data: { to: "printer", amount: 500 } };
 
+/** The ids of two checkers' code, and keys: three under the first id, one of them (`other`) also under the second; two the sets do not name. */
+const CODE = "98a79e4eef215b72";
+const OTHER_CODE = "93a44bbb96c75121";
+const [a, b, c, x, y]: RoleKey[] = ["01", "02", "03", "0a", "0b"].map((data) => ({ checker: CODE, data }));
+const other: RoleKey = { checker: OTHER_CODE, data: a.data };
+
 /** The stack unwound as the dock unwinds it, with every page's Continue pressed at once (what the dummy's pages answer), until a layer answers keys. */
 const drive = async (person: string, path: Entered[], actions: Action[], asked: string[] = []) => {
     let relay = relayStart(person, path, actions)!;
@@ -172,8 +178,8 @@ const drive = async (person: string, path: Entered[], actions: Action[], asked: 
         asked.push(`${account}<${parentOf(relay) ?? ""}`);
         const said = await roles.wrap(account, relaySends(relay), parentOf(relay));
         // (A page: the shared account's and the union's answer their one action around the whole; a person's own answers their key.)
-        const answer: Answer = "answer" in said ? said.answer : account === person ? { keys: [`key-of-${person}`], needed: 1 } : { parentActions: [{ sender: "", service: said.page.service, method: "propose", data: { account, actions: relaySends(relay) } }] };
-        if (!("parentActions" in answer)) return { relay, keys: answer as { keys: string[]; needed: number } };
+        const answer: Answer = "answer" in said ? said.answer : account === person ? { keys: [storyKey(person)], needed: 1 } : { parentActions: [{ sender: "", service: said.page.service, method: "propose", data: { account, actions: relaySends(relay) } }] };
+        if (!("parentActions" in answer)) return { relay, keys: answer as { keys: RoleKey[]; needed: number } };
         relay = relayOn(relay, answer.parentActions)!;
     }
 };
@@ -187,7 +193,7 @@ describe("a send in a role unwinds the stack the person entered: each account's 
         // Each layer was handed what the one before answered, with its own account written as the sender.
         expect(relay.handed.map((h) => `${h[0].sender}>${h[0].service}`)).toEqual(["dockers-union>wallet", "acme-treasury>union-vote", "alice>auth-roles"]);
         expect(relaySends(relay)).toHaveLength(1);
-        expect(keysToSign(keys, await roles.vaultHolds(keys.keys, "alice", "alice"))).toEqual(["key-of-alice"]);
+        expect(keysToSign(keys, await roles.vaultHolds(keys.keys, "alice", "alice"))).toEqual([storyKey("alice")]);
         // What the app asked for did not go out as it was: it waits somewhere.
         expect(relayAnswer(relay)).toBe("proposed");
     });
@@ -209,19 +215,40 @@ describe("a send in a role unwinds the stack the person entered: each account's 
     });
     it("A LAYER HIGHER UP MAY END IT: keys the vault holds, answered by the account in use, and the app's own actions go out", () => {
         const relay = relayStart("alice", [acme], [pay])!;
-        expect(keysToSign({ keys: ["k-acme-1", "k-acme-2"], needed: 1 }, ["k-acme-2"])).toEqual(["k-acme-2"]);
+        expect(keysToSign({ keys: [a, b], needed: 1 }, [b])).toEqual([b]);
         expect(relaySends(relay)).toEqual([{ ...pay, sender: "acme-treasury" }]);
         expect(relayAnswer(relay)).toBe("sent");
     });
     it("THE VAULT HOLDS TOO FEW: nothing to sign with, whatever else it holds", () => {
-        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["a"])).toBeUndefined();
-        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["a", "x", "y"])).toBeUndefined();
-        expect(keysToSign({ keys: ["a", "a"], needed: 2 }, ["a"])).toBeUndefined();
-        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["c", "a", "b"])).toEqual(["a", "b"]);
+        expect(keysToSign({ keys: [a, b, c], needed: 2 }, [a])).toBeUndefined();
+        expect(keysToSign({ keys: [a, b, c], needed: 2 }, [a, x, y])).toBeUndefined();
+        expect(keysToSign({ keys: [a, { ...a }], needed: 2 }, [a])).toBeUndefined();
+        expect(keysToSign({ keys: [a, b, c], needed: 2 }, [c, { ...a }, b])).toEqual([a, b]);
         // A set that makes no sense is satisfied by nothing.
-        expect(keysToSign({ keys: ["a"], needed: 0 }, ["a"])).toBeUndefined();
-        expect(keysToSign({ keys: ["a"], needed: 2 }, ["a"])).toBeUndefined();
+        expect(keysToSign({ keys: [a], needed: 0 }, [a])).toBeUndefined();
+        expect(keysToSign({ keys: [a], needed: 2 }, [a])).toBeUndefined();
         expect(keysToSign({ keys: [], needed: 0 }, [])).toBeUndefined();
+    });
+    // (gofractally/psibase#3275) A key came as ONE TEXT, a verify service's name joined to the key. It comes as the
+    // id of the code that checks it (8 bytes) beside the key, and the chain counts a claim for a key only where both
+    // are equal: the same key bytes under another id is ANOTHER KEY.
+    it("THE SAME KEY BYTES UNDER ANOTHER CHECKER'S CODE IS ANOTHER KEY: two of a set are two, and holding the one is not holding the other", () => {
+        expect(keysToSign({ keys: [a, other], needed: 2 }, [other, a])).toEqual([a, other]);
+        expect(keysToSign({ keys: [a], needed: 1 }, [other])).toBeUndefined();
+    });
+    it("a layer's keys are read as the records they are: the id's 16 hex digits and the key's, lowercase; anything else is no set of keys", () => {
+        expect(roleKeysOf([{ checker: CODE, data: "0203" }, { checker: OTHER_CODE, data: "04" }])).toEqual([{ checker: CODE, data: "0203" }, { checker: OTHER_CODE, data: "04" }]);
+        const not: [string, unknown][] = [
+            ["a key as it was told before: a verify service's name beside it", [{ service: "verify-sig", data: "0203" }]],
+            ["a name where the id belongs", [{ checker: "verify-sig", data: "0203" }]],
+            ["an id of 7 bytes", [{ checker: CODE.slice(2), data: "0203" }]],
+            ["an id of 9 bytes", [{ checker: `${CODE}00`, data: "0203" }]],
+            ["an id in upper case", [{ checker: CODE.toUpperCase(), data: "0203" }]],
+            ["a key in upper case", [{ checker: CODE, data: "0A" }]],
+            ["one key that cannot be read among those that can", [a, { checker: "verify-sig", data: "0203" }]],
+            ["no list", { checker: CODE, data: "0203" }],
+        ];
+        for (const [what, said] of not) expect(roleKeysOf(said), what).toBeUndefined();
     });
     it("the person has no parent: an action answered for one has nobody to send it", async () => {
         const { relay } = await drive("alice", [acme], [pay]);
