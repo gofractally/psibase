@@ -448,6 +448,94 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(asks({**cookie, **page_of(SERVICE)}), 'ip:' + address)
 
     @testutil.psinode_test
+    def test_cookie_by_another_hosts_page_that_names_no_origin(self, cluster):
+        # A PAGE OF ANOTHER HOST CAN HAVE A BROWSER ASK WITHOUT NAMING ITSELF
+        # (gofractally/psibase#3386, second reading): a picture, a script, a
+        # frame, a fetch in no-cors mode carry the host's cookie and no
+        # Origin. The browser still says whose request it is, in a label no
+        # page's script can set or remove (Sec-Fetch-Site): `same-site` and
+        # `cross-site` are a page of another host. At a host of the node's
+        # own services the cookie on such a request is nobody's
+        # (`nodeSessionUser`, services/system/HttpServerRequest.hpp), and /me
+        # answers with the address's figures.
+        #
+        # What stays the account, by the cookie alone: this host's own page
+        # (`same-origin`), the address bar (`none`), a request with no label
+        # (a program that is no browser), and a link or `location` from
+        # another host's page (a top-level navigation by GET: the answer
+        # goes to the person's own tab, and the page that linked reads
+        # nothing). A token in a header is the account whatever the label.
+        #
+        # AN APP'S HOST IS NOT HELD TO THIS. Every entry into an app is a
+        # navigation from the sign-in page's host, and the supervisor's page
+        # fetches apps' files ahead in no-cors mode, both with the cookie
+        # and no Origin: the last block asks both of an app's host and gets
+        # alice, as before.
+        #
+        # Fails if /me takes the cookie on a request labelled as another
+        # host's page's that is no top-level navigation (every such request
+        # is listed with what it was answered); or if the rule reaches too
+        # far: the labels and the navigation that are to stay the account,
+        # at this host and at an app's.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        address = '203.0.113.61'
+        def asks(headers):
+            api = forwarded_api(a, address)
+            api.session.headers.update(headers)
+            return me(api)['identity']
+        bearer = {'Authorization': 'Bearer ' + token}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        other = 'https://%s.%s' % (SERVICE, a.hostname)
+        def labelled(site, mode=None, dest=None, referer=None):
+            headers = {'Sec-Fetch-Site': site}
+            if mode:
+                headers['Sec-Fetch-Mode'] = mode
+            if dest:
+                headers['Sec-Fetch-Dest'] = dest
+            if referer:
+                headers['Referer'] = referer
+            return headers
+        link = labelled('same-site', 'navigate', 'document', other + '/')
+
+        # The account
+        self.assertEqual(asks(cookie), 'account:alice')
+        self.assertEqual(asks({**cookie, **labelled('same-origin', 'cors', 'empty')}), 'account:alice')
+        self.assertEqual(asks({**cookie, **labelled('none', 'navigate', 'document')}), 'account:alice')
+        self.assertEqual(asks({**cookie, **link}), 'account:alice')
+        self.assertEqual(asks({**cookie, **labelled('cross-site', 'navigate', 'document')}), 'account:alice')
+        self.assertEqual(asks({**bearer, **labelled('same-site', 'no-cors', 'empty', other + '/')}), 'account:alice')
+
+        # Nobody: what a page of another host has a browser ask without an
+        # Origin. A picture, a fetch in no-cors mode, a frame (a navigation,
+        # but not of the person's tab), a page that sends no Referer, and
+        # the same from another site altogether.
+        unnamed = [labelled('same-site', 'no-cors', 'image', other + '/page'),
+                   labelled('same-site', 'no-cors', 'empty', other + '/page'),
+                   labelled('same-site', 'no-cors', 'script', other + '/page'),
+                   labelled('same-site', 'navigate', 'iframe', other + '/page'),
+                   labelled('same-site'),
+                   labelled('cross-site', 'no-cors', 'image'),
+                   labelled('cross-site')]
+        taken = [(headers, who) for headers in unnamed
+                 for who in [asks({**cookie, **headers})] if who != 'ip:' + address]
+        self.assertEqual(taken, [])
+
+        # An app's host: the cookie with no Origin is the account, for the
+        # link that enters the app and for the supervisor's page's fetch of
+        # a file ahead of its use (no-cors, with the cookie)
+        def whoami(headers):
+            api = forwarded_api(a, address)
+            api.session.headers.update(headers)
+            with api.get('/common/whoami', service='explorer') as reply:
+                return reply.status_code, (reply.json().get('account') if reply.status_code == 200 else None)
+        supervisor = 'https://supervisor.%s' % a.hostname
+        self.assertEqual(whoami({**cookie, **labelled('same-site', 'navigate', 'document', supervisor + '/')}), (200, 'alice'))
+        self.assertEqual(whoami({**cookie, **labelled('same-site', 'no-cors', 'empty', supervisor + '/')}), (200, 'alice'))
+
+    @testutil.psinode_test
     def test_failed_trial(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])

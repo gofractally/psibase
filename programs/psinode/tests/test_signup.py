@@ -512,6 +512,117 @@ class TestSignup(unittest.TestCase):
                 taken.append((other['Origin'], 'GET', '/status', status(headers)))
         self.assertEqual(taken, [])
 
+    @testutil.psinode_test
+    def test_guest_cookie_by_another_hosts_page_that_names_no_origin(self, cluster):
+        # A PAGE OF ANOTHER HOST CAN HAVE A BROWSER ASK WITHOUT NAMING ITSELF
+        # (gofractally/psibase#3386, second reading): a picture, a script, a
+        # frame, a fetch in no-cors mode carry this host's cookie and no
+        # Origin. The browser still says whose request it is, in a label no
+        # page's script can set or remove (Sec-Fetch-Site): `same-site` and
+        # `cross-site` are a page of another host. The guest's cookie on
+        # such a request is no guest: /status, the one road of a guest that
+        # a GET reaches, names none.
+        #
+        # What stays the guest, by the cookie alone: this host's own page
+        # (`same-origin`), the address bar (`none`), a request with no label
+        # (a program that is no browser), and a link or `location` from
+        # another host's page (a top-level navigation by GET: the answer
+        # goes to the person's own tab, and the page that linked reads
+        # nothing). A token in a header is the guest whatever the label.
+        #
+        # Fails if /status names the guest of a cookie on a request labelled
+        # as another host's page's that is no top-level navigation (every
+        # such request is listed with what it was answered), or if the rule
+        # reaches the requests that are to stay the guest's.
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True}) as reply:
+            reply.raise_for_status()
+        token, guest = guest_session(a)
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        speaking = {'Authorization': 'Bearer ' + token}
+        other = 'https://tokens.%s' % a.hostname
+        def labelled(site, mode=None, dest=None, referer=None):
+            headers = {'Sec-Fetch-Site': site}
+            if mode:
+                headers['Sec-Fetch-Mode'] = mode
+            if dest:
+                headers['Sec-Fetch-Dest'] = dest
+            if referer:
+                headers['Referer'] = referer
+            return headers
+        def named(headers):
+            '''The guest /status names'''
+            with a.get('/status', 'x-signup', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                return reply.json().get('guest', '')
+
+        # The guest
+        self.assertEqual(named(cookie), guest)
+        self.assertEqual(named({**cookie, **labelled('same-origin', 'cors', 'empty')}), guest)
+        self.assertEqual(named({**cookie, **labelled('none', 'navigate', 'document')}), guest)
+        self.assertEqual(named({**cookie, **labelled('same-site', 'navigate', 'document', other + '/')}), guest)
+        self.assertEqual(named({**cookie, **labelled('cross-site', 'navigate', 'document')}), guest)
+        self.assertEqual(named({**speaking, **labelled('same-site', 'no-cors', 'empty', other + '/')}), guest)
+
+        # No guest: what a page of another host has a browser ask without an
+        # Origin. A picture, a fetch in no-cors mode, a script, a frame (a
+        # navigation, but not of the person's tab), a page that sends no
+        # Referer, and the same from another site altogether.
+        unnamed = [labelled('same-site', 'no-cors', 'image', other + '/page'),
+                   labelled('same-site', 'no-cors', 'empty', other + '/page'),
+                   labelled('same-site', 'no-cors', 'script', other + '/page'),
+                   labelled('same-site', 'navigate', 'iframe', other + '/page'),
+                   labelled('same-site'),
+                   labelled('cross-site', 'no-cors', 'image'),
+                   labelled('cross-site')]
+        taken = [(headers, who) for headers in unnamed
+                 for who in [named({**cookie, **headers})] if who != '']
+        self.assertEqual(taken, [])
+
+    @testutil.psinode_test
+    def test_arrival_goes_by_the_signups_own_cookie(self, cluster):
+        # /arrival tells the invite's page where its visitor was going. That
+        # page is on another host (invite.<network>) and asks by a GET
+        # across origins with credentials: it names its Origin, and what
+        # says whose sign-up it is is this service's own cookie for the
+        # sign-up's ticket, not a session. So the rule that a session cookie
+        # with a request naming another origin is nobody
+        # (gofractally/psibase#3386) is not on this road: the road is
+        # answered before any session is read.
+        #
+        # Held here, on a node: the invite's page is answered, with its
+        # origin named as the one that may read the answer with credentials,
+        # as a browser sends the request (its labels) and whatever other
+        # cookie of this host goes with it (a guest's session); a page of
+        # any other host is refused. That the answer carries the
+        # destination for the sign-up's own cookie needs an invite, which
+        # needs a chain that bills: the service's own test holds that
+        # (packages/local/XSignup/test, "where the visitor was going is
+        # carried from the first request to the arrival").
+        #
+        # Fails if the invite's page is refused or is not named as the
+        # reader, with or without a session's cookie beside its request.
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True}) as reply:
+            reply.raise_for_status()
+        token, _ = guest_session(a)
+        invite_page = 'https://invite.%s' % a.hostname
+        as_a_browser = {'Origin': invite_page, 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'cors',
+                        'Sec-Fetch-Dest': 'empty', 'Referer': invite_page + '/'}
+        for more in [{}, {'Cookie': '__Host-SESSION=' + token}]:
+            with a.get('/arrival?invite=1', 'x-signup', headers=dict(as_a_browser, **more)) as reply:
+                self.assertEqual(reply.status_code, 200, (more, reply.text))
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), invite_page, more)
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Credentials'), 'true', more)
+                # (no invite 1 was made here: there is no destination to tell)
+                self.assertIsNone(reply.json().get('next'), more)
+        for origin in ['https://tokens.%s' % a.hostname, 'https://x-signup.%s' % a.hostname, 'null']:
+            with a.get('/arrival?invite=1', 'x-signup', headers={'Origin': origin, 'Cookie': '__Host-SESSION=' + token}) as reply:
+                self.assertEqual(reply.status_code, 403, origin)
+                self.assertNotIn('Access-Control-Allow-Origin', reply.headers, origin)
+
 if __name__ == '__main__':
     testutil.main()
 # What an admin sets in the node's vault as the stand-in provider's client secret
