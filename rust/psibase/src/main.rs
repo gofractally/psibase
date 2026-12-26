@@ -2025,8 +2025,10 @@ async fn upload_steps(
         ),
         Some(action) => {
             send_actions(args, client, vec![action]).await?;
+            // Large uploads can print a shortened trace without a final
+            // newline. Keep the verified folder receipt on its own line.
             println!(
-                "Uploaded. {account}{} is now folder {}",
+                "\nUploaded. {account}{} is now folder {}",
                 folder.path, plan.id
             );
         }
