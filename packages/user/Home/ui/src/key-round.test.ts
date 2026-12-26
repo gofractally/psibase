@@ -5,8 +5,9 @@
 //   a. WHEN THE TAB IS TAKEN WITH NOBODY PRESSING: once for an account in a tab, only while somebody is signed in, the
 //      dock's two keepers agree, and the app whose call it was is in front. After that only by the press in the
 //      dock's own note.
-//   b. WHAT LETS "ONCE" GO: the supervisor's frame saying this device signed a transaction, and nothing else. Not the
-//      round, not a page load, not another app in front, not anything a page says.
+//   b. WHAT LETS "ONCE" GO: the supervisor's frame saying this device signed a transaction while that account is the
+//      one signed in, and nothing else. Not the round, not a page load, not another app in front, not another account
+//      in between or signing, not anything a page says. The tab keeps EVERY account it was taken for (a list).
 //   c. WHERE THE TAB GOES AND COMES BACK TO: the network's sign-in page, and the dock's own place. Nothing of the
 //      frame's word is in the address but the vault's request, in the form of one.
 //
@@ -24,7 +25,7 @@ import { accountName, accountNumber } from "../../../CommonApi/common/packages/c
 import { MESSAGE, PROTOCOL, READY, REQUEST, startCarrier } from "./carry";
 import type { Parted } from "./desk";
 import { type Keeper, placeForRound, takeFragment } from "./kept-fragment";
-import { KEY_MARK, type KeyLead, keepMark, keyLead, keyNote, keyRound, markOf, roundAddress, signedLetsGo } from "./key-round";
+import { KEY_MARK, KEY_MARKS, type KeyLead, keepMark, keyLead, keyNote, keyRound, marksOf, roundAddress, signedLetsGo } from "./key-round";
 
 const SUPERVISOR = "https://supervisor.psibase.localhost";
 const APP = "https://tokens.psibase.localhost";
@@ -53,6 +54,10 @@ const broken = (): Keeper => {
     };
     return { getItem: no, setItem: no, removeItem: no };
 };
+/** One that holds `held` under the mark's key and takes nothing new: every read goes on answering that. */
+const stuck = (held: string): Keeper => ({ getItem: (key) => (key === KEY_MARK ? held : null), setItem: () => undefined, removeItem: () => undefined });
+/** What the mark's key may hold that is NOT a list of accounts (each read as none): the one name of an earlier form, other JSON, a list with something in it that is no name, a list too long, and no JSON at all. */
+const NOT_LISTS = ["alice1", '"alice1"', "{}", '{"0":"alice1"}', "null", "7", "[1]", '["alice1",""]', '["alice1",7]', '[["alice1"]]', JSON.stringify(["x".repeat(65)]), JSON.stringify(Array.from({ length: KEY_MARKS + 1 }, (_, i) => `acct${i}`)), "", "["];
 
 /** An address of the sign-in page, as that page reads one: the page, and each thing its query says. */
 const read = (address: string) => {
@@ -100,44 +105,95 @@ describe("THE ADDRESS OF THE ROUND (`roundAddress`)", () => {
 });
 
 describe("THE RULE (`keyLead`): what the dock does with the frame's word that this device could not sign", () => {
-    const base = { who: READABLE as string | null | undefined, how: "agree" as Parted, front: "tokens" as string | undefined, app: "tokens", mark: null as string | null };
+    const base = { who: READABLE as string | null | undefined, how: "agree" as Parted, front: "tokens" as string | undefined, app: "tokens", marks: [] as string[] };
     const cases: [string, Partial<typeof base>, KeyLead][] = [
         ["somebody is signed in, the keepers agree, the app is in front, and the tab was taken for nobody", {}, "by-itself"],
-        ["the tab was taken for ANOTHER account", { mark: "bob" }, "by-itself"],
-        ["the tab was taken for THIS account already", { mark: READABLE }, "note"],
+        ["the tab was taken for OTHER accounts only", { marks: ["bob", "carol"] }, "by-itself"],
+        ["the tab was taken for THIS account already", { marks: [READABLE] }, "note"],
+        ["the tab was taken for this account, and for others before and since", { marks: ["bob", READABLE, "carol"] }, "note"],
         ["NOBODY is signed in", { who: null }, "nothing"],
-        ["nobody, and the mark is of nobody", { who: null, mark: null }, "nothing"],
+        ["nobody, and the tab was taken for accounts before", { who: null, marks: [READABLE, "bob"] }, "nothing"],
         ["the network has not said who is signed in", { who: undefined }, "nothing"],
         ["the supervisor's frame has not said who it runs as", { how: "unknown" }, "nothing"],
         ["this device's supervisor is entered as NOBODY", { how: "nobody" }, "nothing"],
         ["this device's supervisor is entered as ANOTHER account", { how: "another" }, "nothing"],
         ["NO APP is in front (the dock's own page)", { front: undefined }, "nothing"],
         ["ANOTHER APP is in front: the one whose call it was is behind", { front: "chat" }, "nothing"],
-        ["behind, and the tab was taken for this account already: no note either", { front: "chat", mark: READABLE }, "nothing"],
-        ["the keepers differ, and the tab was taken for this account already: no note either", { how: "nobody", mark: READABLE }, "nothing"],
+        ["behind, and the tab was taken for this account already: no note either", { front: "chat", marks: [READABLE] }, "nothing"],
+        ["the keepers differ, and the tab was taken for this account already: no note either", { how: "nobody", marks: [READABLE] }, "nothing"],
     ];
     for (const [what, change, does] of cases) it(`${what}: ${does}`, () => expect(keyLead({ ...base, ...change })).toBe(does));
 });
 
 describe("THE MARK OF `ONCE`, kept in the tab", () => {
-    it("is the account's name, read back; a storage that kept nothing, or none, says so", () => {
+    it("is THE LIST OF THE ACCOUNTS the tab was taken for, the oldest first, read back; an account kept again is in it once, as its newest; a storage that kept nothing, or none, says so", () => {
         const keeper = tab();
-        expect(markOf(keeper)).toBeNull();
+        expect(marksOf(keeper)).toEqual([]);
         expect(keepMark(keeper, READABLE)).toBe(true);
-        expect([markOf(keeper), keeper.getItem(KEY_MARK)]).toEqual([READABLE, READABLE]);
+        expect([marksOf(keeper), keeper.getItem(KEY_MARK)]).toEqual([[READABLE], JSON.stringify([READABLE])]);
+        expect(keepMark(keeper, "bob")).toBe(true);
+        expect(marksOf(keeper)).toEqual([READABLE, "bob"]);
+        expect(keepMark(keeper, READABLE)).toBe(true);
+        expect(marksOf(keeper)).toEqual(["bob", READABLE]);
         expect([keepMark(deaf(), READABLE), keepMark(broken(), READABLE), keepMark(undefined, READABLE)]).toEqual([false, false, false]);
-        expect([markOf(broken()), markOf(undefined)]).toEqual([null, null]);
+        expect([marksOf(broken()), marksOf(undefined)]).toEqual([[], []]);
     });
 
-    it("IS LET GO BY THE FRAME'S WORD THAT THIS DEVICE SIGNED, and only where that is the dock's account's doing", () => {
+    it(`HOLDS ${KEY_MARKS} ACCOUNTS AT MOST: one more lets THE OLDEST go, which is then an account the tab was not taken for; every other stays`, () => {
+        expect(KEY_MARKS).toBe(16);
+        const keeper = tab();
+        const names = Array.from({ length: KEY_MARKS + 1 }, (_, i) => `acct${i}`);
+        for (const name of names.slice(0, KEY_MARKS)) keepMark(keeper, name);
+        expect(marksOf(keeper)).toEqual(names.slice(0, KEY_MARKS));
+        expect(keepMark(keeper, names[KEY_MARKS])).toBe(true);
+        expect(marksOf(keeper)).toEqual(names.slice(1));
+        const lead = (who: string) => keyLead({ who, how: "agree", front: "tokens", app: "tokens", marks: marksOf(keeper) });
+        expect([lead(names[0]), lead(names[1]), lead(names[KEY_MARKS])]).toEqual(["by-itself", "note", "note"]);
+    });
+
+    it("WHAT THE KEY HOLDS THAT IS NOT SUCH A LIST IS READ AS NONE", () => {
+        for (const held of NOT_LISTS) {
+            const keeper = tab();
+            keeper.setItem(KEY_MARK, held);
+            expect(marksOf(keeper), JSON.stringify(held)).toEqual([]);
+        }
+    });
+
+    it("WHAT IS NO NAME (empty, or longer than a name is) IS NOT KEPT AS ONE, and the list is as it was", () => {
         const keeper = tab();
         keepMark(keeper, READABLE);
+        expect([keepMark(keeper, ""), keepMark(keeper, "x".repeat(65))]).toEqual([false, false]);
+        // (And the list is as it was: a name that is none did not spoil it.)
+        expect(marksOf(keeper)).toEqual([READABLE]);
+    });
+
+    it("IS LET GO BY THE FRAME'S WORD THAT THIS DEVICE SIGNED, only where that is the dock's account's doing, and ONLY THAT ACCOUNT'S: the others' marks stay", () => {
+        const keeper = tab();
+        for (const name of [READABLE, "bob", "carol"]) keepMark(keeper, name);
         // (Nobody signed in, the network has not said, or this device's supervisor is not the dock's account's: the transaction was not this account's.)
         expect([signedLetsGo(keeper, null, "agree"), signedLetsGo(keeper, undefined, "agree"), signedLetsGo(keeper, READABLE, "nobody"), signedLetsGo(keeper, READABLE, "another"), signedLetsGo(keeper, READABLE, "unknown")]).toEqual([false, false, false, false, false]);
-        expect(markOf(keeper)).toBe(READABLE);
-        expect(signedLetsGo(keeper, READABLE, "agree")).toBe(true);
-        expect(markOf(keeper)).toBeNull();
+        expect(marksOf(keeper)).toEqual([READABLE, "bob", "carol"]);
+        expect(signedLetsGo(keeper, "bob", "agree")).toBe(true);
+        expect(marksOf(keeper)).toEqual([READABLE, "carol"]);
+        // (Signed as an account the tab was not taken for: true, there was none; the others' stay.)
+        expect(signedLetsGo(keeper, "dave", "agree")).toBe(true);
+        expect(marksOf(keeper)).toEqual([READABLE, "carol"]);
+        signedLetsGo(keeper, READABLE, "agree");
+        signedLetsGo(keeper, "carol", "agree");
+        // (The last one let go: nothing is left under the key.)
+        expect([marksOf(keeper), keeper.getItem(KEY_MARK)]).toEqual([[], null]);
         expect([signedLetsGo(broken(), READABLE, "agree"), signedLetsGo(undefined, READABLE, "agree")]).toEqual([true, true]);
+    });
+
+    it("THE WORD COMES WITH EVERY SIGNED TRANSACTION: where the account has no mark, nothing is written in the tab for it", () => {
+        const kept = tab();
+        keepMark(kept, "bob");
+        let writes = 0;
+        const counted: Keeper = { getItem: (key) => kept.getItem(key), setItem: (key, value) => (++writes, kept.setItem(key, value)), removeItem: (key) => (++writes, kept.removeItem(key)) };
+        for (let i = 0; i < 3; ++i) signedLetsGo(counted, READABLE, "agree");
+        expect([writes, marksOf(kept)]).toEqual([0, ["bob"]]);
+        signedLetsGo(counted, "bob", "agree");
+        expect(writes).toBe(1);
     });
 });
 
@@ -182,7 +238,7 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
         for (const given of [{ who: null }, { who: undefined }, { how: "unknown" }, { how: "nobody" }, { how: "another" }, { front: "chat" }, { front: undefined }] as Partial<Facts>[]) {
             const d = dock(given);
             d.keys.heard({ why: "locked", app: "tokens", enter: ENTER });
-            expect([d.went, d.keys.note(), d.drawn(), markOf(d.facts.keeper)], JSON.stringify(given)).toEqual([[], undefined, 0, null]);
+            expect([d.went, d.keys.note(), d.drawn(), marksOf(d.facts.keeper)], JSON.stringify(given)).toEqual([[], undefined, 0, []]);
         }
     });
 
@@ -193,6 +249,21 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
             expect([d.went, d.keys.note()]).toEqual([[], { app: "tokens", why: "no-key" }]);
             d.keys.press();
             expect(d.went.map(read)).toEqual([ROUND]);
+        }
+    });
+
+    it("WHAT THE TAB HOLDS UNDER THE KEY IS NOT A LIST OF ACCOUNTS: read as none, and the tab is taken by itself ONLY where a list could be written in its place and read back; where it could not, the note", () => {
+        for (const held of NOT_LISTS) {
+            // (A tab that goes on answering what it held, whatever is written.)
+            const d = dock({ keeper: stuck(held) });
+            d.keys.heard({ why: "locked", app: "tokens" });
+            expect([d.went, d.keys.note()], JSON.stringify(held)).toEqual([[], { app: "tokens", why: "locked" }]);
+            // (A tab that takes what is written: the list stands in its place, and the tab is taken, once.)
+            const keeper = tab();
+            keeper.setItem(KEY_MARK, held);
+            const w = dock({ keeper });
+            w.keys.heard({ why: "locked", app: "tokens" });
+            expect([w.went.map(read), marksOf(keeper)], JSON.stringify(held)).toEqual([[ROUND], [READABLE]]);
         }
     });
 
@@ -219,9 +290,9 @@ describe("a. THE TAB IS TAKEN WITH NOBODY PRESSING ONCE FOR AN ACCOUNT IN A TAB;
         const keeper = tab();
         keepMark(keeper, "bob");
         const d = dock({ keeper });
-        // (The mark names another account: by itself, for this one.)
+        // (The tab was taken for another account: by itself, for this one.)
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect([d.went.length, markOf(keeper)]).toEqual([1, READABLE]);
+        expect([d.went.length, marksOf(keeper)]).toEqual([1, ["bob", READABLE]]);
         d.keys.shown();
         d.keys.heard({ why: "locked", app: "tokens" });
         expect([d.went.length, d.keys.note()]).toEqual([1, { app: "tokens", why: "locked" }]);
@@ -243,7 +314,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
 
     it("NOT THE ROUND ITSELF, NOT A PAGE LOAD: back in the tab, however often the page is loaded, the next refusal is the note", () => {
         const keeper = takenOnce();
-        expect(markOf(keeper)).toBe(READABLE);
+        expect(marksOf(keeper)).toEqual([READABLE]);
         for (let load = 0; load < 3; ++load) {
             const d = dock({ keeper });
             d.keys.forget();
@@ -260,7 +331,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         expect([d.went, d.keys.note()]).toEqual([[], { app: "chat", why: "locked" }]);
         d.facts.front = "tokens";
         d.keys.heard({ why: "no-key", app: "tokens" });
-        expect([d.went, d.keys.note(), markOf(keeper)]).toEqual([[], { app: "tokens", why: "no-key" }, READABLE]);
+        expect([d.went, d.keys.note(), marksOf(keeper)]).toEqual([[], { app: "tokens", why: "no-key" }, [READABLE]]);
         // (ONE note: the app it was over before has its place back, and the dock is told of each place that changed.)
         expect(d.changed).toEqual(["chat", "chat", "tokens"]);
     });
@@ -271,7 +342,7 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
             const d = dock({ keeper });
             d.keys.heard({ why: "no-key", app: "tokens" });
             d.keys.press();
-            expect([d.went.length, markOf(keeper)], `round ${round}`).toEqual([1, READABLE]);
+            expect([d.went.length, marksOf(keeper)], `round ${round}`).toEqual([1, [READABLE]]);
         }
         const d = dock({ keeper });
         d.keys.heard({ why: "no-key", app: "tokens" });
@@ -284,36 +355,71 @@ describe("b. WHAT LETS `ONCE` GO: the frame's word that this device signed, and 
         d.keys.heard({ why: "no-key", app: "tokens" });
         expect(d.keys.note()).toEqual({ app: "tokens", why: "no-key" });
         d.keys.heard({ why: "", app: "tokens" });
-        expect([d.keys.note(), markOf(keeper), d.changed, d.went]).toEqual([undefined, null, ["tokens", "tokens"], []]);
+        expect([d.keys.note(), marksOf(keeper), d.changed, d.went]).toEqual([undefined, [], ["tokens", "tokens"], []]);
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect([d.went.map(read), markOf(keeper)]).toEqual([[ROUND], READABLE]);
+        expect([d.went.map(read), marksOf(keeper)]).toEqual([[ROUND], [READABLE]]);
+    });
+
+    it("HEARD WITH EVERY SIGNED TRANSACTION, however often: with no note up and no mark of the account nothing is drawn, nobody is moved, and the next refusal takes the tab once as the first did", () => {
+        const d = dock();
+        for (let i = 0; i < 5; ++i) d.keys.heard({ why: "", app: "tokens" });
+        expect([d.went, d.keys.note(), d.drawn(), marksOf(d.facts.keeper)]).toEqual([[], undefined, 0, []]);
+        d.keys.heard({ why: "locked", app: "tokens" });
+        expect(d.went.map(read)).toEqual([ROUND]);
     });
 
     it("SAID OF A PAGE BEHIND ANOTHER it lets go all the same (it is the frame's word of the account, not a page's); said while the keepers differ, or for nobody, it lets nothing go", () => {
         const keeper = takenOnce();
         const behind = dock({ keeper, front: "chat" });
         behind.keys.heard({ why: "", app: "tokens" });
-        expect(markOf(keeper)).toBeNull();
+        expect(marksOf(keeper)).toEqual([]);
         for (const given of [{ how: "nobody" }, { how: "another" }, { how: "unknown" }, { who: null }] as Partial<Facts>[]) {
             const kept = takenOnce();
             const d = dock({ keeper: kept });
             d.keys.heard({ why: "locked", app: "tokens" });
             Object.assign(d.facts, given);
             d.keys.heard({ why: "", app: "tokens" });
-            expect([markOf(kept), d.keys.note()], JSON.stringify(given)).toEqual([READABLE, { app: "tokens", why: "locked" }]);
+            expect([marksOf(kept), d.keys.note()], JSON.stringify(given)).toEqual([[READABLE], { app: "tokens", why: "locked" }]);
         }
     });
 
-    it("THE DOCK STARTS AGAIN AS ANOTHER ACCOUNT: no note is up for it, and the mark still names the account it was made for", () => {
+    it("NOT ANOTHER ACCOUNT IN BETWEEN: taken for one account, the dock starts again as a second and the tab is taken for that one, then as the first again: the first's next refusal is THE NOTE, and nobody is moved", () => {
         const keeper = takenOnce();
         const d = dock({ keeper });
         d.keys.heard({ why: "locked", app: "tokens" });
         d.keys.forget();
         d.facts.who = "bob";
-        expect([d.keys.note(), markOf(keeper)]).toEqual([undefined, READABLE]);
-        // (For the other account the tab was not taken: once, for it.)
+        // (No note is up for the second account, and the first's mark stands.)
+        expect([d.keys.note(), marksOf(keeper)]).toEqual([undefined, [READABLE]]);
+        // (For the second account the tab was not taken: once, for it. Both are kept.)
         d.keys.heard({ why: "locked", app: "tokens" });
-        expect([d.went.map(read), markOf(keeper)]).toEqual([[ROUND], "bob"]);
+        expect([d.went.map(read), marksOf(keeper)]).toEqual([[ROUND], [READABLE, "bob"]]);
+        // BACK AS THE FIRST ACCOUNT (the page loaded anew, the same tab), with nothing signed since.
+        const first = dock({ keeper });
+        first.keys.heard({ why: "locked", app: "tokens" });
+        expect([first.went, first.keys.note()]).toEqual([[], { app: "tokens", why: "locked" }]);
+        // (And the second's next refusal is the note as well.)
+        const second = dock({ keeper, who: "bob" });
+        second.keys.heard({ why: "no-key", app: "tokens" });
+        expect([second.went, second.keys.note()]).toEqual([[], { app: "tokens", why: "no-key" }]);
+    });
+
+    it("NOT ANOTHER ACCOUNT SIGNING: signed as the second account lets go the second's mark and LEAVES THE FIRST'S; back as the first, the next refusal is still the note", () => {
+        const keeper = takenOnce();
+        const asSecond = dock({ keeper, who: "bob" });
+        asSecond.keys.heard({ why: "no-key", app: "tokens" });
+        expect([asSecond.went.length, marksOf(keeper)]).toEqual([1, [READABLE, "bob"]]);
+        // (Back from the round as the second account, which then signs a transaction.)
+        const signed = dock({ keeper, who: "bob" });
+        signed.keys.heard({ why: "", app: "tokens" });
+        expect(marksOf(keeper)).toEqual([READABLE]);
+        const asFirst = dock({ keeper });
+        asFirst.keys.heard({ why: "no-key", app: "tokens" });
+        expect([asFirst.went, asFirst.keys.note()]).toEqual([[], { app: "tokens", why: "no-key" }]);
+        // (The second, having signed since, is taken once more.)
+        const secondAgain = dock({ keeper, who: "bob" });
+        secondAgain.keys.heard({ why: "locked", app: "tokens" });
+        expect(secondAgain.went.map(read)).toEqual([ROUND]);
     });
 });
 
@@ -381,7 +487,7 @@ describe("WHO IS HEARD: the frame the dock made, by its window and its origin; a
             // (Neither the refusal nor the word that would let the mark go.)
             p.say(WORD, from);
             p.say({ ...WORD, payload: { kind: "dock-key-needed", session: 3, why: "" } }, from);
-            expect([p.went, p.keys.note(), markOf(keeper), p.told], what).toEqual([[], undefined, READABLE, []]);
+            expect([p.went, p.keys.note(), marksOf(keeper), p.told], what).toEqual([[], undefined, [READABLE], []]);
             p.say(WORD);
             expect(p.keys.note(), what).toEqual({ app: "tokens", why: "no-key" });
         }
@@ -395,6 +501,6 @@ describe("WHO IS HEARD: the frame the dock made, by its window and its origin; a
         p.carry.from(3, "tokens", { type: REQUEST, channel: "c1", action: "dock-key-needed", why: "", session: 3 });
         p.carry.from(3, "tokens", { type: MESSAGE, channel: "c1", payload: { kind: "dock-key-needed", session: 3, why: "" } });
         p.carry.from(3, "tokens", { type: MESSAGE, channel: "tokens:3:c1", payload: { kind: "dock-key-needed", session: 3, why: "locked" } });
-        expect([p.went, p.keys.note(), markOf(keeper), p.told, p.posted.mock.calls.length - before]).toEqual([[], undefined, READABLE, [], 0]);
+        expect([p.went, p.keys.note(), marksOf(keeper), p.told, p.posted.mock.calls.length - before]).toEqual([[], undefined, [READABLE], [], 0]);
     });
 });

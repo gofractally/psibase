@@ -15,15 +15,19 @@
 //
 //   - BY ITSELF, ONCE FOR AN ACCOUNT IN A TAB: the tab goes to the network's sign-in page, in the round that page has
 //     for this (`roundAddress`), and comes back to the dock's own address. That it did is kept in the tab (`KEY_MARK`:
-//     the account's name).
-//   - AFTER THAT (the mark names the account): nobody is taken anywhere. The dock's note is over the app, with the
+//     THE ACCOUNTS it was taken for, a list: a person who goes to another account and back is not taken for the
+//     first a second time).
+//   - AFTER THAT (the account is in the list): nobody is taken anywhere. The dock's note is over the app, with the
 //     reason and ONE press, "Use your passkey", which makes the same round.
 //   - AN APP THAT IS NOT IN FRONT takes nobody anywhere and puts nothing over anything.
 //
-// WHAT LETS THE MARK GO: the supervisor's host saying that this device SIGNED a transaction the person made (`why` "",
-// the same kind), and nothing else. Not the round itself, not a page load, not another app coming to the front, not a
-// clock, and nothing a page says: a second lead by itself costs the person's passkey and a signed transaction in
-// between, and a round that was refused or left never buys another.
+// WHAT LETS AN ACCOUNT'S MARK GO: the supervisor's host saying that this device SIGNED a transaction the person made
+// (`why` "", the same kind) WHILE THAT ACCOUNT IS THE ONE SIGNED IN, and nothing else. It lets go that account's mark
+// and no other's. Not the round itself, not a page load, not another app coming to the front, not another account
+// signing, not a clock, and nothing a page says: a second lead by itself costs the person's passkey and a signed
+// transaction in between, and a round that was refused or left never buys another.
+// (THE LIST'S LIMIT: `KEY_MARKS` accounts. A tab taken for one more lets the oldest go, and that one could then be
+// taken by itself once more: after sixteen other accounts were each taken in the same tab.)
 //
 // NOTHING IS SENT AGAIN: the page was answered before anybody was moved, the round loads every frame anew, and what
 // was being done is done again by the person.
@@ -36,8 +40,13 @@ import type { Keeper } from "./kept-fragment";
 /** Why this device could not sign: the supervisor's two words. */
 export type KeyWhy = "locked" | "no-key";
 
-/** Where the tab keeps the account it was taken to the passkey for, by itself. */
+/** Where the tab keeps the accounts it was taken to the passkey for, by itself: a list of their names as text, the oldest first. */
 export const KEY_MARK = "psibase-home-key-round";
+/** How many accounts that list holds at most: for one more, the oldest is let go. */
+export const KEY_MARKS = 16;
+/** An account as the list holds one: its name as the dock has it (a spelling, or the text of its number), not empty and no longer than this. */
+const NAME_MAX = 64;
+const isName = (name: unknown): name is string => typeof name === "string" && name.length >= 1 && name.length <= NAME_MAX;
 
 /** A request of the vault's frame as the sign-in page takes one. What is not one is not passed on. */
 const ENTER = /^[A-Za-z0-9._~-]{1,512}$/;
@@ -63,43 +72,57 @@ export type KeyLead = "by-itself" | "note" | "nothing";
 /**
  * THE RULE. `who`: the account the dock shows (null or undefined: nobody, or not known yet). `how`: the dock's two
  * keepers (desk.ts `parted`). `front`: the app in front, if any. `app`: the app whose page's call it was (the
- * carrier's word for the channel). `mark`: the account the tab was taken for by itself (`markOf`), or null.
+ * carrier's word for the channel). `marks`: the accounts the tab was taken for by itself (`marksOf`).
  */
-export const keyLead = (now: { who: string | null | undefined; how: Parted; front: string | undefined; app: string; mark: string | null }): KeyLead =>
-    !now.who || now.how !== "agree" || now.front !== now.app ? "nothing" : now.mark === now.who ? "note" : "by-itself";
+export const keyLead = (now: { who: string | null | undefined; how: Parted; front: string | undefined; app: string; marks: readonly string[] }): KeyLead =>
+    !now.who || now.how !== "agree" || now.front !== now.app ? "nothing" : now.marks.includes(now.who) ? "note" : "by-itself";
 
-/** The account the tab was taken to the passkey for, by itself; null: none, or the tab keeps nothing. */
-export const markOf = (keeper: Keeper | undefined): string | null => {
+/**
+ * The accounts the tab was taken to the passkey for, by itself, the oldest first. Empty: none; or the tab keeps
+ * nothing; or WHAT THE KEY HOLDS IS NOT SUCH A LIST (not a list, longer than `KEY_MARKS`, or with something in it
+ * that is no account's name). That is read as none, and nobody is taken by itself for it: `keepMark` must first
+ * write a list in its place and read it back.
+ */
+export const marksOf = (keeper: Keeper | undefined): string[] => {
     try {
-        return keeper?.getItem(KEY_MARK) ?? null;
+        const kept: unknown = JSON.parse(keeper?.getItem(KEY_MARK) ?? "[]");
+        return Array.isArray(kept) && kept.length <= KEY_MARKS && kept.every(isName) ? kept : [];
     } catch {
-        return null;
+        return [];
     }
 };
 
 /**
- * Keeps in the tab that it is taken for `who` now. False: THE TAB KEPT NOTHING (read back: a storage may take nothing
- * and say nothing), and then nobody is taken anywhere by itself: without the mark "once" could not be held.
+ * Keeps in the tab that it is taken for `who` now: `who` is the list's newest, and of more than `KEY_MARKS` the
+ * oldest are let go. False: THE TAB DID NOT KEEP IT (read back: a storage may take nothing and say nothing), and then
+ * nobody is taken anywhere by itself: without the mark "once" could not be held.
  */
 export const keepMark = (keeper: Keeper | undefined, who: string): boolean => {
-    if (!keeper) return false;
+    if (!keeper || !isName(who)) return false;
     try {
-        keeper.setItem(KEY_MARK, who);
-        return keeper.getItem(KEY_MARK) === who;
+        keeper.setItem(KEY_MARK, JSON.stringify([...marksOf(keeper).filter((name) => name !== who), who].slice(-KEY_MARKS)));
+        return marksOf(keeper).includes(who);
     } catch {
         return false;
     }
 };
 
 /**
- * THE FRAME SAID A TRANSACTION WAS SIGNED on this device (`why` ""). The mark is let go only where that is the dock's
- * account's doing: somebody is signed in and this device's supervisor is entered as them (`how` "agree"). True: it
- * was let go (or there was none), and the dock's note for it, if one is up, comes down.
+ * THE FRAME SAID A TRANSACTION WAS SIGNED on this device (`why` ""). A mark is let go only where that is the dock's
+ * account's doing: somebody is signed in and this device's supervisor is entered as them (`how` "agree"); and it is
+ * THAT ACCOUNT'S mark alone, the others' stay. True: it was let go (or there was none), and the dock's note for the
+ * account, if one is up, comes down. (Said for every signed transaction: nothing is written where the account has
+ * no mark.)
  */
 export const signedLetsGo = (keeper: Keeper | undefined, who: string | null | undefined, how: Parted): boolean => {
     if (!who || how !== "agree") return false;
     try {
-        keeper?.removeItem(KEY_MARK);
+        const marks = marksOf(keeper);
+        if (marks.includes(who)) {
+            const left = marks.filter((name) => name !== who);
+            if (left.length) keeper?.setItem(KEY_MARK, JSON.stringify(left));
+            else keeper?.removeItem(KEY_MARK);
+        }
     } catch {
         // No such storage: nothing was kept.
     }
@@ -138,7 +161,7 @@ export const keyRound = (deps: {
     press(): void;
     /** The note that is up: over which app, and why. */
     note(): { app: string; why: KeyWhy } | undefined;
-    /** The dock starts again (another account, or nobody): no note is up. The mark stays: it names its account. */
+    /** The dock starts again (another account, or nobody): no note is up. The marks stay: each names its account. */
     forget(): void;
     /** The page is shown again as it was while it was leaving (Back, in a browser that kept the page). */
     shown(): void;
@@ -162,7 +185,7 @@ export const keyRound = (deps: {
             }
             // (The tab is leaving: the frame may say it for each call that failed, and the tab is sent once.)
             if (going) return;
-            const lead = keyLead({ who, how, front: deps.front(), app: said.app, mark: markOf(keeper) });
+            const lead = keyLead({ who, how, front: deps.front(), app: said.app, marks: marksOf(keeper) });
             if (lead === "nothing") return;
             // (Where the tab kept nothing, nobody is taken by itself: the note, with its press.)
             if (lead === "by-itself" && keepMark(keeper, who!)) return go(said.enter);

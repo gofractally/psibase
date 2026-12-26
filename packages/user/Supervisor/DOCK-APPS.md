@@ -726,8 +726,11 @@ entered as that account, and YOUR APP IS IN FRONT:
   ("Your vault is locked on this device." / "This device has no key for
   <account>.") with ONE press, "Use your passkey", which makes the same
   round. Your page under it is not drawn and takes no press.
-- "Once" starts again only when the supervisor's host says that this
-  device SIGNED a transaction the person made in a page the dock carries.
+- "Once" starts again for an account only when the supervisor's host says
+  that this device SIGNED a transaction the person made in a page the dock
+  carries, while that account is the one signed in. The host says so for
+  every such transaction and keeps no count: "once" is held by the dock,
+  in each tab.
 
 **On your own host nobody leads.** The same answer; no word is said to
 anybody. (An app is used in the dock, gofractally/psibase#2892.)
@@ -757,14 +760,24 @@ a. **Straight from the app's call, or only after a press in the dock?**
    another takes nobody anywhere and puts nothing over anything.
    (`Home/ui/src/key-round.test.ts`, groups "THE RULE" and "a.")
 b. **How often can an app set it off?** Once for an account in a tab. The
-   mark is let go ONLY by the host's word that a transaction of the
-   account was signed on this device, so a second move with nobody
-   pressing costs the person's passkey and a signed transaction in
-   between. A refused or abandoned round never buys another; nor does a
-   page load, another app coming to the front, or anything a page says.
-   The mark is the account's, not the app's: a second app does not get a
-   "once" of its own. A tab that can keep nothing is never taken without
-   a press. (`key-round.test.ts`, group "b."; what says "signed":
+   tab keeps EVERY account it was taken for (a list), and an account's
+   mark is let go ONLY by the host's word that a transaction was signed on
+   this device while that account is the one signed in, so a second move
+   with nobody pressing costs the person's passkey and a signed
+   transaction in between. A refused or abandoned round never buys
+   another; nor does a page load, another app coming to the front,
+   another account signed in to in between (taken for A, then for B, then
+   A again: the note, and no move), another account signing (that lets go
+   its own mark and no other), or anything a page says. The mark is the
+   account's, not the app's: a second app does not get a "once" of its
+   own. A tab that can keep nothing, or that holds something under the
+   mark's name that is no such list and cannot be overwritten, is never
+   taken without a press. The host keeps no count of what it said: it
+   serves every tab, and says "signed" for every transaction the person
+   made in a page the dock carries (never for one sent in the background,
+   never to a page the dock does not carry, never where the vault
+   refused). (`key-round.test.ts`, groups "THE MARK OF `ONCE`" and "b.";
+   what says "signed":
    `Supervisor/ui/src/host/host-key-needed.test.ts`, the last group.)
 c. **What does the app's waiting call get?** It was answered `key-needed`
    BEFORE anybody is moved; the round is a top-level move, every frame is
@@ -820,6 +833,10 @@ And by who is hostile:
 9. The other places that find the vault locked (sealing, an app's own
    keys, a key ask, a question about a background transaction) give their
    words and no lead.
+10. The tab's list of accounts it was taken for holds 16. A tab taken for
+    a seventeenth lets the oldest go, and that account could then be taken
+    once more with nobody pressing and nothing signed: only after sixteen
+    other accounts were each signed in to and taken in the same tab.
 
 ## Rules that do not change
 

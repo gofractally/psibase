@@ -148,8 +148,10 @@ export type Payload =
      * call, and never for a transaction sent in the background. `enter`: the request of the vault's frame for its own
      * page, where the browser keeps the vault apart under these pages, as it came and in the form of one. No account
      * is named: it is the dock's own. The dock leads the person to their passkey (Home `key-round.ts`).
-     * `why` "": A TRANSACTION OF THE ACCOUNT WAS SIGNED on this device for a page the dock carries. Said once after
-     * this host started, and once after each refusal it said.
+     * `why` "": A TRANSACTION OF THE ACCOUNT WAS SIGNED on this device for a page the dock carries. Said for EVERY
+     * transaction the person made in such a page that this device signed (applied, or sent and then refused by the
+     * network), on that page's channel. This host keeps no count of it: a host is shared by tabs, and "once" is the
+     * dock's to hold, in each tab.
      */
     | { kind: "dock-key-needed"; session: number; why: "locked" | "no-key" | ""; enter?: string }
     /**
@@ -691,12 +693,6 @@ export class ClientHost {
      * call wherever a call is let go. Nothing of the transaction is in it, and nothing is sent again from it.
      */
     private keyRefused = new Map<number, KeyNeeded>();
-    /**
-     * Whether the dock is still to be told that this device SIGNED a transaction of the account (`saySigned`): from
-     * the host's start, and again after each refusal it was told of (`sayKeyNeeded`). It is what the dock lets its
-     * "once" go by (Home key-round.ts).
-     */
-    private signedUnsaid = true;
     /** A hop offered to a page: its token → the page, where it leads, and until when. */
     private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
@@ -1797,19 +1793,18 @@ export class ClientHost {
      */
     private sayKeyNeeded(page: Channel, key: KeyNeeded) {
         if (!isDocked(page) || !this.channels.has(page)) return;
-        this.signedUnsaid = true;
         page.send({ kind: "dock-key-needed", session: this.deps.session, why: key.why, ...(key.enter === undefined ? {} : { enter: key.enter }) });
     }
 
     /**
      * THE DOCK IS TOLD THAT THIS DEVICE SIGNED A TRANSACTION OF THE ACCOUNT (`why` ""), on the channel of the page
-     * the person made it in: once after this host started, and once after each refusal the dock was told of
-     * (`signedUnsaid`). The dock lets its "once" go by it and by nothing else. Never for a transaction sent in the
-     * background (the caller's to hold), nor for a page the dock does not lead for.
+     * the person made it in: FOR EVERY SUCH TRANSACTION. NOTHING IS KEPT OF HAVING SAID IT: this host is shared by
+     * tabs, and a count spent by one tab's transaction would leave another tab's dock unheard for good. The dock lets
+     * its "once" go by it and by nothing else, and is the same however often it hears it. Never for a transaction
+     * sent in the background (the caller's to hold), nor for a page the dock does not lead for.
      */
     private saySigned(page: Channel) {
-        if (!this.signedUnsaid || !isDocked(page) || !this.channels.has(page)) return;
-        this.signedUnsaid = false;
+        if (!isDocked(page) || !this.channels.has(page)) return;
         page.send({ kind: "dock-key-needed", session: this.deps.session, why: "" });
     }
 
@@ -1961,7 +1956,7 @@ export class ClientHost {
                             (applied) => {
                                 // (Nothing is read for it: the read before the next append finds what the rows hold.)
                                 publications.applied(added);
-                                // (The person's own transaction was signed here: the dock is told, where it is still to be. `saySigned`.)
+                                // (The person's own transaction was signed here: the dock is told, each time. `saySigned`.)
                                 if (!background) this.saySigned(channel);
                                 return applied;
                             },

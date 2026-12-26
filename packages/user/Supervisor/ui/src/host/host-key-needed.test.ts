@@ -11,8 +11,9 @@
 //     with why, and the vault's own request where there is one. A page at its own address has no dock: nobody is told.
 //   - NOT FOR A TRANSACTION SENT IN THE BACKGROUND: nobody pressed for it.
 //   - NOTHING IS KEPT TO BE SENT LATER: the refused transaction was handed on once and is handed on never again.
-//   - A TRANSACTION SIGNED on this device for a page the dock carries is said to the dock (`why: ""`), once after the
-//     host started and once after each refusal it said: what the dock's "once" is let go by (Home key-round.ts).
+//   - A TRANSACTION SIGNED on this device for a page the dock carries is said to the dock (`why: ""`), EVERY TIME, on
+//     that page's channel: what the dock's "once" is let go by (Home key-round.ts). The host keeps no count of it: it
+//     is shared by tabs, and "once" is each tab's dock's to hold.
 //
 // No broker runs here: the host is handed the broker's host calls and outcomes as records. (The stand-in is the one of
 // the host's test of what a page is told when it must sign in again, and of host-background.test.ts.)
@@ -287,7 +288,7 @@ describe("A TRANSACTION SENT IN THE BACKGROUND that the vault refuses to sign", 
         await h.settled();
         // (The dock WAS told of the transaction itself, as of every one sent in the background.)
         expect(ex.sent.map((p) => p.kind)).toEqual(["dock-background-acted"]);
-        // The person's own, next: THAT is said, so the one in the background did not use the saying up either.
+        // The person's own, next: THAT is said, and it is the only one that is.
         await h.submitIn(ex.channel, 1);
         expect(answersAndWords(ex.sent)).toEqual([word("")]);
     });
@@ -314,35 +315,53 @@ describe("NOTHING IS SENT AGAIN BY ITSELF", () => {
 });
 
 describe("A TRANSACTION OF THE ACCOUNT WAS SIGNED: what the dock's `once` is let go by", () => {
-    it("is said on the page's channel in Home once after the host started, not again while nothing was refused, and once more after a refusal was said", async () => {
+    it("is said on the page's channel in Home FOR EVERY transaction the person made there that this device signed. THE HOST KEEPS NO COUNT: it is shared by tabs, and another tab's dock hears of its own whatever the first tab's heard", async () => {
         const h = made();
         const wallet = h.page("tokens");
+        // (The same host serves another tab: that tab's dock carries a page of the same app on a channel of its own.)
+        const inAnotherTab = h.page("tokens");
         await h.submitIn(wallet.channel, 1);
         await h.submitIn(wallet.channel, 2);
-        expect(wallet.sent).toEqual([word("")]);
+        expect(wallet.sent).toEqual([word(""), word("")]);
+        // (On the channel of the page it was made in, and on no other.)
+        expect(inAnotherTab.sent).toEqual([]);
+        await h.submitIn(inAnotherTab.channel, 3);
+        expect(inAnotherTab.sent).toEqual([word("")]);
+        expect(wallet.sent).toEqual([word(""), word("")]);
+    });
+
+    it("WHERE THE VAULT REFUSED, nothing is said as signed: the refusal's own word after the page's answer, and no other; the next one that is signed is said as every one is", async () => {
+        const h = made();
+        const wallet = h.page("tokens");
         h.fates.push(refused(LOCKED, "locked"));
         await h.submitIn(wallet.channel, 3);
         h.ended(wallet.channel, 3, { error: LOCKED });
+        expect(wallet.sent).toEqual([reply(3), word("locked")]);
         await h.submitIn(wallet.channel, 4);
-        await h.submitIn(wallet.channel, 5);
-        expect(wallet.sent).toEqual([word(""), reply(3), word("locked"), word("")]);
+        expect(wallet.sent.slice(2)).toEqual([word("")]);
     });
 
-    it("SIGNED AND SENT, THEN REFUSED BY THE NETWORK counts (it was signed); a transaction refused before it was signed does not; nor one that only a page at its own address made", async () => {
+    it("SIGNED AND SENT, THEN REFUSED BY THE NETWORK counts (it was signed); a transaction refused before it was signed does not", async () => {
         const h = made();
         const wallet = h.page("tokens");
-        const own = h.page("tokens", "own address");
         h.fates.push(async () => {
             throw new Error("host: the check refused it");
         });
         await h.submitIn(wallet.channel, 1);
         expect(wallet.sent).toEqual([]);
-        await h.submitIn(own.channel, 2);
-        expect([wallet.sent, own.sent]).toEqual([[], []]);
         h.fates.push(async () => {
             throw markSent(new Error("chain: the transfer was refused"));
         });
         expect(await h.submitIn(wallet.channel, 3)).toEqual({ method: "error", value: "chain: the transfer was refused" });
         expect(wallet.sent).toEqual([word("")]);
+    });
+
+    it("NOT ON A CHANNEL THE DOCK DOES NOT CARRY: a page at its own address, and the terminal page's channel in Home, are told nothing of what was signed in them", async () => {
+        for (const at of ["own address", "terminal in home"] as const) {
+            const h = made();
+            const page = h.page("tokens", at);
+            expect((await h.submitIn(page.channel, 2)).method, at).toBe("ok");
+            expect(page.sent, at).toEqual([]);
+        }
     });
 });
