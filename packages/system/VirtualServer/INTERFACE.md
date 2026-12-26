@@ -94,7 +94,10 @@ each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
 Before any of this, when `transact` names the payer (`setBillableAcc`), what the
 pool has accrued to the payer is redeemed: `x = min(E, P)` bytes become its
 reserved bytes, as a free of `x` of its own bytes would: with their share of
-its cost in use, and off its bytes paid for. No action asks for it.
+its cost in use, and off its bytes paid for. No action asks for it, so it
+never fails a transaction: where the books of disk could not carry it exactly
+it is HELD BACK, nothing is redeemed and the claim stays (the query
+`heldRedemption`, in the table of queries below).
 
 The payer's fuel moves once, for the sum, and the payer's row is written once,
 at settlement, with its fuel and its disk. `transact` takes one counter

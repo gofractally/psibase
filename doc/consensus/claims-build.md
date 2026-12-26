@@ -4588,7 +4588,7 @@ more cases:
   (`redemption_moves_exactly`), and WHERE A FIGURE COULD NOT MOVE EXACTLY NOTHING IS
   REDEEMED in that transaction: nothing of the books is written, the claim stays, and the
   transaction goes on. The return of an excess claim to the curve is held back the same
-  way where a settlement reaches it (after the account's bytes paid for fell): the pool
+  way where a settlement reaches it (after the account's bytes paid for changed): the pool
   or the bytes reserved in all do not hold the excess, nothing of it moves, and the rest
   of the settlement is done. A MOVEMENT HELD BACK IS NOT SILENT. The first one is kept,
   the account and the block, in one row of the service's own (`HeldRedemption`, its table
@@ -4599,7 +4599,11 @@ more cases:
   the pool's figures in the chain's state directly (`service/src/tests/redeem_held.rs`:
   a billed transaction of the account goes through, its claim and the books are what
   they were, the row is there and the query answers it, a second held redemption writes
-  nothing more; and once the books are set right the claim is redeemed).
+  nothing more; and once the books are set right the claim is redeemed). In the test of
+  the excess claim the row is the start's, written before the settlement held the excess
+  back: NO TEST HOLDS THE WRITE OF THE ROW AT A SETTLEMENT. By reading, that write is
+  the first only for an account row with a claim and no bytes paid for, which the
+  service leaves only after a hold.
   STILL HELD AT A BOUND, each saying so where it is:
   the surge measure and an account's average of bytes taken (measures and no money;
   the first is what moves the surge multiplier at a block's start, and at the cap of the
@@ -4798,7 +4802,10 @@ BUILT, and what holds it:
    module of the node's tests) was put where the set's own was, because the set's C++
    `Transact` calls `useCpuSys` with two arguments and this service takes three. Nine
    of the twenty were seen red there before they were green, each as it was predicted:
-   three of the least capacity (all but the one on the clock), the three of the billable
+   `the_systems_share_of_the_second_leaves_a_block_cpu_time`,
+   `a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived`
+   and `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run` (of the
+   least capacity; not the one on the clock), the three of the billable
    unit and two of the held redemption, each at the commit that holds the test without
    the change it tests; and the third of the held redemption by a fault planted in the
    look and taken out again. THE OTHER ELEVEN WERE NOT SEEN RED BY ANY RUN: they were

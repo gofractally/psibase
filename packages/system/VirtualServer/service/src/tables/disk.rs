@@ -660,6 +660,11 @@ impl Disk {
     /// * A RISE has no bound this code could state (the figures are not
     ///   held to the bytes stored: a row another payer removes stays in
     ///   its payer's figure until the pool is redeemed). It is checked.
+    ///
+    /// A CHECKED LINE ADDED HERE GOES INTO `redemption_moves_exactly` TOO:
+    /// that look follows these lines for the start of a transaction,
+    /// which may not fail, and nothing but a reading holds the two
+    /// together.
     fn paid_changes(&mut self, account: AccountNumber, bytes: u64, grows: bool) {
         let pool = self.pool().clone();
         let row = self.account(account);
@@ -991,6 +996,11 @@ impl Disk {
     /// VALUED, for a free and for a redemption alike. At the account's
     /// own average cost: the price of the moment does not enter. Returns
     /// the cost moved.
+    ///
+    /// A CHECKED LINE ADDED HERE GOES INTO `redemption_moves_exactly` TOO:
+    /// that look follows these lines for the start of a transaction,
+    /// which may not fail, and nothing but a reading holds the two
+    /// together.
     fn credit(&mut self, account: AccountNumber, bytes: u64) -> u64 {
         let row = self.account(account).clone();
         let share = in_use_share(bytes, row.paid, row.cost_in_use);

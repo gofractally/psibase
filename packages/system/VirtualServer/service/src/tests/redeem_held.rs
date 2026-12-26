@@ -212,6 +212,12 @@ fn a_redemption_the_books_cannot_carry_is_held_back_and_shows(
 // they were, and the row of the held redemption is there. Once the books
 // agree, the next movement of A's bytes paid for returns what is then
 // beyond them, and its next start redeems the rest; the books balance.
+// THE ROW HERE IS THE START'S: that transaction's start held the
+// redemption back and wrote it, and the hold at settlement found it there.
+// NO TEST HOLDS THE WRITE OF THE ROW AT SETTLEMENT (`held_back` in
+// `Disk::deposit_again`): this test is green without it. By reading, that
+// write is the first only for an account row with a claim and no bytes
+// paid for, which the service leaves only after a hold.
 // FAULT THIS CATCHES: a free that fails its transaction because bytes the
 // transaction did not ask to move cannot move (`disk accounting
 // underflow`, at settlement); an excess written off, or returned to the

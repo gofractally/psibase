@@ -570,8 +570,11 @@ fn at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again(
 // it was. With the largest share taken in such a row it is taken, and the
 // capacity is exactly the least: the bound is the same figure at both
 // places.
-// FAULT THIS CATCHES: the least capacity held at one place only; held at
-// two figures; refused in two different sets of words.
+// FAULT THIS CATCHES: the least capacity held where the variables are set
+// and not where the capacity is derived; held at two figures; refused in
+// two different sets of words. (NOT the other way: held only where it is
+// derived, the setter's road is refused all the same, in the same words,
+// by the derivation that follows in the same action. No test can tell.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived(
     mut chain: Chain,
