@@ -1049,17 +1049,28 @@ The readers of the two are held to one vector file.
   role's id and the node refuses the transaction; the two go in transactions of their own.
   A key that is in the replaced owner keys twice under two ids is taken at its first
   entry, also where that entry has used its one `pause` and the second has not.
-- A key in no record that was read takes the list's id. If the push, or the login of
-  `psibase login`, is then refused, the tool says in one more line which key that was and
-  how to name its account (`--key-of ACCOUNT`); where accounts were named, that none of
-  them holds the key. The line says that the option does not reach a shared account's
-  member keys. `psibase`'s pushes, its login and `burst-transfer` add the line; the other
-  tools and programs do not.
-- Where the list is needed and cannot be read, nothing is signed. The error names the key
-  the list was asked for and says that naming the key's account makes the list unneeded.
-- The stop for two accounts that hold one key under two ids names `--key-of` as the way to
-  say whose record decides (for the other account's own actions see above: no id passes
-  both).
+- A key in no record that was read takes the list's id. If the node then REFUSES the push,
+  or the login of `psibase login`, the tool says in one more line which key that was (the
+  end of its PEM text) and the accounts whose records were read, none of which holds it.
+  Those accounts and no others: `burst-transfer` reads the funder's record and the named
+  ones', not `root`'s and not those of the accounts it makes, though they send.
+- The line follows a refusal and nothing else: the node answered with a 4xx or a 500, or
+  its reply says the transaction failed. A send that failed otherwise carries no such
+  line: no answer, an answer that is not a reply, a 503 (the node ended the wait), a
+  transaction that expired unapplied. `psibase`'s pushes, its login and `burst-transfer`
+  add the line; the other tools and programs do not.
+- Where the list is needed and cannot be read, nothing is signed. The list is needed for
+  EACH key that no record read holds: the error names those keys and the accounts read,
+  and the list is unneeded only when each such key has its holder named.
+- The stop for two accounts that hold one key under two ids names the key and the two
+  accounts (for the other account's own actions see above: no id passes both).
+- The option is spoken of only by a tool that has it, and the tool says so to the library
+  (`SignsFor::with_key_of`: `psibase` and `burst-transfer`). To such a tool the three
+  texts above say more: how to name the key's account (`--key-of ACCOUNT`) or, where
+  accounts were named, which of the accounts read they are; that the option does not
+  reach a shared account's member keys; and, in the stop, that naming one account decides.
+  The load tools and the programs that sign with one key are told of the keys and of the
+  records read, and of no option.
 - Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming
   an account does not reach them. A record `auth-sig` still holds for an account that has
   since chosen another auth service is read like any other.

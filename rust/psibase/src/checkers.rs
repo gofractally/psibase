@@ -95,7 +95,7 @@ impl std::error::Error for NotCheckers {}
 
 /// Why a claim for a key cannot be formed ([`Checkers::for_key`],
 /// [`ClaimIds::checker_of`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoChecker {
     /// The bytes are not a public key of a type a verify service takes.
     NoKeyType,
@@ -105,8 +105,13 @@ pub enum NoChecker {
     /// Two of the accounts that sign hold the key with different ids: one
     /// claim names one id.
     StoredWithTwoIds {
+        /// The key: the DER bytes of its SubjectPublicKeyInfo.
+        key: Vec<u8>,
         first: AccountNumber,
         second: AccountNumber,
+        /// Whether the tool has the option `--key-of`
+        /// ([`SignsFor::has_key_of`]): the words name it only then.
+        has_key_of: bool,
     },
 }
 
@@ -119,13 +124,27 @@ impl core::fmt::Display for NoChecker {
                 "this chain has no checker for that type of key (its node lists no code for \
                  `{checker}`): no transaction can be signed with such a key here"
             ),
-            NoChecker::StoredWithTwoIds { first, second } => write!(
-                f,
-                "`{first}` and `{second}` hold this key with the ids of different checkers: \
-                 one signature cannot count for both. Sign for each in a transaction of its \
-                 own, or name the one whose record is to decide, and no other, with --key-of \
-                 ACCOUNT"
-            ),
+            NoChecker::StoredWithTwoIds {
+                key,
+                first,
+                second,
+                has_key_of,
+            } => {
+                write!(
+                    f,
+                    "`{first}` and `{second}` hold the key ending in `...{}` with the ids of \
+                     different checkers: one signature cannot count for both. Sign for each in \
+                     a transaction of its own",
+                    crate::key_ending(key)
+                )?;
+                if *has_key_of {
+                    f.write_str(
+                        ", or name the one whose record is to decide, and no other, with \
+                         --key-of ACCOUNT",
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -304,7 +323,12 @@ pub fn stored_checker(
         return Ok(None);
     };
     match held.find(|(_, other)| *other != id) {
-        Some((second, _)) => Err(NoChecker::StoredWithTwoIds { first, second }),
+        Some((second, _)) => Err(NoChecker::StoredWithTwoIds {
+            key: key.to_vec(),
+            first,
+            second,
+            has_key_of: false,
+        }),
         None => Ok(Some(id)),
     }
 }
@@ -322,6 +346,11 @@ pub struct SignsFor {
     /// their order, each once.
     pub senders: Vec<AccountNumber>,
     pub order: RoleOrder,
+    /// Whether the tool has the option `--key-of`, by which a person names
+    /// accounts. What the library says to a person speaks of the option
+    /// only where this is so ([`SignsFor::with_key_of`]): a tool without
+    /// it is told which records were read, and of no option.
+    pub has_key_of: bool,
 }
 
 impl SignsFor {
@@ -352,10 +381,44 @@ impl SignsFor {
         signs_for
     }
 
+    /// The same, said by a tool that has the option `--key-of`: `named`
+    /// is what a person gave with it, which may be nothing.
+    pub fn with_key_of(self) -> Self {
+        Self {
+            has_key_of: true,
+            ..self
+        }
+    }
+
     /// The accounts whose records are read: the named ones, then the
     /// senders; each once.
     pub fn accounts(&self) -> Vec<AccountNumber> {
         self.named.iter().chain(&self.senders).copied().collect()
+    }
+
+    /// The accounts whose records are read, as a person is told of them:
+    /// the named ones, said to be named where the tool has the option,
+    /// then the others. A person is told of these and of no other: what
+    /// a tool calls a sender is spoken of only if its record was read.
+    pub(crate) fn read_words(&self) -> String {
+        let listed = |accounts: &[AccountNumber]| -> String {
+            let names: Vec<String> = accounts.iter().map(|a| format!("`{a}`")).collect();
+            names.join(", ")
+        };
+        let mut groups = Vec::new();
+        if !self.named.is_empty() && self.has_key_of {
+            groups.push(format!("{}, named with --key-of", listed(&self.named)));
+        } else if !self.named.is_empty() {
+            groups.push(listed(&self.named));
+        }
+        if !self.senders.is_empty() {
+            groups.push(listed(&self.senders));
+        }
+        if groups.is_empty() {
+            "none".to_string()
+        } else {
+            groups.join("; ")
+        }
     }
 }
 
@@ -365,22 +428,18 @@ impl SignsFor {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClaimIds {
     checkers: Checkers,
-    /// The accounts a person named, with a record or without one.
-    named_accounts: Vec<AccountNumber>,
+    /// Whose records were asked for, with a record or without one.
+    signs_for: SignsFor,
     named: Vec<StoredKeys>,
     senders: Vec<StoredKeys>,
-    order: RoleOrder,
 }
 
 impl ClaimIds {
     /// For a transaction of actions an active key may send, `stored`
     /// being the records of its senders, and no account named.
     pub fn new(checkers: Checkers, stored: Vec<StoredKeys>) -> Self {
-        Self {
-            checkers,
-            senders: stored,
-            ..Self::default()
-        }
+        let senders: Vec<AccountNumber> = stored.iter().map(|record| record.account).collect();
+        Self::of(&SignsFor::of_accounts(&senders, &[]), stored, checkers)
     }
 
     /// For the transaction `signs_for` speaks of. `stored`: the records
@@ -397,10 +456,9 @@ impl ClaimIds {
         };
         Self {
             checkers,
-            named_accounts: signs_for.named.clone(),
+            signs_for: signs_for.clone(),
             named: records_of(&signs_for.named),
             senders: records_of(&signs_for.senders),
-            order: signs_for.order,
         }
     }
 
@@ -410,10 +468,23 @@ impl ClaimIds {
     /// Refused where two accounts of the group that decides hold it with
     /// different ids ([`stored_checker`]).
     pub fn stored_checker(&self, key: &[u8]) -> Result<Option<CodeId>, NoChecker> {
-        match stored_checker(key, &self.named, self.order)? {
-            Some(id) => Ok(Some(id)),
-            None => stored_checker(key, &self.senders, self.order),
-        }
+        let order = self.signs_for.order;
+        let stored = match stored_checker(key, &self.named, order) {
+            Ok(None) => stored_checker(key, &self.senders, order),
+            decided => decided,
+        };
+        // The stop names the option only to a person whose tool has it
+        stored.map_err(|stop| match stop {
+            NoChecker::StoredWithTwoIds {
+                key, first, second, ..
+            } => NoChecker::StoredWithTwoIds {
+                key,
+                first,
+                second,
+                has_key_of: self.signs_for.has_key_of,
+            },
+            other => other,
+        })
     }
 
     /// The id a claim for `key` names: the one stored with the key
@@ -429,7 +500,7 @@ impl ClaimIds {
 
     /// Each of `keys` as it signs a transaction: with the id its claim
     /// names, and whether that id is the list's (no record holds the key;
-    /// such a key knows the accounts that were named for nothing).
+    /// such a key knows whose records were read).
     #[cfg(not(target_family = "wasm"))]
     pub fn keys(&self, keys: &[crate::AnyPrivateKey]) -> Result<Vec<crate::CheckedKey>, NoChecker> {
         keys.iter()
@@ -437,8 +508,9 @@ impl ClaimIds {
                 let public = key.public_key();
                 Ok(match self.stored_checker(&public)? {
                     Some(id) => key.checked_by(id),
-                    None => key
-                        .checked_by_the_list(self.checkers.for_key(&public)?, &self.named_accounts),
+                    None => {
+                        key.checked_by_the_list(self.checkers.for_key(&public)?, &self.signs_for)
+                    }
                 })
             })
             .collect()

@@ -151,11 +151,13 @@ fn account_names(accounts: &[psibase::AccountName]) -> String {
 /// (doc/consensus/claims-build.md, 3.4). The id is the one stored with
 /// the key for --funder or a --key-of account, else the one the key
 /// type's checker account holds now. Read with every head, never kept.
+/// Only those records are read: not `root`'s, which sends the setup, and
+/// not those of the accounts the setup makes, which send transfers.
 async fn read_signing(
     args: &Args,
     client: &reqwest::Client,
 ) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
-    let signs_for = psibase::SignsFor::of_accounts(&[args.funder], &args.key_of);
+    let signs_for = psibase::SignsFor::of_accounts(&[args.funder], &args.key_of).with_key_of();
     let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
     let head = psibase::get_signing_head(&args.api, client.clone()).await?;
     Ok((head, keys))
@@ -302,7 +304,7 @@ async fn transfer(
             args, accounts, token_id, counter, ref_block, keys, client, afmt,
         )
         .await
-        .context(psibase::failed_push(keys))
+        .map_err(|failure| psibase::failed_send("Failed to push transaction", keys, failure))
         {
             Ok(()) => true,
             Err(e) => {
@@ -367,16 +369,16 @@ async fn main() -> Result<(), anyhow::Error> {
             Ok((ref_block, keys)) => {
                 let n = std::cmp::min(ACCOUNTS_PER_SETUP, args.account_count - accounts.len());
                 let new_accounts: Vec<_> = (0..n).map(|_| random_account_name()).collect();
-                // The setup is sent as `root`, by the producer's key: a
-                // refusal names a key that signed as no account's
-                // (--key-of was not given)
-                let failed = match psibase::key_of_hint(&keys) {
-                    Some(hint) => format!("Failed to push setup transaction\n{hint}"),
-                    None => "Failed to push setup transaction".to_string(),
-                };
+                // The setup is sent as `root`, by the producer's key. Where
+                // the node refuses it, the error names a key that signed as
+                // a key no account holds: --key-of was not given, or the
+                // account it named does not hold the key. It names the
+                // accounts whose records were read (--funder's and the
+                // named ones), and `root` is not one of them.
+                const FAILED: &str = "Failed to push setup transaction";
                 match push_setup(&args, &new_accounts, &ref_block, &keys, &client, &afmt)
                     .await
-                    .context(failed)
+                    .map_err(|failure| psibase::failed_send(FAILED, &keys, failure))
                 {
                     Err(e) => {
                         println!("Setup error | {:?}", e);

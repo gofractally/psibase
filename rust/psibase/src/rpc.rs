@@ -17,6 +17,8 @@ use std::str::FromStr;
 
 custom_error! { Error
     Message{message:String}                         = "{message}",
+    // The node answered, and its answer is that it refuses what was sent
+    Refused{message:String}                         = "{message}",
     ExecutionFailed{message:String}    = "{message}",
     UnknownTraceFormat = "Unknown trace format",
     NoDomain = "Virtual hosting requires a URL with a domain name",
@@ -46,9 +48,7 @@ pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow:
         return Err(refused(response).await);
     }
     if response.status().is_server_error() {
-        return Err(anyhow::Error::new(Error::Message {
-            message: refusal_words(&response.text().await?),
-        }));
+        return Err(server_error(response).await);
     }
     Ok(response.text().await?)
 }
@@ -60,7 +60,7 @@ async fn unauthorized(response: reqwest::Response) -> anyhow::Error {
     let url = response.url().clone();
     let body = response.text().await.unwrap_or_default();
     let message = unauthorized_words(url.as_str(), &body);
-    anyhow::Error::new(Error::Message { message })
+    anyhow::Error::new(Error::Refused { message })
 }
 
 /// What to say of a request the node refused (a 4xx): the address, the
@@ -70,7 +70,53 @@ async fn refused(response: reqwest::Response) -> anyhow::Error {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     let message = refused_words(url.as_str(), &status.to_string(), &body);
-    anyhow::Error::new(Error::Message { message })
+    anyhow::Error::new(Error::Refused { message })
+}
+
+/// What to say of a request the node answered with a 5xx: its words. A
+/// 500 is the node's refusal of what was sent (what a node answers a
+/// failed run of a service with; doc/consensus/host-api.md, section 16).
+/// Any other is not: with a 503 the node ended the wait itself, and
+/// nothing is known of what was sent.
+async fn server_error(response: reqwest::Response) -> anyhow::Error {
+    let refused = response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR;
+    match response.text().await {
+        Ok(body) if refused => anyhow::Error::new(Error::Refused {
+            message: refusal_words(&body),
+        }),
+        Ok(body) => anyhow::Error::new(Error::Message {
+            message: refusal_words(&body),
+        }),
+        Err(lost) => lost.into(),
+    }
+}
+
+/// Whether `failure` is a node's own refusal of what was sent to it: the
+/// node ANSWERED, and its answer is that the request is refused (a 4xx, a
+/// 500) or that the transaction failed (a push's reply). Not a refusal:
+/// an answer that could not be had (no connection, a connection lost), one
+/// that is not what was asked for (not JSON, another content type, a
+/// proof that does not hold), and a node that ended the wait itself (503).
+pub fn node_refused(failure: &anyhow::Error) -> bool {
+    failure.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<Error>(),
+            Some(Error::Refused { .. } | Error::ExecutionFailed { .. })
+        )
+    })
+}
+
+/// `failure`, a send that failed, named as a person reads it: `what` (as
+/// "Failed to push transaction") above it and, where `failure` is the
+/// node's refusal ([`node_refused`]) and a key signed as a key no account
+/// holds, the line that says so under it ([`crate::key_of_hint`]). The
+/// line follows the node's refusal and nothing else: a send that failed
+/// for another reason says nothing of how the keys signed.
+pub fn failed_send(what: &str, keys: &[CheckedKey], failure: anyhow::Error) -> anyhow::Error {
+    match crate::key_of_hint(keys).filter(|_| node_refused(&failure)) {
+        Some(hint) => failure.context(format!("{what}\n{hint}")),
+        None => failure.context(what.to_string()),
+    }
 }
 
 fn refused_words(url: &str, status: &str, body: &str) -> String {
@@ -156,9 +202,7 @@ async fn as_json_or_pssz<
         return Err(refused(response).await);
     }
     if response.status().is_server_error() {
-        return Err(anyhow::Error::new(Error::Message {
-            message: refusal_words(&response.text().await?),
-        }));
+        return Err(server_error(response).await);
     }
     match response.headers().get("Content-Type") {
         Some(ty) => {
@@ -451,8 +495,7 @@ pub async fn get_key_claims(
 /// the one reading both functions above are made of. The records of
 /// `signs_for.accounts()` are asked, in that order; the list of checkers
 /// only where some key is in no record that decides for it. A list that
-/// is needed and cannot be read stops the signing, and the error says
-/// for which key it was asked and what makes it unneeded.
+/// is needed and cannot be read stops the signing ([`list_not_read`]).
 async fn claim_ids<R: Readings>(
     node: &R,
     keys: &[Vec<u8>],
@@ -472,16 +515,48 @@ async fn claim_ids<R: Readings>(
     if in_no_record.is_empty() {
         return Ok(records);
     }
-    let checkers = node.checkers().await.with_context(|| {
-        format!(
-            "The node's list of key checkers could not be read. It is asked for a key that \
-             is in no record that was read (ending in {}): if auth-sig holds the key for an \
-             account, naming that account as its holder (a tool's --key-of ACCOUNT) makes \
-             the list unneeded",
-            in_no_record.join(", ")
-        )
-    })?;
+    let checkers = node
+        .checkers()
+        .await
+        .with_context(|| list_not_read(&in_no_record, signs_for))?;
     Ok(ClaimIds::of(signs_for, stored, checkers))
+}
+
+/// What a person is told where the list of checkers is needed and cannot
+/// be read: the keys it is needed for (`endings`, each a key that
+/// `auth-sig` holds for none of the accounts whose records were read) and
+/// those accounts. The list is needed for EACH such key, so it is
+/// unneeded only when each has its holder named; and that is said only
+/// where the tool has the option to name one
+/// ([`SignsFor::has_key_of`]).
+fn list_not_read(endings: &[String], signs_for: &SignsFor) -> String {
+    let read = signs_for.read_words();
+    let (needed, advice) = match endings {
+        [one] => (
+            format!(
+                "the key ending in {one}, which auth-sig holds for none of the accounts whose \
+                 records were read ({read})"
+            ),
+            "If auth-sig holds it for another account, naming that account with --key-of \
+             ACCOUNT makes the list unneeded",
+        ),
+        several => (
+            format!(
+                "the keys ending in {}, each of which auth-sig holds for none of the accounts \
+                 whose records were read ({read})",
+                several.join(", ")
+            ),
+            "The list is unneeded once, for each of them, the account auth-sig holds it for \
+             is named with --key-of ACCOUNT",
+        ),
+    };
+    let mut line =
+        format!("The node's list of key checkers could not be read. It is needed for {needed}");
+    if signs_for.has_key_of {
+        line += ". ";
+        line += advice;
+    }
+    line
 }
 
 /// The value of a tool's option that gives the life of its hash-mode
@@ -649,9 +724,9 @@ where
 /// claim names is gone or is no longer the key's checker is refused:
 /// nothing signs again for that.
 ///
-/// A refused push says, in one more line, which key signed as a key no
-/// account holds, if any did, and how to name its account
-/// ([`crate::key_of_hint`]).
+/// A push the node refused says, in one more line, which key signed as a
+/// key no account holds, if any did ([`failed_send`]). A push that failed
+/// for another reason (no answer, an answer that cannot be read) does not.
 ///
 /// What an online tool uses: nothing is signed before the moment it is
 /// sent, so a hash-mode transaction's few seconds are not spent waiting.
@@ -714,22 +789,22 @@ where
     S: Fn(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Result<(), anyhow::Error>>,
 {
-    // What the push of the last attempt is called if it was refused; none
-    // while an attempt has not reached its push.
-    let refused_as = std::sync::Mutex::new(None::<String>);
-    let (make, send, refused_as) = (&make, &send, &refused_as);
+    // The keys the last attempt signed with, once it has reached its push:
+    // a failure before the push is not a failed push.
+    let pushed_with = std::sync::Mutex::new(None::<Vec<CheckedKey>>);
+    let (make, send, pushed_with) = (&make, &send, &pushed_with);
     let result = with_one_resign(move || async move {
-        *refused_as.lock().unwrap() = None;
+        *pushed_with.lock().unwrap() = None;
         let keys = checked_keys(node, keys, signs_for).await?;
         let head = node.head().await?;
         let packed = psio::to_pssz(&make(&head, &keys)?);
-        *refused_as.lock().unwrap() = Some(crate::failed_push(&keys));
+        *pushed_with.lock().unwrap() = Some(keys);
         send(packed).await
     })
     .await;
-    result.map_err(|refusal| match refused_as.lock().unwrap().take() {
-        Some(failed) => refusal.context(failed),
-        None => refusal,
+    result.map_err(|failure| match pushed_with.lock().unwrap().take() {
+        Some(keys) => failed_send("Failed to push transaction", &keys, failure),
+        None => failure,
     })
 }
 
@@ -739,8 +814,9 @@ where
 /// ([`crate::sign_login`]: a login names no block) and has `send` post it
 /// to the same node. What `send` answers is the answer.
 ///
-/// A refused login says, in one more line, which key signed as a key no
-/// account holds, if any did ([`crate::key_of_hint`]).
+/// A login the node refused says, in one more line, which key signed as a
+/// key no account holds, if any did ([`crate::key_of_hint`]). A login
+/// that failed for another reason does not ([`node_refused`]).
 pub async fn login_at_head<T, S, Fut>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -773,11 +849,12 @@ where
     let keys = checked_keys(node, keys, signs_for).await?;
     let pair = node.head().await?.pair();
     let packed = psio::to_pssz(&crate::sign_login(login, pair, &keys)?);
-    let answer = send(packed).await;
-    match crate::key_of_hint(&keys) {
-        Some(hint) => answer.context(format!("Failed to log in\n{hint}")),
-        None => answer,
-    }
+    send(packed).await.map_err(|failure| {
+        match crate::key_of_hint(&keys).filter(|_| node_refused(&failure)) {
+            Some(hint) => failure.context(format!("Failed to log in\n{hint}")),
+            None => failure,
+        }
+    })
 }
 
 /// A block named in a [`PushReply`].
@@ -983,13 +1060,20 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
             words
         }
     };
+    // The node's answer that the transaction failed is its refusal
+    // ([`node_refused`]). `expired` is not one: the transaction was never
+    // applied, and nothing was found wrong with it.
+    let not_applied = || {
+        let message = why();
+        if reply.outcome == "expired" {
+            Error::Message { message }
+        } else {
+            Error::ExecutionFailed { message }
+        }
+    };
     let Some(trace) = reply.trace.clone() else {
         // (`expired`, or a trace too large to be sent)
-        return if failed {
-            Err(Error::ExecutionFailed { message: why() })?
-        } else {
-            Ok(())
-        };
+        return if failed { Err(not_applied())? } else { Ok(()) };
     };
     if console {
         progress.suspend(|| {
@@ -1003,7 +1087,7 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
         .is_some_and(|e| !e.to_string_lossy().is_empty());
     fmt.error_for_trace(trace, progress, afmt).await?;
     if failed && !traced_error {
-        Err(Error::ExecutionFailed { message: why() })?;
+        Err(not_applied())?;
     }
     Ok(())
 }
@@ -1381,7 +1465,10 @@ mod tapos_tests {
 
 /// How a tool puts its readings together before it signs: whose records it
 /// asks, when it asks the list, and that it reads again when it signs
-/// again. The node is played; nothing here is sent.
+/// again; and what it tells a person where a send fails. The node is
+/// played: its readings by [`Played`], and, where a send has to fail in
+/// one way or another, its HTTP side by a listener on the loopback
+/// address that answers one request. Nothing leaves this machine.
 #[cfg(test)]
 mod claim_id_tests {
     use super::*;
@@ -1482,18 +1569,31 @@ mod claim_id_tests {
         }
         async fn head(&self) -> Result<SigningHead, anyhow::Error> {
             self.asked.lock().unwrap().push("the head".into());
-            let mut id = [0x5a; 32];
-            id[..4].copy_from_slice(&387u32.to_be_bytes());
-            Ok(SigningHead {
-                headNum: 390,
-                headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
-                refBlockIndex: 3,
-                refBlockNum: 387,
-                refBlockId: id,
-                isFinal: true,
-                claimGasLimit: crate::claim_gas::DEFAULT_LIMIT,
-                claimGasSetup: crate::claim_gas::DEFAULT_SETUP,
-            })
+            Ok(played_head())
+        }
+    }
+
+    /// The pair in force on the played chain: not the one a chain boots
+    /// with, so that a budget counted in another pair is seen.
+    const PLAYED_PAIR: crate::claim_gas::Pair = crate::claim_gas::Pair {
+        limit: 1 << 30,
+        setup: 300_000,
+    };
+
+    /// The head the played node answers: the final block 387, three
+    /// blocks behind it.
+    fn played_head() -> SigningHead {
+        let mut id = [0x5a; 32];
+        id[..4].copy_from_slice(&387u32.to_be_bytes());
+        SigningHead {
+            headNum: 390,
+            headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
+            refBlockIndex: 3,
+            refBlockNum: 387,
+            refBlockId: id,
+            isFinal: true,
+            claimGasLimit: PLAYED_PAIR.limit,
+            claimGasSetup: PLAYED_PAIR.setup,
         }
     }
 
@@ -1608,13 +1708,18 @@ mod claim_id_tests {
         assert_eq!(pushed_ids(&pushed), [[OLD], [NEW]]);
     }
 
+    /// What signs for a transaction `root` sends, as `psibase` says it: it
+    /// has the option `--key-of`, and `named` is what a person gave it.
+    fn root_sends(named: &[&str]) -> SignsFor {
+        let named: Vec<AccountNumber> = named.iter().map(|name| account(name)).collect();
+        SignsFor::of_actions(&[sent_by("root")], &named).with_key_of()
+    }
+
     /// What a person reads when a node refuses the transaction `root`
-    /// sends, signed with `key`.
-    async fn refused(records: Vec<StoredKeys>, key: AnyPrivateKey, named: &[&str]) -> String {
+    /// sends, signed with `key`: its reply says the transaction failed.
+    async fn refused(records: Vec<StoredKeys>, key: AnyPrivateKey, signs_for: SignsFor) -> String {
         let node = Played::holding(vec![records]);
         let actions = vec![sent_by("root")];
-        let named: Vec<AccountNumber> = named.iter().map(|name| account(name)).collect();
-        let signs_for = SignsFor::of_actions(&actions, &named);
         let refusal = sign_and_send(
             &node,
             std::slice::from_ref(&key),
@@ -1626,7 +1731,11 @@ mod claim_id_tests {
                     keys,
                 )?)
             },
-            |_| async { anyhow::bail!("Authorization for root failed") },
+            |_| async {
+                Err(anyhow::Error::new(Error::ExecutionFailed {
+                    message: "Authorization for root failed".to_string(),
+                }))
+            },
         )
         .await
         .unwrap_err();
@@ -1639,9 +1748,9 @@ mod claim_id_tests {
         let records = vec![holds("prod", &prods, OLD)];
 
         // `root` sends and has no record; the producer's was not named.
-        // The node's reason is there, and one line more: the key and the
-        // option.
-        let words = refused(records.clone(), prods.clone(), &[]).await;
+        // The node's reason is there, and one line more: the key, whose
+        // record was read, and the option.
+        let words = refused(records.clone(), prods.clone(), root_sends(&[])).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
         let line = words
             .lines()
@@ -1651,6 +1760,10 @@ mod claim_id_tests {
             line.contains(&key_ending(&prods.public_key())),
             "{line}: the key is not named"
         );
+        assert!(
+            line.contains("whose records were read (`root`)"),
+            "{line}: the account read is not named"
+        );
         assert_eq!(
             words.matches("--key-of").count(),
             1,
@@ -1659,38 +1772,60 @@ mod claim_id_tests {
 
         // Named: the id came from the producer's record, and a refusal
         // says nothing of the option.
-        let words = refused(records.clone(), prods.clone(), &["prod"]).await;
+        let words = refused(records.clone(), prods.clone(), root_sends(&["prod"])).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
         assert!(words.contains("Failed to push transaction"), "{words}");
         assert!(!words.contains("--key-of"), "{words}");
 
         // An account was named that does not hold the key: the line says
         // so of that account, and does not ask for what was already given.
-        let words = refused(records, prods.clone(), &["alice"]).await;
+        let words = refused(records, prods.clone(), root_sends(&["alice"])).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
         let line = words
             .lines()
             .find(|line| line.contains(&key_ending(&prods.public_key())))
             .unwrap_or_else(|| panic!("no line names the key: {words}"));
         assert!(
-            line.contains("`alice`, named with --key-of"),
+            line.contains("whose records were read (`alice`, named with --key-of; `root`)"),
             "{line}: the account named is not said not to hold the key"
         );
         assert!(!words.contains("--key-of ACCOUNT"), "{words}");
+    }
+
+    /// The same transaction, as a tool says it that has no option to name
+    /// an account (the load tools; the programs that sign with one key).
+    fn root_sends_without_the_option() -> SignsFor {
+        SignsFor::of_accounts(&[account("root")], &[])
+    }
+
+    #[tokio::test]
+    async fn a_refused_push_of_a_tool_without_the_option_names_no_option() {
+        let prods = a_key();
+        let records = vec![holds("prod", &prods, OLD)];
+        let words = refused(records, prods.clone(), root_sends_without_the_option()).await;
+        let line = words
+            .lines()
+            .find(|line| line.contains(&key_ending(&prods.public_key())))
+            .unwrap_or_else(|| panic!("no line names the key: {words}"));
+        assert!(
+            line.contains("whose records were read (`root`)"),
+            "{line}: the account read is not named"
+        );
+        assert!(!words.contains("--key-of"), "{words}");
+        assert!(!words.contains("option"), "{words}");
     }
 
     #[tokio::test]
     async fn a_list_that_cannot_be_read_names_the_key_and_what_makes_it_unneeded() {
         let prods = a_key();
         let records = vec![holds("prod", &prods, OLD)];
-        let actions = [sent_by("root")];
 
         // `root` sends and has no record, so the list is asked for the
         // key, and this node does not answer it. Nothing is signed; the
-        // node's reason is there, and the key and the option.
+        // node's reason is there, and the key, whose record was read, and
+        // the option.
         let node = Played::without_the_list(records.clone());
-        let unnamed = SignsFor::of_actions(&actions, &[]);
-        let stopped = checked_keys(&node, &[prods.clone()], &unnamed)
+        let stopped = checked_keys(&node, &[prods.clone()], &root_sends(&[]))
             .await
             .unwrap_err();
         assert_eq!(node.asked(), ["keys of root", "the list"]);
@@ -1704,14 +1839,266 @@ mod claim_id_tests {
             line.contains(&key_ending(&prods.public_key())),
             "{line}: the key is not named"
         );
+        assert!(
+            line.contains("whose records were read (`root`)"),
+            "{line}: the account read is not named"
+        );
 
         // What the line says is so: with the key's account named, the same
         // node is enough, and the list is not asked.
         let node = Played::without_the_list(records);
-        let named = SignsFor::of_actions(&actions, &[account("prod")]);
-        let keys = checked_keys(&node, &[prods], &named).await.unwrap();
+        let keys = checked_keys(&node, &[prods], &root_sends(&["prod"]))
+            .await
+            .unwrap();
         assert_eq!(node.asked(), ["keys of prod root"]);
         assert_eq!((keys[0].checker(), keys[0].from_the_list()), (OLD, false));
+    }
+
+    #[tokio::test]
+    async fn an_account_named_in_vain_is_said_not_to_hold_the_key_the_list_is_needed_for() {
+        let prods = a_key();
+        let node = Played::without_the_list(vec![holds("prod", &prods, OLD)]);
+        // `alice` is named and does not hold the key: the list is needed
+        // as before, and the sentence does not come again as if nothing
+        // had been named.
+        let stopped = checked_keys(&node, &[prods.clone()], &root_sends(&["alice"]))
+            .await
+            .unwrap_err();
+        assert_eq!(node.asked(), ["keys of alice root", "the list"]);
+        let words = format!("{stopped:?}");
+        let line = words
+            .lines()
+            .find(|line| line.contains(&key_ending(&prods.public_key())))
+            .unwrap_or_else(|| panic!("no line names the key: {words}"));
+        assert!(
+            line.contains("were read (`alice`, named with --key-of; `root`)"),
+            "{line}: the account named is not said not to hold the key"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_needed_for_two_keys_is_unneeded_only_when_each_has_its_holder_named() {
+        let (prods, carols) = (a_key(), a_key());
+        let (prods_end, carols_end) = (
+            key_ending(&prods.public_key()),
+            key_ending(&carols.public_key()),
+        );
+        let records = vec![holds("prod", &prods, OLD), holds("carol", &carols, NEW)];
+        let keys = [prods, carols];
+        let stopped = |named: &'static [&'static str]| {
+            let (records, keys) = (records.clone(), keys.clone());
+            async move {
+                let node = Played::without_the_list(records);
+                let stopped = checked_keys(&node, &keys, &root_sends(named)).await;
+                format!("{:?}", stopped.unwrap_err())
+            }
+        };
+
+        // Neither holder is named: the sentence names both keys and says
+        // what each of them needs.
+        let words = stopped(&[]).await;
+        let line = words
+            .lines()
+            .find(|line| line.contains("--key-of ACCOUNT"))
+            .unwrap_or_else(|| panic!("no line names the option: {words}"));
+        assert!(
+            line.contains(&prods_end) && line.contains(&carols_end),
+            "{line}"
+        );
+        assert!(
+            line.contains("for each of them"),
+            "{line}: not said of each key"
+        );
+
+        // One holder is named: the list is still needed, for the other
+        // key, and only that key is spoken of.
+        let words = stopped(&["prod"]).await;
+        let line = words
+            .lines()
+            .find(|line| line.contains("--key-of ACCOUNT"))
+            .unwrap_or_else(|| panic!("no line names the option: {words}"));
+        assert!(line.contains(&carols_end), "{line}");
+        assert!(
+            !line.contains(&prods_end),
+            "{line}: a key that has its holder named"
+        );
+
+        // Both are named: the list is not asked.
+        let node = Played::without_the_list(records.clone());
+        let signed = checked_keys(&node, &keys, &root_sends(&["prod", "carol"]))
+            .await
+            .unwrap();
+        assert_eq!(node.asked(), ["keys of prod carol root"]);
+        assert_eq!(
+            signed.iter().map(|key| key.checker()).collect::<Vec<_>>(),
+            [OLD, NEW]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_that_cannot_be_read_names_no_option_to_a_tool_without_one() {
+        let prods = a_key();
+        let node = Played::without_the_list(vec![holds("prod", &prods, OLD)]);
+        let stopped = checked_keys(&node, &[prods.clone()], &root_sends_without_the_option())
+            .await
+            .unwrap_err();
+        let words = format!("{stopped:?}");
+        let line = words
+            .lines()
+            .find(|line| line.contains(&key_ending(&prods.public_key())))
+            .unwrap_or_else(|| panic!("no line names the key: {words}"));
+        assert!(
+            line.contains("whose records were read (`root`)"),
+            "{line}: the account read is not named"
+        );
+        assert!(!words.contains("--key-of"), "{words}");
+    }
+
+    #[tokio::test]
+    async fn one_key_under_two_ids_stops_and_only_a_tool_with_the_option_names_it() {
+        let key = a_key();
+        let ending = key_ending(&key.public_key());
+        let records = vec![holds("alice", &key, OLD), holds("bob", &key, NEW)];
+        let senders = [account("alice"), account("bob")];
+        let stopped = |signs_for: SignsFor| {
+            let (records, key) = (records.clone(), key.clone());
+            async move {
+                let node = Played::holding(vec![records]);
+                let stopped = checked_keys(&node, &[key], &signs_for).await;
+                (format!("{:?}", stopped.unwrap_err()), node.asked())
+            }
+        };
+
+        // A tool without the option: the key, the two accounts, and what
+        // can be done with that tool.
+        let (words, asked) = stopped(SignsFor::of_accounts(&senders, &[])).await;
+        assert_eq!(asked, ["keys of alice bob"]);
+        assert!(words.contains("`alice` and `bob`"), "{words}");
+        assert!(words.contains(&ending), "{words}: the key is not named");
+        assert!(words.contains("a transaction of its own"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
+
+        // A tool with it: the same, and the option.
+        let (words, _) = stopped(SignsFor::of_accounts(&senders, &[]).with_key_of()).await;
+        assert!(words.contains(&ending), "{words}: the key is not named");
+        assert!(words.contains("--key-of ACCOUNT"), "{words}");
+    }
+
+    /// A node's HTTP side for ONE request: it reads the request whole and
+    /// answers it with `answer` (a status, a content type, a body), or,
+    /// given none, closes the connection without a word. Gives the address
+    /// to send to.
+    async fn a_node_that_answers(answer: Option<(u16, &'static str, &'static str)>) -> Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
+            // The head, then as many bytes of body as the head states
+            loop {
+                let read = stream.read(&mut piece).await.unwrap();
+                request.extend_from_slice(&piece[..read]);
+                let head_end = request.windows(4).position(|four| four == b"\r\n\r\n");
+                let whole = head_end.is_some_and(|end| {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let stated = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+                    request.len() >= end + 4 + stated
+                });
+                if whole || read == 0 {
+                    break;
+                }
+            }
+            if let Some((status, content_type, body)) = answer {
+                let reply = format!(
+                    "HTTP/1.1 {status} Played\r\nContent-Type: {content_type}\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        Url::parse(&format!("http://{address}/")).unwrap()
+    }
+
+    /// The body of a status 500: the refusal of a push
+    /// (doc/consensus/host-api.md, section 16).
+    const REFUSAL: &str = r#"{"cause":"service","error":{"trxId":"","bytes":""},"text":"Authorization for root failed"}"#;
+
+    /// What a person reads when the push of the transaction `root` sends,
+    /// signed with a key no record read holds, fails at a node that
+    /// answers the push with `answer`.
+    async fn failed_push_at(answer: Option<(u16, &'static str, &'static str)>) -> String {
+        let key = a_key();
+        let node = Played::holding(vec![vec![]]);
+        let actions = vec![sent_by("root")];
+        let (url, client) = (a_node_that_answers(answer).await, reqwest::Client::new());
+        let failure = sign_and_send(
+            &node,
+            std::slice::from_ref(&key),
+            &root_sends(&[]),
+            |head, keys| {
+                Ok(sign_transaction(
+                    head.transaction(ReplayMode::Hash, actions.clone()),
+                    head,
+                    keys,
+                )?)
+            },
+            |packed| {
+                // What a push sends and how it reads the answer
+                let request = client
+                    .post(url.clone())
+                    .header("Content-Type", "application/octet-stream")
+                    .body(packed);
+                async move { as_json_or_pssz::<PushReply>(request).await.map(|_| ()) }
+            },
+        )
+        .await
+        .unwrap_err();
+        format!("{failure:?}")
+    }
+
+    #[tokio::test]
+    async fn a_push_names_the_key_only_where_the_node_answered_and_refused() {
+        const JSON: &str = "application/json";
+
+        // Refused (status 500, the refusal as its body): the node's words,
+        // and the line.
+        let words = failed_push_at(Some((500, JSON, REFUSAL))).await;
+        assert!(words.contains("Failed to push transaction"), "{words}");
+        assert!(words.contains("Authorization for root failed"), "{words}");
+        assert!(
+            words.contains("signed as a key no account holds"),
+            "{words}"
+        );
+
+        // No answer: the connection is closed on the request. A failed
+        // push, and nothing of how the key signed.
+        let words = failed_push_at(None).await;
+        assert!(words.contains("Failed to push transaction"), "{words}");
+        assert!(!words.contains("signed as"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
+
+        // An answer that is no reply to a push: a page.
+        let words = failed_push_at(Some((200, "text/html", "<html>a proxy's page</html>"))).await;
+        assert!(words.contains("Failed to push transaction"), "{words}");
+        assert!(words.contains("unexpected Content-Type"), "{words}");
+        assert!(!words.contains("signed as"), "{words}");
+
+        // An answer that is no reply though it says it is JSON
+        let words = failed_push_at(Some((200, JSON, "not a reply"))).await;
+        assert!(!words.contains("signed as"), "{words}");
+
+        // The node ended the wait itself (503): nothing is known of the
+        // transaction, and it was not refused.
+        let ended = r#"{"outcome":"wait_ended","error":"the node is stopping"}"#;
+        let words = failed_push_at(Some((503, JSON, ended))).await;
+        assert!(words.contains("wait_ended"), "{words}");
+        assert!(!words.contains("signed as"), "{words}");
     }
 
     /// `alice`'s login, as a tool forms it before it reads the node.
@@ -1728,33 +2115,36 @@ mod claim_id_tests {
         }
     }
 
-    /// What a person reads when a node that holds `records` refuses
-    /// `alice`'s login, signed with `key`.
-    async fn refused_login(records: Vec<StoredKeys>, key: AnyPrivateKey) -> String {
-        let node = Played::holding(vec![records]);
-        let signs_for = SignsFor::of_actions(&a_login().actions, &[]);
-        let refusal = sign_login_and_send(&node, &[key], &signs_for, a_login(), |_| async {
-            Err::<(), _>(anyhow::anyhow!("Authorization for alice failed"))
-        })
-        .await
-        .unwrap_err();
-        format!("{refusal:?}")
+    /// What signs for `alice`'s login, as `psibase login` says it.
+    fn alice_logs_in() -> SignsFor {
+        SignsFor::of_actions(&a_login().actions, &[]).with_key_of()
+    }
+
+    /// What verify code does with a claim, the 32 bytes and a proof.
+    fn verifies(key: &AnyPrivateKey, hash: &Checksum256, proof: &[u8]) -> bool {
+        // The claim's data is a DER SubjectPublicKeyInfo; the point is its tail.
+        let spki = &key.public_key();
+        let Ok(public) = secp256k1::PublicKey::from_slice(&spki[spki.len() - 33..]) else {
+            return false;
+        };
+        let Ok(signature) = secp256k1::ecdsa::Signature::from_compact(proof) else {
+            return false;
+        };
+        let message = secp256k1::Message::from_slice(hash).unwrap();
+        secp256k1::SECP256K1
+            .verify_ecdsa(&message, &signature, &public)
+            .is_ok()
     }
 
     #[tokio::test]
-    async fn a_login_names_the_ids_read_and_a_refused_one_the_key_no_account_holds() {
-        let (alices, anothers) = (a_key(), a_key());
-        let records = vec![holds("alice", &alices, OLD)];
-        let signs_for = SignsFor::of_actions(&a_login().actions, &[]);
-
-        // Taken: the login's claim names the id stored with the key, read
-        // before the head, and the node's answer is handed back.
-        let node = Played::holding(vec![records.clone()]);
+    async fn a_login_is_signed_as_a_login_with_the_ids_and_the_pair_read() {
+        let alices = a_key();
+        let node = Played::holding(vec![vec![holds("alice", &alices, OLD)]]);
         let posted = Mutex::new(Vec::new());
         let token = sign_login_and_send(
             &node,
             std::slice::from_ref(&alices),
-            &signs_for,
+            &alice_logs_in(),
             a_login(),
             |packed| {
                 posted.lock().unwrap().push(packed);
@@ -1763,13 +2153,69 @@ mod claim_id_tests {
         )
         .await
         .unwrap();
+        // The node's answer is handed back; the ids were read before the
+        // head; the login's claim names the id stored with the key.
         assert_eq!(token, "a token");
         assert_eq!(node.asked(), ["keys of alice", "the head"]);
         assert_eq!(pushed_ids(&posted), [[OLD]]);
 
+        // What was posted is a login and no transaction: its header names
+        // no block (index 0, whatever the head's is) ...
+        let signed: SignedTransaction = psio::from_pssz(&posted.lock().unwrap()[0]).unwrap();
+        let login: Transaction = signed.transaction.decode().unwrap();
+        assert_ne!(played_head().refBlockIndex, 0);
+        assert_eq!(login.tapos.refBlockIndex, 0);
+        // ... its budget is counted in the pair of the head that was read,
+        // which is not the pair a chain boots with ...
+        let one_signature = [crate::claim_gas::SIGNATURE_CHECK];
+        let budget = crate::claim_gas::budget(PLAYED_PAIR, &one_signature).unwrap();
+        assert_ne!(
+            Some(budget),
+            crate::claim_gas::budget(crate::claim_gas::DEFAULT_PAIR, &one_signature)
+        );
+        assert_eq!(login.tapos.claimBudget, budget);
+        // ... and the key signed for the login's id with no block in the
+        // block's place: not for the block the head names.
+        let id = crate::sha256(signed.transaction.bytes());
+        let proof: Vec<u8> = signed.proofs[0].clone().into();
+        let with_no_block = crate::signed_hash(&crate::NO_BLOCK_ID, &id);
+        assert!(verifies(&alices, &with_no_block, &proof));
+        assert!(!verifies(&alices, &played_head().signed_hash(&id), &proof));
+    }
+
+    /// What a person reads when `alice`'s login, signed with `key`, fails
+    /// at a node that holds `records` and answers the login with `answer`.
+    async fn failed_login_at(
+        records: Vec<StoredKeys>,
+        key: AnyPrivateKey,
+        answer: Option<(u16, &'static str, &'static str)>,
+    ) -> String {
+        let node = Played::holding(vec![records]);
+        let (url, client) = (a_node_that_answers(answer).await, reqwest::Client::new());
+        let failure = sign_login_and_send(&node, &[key], &alice_logs_in(), a_login(), |signed| {
+            // What `psibase login` sends and how it reads the answer
+            as_json::<serde_json::Value>(
+                client
+                    .post(url)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Accept", "application/json")
+                    .body(signed),
+            )
+        })
+        .await
+        .unwrap_err();
+        format!("{failure:?}")
+    }
+
+    #[tokio::test]
+    async fn a_login_names_the_key_only_where_the_node_answered_and_refused() {
+        let (alices, anothers) = (a_key(), a_key());
+        let records = vec![holds("alice", &alices, OLD)];
+        let refusal = Some((400, "text/plain", "Authorization for alice failed"));
+
         // Refused, signed with a key `alice`'s record does not hold: the
         // node's reason, and one line more with the key and the option.
-        let words = refused_login(records.clone(), anothers.clone()).await;
+        let words = failed_login_at(records.clone(), anothers.clone(), refusal).await;
         assert!(words.contains("Authorization for alice failed"), "{words}");
         let line = words
             .lines()
@@ -1779,11 +2225,27 @@ mod claim_id_tests {
             line.contains(&key_ending(&anothers.public_key())),
             "{line}: the key is not named"
         );
+        assert!(
+            line.contains("whose records were read (`alice`)"),
+            "{line}: the account read is not named"
+        );
 
         // Refused, the id from the account's record: the node's reason,
         // and nothing of the option.
-        let words = refused_login(records, alices).await;
+        let words = failed_login_at(records.clone(), alices, refusal).await;
         assert!(words.contains("Authorization for alice failed"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
+
+        // No answer: the connection is closed on the login. Nothing of
+        // how the key signed.
+        let words = failed_login_at(records.clone(), anothers.clone(), None).await;
+        assert!(!words.contains("signed as"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
+
+        // An answer that is no token: not JSON.
+        let page = Some((200, "text/html", "<html>a proxy's page</html>"));
+        let words = failed_login_at(records, anothers, page).await;
+        assert!(!words.contains("signed as"), "{words}");
         assert!(!words.contains("--key-of"), "{words}");
     }
 }
