@@ -501,10 +501,13 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
         sheet.append(actions(button("Allow", "request-allow", () => answer(request, true), true, taken), button("Don't allow", "request-decline", () => answer(request, false), false, taken)));
         if (requestNote) sheet.append(el("p", requestNote, "note bad", "request-note"));
+        // The hash of a request is the chain's: of the code as it is stored, not of a file. Its size is what the app
+        // STATED for the code and nobody checked: it is named so, and nothing here calls the code a program. (The
+        // same names as the plugin's terminal view gives them: packages/system/Accounts/cli-view/src/model.rs.)
         sheet.append(
             facts([
                 ["Asked", dateWords(request.askedAt)],
-                ["Size of the new program", `${sizeWords(request.size)} (${request.size} bytes)`],
+                ["Size stated for the code", `${sizeWords(request.size)} (${request.size} bytes)`],
                 ["Code hash (SHA-256 of the stored code)", fingerprintWords(request.codeHash)],
             ]),
         );

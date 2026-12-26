@@ -197,10 +197,12 @@ describe("another app asks", () => {
         expect(at("services")).toBeNull();
         expect(words("details")).toContain("2.0 KB (2048 bytes)");
         expect((at("details") as HTMLDetailsElement).open).toBe(false);
-        // Which hash a request shows: the chain's, of the code as it is stored; no file's.
+        // Which hash a request shows: the chain's, of the code as it is stored; no file's. The size is what the app
+        // STATED for the code, and is named so (the plugin's terminal view says the same: cli-view model.rs): nothing
+        // here checked it, and nothing here says the code is a program.
         const rows = [...at("details")!.querySelectorAll("dt")].map((name) => [name.textContent, name.nextElementSibling!.textContent]);
         expect(rows.slice(1)).toEqual([
-            ["Size of the new program", "2.0 KB (2048 bytes)"],
+            ["Size stated for the code", "2.0 KB (2048 bytes)"],
             ["Code hash (SHA-256 of the stored code)", Array(16).fill("abab").join(" ")],
         ]);
     });
