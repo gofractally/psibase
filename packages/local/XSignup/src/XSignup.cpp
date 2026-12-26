@@ -2940,10 +2940,14 @@ namespace
                         "The list is already at version " + std::to_string(existing->version) + ".");
       }
 
-      // Aborts the request if the signature is not this key's over this write.
+      // Aborts the request if the signature is not this key's over this
+      // write: the verify service aborts, or answers something that is not
+      // `true` (doc/consensus/claims-build.md, 3.3).
       auto message = listMessage(locator, body.version, body.blob);
       Actor<VerifyInterface> verify(XSignup::service, *verifier);
-      verify.verifySys(sha256(message.data(), message.size()), Claim{*verifier, body.key}, body.sig);
+      check(verify.verifySys(sha256(message.data(), message.size()), Claim{*verifier, body.key},
+                             body.sig),
+            "the claim's code did not accept the proof");
 
       enum { stored, changed, full } result = stored;
       PSIBASE_SUBJECTIVE_TX

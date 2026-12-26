@@ -11,6 +11,7 @@ namespace TestService
    /// It accepts a proof that is exactly the claim's bytes in REVERSE order
    /// (a claim of at least one byte), and aborts otherwise: a rule a test
    /// can meet and can miss on purpose, with no key and no other chain.
+   /// Where it accepts it answers `true`, as every verify service does.
    ///
    /// So that a test app's own account can run it and still take that app's
    /// own action in the same transaction, EVERY OTHER ACTION IS ACCEPTED AND
@@ -19,7 +20,7 @@ namespace TestService
    {
       static constexpr auto service = psibase::AccountNumber{"v-mirror"};
       static constexpr auto flags   = psibase::CodeRow::isVerify;
-      void                  verifySys(psibase::Checksum256 transactionHash,
+      bool                  verifySys(psibase::Checksum256 transactionHash,
                                       psibase::Claim       claim,
                                       std::vector<char>    proof);
    };

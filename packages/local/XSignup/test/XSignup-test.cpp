@@ -10,7 +10,9 @@
 #include <psio/json_value.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
+#include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
@@ -18,6 +20,7 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
@@ -1084,6 +1087,53 @@ TEST_CASE("x-signup: encrypted account lists")
                .header("Origin", "https://evil.psibase.io")
                .get<HttpReply>(path);
    CHECK(allowed(reply).empty());
+}
+
+// THE KEY'S CHECKER HAS TO ANSWER `true` (doc/consensus/claims-build.md,
+// 3.3, "A caller by account takes `true` and nothing else"). x-signup has
+// the account the table of verifiers names for the key's type check a
+// write's signature. Here the code AT that account is replaced by code that
+// answers every signature `false` and does not abort (CheckerStub,
+// packages/psibase_tests). The signature is the key's both times. The fault
+// this fails on: a list stored because the checker "did not abort".
+TEST_CASE("x-signup: a list is written only where the key's checker answers true")
+{
+   Fixture     f;
+   auto        guest   = TestGuest::login(f.t);
+   std::string locator = std::string(64, 'e');
+   auto        path    = "/list/" + locator;
+   auto        blobOf  = [](char fill) { return std::vector<char>(4096, fill); };
+   auto        write   = [&](std::uint64_t version, const std::vector<char>& blob)
+   {
+      auto hash = sha256(blob.data(), blob.size());
+      auto text = std::format("psibase account list\n{}\n{}\n{}", locator, version,
+                              hex({reinterpret_cast<const char*>(hash.data()), hash.size()}));
+      return f.as(guest).put<HttpReply>(
+          path, ListWrite{blob, guest.keyBytes(), version, guest.sign(text)});
+   };
+   auto stored = [&] { return f.t.http(XSignup::service).get<ListReply>(path); };
+
+   // The chain's own checker answers `true` for the signature: stored
+   REQUIRE(write(1, blobOf('x')).status == HttpStatus::ok);
+   CHECK(stored().version == 1);
+
+   // The same account with code that answers `false`
+   {
+      const auto          checker = requireVerifierFor(guest.keyBytes());
+      transactor<SetCode> setCode{checker, SetCode::service};
+      const auto          stated = notCompressed(readWholeFile("CheckerStub.wasm"));
+      expect(f.t.pushTransaction(f.t.makeTransaction(
+          {setCode.setCode(checker, 0, 0, stated.inflatedSize, stated.code)})));
+      f.nextBlock();
+   }
+   auto              reply = write(2, blobOf('y'));
+   const std::string text{reply.body.begin(), reply.body.end()};
+   INFO(text);
+   CHECK(reply.status == HttpStatus::internalServerError);
+   CHECK(text.find("the claim's code did not accept the proof") != std::string::npos);
+   // and the list is the one it was
+   CHECK(stored().version == 1);
+   CHECK(stored().blob == blobOf('x'));
 }
 
 TEST_CASE("x-signup: one passkey identity keeps few account lists and writes them slowly")

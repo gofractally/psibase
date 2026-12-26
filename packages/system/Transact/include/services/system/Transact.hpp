@@ -136,9 +136,14 @@ namespace SystemService
    };
    PSIO_REFLECT(EventIndexerInterface, method(startBlock), method(sync), method(saveMerkle))
 
+   /// What every verify service answers. `verifySys` returns `true` (the one
+   /// byte 01) where it accepts and aborts otherwise. A caller takes `true`
+   /// and nothing else: an answer that is no `bool` aborts the caller where
+   /// it reads it, and "it did not abort" is never "it accepted"
+   /// (doc/consensus/claims-build.md, 3.3).
    struct VerifyInterface
    {
-      void verifySys(psibase::Checksum256 transactionHash,
+      bool verifySys(psibase::Checksum256 transactionHash,
                      psibase::Claim       claim,
                      std::vector<char>    proof);
    };
