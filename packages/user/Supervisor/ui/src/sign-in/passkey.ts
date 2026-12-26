@@ -372,7 +372,11 @@ const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
 
 /** What the page was doing when it sent the visitor to the vault's page. */
 export type Resume =
-    | { kind: "signin"; name: string }
+    /**
+     * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
+     * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     */
+    | { kind: "signin"; name: string; renewed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

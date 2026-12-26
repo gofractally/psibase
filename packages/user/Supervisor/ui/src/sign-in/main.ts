@@ -62,7 +62,7 @@ import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
-import { noteTryAgain, onceMore, pressedAddress, refusedWords, takeTryAgain, tryAgainKey } from "./once-more";
+import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -80,6 +80,7 @@ import {
     fetchRecord,
     forgetAccount,
     heldAccounts,
+    keptKeyReplaced,
     logoutFor,
     markSignedOut,
     rememberChoice,
@@ -1017,9 +1018,9 @@ const TRY_AGAIN_KEY = tryAgainKey(destination.app);
 /**
  * The visitor is signed in and the app still sent them back. The page says
  * what happened and offers to try again or to go to their accounts; it ends
- * nothing by itself. `keyKept`: whether the vault's frame here keeps a key
- * of the account, which decides whether the passkey is said not to be
- * needed (once-more.ts `refusedWords`). "TRY AGAIN" IS THE PERSON'S OWN
+ * nothing by itself. `keyKept`: whether a key of the account is kept
+ * (once-more.ts `keyKeptNow`), which decides whether the passkey is said not
+ * to be needed (once-more.ts `refusedWords`). "TRY AGAIN" IS THE PERSON'S OWN
  * PRESS: it is noted for the one load that follows, which is a round they
  * pressed for and makes the app's login anew (`loginAnew`).
  */
@@ -1038,6 +1039,25 @@ const showRefused = (account: string, keyKept: boolean | undefined) => {
     $("btn-refused-accounts").onclick = () => go("manage");
     show("refused");
 };
+
+/**
+ * What this page can say of the key the vault's frame keeps for `account` (once-more.ts, gofractally/psibase#3369):
+ * whether one is kept (`vault`), and whether it is one the account no longer has (`replaced`: device.ts
+ * `keptKeyReplaced`). The account's key record is read only where the vault keeps a key and this browser's record has
+ * the account; where it cannot be read, nothing is said of "replaced".
+ */
+const keptKey = async (account: string): Promise<{ vault: boolean | undefined; replaced: boolean }> => {
+    const vault = await vaultKeepsKey(account);
+    const accounts = loadDevice().accounts;
+    const now =
+        vault === true && accounts.some((a) => a.name === account)
+            ? await fetchRecord(siblingOrigin("auth-sig"), account, loadGuestSession()?.token).catch(() => undefined)
+            : undefined;
+    return { vault, replaced: keptKeyReplaced(vault, accounts, account, now) };
+};
+
+/** The account the first screen says, IN THIS DOCUMENT, that its keys were replaced (`showReplaced`). */
+let replacedShown: string | undefined;
 
 /**
  * Leaves for the destination as `account`. Nobody enters an app without an
@@ -1482,6 +1502,15 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         if (back) $<HTMLInputElement>("start-name").value = start.name;
         wanted = start;
         const name = start.name;
+        // THE LOG-IN PRESSED ON THE SCREEN THAT SAYS THIS ACCOUNT'S KEYS WERE REPLACED (`showReplaced`; once-more.ts,
+        // gofractally/psibase#3369). It is the person's word, as "Try again" is: the two marks of an app that sent
+        // the visitor back go at the press, and once the passkey has opened the account the app's kept login is
+        // given up before the app is entered (below). The word goes with the rest to the vault's page and back.
+        const renewed = renewedLogIn(name, replacedShown, back?.resume);
+        if (renewed && !back) {
+            window.sessionStorage.removeItem(BOUNCE_KEY);
+            window.sessionStorage.removeItem(RETRY_KEY);
+        }
         // A new passkey is made under the name, so the password manager
         // shows it under something its holder recognises.
         chosenLabel = { account: name, name, displayName: name };
@@ -1490,7 +1519,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // on a browser that does not know, whichever the visitor picks
         // from those they have (it is checked against the chain below). A
         // passkey is never created here.
-        const resume: Resume = { kind: "signin", name };
+        const resume: Resume = { kind: "signin", name, ...(renewed ? { renewed: true } : {}) };
         if (back?.error) throw back.error;
         unlocked = back?.unlocked ?? (await obtainPasskey("existing", resume, credentialFor(name) ?? madeFor(name)));
         working("Signing you in", "Checking your keys with the network.");
@@ -1561,6 +1590,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
                 return;
             }
             rememberChoice(destination.app, name);
+            // (The keys were replaced and the passkey has just renewed this browser's: what the app holds, or just
+            // refused, is not handed to it again. host:login makes a login now only once the kept one is given up.)
+            if (renewed) await logoutFor(destination.app).catch((e) => console.warn(e));
             if (query.get("again") === "1" || query.get("again") === "replaced") {
                 // Sent here because something in the app needed the
                 // account's signature and the vault had no key for it. That
@@ -2106,6 +2138,18 @@ const begin = async () => {
     };
     startName.addEventListener("input", onNameChange);
     startName.addEventListener("change", onNameChange);
+    // THE KEYS OF `account` WERE REPLACED, AND THIS BROWSER'S ARE THE OLD ONES: said on the first screen, with the
+    // account's name filled in and its passkey offered. ONE SCREEN FOR THE STATE, whoever found it: the accounts
+    // (sent here with `why=replaced`) and the page an app sent the visitor straight back to (once-more.ts). The
+    // log-in pressed on it is noted as such (`signIn`).
+    const showReplaced = (account: string) => {
+        replacedShown = account;
+        renderWelcome();
+        startName.value = account;
+        onNameChange();
+        $("lede").textContent =
+            `The keys of ${account} were replaced on another device, so this browser can no longer sign as ${account}. Log in with ${account}'s passkey to use it here again.`;
+    };
 
     $("start-form").addEventListener("submit", (e) => {
         e.preventDefault();
@@ -2360,11 +2404,7 @@ const begin = async () => {
             kept.delete(RELOGIN_STATE);
             kept.delete("why");
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
-            renderWelcome();
-            startName.value = relogin;
-            onNameChange();
-            $("lede").textContent =
-                `The keys of ${relogin} were replaced on another device, so this browser can no longer sign as ${relogin}. Log in with ${relogin}'s passkey to use it here again.`;
+            showReplaced(relogin);
             return;
         }
         if (relogin && !reloginMeant) {
@@ -2398,11 +2438,17 @@ const begin = async () => {
         // sent them back (once-more.ts): this is the one load that follows
         // the press. Their word, where an address is not: the app's session
         // is ended and its login made anew, with the passkey where no key is
-        // kept.
+        // kept. (Not where the kept key was replaced: the session is not
+        // ended for a login the node must refuse, and the screen says so.)
         if (takeTryAgain(window.sessionStorage, TRY_AGAIN_KEY, Date.now())) {
             const account = accountFor(destination.app) || undefined;
             if (account && window.location.protocol !== "http:" && (await sessionAccepted(session))) {
-                await loginAnew(session, account, await vaultKeepsKey(account));
+                const kept = await keptKey(account);
+                if (kept.replaced) {
+                    showReplaced(account);
+                    return;
+                }
+                await loginAnew(session, account, keyKeptNow(kept.vault, kept.replaced));
                 return;
             }
         }
@@ -2430,9 +2476,17 @@ const begin = async () => {
             // WHETHER A KEY OF THE ACCOUNT IS KEPT where a new login would be
             // signed is asked BEFORE anything is ended (once-more.ts,
             // gofractally/psibase#3237): an address that brings the tab here
-            // twice is not the person's word.
-            const keyKept = await vaultKeepsKey(account);
-            const what = onceMore(retriedRecently(), keyKept);
+            // twice is not the person's word. AND WHETHER THAT KEY WAS
+            // REPLACED SINCE (gofractally/psibase#3369): then it is no key
+            // for this, and the page says what its accounts say of it,
+            // whatever the windows say.
+            const kept = await keptKey(account);
+            const what = sentBack(retriedRecently(), kept.vault, kept.replaced);
+            if (what === "replaced") {
+                showReplaced(account);
+                return;
+            }
+            const keyKept = keyKeptNow(kept.vault, kept.replaced);
             if (what === "stops") {
                 showRefused(account, keyKept);
                 return;

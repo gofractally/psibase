@@ -446,6 +446,44 @@ export const claimByName = async (
     return "held";
 };
 
+/** An account's two key numbers as the network names them now: its key record's, or those of the keys a passkey derives on it. */
+export interface KeysNow {
+    owner: { seq: unknown };
+    active: { seq: unknown };
+}
+
+/**
+ * THE ONE MEANING OF "REPLACED" ON THESE PAGES (gofractally/psibase#3369): the two numbers this browser's record has
+ * for an account (`made`: the ones the key it holds was derived with) are not the two the account's key record names
+ * now (`now`). EITHER number: the signing key is derived from both. Compared as text: they are u64 values written as
+ * decimal text, and one that was kept as a number reads as its text.
+ *
+ * Every place that decides it asks this function: the accounts' check before they are offered (`recheckDevice`), the
+ * passkey's list (`syncAccounts`), and the page an app sent the visitor straight back to (`keptKeyReplaced`).
+ */
+export const keysReplaced = (made: Pick<ListedAccount, "ownerSeq" | "activeSeq">, now: KeysNow): boolean =>
+    String(now.owner.seq) !== String(made.ownerSeq) || String(now.active.seq) !== String(made.activeSeq);
+
+/**
+ * WHETHER THE KEY THE VAULT KEEPS FOR `account` IS ONE THE ACCOUNT NO LONGER HAS (once-more.ts). The vault's frame
+ * says only THAT it keeps a key of the account (`vault`), never which; what this browser's own record (`accounts`)
+ * has for the account are the numbers that key was made with, and `now` is the account's key record as read now.
+ *
+ * True only where all three speak: the vault keeps a key, this browser's record has the account, the key record was
+ * read, and `keysReplaced`. Anything else is not "replaced": the vault keeps nothing or could not be asked, the
+ * record has no such account, or the network could not say (`now` undefined: the read failed, or there is no key
+ * record).
+ */
+export const keptKeyReplaced = (
+    vault: boolean | undefined,
+    accounts: readonly Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq">[],
+    account: string,
+    now: KeysNow | undefined,
+): boolean => {
+    const made = accounts.find((a) => a.name === account);
+    return vault === true && !!made && !!now && keysReplaced(made, now);
+};
+
 /**
  * Checks the accounts this browser lists against the chain without the
  * passkey: one that is gone is dropped, and one whose keys were replaced
@@ -462,10 +500,7 @@ export const recheckDevice = async (net: Network) => {
             continue;
         }
         if (entry.source === "imported" || entry.held === false) continue;
-        if (
-            String(record.owner.seq) !== String(entry.ownerSeq) ||
-            String(record.active.seq) !== String(entry.activeSeq)
-        ) {
+        if (keysReplaced(entry, record)) {
             rememberOnDevice(
                 { name: entry.name, ownerSeq: entry.ownerSeq, activeSeq: entry.activeSeq },
                 false,
@@ -809,11 +844,7 @@ export const syncAccounts = async (
         const found = await keysFor(net, unlocked, entry.name).catch(() => undefined);
         if (!found) continue; // No longer this passkey's account.
         const here = device.accounts.find((a) => a.name === entry.name);
-        const upToDate =
-            here &&
-            here.held !== false &&
-            here.ownerSeq === found.keys.owner.seq &&
-            here.activeSeq === found.keys.active.seq;
+        const upToDate = here && here.held !== false && !keysReplaced(here, found.keys);
         if (!upToDate) {
             if (found.record.state !== "normal") {
                 // A paused or frozen account cannot sign in; keep its name

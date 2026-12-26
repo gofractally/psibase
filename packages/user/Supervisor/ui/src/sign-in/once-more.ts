@@ -38,28 +38,99 @@
 // is noted in the tab for that one load and taken up once; the load is a
 // round a person pressed for (`pressedAddress`), never a quiet one.
 //
-// WHAT IS LEFT: "a key is kept" is not "a new login is in hand". Where a key
-// is kept and the login then fails all the same (the account's key was
-// replaced on another device, the node does not answer), the session is
-// ended and none is made, as before. A login made while the kept one stands
-// is host:login's to offer.
+// A KEPT KEY THAT WAS REPLACED IS NOT "A KEY IS KEPT" (gofractally/psibase#3369).
+// The vault's frame says only THAT it keeps a key of the account, never
+// which. Where the account's keys were replaced since (on another device, or
+// here in another browser) the kept key signs nothing the node takes: rule 1
+// ended the app's session for a login that had to fail, and the screen of
+// rule 3 said "Your passkey is not needed again." where the passkey is
+// exactly what is needed. So the page asks what it asks everywhere else
+// (device.ts `keysReplaced`, the accounts' own check): are the two numbers
+// this browser's record has the key made with still the two the account's
+// key record names now? Where they are not (`sentBack`: "replaced"):
+//
+// 0. THE KEY WAS REPLACED: the page shows the screen its accounts show for
+//    that state, whatever the two windows say: the first screen, the
+//    account's name filled in, saying that its keys were replaced, with its
+//    passkey as the way. Nothing is ended and nothing is asked for by the
+//    page itself. The same on the load after "Try again". The log-in on that
+//    screen is the person's word: once the passkey has opened the account,
+//    the login the app refused is given up, and the app is entered with one
+//    made now.
+//
+// And for rules 1 to 3 such a key counts as NO key (`keyKeptNow`).
+//
+// WHERE THE PAGE CANNOT SAY (the key record could not be read, there is
+// none, or this browser's record does not have the account): as before, by
+// the vault's answer alone.
+//
+// WHAT IS LEFT:
+// - This browser's numbers speak for the last key THIS PAGE had the vault
+//   take. One road puts a key in the vault's frame without this page: the
+//   key carried from the vault's own page, in a browser that keeps the frame
+//   apart. A frame that lost a newer key and was handed that older one keeps
+//   a replaced key under numbers that say "present": rules 1 and 3 as
+//   before, in that corner. The vault's frame answering for the key the
+//   record names now would end it, here and for the accounts.
+// - "A key is kept" is not "a new login is in hand". Where the present key
+//   is kept and the login fails all the same (the node does not answer), the
+//   session is ended and none is made, as before. A login made while the
+//   kept one stands is host:login's to offer.
 
 /** What the page does with a visitor an app sent straight back, the node honouring this browser's own session. */
 export type OnceMore = "anew" | "goes-on" | "stops";
 
 /**
  * `retried`: the page tried once more for this app a moment ago, and the
- * visitor is here again. `keyKept`: whether the vault's frame in this page
- * keeps a key of the account (undefined: it could not be asked).
+ * visitor is here again. `keyKept`: whether a key of the account is kept
+ * where the new login would be signed, as `keyKeptNow` has it (undefined:
+ * the vault's frame could not be asked).
  */
 export const onceMore = (retried: boolean, keyKept: boolean | undefined): OnceMore => (retried ? "stops" : keyKept === true ? "anew" : "goes-on");
 
 /**
  * What the screen says under its title, of the app's `host`. That the
- * passkey is not needed again is said ONLY WHERE A KEY IS KEPT: where none
- * is, "Try again" asks for it, and nothing is said in that sentence's place.
+ * passkey is not needed again is said ONLY WHERE A KEY IS KEPT (`keyKeptNow`):
+ * where none is, "Try again" asks for it, and nothing is said in that
+ * sentence's place.
  */
 export const refusedWords = (host: string, keyKept: boolean | undefined): string => `${host} did not accept the sign-in and sent you back here.${keyKept === true ? " Your passkey is not needed again." : ""}`;
+
+/**
+ * "A KEY IS KEPT", for `onceMore` and `refusedWords`: the vault's frame in
+ * this page says it keeps a key of the account (`vault`; undefined: it could
+ * not be asked), AND that key is not one the account no longer has
+ * (`replaced`: device.ts `keptKeyReplaced`). A kept key that was replaced
+ * counts as no key: nothing is ended for it, and the passkey is never said
+ * not to be needed.
+ */
+export const keyKeptNow = (vault: boolean | undefined, replaced: boolean): boolean | undefined => (replaced ? false : vault);
+
+/** `onceMore`'s three, and the screen of a kept key that was replaced. */
+export type SentBack = OnceMore | "replaced";
+
+/**
+ * WHAT THE PAGE DOES WITH A VISITOR AN APP SENT STRAIGHT BACK. A kept key
+ * that was replaced comes first, whatever the windows say (`retried` or
+ * not): "replaced", the screen that says so. Otherwise `onceMore`, by what
+ * is kept.
+ */
+export const sentBack = (retried: boolean, vault: boolean | undefined, replaced: boolean): SentBack => (replaced ? "replaced" : onceMore(retried, keyKeptNow(vault, replaced)));
+
+/**
+ * WHETHER A LOG-IN AS `name` IS THE ONE PRESSED ON THE SCREEN THAT SAYS THE
+ * ACCOUNT'S KEYS WERE REPLACED (rule 0): the one after which the app's kept
+ * login is given up. `shown`: the account that screen stands for IN THIS
+ * DOCUMENT (nothing: it is not shown). `back`: the log-in is carried on
+ * after the visit to the vault's own page, and this is what the tab kept of
+ * it for that way and back (passkey.ts `Resume`).
+ *
+ * In the document the press was made in: the screen's own account, no
+ * other. After the way to the vault's page and back: THE WORD THE TAB KEPT
+ * (`renewed`, exactly `true`) AND NOTHING ELSE. The document is a new one
+ * and shows no such screen, and an address cannot say it.
+ */
+export const renewedLogIn = (name: string, shown: string | undefined, back?: { kind: string; renewed?: unknown }): boolean => (back ? back.renewed === true : shown === name);
 
 /** The name a press of "Try again" for `app` is noted under, in the tab's own storage. */
 export const tryAgainKey = (app: string): string => `psibase.sign-in.try-again.${app}`;
