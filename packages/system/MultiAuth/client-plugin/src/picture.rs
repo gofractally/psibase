@@ -272,11 +272,10 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                         };
                         // IT HAS THE APPROVALS IT NEEDS, as they are held:
                         // those of who approves now, each once (`fold`
-                        // keeps them so, as the service does). (The
-                        // service also counts no two approvals given by
-                        // the same one key; which key gave an approval is
-                        // not held here. The proposal's own page asks the
-                        // service.)
+                        // keeps them so, as the service does). That is
+                        // the service's own count: a proposal's approvals
+                        // are counted by seat, whatever key stood behind
+                        // each.
                         let ready = proposal.approved.len() as u32 >= needed;
                         let pending =
                             !has && s.pending.approvals.iter().any(|(_, id)| *id == proposal.id);

@@ -154,6 +154,15 @@ used: that follows the chain's own authority over those accounts, not this rule
 it carries the flag `isVerify`, which the chain's authority alone sets: a name is not
 enough, because anybody can make an account that a chain does not have.
 
+**How a shared account counts keys** (`auth-multi`; `claims-build.md`, 3.3, "how approvals
+are counted"). In a transaction of the account's own, one key is one member, whatever ids
+it is claimed under and in whichever of its forms: one signature counts once. On a
+proposal no claim is read at all: approvals are counted by seat, each the act of the
+member account that sent `approve`, so one key that stands behind two member accounts
+approves once as each and is two approvals. That is the owner's rule of 26 December 2026
+(his words are quoted there, with what was settled from them); a shared account whose
+members each have a key of their own is not affected.
+
 ### The compressed form
 
 All code, of services and of checkers alike, is stored compressed. A node inflates it when
