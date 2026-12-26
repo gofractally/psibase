@@ -4345,6 +4345,48 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
         assert!(chain.last_cause.is_some_and(|cause| cause != 0));
     }
     assert_eq!(row(&mut chain, b"never").0, -1);
+    // The third way of going on is an event for the user interface, the
+    // one thing beside an abort that a service which was told may ask of
+    // the node. Verify code may send no event: the asked code is refused
+    // it by its mode, with the mode's text, told or not, and that ends the
+    // run of the service that asked. (Were the event let through, this
+    // code would abort in its turn and the service would be answered.) An
+    // event of another kind is going on, as any other host call is.
+    let sends_event = |kind: u32, told: bool| {
+        let first = if told {
+            format!("(drop {calls_no})")
+        } else {
+            String::new()
+        };
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "emitEvent" (func $emitEvent (param i32 i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {first}
+    (call $emitEvent (i32.const {kind}) (i32.const 0) (i32.const 4))
+    (call $abort (i32.const 2) (i32.const 2))))"#
+        ))
+        .unwrap()
+    };
+    const NO_EVENTS: &str = "events can only be emitted by a transaction";
+    for (kind, told, text) in [
+        (0, true, NO_EVENTS.to_string()),
+        (0, false, NO_EVENTS.to_string()),
+        (1, true, format!("{WENT_ON}: no")),
+    ] {
+        let code = store_code(&mut chain, &sends_event(kind, told), 0);
+        let trace = chain.run(puts(ask(o(), id_number(&code), b"-"), b"never").done());
+        assert_eq!(trace.error_text(), Some(text), "kind {kind}, told {told}");
+        assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    }
+    assert_eq!(row(&mut chain, b"never").0, -1);
 
     // A TRAP IN THE CODE, AND MEMORY IT DOES NOT HAVE, END THE RUN OF THE
     // SERVICE THAT ASKED, as before: neither is an abort made by the code.
@@ -5006,4 +5048,56 @@ fn an_abort_is_its_first_4096_bytes_and_no_more() {
         Some(String::from_utf8(said(4096)).unwrap())
     );
     assert_eq!(chain.last_cause, Some(0));
+}
+
+/// Test 14 of 3.5. AN ID AND AN ACCOUNT ARE COUNTED APART, even where the
+/// two are one number. The count of a group is of the services it entered
+/// by their names and of the codes run for it by their ids; an account
+/// named by the number of an id is not that code, and neither stands for
+/// the other in the count.
+#[test]
+fn an_id_and_an_account_of_one_number_are_counted_apart() {
+    const TWO: &str = "service limit exceeded: at most 2 services in one transaction";
+    const THREE: &str = "service limit exceeded: at most 3 services in one transaction";
+    let (mut chain, [x, _, _], idle) = counting_chain("verify-call-count-apart");
+    // An account whose name is the number of the id of `x`. It does
+    // nothing when called; `x`, asked by its id, returns `true`.
+    let same = AccountNumber::new(x);
+    let idle_code = psibase::CodeByHashRow::of_module(&wat::parse_str(IDLE_WAT).unwrap(), 0, 0);
+    give_code(&mut chain, &[same], &idle_code);
+    let o = Ops::new;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+    // The two are told apart by what they answer: the account nothing,
+    // the code `01`
+    let trace = chain.run(asks(enters(o(), &[same]), x).done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (0, vec![0xEE; 8]));
+    assert_eq!(
+        call_answer(output, 16, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+
+    // WITH ROOM FOR TWO the service that runs is the first. It enters the
+    // account: no room is left for the id, in either order.
+    put_services_limit(&mut chain, 2);
+    assert_eq!(run(&mut chain, enters(o(), &[same, same])), None);
+    assert_eq!(run(&mut chain, asks(asks(o(), x), x)), None);
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &[same]), x)).as_deref(),
+        Some(TWO)
+    );
+    assert_eq!(
+        run(&mut chain, enters(asks(o(), x), &[same])).as_deref(),
+        Some(TWO)
+    );
+    // WITH ROOM FOR THREE both are taken, each is then free, and the room
+    // is used up: a service the run has not entered is refused.
+    put_services_limit(&mut chain, 3);
+    let both = |ops: Ops| enters(asks(asks(enters(ops, &[same]), x), x), &[same]);
+    assert_eq!(run(&mut chain, both(o())), None);
+    assert_eq!(
+        run(&mut chain, enters(both(o()), &idle[..1])).as_deref(),
+        Some(THREE)
+    );
 }

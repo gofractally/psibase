@@ -1340,7 +1340,9 @@ node did already: each of their parts was seen to fail by a fault put into the n
 table after the list). 12 was seen to fail by faults put into the library (the second
 table). 13 was written before the node kept an abort to its first 4,096 bytes and seen to
 fail on the node as it was (said with it); what it and 11 hold of `getResult` the node
-did already, and that was seen to fail by a fault (the table).
+did already, and that was seen to fail by a fault (the table). 14, and what the third
+round added to 8 (the event) and to 12 (the claim's `service`), hold what the node and
+the library did already: each was seen to fail by a fault (the tables).
 
 1. `a_service_has_a_claim_checked_by_the_code_an_id_names`: a checker that reads its
    proof answers `01` for a good one, `00` for a bad one, two bytes, or nothing, and the
@@ -1387,7 +1389,10 @@ did already, and that was seen to fail by a fault (the table).
    names itself and not the answer, and the caller's own abort has its own text and
    cause. Point 12: the asked code aborts in its turn after code it called did, and the
    caller is told its bytes and goes on. Point 13: the asked code returns, or makes a
-   call of the node, after it was told: the run ends with the node's text. A trap in the
+   call of the node, after it was told: the run ends with the node's text. It sends an
+   event for the user interface after it was told: the run ends with the text of its
+   mode (`events can only be emitted by a transaction`), the same as when it was not
+   told; an event of another kind after it was told is going on. A trap in the
    code, and a write to memory it was refused: the run ends, with the engine's text.
    (Before the rule, at its first run: `a service went on after it was told of an abort:
    no`.)
@@ -1433,7 +1438,12 @@ did already, and that was seen to fail by a fault (the table).
     questions in one action, the second after an abort, after a `01` and before one: each
     has its own answer. The stored code of `verify-k1`, asked about a real signature:
     true; false for another hash, for a changed signature and for the key named as one of
-    another curve. An id bound to nothing ends the service's run with the node's text.
+    another curve. The claim the library forms names the code that is asked: a code that
+    accepts only where the `service` of the claim in its arguments is the id it was
+    entered as accepts the library's question, and returns nothing where the test puts
+    another number there, or the number of the account that asks. (`verify-k1` does not
+    read that field, so nothing held it.) An id bound to nothing ends the service's run
+    with the node's text.
     The library's `call` and `call_into`, handed the value 3, abort.
 13. `an_abort_is_its_first_4096_bytes_and_no_more` (point 15): code that aborts with as
     many bytes as it is asked for. For 4,097 the service is told of 4,096 (`-4097`) and
@@ -1446,6 +1456,13 @@ did already, and that was seen to fail by a fault (the table).
     And the service's own abort of 4,097 bytes ends its run with the first 4,096 as the
     error, and with a service's cause. (Before the rule, at its first question: told of
     4,097, `-4098`.)
+14. `an_id_and_an_account_of_one_number_are_counted_apart` ("The count": an id and a
+    name are counted apart): an account whose name is the number of the id of a code.
+    Called, it answers nothing; the code, asked, answers `01`. With room for two, the
+    service that runs and the account leave no room for the id, and the service and
+    the id none for the account; each of the two by itself is taken twice over. With
+    room for three both are taken, each is then free, and a service the run has not
+    entered is refused.
 
 Faults put into the node after the change was committed, one at a time, each caught by
 the test named and by no test of another thing but where said. The first ten rows are the
@@ -1506,7 +1523,16 @@ Not tested: the call depth going on from the caller's (the same counter as for a
 the time being the caller's, and a run that times out inside such a call; gas, which only
 an index thread counts and where the call is refused; a producer that defers (point 14);
 the pool's check of 128 by itself (no run reaches it while the count is in place: the
-table has it with the count taken out).
+table has it with the count taken out); that abort or value is not read off a size
+(point 15: only an answer of 2^31 bytes or more differs, which takes a module of 32,768
+pages and an answer of 2 GiB, and an abort can no longer be that long).
+
+Held by no test, because no test could fail without it. That the caller has its figure
+of the stack back after the call: the host function `call` gives it back, as after any
+call, and the node sets the figure again from the engine's own at every `call`, so
+nothing reads what a call left. The library's zeroed buffer by itself (above). And that
+the bytes of an answered abort are taken out of the node's record of the last abort
+rather than copied: every abort writes that record before anything reads it.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 
