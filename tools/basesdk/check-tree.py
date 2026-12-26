@@ -12,6 +12,8 @@ What is looked at, and the rule each finding carries:
                                     page lists, include folders, manifests of a test)
                     cmake-test      add_usr_/add_sys_cargo_psibase_test of a removed package
                     cmake-target    add_dependencies on a removed package's target
+                    target-gone     a target that a kept file declared for something
+                                    removed, named still and declared nowhere now
                     cmake-crate     a removed crate after -p, or in a list of crates
                     cmake-workspace `yarn workspace <removed workspace>`
                     package-decl    psibase_package(NAME <removed package>)
@@ -40,6 +42,13 @@ yarn workspaces of a removed folder, read from the folder's own files as they we
 newest commit that had them (the commit being merged, if a merge is open), plus the names
 the list states ("#= ..."). A name that something kept also carries is not a removed name.
 A package is also known by its folder: packages/<group>/<Name>/ is the package <Name>.
+
+A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
+(ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
+something removed, in that same commit, and no kept cmake file declares it now: the
+declaration left with the app, and whatever still names the target (add_dependencies,
+DEPENDS) no longer configures. A target declared under a name made of variables is not
+known that way.
 
 A line "#~ <kept file> <removed path>" in the list says that the file names the path and
 that nothing breaks by it (a check that lists the folders it does not enter). Those are
@@ -115,6 +124,7 @@ class Context:
         self.packages = set(packages)
         self.crates = set(crates)
         self.workspaces = set(workspaces)
+        self.targets = {}                  # a cmake target that left: where it was declared
         for entry in self.entries:
             parts = entry.path.split('/')
             if entry.folder and len(parts) == 3 and parts[0] == 'packages':
@@ -237,11 +247,15 @@ KEYWORD = re.compile(r'^[A-Z][A-Z0-9_]+$')
 TUPLE = re.compile(r'^([A-Za-z0-9_./-]+):([A-Za-z0-9_-]+)$')
 PACKAGE_FOLDERS = ('packages/user', 'packages/system', 'packages/local')
 CRATE_LISTS = re.compile(r'^add_.*(tests?|component|workspace)', re.I)
+TARGET_COMMANDS = ('externalproject_add', 'add_custom_target', 'add_executable', 'add_library')
+TARGET_WORD = re.compile(r'(?<![A-Za-z0-9_.+/{-])[A-Za-z_][A-Za-z0-9_.+-]*(?![A-Za-z0-9_.+/}-])')
 
 
-def check_cmake(path, text, ctx, declared=None):
+def check_cmake(path, text, ctx, declared=None, targets=None):
     """The findings of one cmake file. With `declared` (a set), the names of the packages
-    it declares with psibase_package and no file of a removed path are added to it."""
+    it declares with psibase_package and no file of a removed path are added to it. With
+    `targets` (a dict), each target it declares by a plain name is put there with its line
+    and with what the declaration's own lines name that is removed (None: nothing)."""
     found = []
     here = folder_of(path)
     variables = {}
@@ -356,7 +370,32 @@ def check_cmake(path, text, ctx, declared=None):
             for at, (argument, line, quoted) in enumerate(arguments):
                 if argument in ctx.crates and not (at and texts[at - 1] == '-p'):
                     add(line, 'cmake-crate', '%s (removed crate)' % argument)
+        declares = name.lower() in TARGET_COMMANDS and arguments and '$' not in texts[0]
+        if targets is not None and declares:
+            named = found[before].text if len(found) > before else None
+            if named or texts[0] not in targets:
+                targets[texts[0]] = (path, start, named)
+        if ctx.targets:
+            for at, (argument, line, _) in enumerate(arguments):
+                if at == 0 and declares:
+                    continue
+                for word in TARGET_WORD.findall(argument):
+                    if word in ctx.targets:
+                        add(line, 'target-gone', '%s (a target of something removed, '
+                            'declared nowhere now; it was declared in %s)'
+                            % (word, ctx.targets[word]))
     return found
+
+
+def gone_targets(before, now, rev=None):
+    """{target: where it was declared}: the targets declared `before` in lines that named
+    something removed, and that nothing declares `now`."""
+    gone = {}
+    for target, (path, line, named) in before.items():
+        if named and target not in now:
+            gone[target] = '%s:%d%s, whose lines named %s' \
+                % (path, line, ' of %s' % rev[:10] if rev else '', named)
+    return gone
 
 
 # ---------------------------------------------------------------------------- cargo
@@ -755,6 +794,7 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
                      % (len(pending), ', '.join(sorted(pending))))
 
     ctx = Context(counted)
+    references = []
     for entry in counted:
         rev = 'HEAD' if removedlist.tracked_under(top, entry) else \
             reference_of(top, entry, merge_heads)
@@ -762,6 +802,8 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
             notes.append('%s: no commit that has it was found; its names are not known'
                          % entry.text)
             continue
+        if rev not in references:
+            references.append(rev)
         crates, packages, workspaces = names_of(top, entry, rev)
         ctx.crates |= crates
         ctx.packages |= packages
@@ -795,17 +837,35 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
             except (ValueError, AttributeError):
                 pass
     declared = set()
+    targets_now = {}
     paths_only = Context(counted)
     paths_only.packages = set()
     for name in cmake:
         text = text_of(name)
         if text is not None:
-            check_cmake(name, text, paths_only, declared)
+            check_cmake(name, text, paths_only, declared, targets_now)
     ctx.packages -= declared
     for name in kept:
         parts = name.split('/')
         if len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS:
             ctx.packages.discard(parts[2])
+
+    # The targets that the kept cmake files declared for something removed, read where
+    # the removed paths last stood, and that nothing declares now.
+    gone = {}
+    for rev in references:
+        listed = removedlist.git(top, 'ls-tree', '-r', '--name-only', '-z', rev, check=False)
+        files = [name for name in listed.split('\0')
+                 if name and is_cmake(name) and not ctx.covering(name)]
+        contents = blobs(top, ['%s:%s' % (rev, name) for name in files])
+        before = {}
+        for name in files:
+            text = contents.get('%s:%s' % (rev, name))
+            if text is not None:
+                check_cmake(name, text, ctx, None, before)
+        for target, where in gone_targets(before, targets_now, rev).items():
+            gone.setdefault(target, where)
+    ctx.targets = gone
 
     for name in cmake:
         text = text_of(name)
@@ -911,6 +971,12 @@ SELF_CASES = [
      'add_usr_cargo_psibase_test(Kept)\n'),
     ('cmake-target', 'CMakeLists.txt',
      'add_dependencies(Gone_ext ClientPlugins)\n', 'add_dependencies(Kept_ext ClientPlugins)\n'),
+    ('target-gone', 'CMakeLists.txt',
+     'add_dependencies(KeptClientPlugin GoneUi)\n',
+     'add_dependencies(KeptClientPlugin KeptUiClientPlugins)\n'),
+    ('target-gone', 'CMakeLists.txt',
+     'psibase_package(\n    NAME Kept\n    DEPENDS wasm GoneUi\n)\n',
+     'psibase_package(\n    NAME Kept\n    DEPENDS wasm ${GoneUi}/GoneUi/x GoneUi_files\n)\n'),
     ('cmake-crate', 'rust/CMakeLists.txt',
      'add_client_plugin_tests(Gone gone-client-plugin)\n',
      'add_client_plugin_tests(Kept kept-client-plugin)\n'),
@@ -989,6 +1055,25 @@ SELF_CASES = [
      '"@psibase/kept-ui@workspace:packages/user/Kept/ui":\n  version: 0.0.0-use.local\n'),
 ]
 
+# For target-gone: a kept cmake file as it stood with the removed app, and as it is now.
+# GoneUi was declared for the app and is declared no more; KeptUiClientPlugins named one
+# of the app's crates and is declared still, so it is not a removed name.
+SELF_BEFORE = (
+    'ExternalProject_Add(KeptUiClientPlugins\n'
+    '    BUILD_COMMAND cargo build -p kept -p gone-cli-view\n'
+    ')\n'
+    'ExternalProject_Add(GoneUi\n'
+    '    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user\n'
+    '    BUILD_COMMAND cargo component build -r -p gone-client-plugin\n'
+    ')\n'
+    'add_dependencies(GoneUi KeptUiClientPlugins)\n'
+    'add_custom_target(KeptDocs ALL DEPENDS doc/kept.1)\n')
+SELF_NOW = (
+    'ExternalProject_Add(KeptUiClientPlugins\n'
+    '    BUILD_COMMAND cargo build -p kept\n'
+    ')\n'
+    'add_custom_target(KeptDocs ALL DEPENDS doc/kept.1)\n')
+
 
 def self_check(path, text, ctx):
     base = posixpath.basename(path)
@@ -1018,6 +1103,16 @@ def self_test():
                   workspaces={'@psibase/gone-ui'})
     wrong = 0
     rules = []
+    before, now = {}, {}
+    check_cmake('packages/system/Kept/ui/kept-ui.cmake', SELF_BEFORE, ctx, None, before)
+    check_cmake('packages/system/Kept/ui/kept-ui.cmake', SELF_NOW, ctx, None, now)
+    ctx.targets = gone_targets(before, now)
+    fine = sorted(before) == ['GoneUi', 'KeptDocs', 'KeptUiClientPlugins'] \
+        and sorted(ctx.targets) == ['GoneUi']
+    wrong += not fine
+    print('%s %-15s %-45s of 3 targets declared before, 1 left with the app: %s'
+          % ('ok   ' if fine else 'WRONG', 'target-gone', 'packages/system/Kept/ui/kept-ui.cmake',
+             ', '.join(sorted(ctx.targets)) or 'none'))
     for rule, path, bad, good in SELF_CASES:
         failing = [f for f in self_check(path, bad, ctx) if f.rule == rule]
         passing = self_check(path, good, ctx)
@@ -1070,10 +1165,10 @@ def self_test():
 
 
 RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-target',
-         'cmake-crate', 'cmake-workspace', 'package-decl', 'package-dep', 'package-index',
-         'package-file', 'cargo-member', 'cargo-path', 'cargo-dep', 'cargo-profile',
-         'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'script-path', 'source-path',
-         'data-path', 'yarn-lock')
+         'target-gone', 'cmake-crate', 'cmake-workspace', 'package-decl', 'package-dep',
+         'package-index', 'package-file', 'cargo-member', 'cargo-path', 'cargo-dep',
+         'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'script-path',
+         'source-path', 'data-path', 'yarn-lock')
 
 
 def main(argv):
@@ -1113,9 +1208,9 @@ def main(argv):
     for note in notes:
         print('check-tree: note: %s' % note)
     print('check-tree: %d findings; %d removed paths, and the names that left with them: '
-          '%d packages, %d crates, %d yarn workspaces'
+          '%d packages, %d crates, %d yarn workspaces, %d cmake targets'
           % (len(findings), len(ctx.entries), len(ctx.packages), len(ctx.crates),
-             len(ctx.workspaces)))
+             len(ctx.workspaces), len(ctx.targets)))
     return 1 if findings else 0
 
 
