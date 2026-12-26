@@ -53,14 +53,19 @@ pub fn current_block() -> u32 {
     status().map_or(0, |status| status.current.blockNum)
 }
 
-/// The time of the block being built, in seconds since 1970.
-pub fn current_time_sec() -> u32 {
-    status().map_or(0, |status| {
-        status
-            .current
-            .time
-            .floor::<psibase::psio::time::Seconds>()
-            .ticks()
-            .max(0) as u32
-    })
+/// The time of the block being built, for the price adjusters
+/// (`adjuster.rs`): one read of the node's status row, and no call.
+///
+/// IT IS THE TIME `transact` ANSWERS `currentBlock` WITH, which is what
+/// the adjusters were moved by while another service kept them:
+/// `transact` answers from this row, and the node writes the row, with
+/// the header of the block being built in it, at the block's start,
+/// before any service runs. As there, no row is no time: `missing status
+/// record`. (`now` above gives a 0 instead: its callers only tell the
+/// time. A price moved from a time of 0 would be a wrong price.)
+pub fn block_time() -> psibase::TimePointSec {
+    match status() {
+        Some(status) => psibase::seconds_of(status.current.time),
+        None => psibase::abort_message("missing status record"),
+    }
 }

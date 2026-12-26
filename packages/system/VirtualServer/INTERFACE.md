@@ -316,7 +316,7 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 | `E` above `P` | `E - P` is divided again among the other accounts (or returned to the market if none has paid for a byte) |
 | Give back `n` of `(R, C)` | share `= ceil(n x C / R)`; paid `= min(share x (1 - give_back_fee), released)`; fee receiver `= released - paid` |
 | Network surge fee on `m` bytes costing `c` on the curve | `c x (multiplier - 1,000,000) / 1,000,000` |
-| Multiplier | The `diff-adj` controller, floor 1,000,000. Each block the net bytes taken from the market (never under 0) enter an average over `surge_blocks_avg` blocks; the average, as parts per million of `surge_target_rate`, is given to the controller. Read at the start of a block; a block's rush shows from the block after next |
+| Multiplier | The controller (an adjuster kept in the pricing row: `service/src/adjuster.rs`), floor 1,000,000. Each block the net bytes taken from the market (never under 0) enter an average over `surge_blocks_avg` blocks; the average, as parts per million of `surge_target_rate`, is given to the controller. Read at the start of a block; a block's rush shows from the block after next |
 | Account average `A` | `A x (1 - 1/acct_window_blocks)^blocks` since it was last touched, plus the bytes taken |
 | Account surge fee on `m` bytes costing `c` | `c x acct_factor x E / acct_allowance`, where `E` is the mean, over the `m` bytes, of how far `A` stood above the allowance as each was taken: `(e1^2 - e0^2) / (2m)` with `e = max(A - allowance, 0)` before and after |
 

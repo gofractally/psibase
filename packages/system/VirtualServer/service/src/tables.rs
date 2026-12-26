@@ -291,8 +291,9 @@ pub mod tables {
         pub current_usage: u64,
 
         #[graphql(skip)]
-        /// The ID of the diff adjust object used to calculate price
-        pub diff_adjust_id: u32,
+        /// The adjuster the price is the value of (`adjuster.rs`): kept in
+        /// this row, read with it and written with it
+        pub adjuster: crate::adjuster::Adjuster,
 
         /// The approximate amount of time it takes to double the price when congested
         pub doubling_time_sec: u32,
@@ -587,8 +588,9 @@ pub mod tables {
         /// The surge multiplier as the controller had it at the start of
         /// this block; `SURGE_FLOOR`: no fee
         pub multiplier: u64,
-        /// The controller's id in `diff-adj`
-        pub diff_adjust_id: u32,
+        /// The controller: the adjuster the multiplier is the value of
+        /// (`adjuster.rs`), kept in this row
+        pub adjuster: crate::adjuster::Adjuster,
         /// The sum, over the blocks so far, of the spot price per MB at
         /// each block's start, modulo 2^64
         pub cumulative: u64,

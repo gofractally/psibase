@@ -23,6 +23,7 @@
 //! The first part of this file is arithmetic alone, with no state, so that
 //! it is tested as it is; the second is the rows.
 
+use crate::adjuster::Adjuster;
 use crate::math_utils::{add_or_fail, sub_or_fail, PPM};
 use crate::resource_type::ResourceType;
 use crate::tables::capacity_limit_pricing::mul_div;
@@ -30,10 +31,8 @@ use crate::tables::rate_limit_pricing::time_to_rate_ppm;
 use crate::tables::tables::*;
 use crate::tx_cache::account;
 use crate::tx_cache::balance_cache;
-use psibase::services::diff_adjust::Wrapper as DiffAdjust;
-use psibase::services::nft::Wrapper as Nft;
 use psibase::services::virtual_server::{DiskAccount, DiskIndex, DiskParams, SURGE_FLOOR};
-use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage, Table};
+use psibase::{abort_message, AccountNumber, StorageUsage, Table, TimePointSec};
 use std::cell::Cell;
 
 // ---------------------------------------------------------------------
@@ -315,13 +314,13 @@ impl DiskSurge {
         Self::get().expect("disk surge not initialized")
     }
 
-    /// Makes the figures and their controller in `diff-adj`: the same one CPU
-    /// and network are priced by, on the network's rate of taking disk.
-    /// Its value is the surge MULTIPLIER, whose floor is `SURGE_FLOOR`
-    /// (no fee).
+    /// Makes the figures and their controller, an adjuster
+    /// (`adjuster.rs`): the same kind CPU and network are priced by, on
+    /// the network's rate of taking disk. Its value is the surge
+    /// MULTIPLIER, whose floor is `SURGE_FLOOR` (no fee).
     pub fn initialize(params: &DiskParams, block: u32) {
         const WINDOW_SECONDS: u32 = 1;
-        let diff_adjust_id = DiffAdjust::call().create(
+        let adjuster = Adjuster::new(
             SURGE_FLOOR,
             WINDOW_SECONDS,
             params.surge_idle_ppm,
@@ -329,14 +328,15 @@ impl DiskSurge {
             SURGE_FLOOR,
             time_to_rate_ppm(params.surge_doubling_sec),
             time_to_rate_ppm(params.surge_halving_sec),
-        );
-        Nft::call().debit(diff_adjust_id, "".into());
+            crate::db::block_time(),
+        )
+        .unwrap_or_else(|words| abort_message(words));
         let mut row = DiskSurge {
             block,
             taken: 0,
             avg_taken: 0,
             multiplier: SURGE_FLOOR,
-            diff_adjust_id,
+            adjuster,
             cumulative: 0,
             ..Default::default()
         };
@@ -387,16 +387,22 @@ impl DiskSurge {
         self.index_window_blocks = params.index_window_blocks;
     }
 
-    /// Once a block, at its start: the block before enters the average,
-    /// the average is given to the controller, and the spot price joins
-    /// the index's running sum. Returns the row as written.
+    /// Once a block, at its start (`now` is the block's time): the block
+    /// before enters the average, the average is given to the controller,
+    /// and the spot price joins the index's running sum. Returns the row
+    /// as written.
     ///
     /// The multiplier kept is what the controller answers BEFORE it takes
-    /// this block's figure in (one call, not two): a rush in block N is
-    /// averaged at the start of N + 1 and shows in the fee from N + 2.
+    /// this block's figure in: a rush in block N is averaged at the start
+    /// of N + 1 and shows in the fee from N + 2.
     /// Returns the index as of this block. THE CALLER WRITES the
     /// pricing row, once.
-    pub fn new_block(pricing: &mut CapacityPricing, block: u32, spot: u64) -> DiskIndex {
+    pub fn new_block(
+        pricing: &mut CapacityPricing,
+        block: u32,
+        spot: u64,
+        now: TimePointSec,
+    ) -> DiskIndex {
         let row = &mut pricing.surge;
         let n = row.blocks_avg.max(1) as u128;
         let sample = row.taken.max(0) as u128;
@@ -407,9 +413,7 @@ impl DiskSurge {
             mul_div(row.avg_taken as u128, PPM, row.target_rate as u128).min(u32::MAX as u128)
                 as u32
         };
-        row.multiplier = DiffAdjust::call()
-            .increment(row.diff_adjust_id, ppm)
-            .max(SURGE_FLOOR);
+        row.multiplier = row.adjuster.increment(ppm, now).max(SURGE_FLOOR);
         row.taken = 0;
         let blocks = block.saturating_sub(row.block).max(1);
         row.cumulative = row
@@ -544,18 +548,22 @@ pub fn set_params(params: &DiskParams) {
     let mut pricing = CapacityPricing::get_assert(ResourceType::Disk);
     pricing.give_back_fee_ppm = params.give_back_fee_ppm;
     pricing.surge.set_params(params);
+    // The controller: its targets, then its rates (in that order: lower
+    // targets under the use already counted are one step up, at the rate
+    // as it was).
+    let now = crate::db::block_time();
+    let controller = &mut pricing.surge.adjuster;
+    controller
+        .set_targets(params.surge_idle_ppm, params.surge_congested_ppm, now)
+        .unwrap_or_else(|words| abort_message(words));
+    controller
+        .set_ppm(
+            time_to_rate_ppm(params.surge_doubling_sec),
+            time_to_rate_ppm(params.surge_halving_sec),
+            now,
+        )
+        .unwrap_or_else(|words| abort_message(words));
     pricing.put();
-    let surge = &pricing.surge;
-    DiffAdjust::call().set_targets(
-        surge.diff_adjust_id,
-        params.surge_idle_ppm,
-        params.surge_congested_ppm,
-    );
-    DiffAdjust::call().set_ppm(
-        surge.diff_adjust_id,
-        time_to_rate_ppm(params.surge_doubling_sec),
-        time_to_rate_ppm(params.surge_halving_sec),
-    );
 }
 
 // ---------------------------------------------------------------------

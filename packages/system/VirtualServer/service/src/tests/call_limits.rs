@@ -9,7 +9,7 @@
 //! opens services like any other, so a
 //! limit below what it needs could never be raised again. The floors of the
 //! limits (`ConfigRow::CALL_DEPTH_FLOOR`, `SERVICES_PER_TRANSACTION_FLOOR`)
-//! are what this measures plus a margin (depth 5 and 11 services, against 8
+//! are what this measures plus a margin (depth 5 and 10 services, against 8
 //! and 16), and the node refuses a row below them whoever writes it. The numbers are held here: if the path grows
 //! deeper or wider, this says the floors have to move.
 
@@ -200,11 +200,14 @@ fn the_producers_set_the_call_limits_with_billing_on(
     // (gofractally/psibase#2437); it was 5, 4 and 5 when a write that grew
     // a row was three calls deep.)
     assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
-    // The trace shows 12 names; the transaction's service count
-    // (doc/consensus/service-count.md) is 11: one of them is only called in
+    // The trace shows 11 names; the transaction's service count
+    // (doc/consensus/service-count.md) is 10: one of them is only called in
     // another run mode, which is not counted. (Measured from the node, and
     // held by the floor test below: at a limit of 16 the path runs.)
-    assert_eq!(s, 12, "the services in the trace");
+    // (Each was one more while the price adjusters were records of
+    // another service, which every billed transaction called for a
+    // price: gofractally/psibase#2599.)
+    assert_eq!(s, 11, "the services in the trace");
     assert!(
         k < ConfigRow::CALL_DEPTH_FLOOR,
         "the floor leaves no margin over {k}"

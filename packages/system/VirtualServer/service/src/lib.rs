@@ -1159,10 +1159,14 @@ mod service {
     fn notifyBlock(block_num: BlockNum) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
 
+        // THE BLOCK'S TIME, READ ONCE (the node's status row; no call):
+        // the three price adjusters are moved by it, and the figures of
+        // the block's start carry it.
+        let now = crate::db::block_time();
         let mut net = RateLimitPricing::get_assert(Net);
-        let (net_usage, net_price) = net.new_block();
+        let (net_usage, net_price) = net.new_block(now);
         let mut cpu = RateLimitPricing::get_assert(Cpu);
-        let (cpu_usage, cpu_price) = cpu.new_block();
+        let (cpu_usage, cpu_price) = cpu.new_block(now);
         let Some(mut pricing) = CapacityPricing::get(Disk) else {
             return;
         };
@@ -1170,7 +1174,7 @@ mod service {
         // disk, and the spot price joins the index's running sum. (The
         // surge figures and the pool are in the pricing row: one write.)
         let spot = pricing.spot();
-        let index = DiskSurge::new_block(&mut pricing, block_num, spot);
+        let index = DiskSurge::new_block(&mut pricing, block_num, spot, now);
         pricing.put();
         let surge = &pricing.surge;
 
@@ -1181,7 +1185,9 @@ mod service {
         let pool_bytes = pricing.pool.bytes;
         let summary = Summary {
             block_num,
-            time_sec: crate::db::current_time_sec(),
+            // (A block's time is 32 bits of seconds, here widened to
+            // 64 for the adjusters: nothing is dropped going back.)
+            time_sec: now.ticks() as u32,
             spot_price: spot,
             surge_fee: disk::network_surge(spot, surge.multiplier),
             surge_ppm: disk::network_surge_ppm(surge.multiplier),
