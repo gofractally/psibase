@@ -453,6 +453,87 @@ fn sixteen_waiting_transfers_are_accepted_in_one_transaction(
     Ok(())
 }
 
+/// AN APP'S TRANSFERS, READ FROM THE SERVICE'S OWN ANSWER
+/// (gofractally/psibase#3209): the query text the wallet's plugin sends
+/// for them (`logic::app_history_query`) is asked of the query service on
+/// a chain, and the answer, as the service wrote it, is read by the
+/// plugin's own reader (`logic::history_from_json`, `with_app`).
+///
+/// FAULT: the plugin reading a form the service does not write. It read a
+/// transfer's data as hex digits; the node's text door writes the list of
+/// the bytes' numbers, `[]` for none, so every page with a transfer on it
+/// failed, on a chain only: the plugin's other tests are fed answers
+/// written by hand. Also: a member the plugin asks for that the service
+/// does not have.
+#[psibase::test_case(packages("Tokens"))]
+fn the_services_own_answer_is_read_as_an_apps_transfers(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use tokens_client_plugin::logic;
+    let token = a_chain_with_a_token(&chain);
+    // (Here an "app" is any account that is a side of a transfer.)
+    let carried = psio::pjson::to_pjson(&vec![1u8, 2, 3]);
+    Wrapper::push_from(&chain, ALICE)
+        .transfer(
+            token,
+            Address::own(ALICE),
+            Address::own(BOB),
+            Quantity::new(25_000),
+            memo("with data"),
+            carried.clone(),
+            TransferFlags::NONE,
+            Terms::NONE,
+        )
+        .get()
+        .unwrap();
+    send(&chain, token, ALICE, Address::own(CAROL), 30_000, "without");
+    // (A query answers as of the last block made.)
+    chain.start_block();
+
+    let query = logic::app_history_query("alice", 0, 10, "").unwrap();
+    let login = chain.login(ALICE, TOKENS).unwrap();
+    let answer: Vec<u8> = chain
+        .post_auth(
+            TOKENS,
+            "/graphql",
+            psibase::HttpBody::graphql(&query),
+            &login,
+        )
+        .unwrap()
+        .body
+        .into();
+    let answer = String::from_utf8(answer).unwrap();
+    let of = |app: &str| {
+        logic::history_from_json(&answer)
+            .unwrap_or_else(|e| panic!("the service's answer is not read: {e}: {answer}"))
+            .with_app(app, &std::collections::BTreeMap::from([(token, 4)]))
+            .unwrap_or_else(|e| panic!("{app}: {e}: {answer}"))
+            .items
+    };
+    let with_bob = of("bob");
+    assert_eq!(with_bob.len(), 1, "{answer}");
+    assert_eq!(
+        (
+            with_bob[0].data.clone(),
+            with_bob[0].memo.as_str(),
+            with_bob[0].units,
+            with_bob[0].amount.as_str(),
+            with_bob[0].by.as_str(),
+        ),
+        (carried, "with data", 25_000, "2.5000", "alice"),
+        "{answer}"
+    );
+    let with_carol = of("carol");
+    assert_eq!(with_carol.len(), 1, "{answer}");
+    assert_eq!(
+        (with_carol[0].data.len(), with_carol[0].memo.as_str()),
+        (0, "without"),
+        "{answer}"
+    );
+    assert!(of("shop").is_empty(), "nobody moved funds with shop");
+    Ok(())
+}
+
 /// THE AUDIT'S ROW FOR TOKENS. It fails if a check that passed fails (the
 /// faults each check names, below), and if a check on the known list
 /// passes: the list is then to be shortened.

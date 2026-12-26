@@ -127,6 +127,7 @@ impl Picture {
                 base_precision,
                 side_pool_of,
                 quote_precision,
+                ..
             } => {
                 self.markets.insert(
                     *market,

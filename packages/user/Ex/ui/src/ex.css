@@ -5,7 +5,7 @@
   --up:#008f7a; --down:#d9412e; --up-ink:#00735f; --down-ink:#bf3220;
   --up-soft:rgba(0,143,122,.13); --down-soft:rgba(217,65,46,.12); --pool:#7a4fd0; --pool-soft:rgba(122,79,208,.16);
   --accent:#2f5fd0; --accent-ink:#ffffff; --field:#ffffff; --chip:#eef0f3;
-  --warn:#9a5b00; --warn-soft:#fff3d6; --shadow:0 8px 30px rgba(20,24,31,.16);
+  --warn:#9a5b00; --warn-soft:#fff3d6; --shadow:0 8px 30px rgba(20,24,31,.16); --shade:rgb(20 24 31/.24);
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){
@@ -15,7 +15,7 @@
     --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
     --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
     --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
-    --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+    --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5); --shade:rgb(0 0 0/.6);
     color-scheme:dark;
   }
 }
@@ -25,7 +25,7 @@
   --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
   --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
   --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
-  --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+  --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5); --shade:rgb(0 0 0/.6);
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -93,9 +93,9 @@ button{cursor:pointer;border:0;background:none;padding:0}
 tr[data-mark]{cursor:pointer} tr[data-mark][aria-pressed=true]{background:var(--chip);box-shadow:inset 3px 0 0 var(--ink)}
 tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .edge{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:2 4} .markline{stroke:var(--ink)}
-#zooms[hidden],#ivals[hidden],#rtok[hidden],#punit[hidden]{display:none}
+#zooms[hidden],#ivals[hidden],#punit[hidden]{display:none}
 #poolchart{height:250px;margin:6px 0 0;position:relative} #poolchart svg{display:block;width:100%;height:100%}
-.pooltools{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px 0;flex-wrap:wrap} #poolread{font-size:12px;color:var(--ink2)} #poolread b{color:var(--ink);font-weight:550;margin-right:10px} #ohlc.wrap{white-space:normal;line-height:20px}
+#poolread{font-size:12px;color:var(--ink2)} #poolread b{color:var(--ink);font-weight:550;margin-right:10px} #ohlc.wrap{white-space:normal;line-height:20px}
 .key{display:inline-flex;align-items:center;gap:6px;margin-right:14px;color:var(--ink2)} .key svg{flex:none} .key b{margin:0}
 
 /* book + trades */
@@ -118,6 +118,9 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #spread small{color:var(--ink3);font-size:12px;margin-left:auto}
 #traderows{overflow:auto;flex:1}
 .tr{min-height:24px;font-size:13px}
+/* (a forced cover among the past trades: its mark on a line of its own under its figures, at the row's left) */
+.tr.cover{row-gap:1px;padding-top:2px;padding-bottom:4px}
+.tr>.tag{grid-column:1/-1;justify-self:start;font-size:11px;padding:1px 7px}
 
 /* form */
 #form{grid-area:form;align-self:start;padding-bottom:12px}
@@ -139,6 +142,7 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .pct{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 12px 0}
 .pct button{min-height:44px;border-radius:8px;background:var(--chip);color:var(--ink2);font-size:13px;font-weight:550}
 .pct button:hover{color:var(--ink)}
+.pct button:disabled{color:var(--ink3);cursor:not-allowed}
 .check{display:flex;align-items:center;gap:10px;margin:6px 12px 0;min-height:44px;cursor:pointer}
 .kind{display:flex;gap:8px;align-items:center;position:relative}
 .kind select{flex:1;min-width:0;min-height:46px;border-radius:8px;border:1px solid var(--line);background:var(--field);padding:0 10px;font-size:15px}
@@ -146,15 +150,59 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #kindpop{position:absolute;right:0;bottom:52px;z-index:20;width:min(300px,calc(100vw - 48px));background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 12px;font-size:13px}
 #kindpop div{display:grid;grid-template-columns:76px 1fr;gap:8px;padding:5px 0} #kindpop b{font-weight:600}
 #lendchip{margin:8px 12px 0;min-height:24px}
+/* The Advanced fold of the order form: its whole line is the control; closed, it says what is set inside it. */
+.fold{position:relative;display:block;width:calc(100% - 24px);margin:6px 12px 0;min-height:44px;padding:6px 26px 6px 0;text-align:left;font-size:13px;font-weight:550;color:var(--ink2);border-radius:6px}
+.fold:hover{color:var(--ink)}
+.fold span{white-space:nowrap} .fold .set{color:var(--ink)}
+.fold::after{content:"";position:absolute;right:8px;top:50%;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-70%) rotate(45deg)}
+.fold[aria-expanded=true]::after{transform:translateY(-30%) rotate(225deg)}
+#advbox>.fld{margin-top:4px} #advbox>.fld+.fld{margin-top:8px}
 .tag.warn{background:var(--warn-soft);color:var(--warn);font-weight:600}
 .check input{width:20px;height:20px;accent-color:var(--accent);margin:0}
 .sum{margin:10px 12px 0;padding-top:10px;border-top:1px solid var(--line2);display:grid;gap:5px;font-size:13px}
 .sum div{display:flex;justify-content:space-between;gap:10px}
 .sum span{color:var(--ink2)}
+/* (a line that is a part of the line above it, "of which surcharge" under the fee: smaller, closer, and not a figure of its own weight) */
+.sum .of{font-size:12px;margin-top:-3px}
+.sum .of b{font-weight:500;color:var(--ink2)}
 #go{display:block;width:calc(100% - 24px);margin:12px 12px 0;min-height:48px;border-radius:8px;font-size:16px;font-weight:650;color:#fff;background:var(--up)}
 #go.s{background:var(--down)} #go.n{background:var(--accent);color:var(--accent-ink)}
-#go:disabled{background:var(--chip);color:var(--ink3);cursor:not-allowed}
+/* off: not its side's colour, and its words are the reason, to be read */
+#go:disabled{background:var(--chip);color:var(--ink2);cursor:not-allowed}
+/* THE BUTTON IS OF ONE HEIGHT, WHATEVER IT SAYS. The reason it is off is words, not a short label, and may take two
+   lines: two lines stand within the button's least height, and words that would take more end with "…" on the second
+   (all of them are the button's tip). So the market, which can turn an order that would go into one the exchange
+   would refuse, changes neither where the button stands nor how high it is. (The margin form's button has its own
+   letters for a reason, and the same rule: margin.css `#go.why`.) */
+#form:not([data-mode=margin]) #go .says{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+/* THE LINES UNDER THE FIELDS HAVE THEIR PLACES (form.tsx `#lines`), AND EACH IS ONE LINE OF TEXT OF ONE HEIGHT
+   whatever it says: a dash, a figure, a figure with its token. So the room of the lines is that of the kind of order
+   and not of its figures, and nothing under them moves when figures come, change or go. A line too long for its place
+   takes no second one: the token's name gives way, cut with "…", then the line's own name; the figure never. A place
+   whose line is not said keeps its room, empty (`.blank`). (The margin form's lines are set the same way, closer:
+   margin.css `#mlines`.) */
+#form #lines{--sline:18px;grid-template-columns:minmax(0,1fr)}
+#form #lines>div:not(.note){align-items:center;height:var(--sline);min-width:0;gap:0;white-space:nowrap}
+#form #lines>div:not(.note)>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis}
+#form #lines>div:not(.note)>b{display:contents}
+#form #lines .tok{flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.28em}
+#form #lines .tok:has(>.nm.short){flex:none;min-width:0}
 #msg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
+/* THE ORDER BUTTON IS ALWAYS IN VIEW. Where the form is taller than what is left of the window, the button (with
+   what it offers in place and the line under it) stays at the window's bottom edge and the form scrolls under it;
+   where the form fits, nothing is different. (The panel clips without being a scroller, so the window is what the
+   button sticks to.)
+   WHAT IS IN VIEW ENDS AT THAT BOX: the window's scroll padding is the box's real height (`--kept`, measured by the
+   form: form.tsx `useKeptBox`), so a control that takes the focus, or that is scrolled to, stands wholly above the
+   box and never under it. */
+@supports (overflow:clip){
+  html{scroll-padding-bottom:var(--kept,0px)}
+  #form{overflow:clip}
+  #form .gobox{position:sticky;bottom:0;z-index:3;background:var(--panel);padding-bottom:12px;margin-bottom:-12px}
+  /* (the "Details" of the line under the button, on a touch screen: their press area ends where the kept box does,
+     so that all of it is in view at the window's edge) */
+  @media (pointer:coarse),(max-width:700px){ #form .gobox .det{margin-bottom:-12px} }
+}
 
 /* account */
 #account{grid-area:account;display:flex;flex-direction:column;max-height:380px}
@@ -166,16 +214,23 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .tabs .n.cap{background:var(--warn-soft);color:var(--warn)}
 #acct{overflow:auto;flex:1;min-height:150px}
 table{border-collapse:collapse;width:100%}
-th{font-size:11px;font-weight:500;color:var(--ink3);text-align:right;padding:8px 10px;white-space:nowrap;position:sticky;top:0;background:var(--panel);z-index:1;border-bottom:1px solid var(--line2)}
+th{font-size:11px;font-weight:500;color:var(--ink3);text-align:right;padding:8px 10px;white-space:nowrap;position:sticky;top:0;background:var(--panel);z-index:2;border-bottom:1px solid var(--line2)}
 td{padding:2px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line2);height:48px;font-size:13px}
 th:first-child,td:first-child{text-align:left;padding-left:12px}
 td.act{padding-right:4px;width:1%}
 #acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
 td.act .mini{padding:0 7px}
 .l2{display:block;margin-top:2px} .show-n{display:none}
-#trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
+/* THE PAST TRADES' THREE COLUMNS ARE THE SAME IN EVERY ROW AND IN THE HEADING: each row is a grid of its own, and a
+   column that gave way to its text (a share of the width at the least as wide as what it says) made that row's
+   columns other than its neighbours'. So no column gives way (`minmax(0,…)`), and the shares are what the longest
+   texts need in the narrowest pane (290 px, 252 for the three): a little amount of ten characters (0.00000016: 77),
+   a time of eleven (10:35:32 AM: 80), and the price has the rest (94: a price of six digits and two places). */
+#trades .cols,.tr{grid-template-columns:minmax(0,1.21fr) minmax(0,1fr) minmax(0,1.04fr)} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2);white-space:nowrap}
 .tag.long{white-space:normal;border-radius:10px;text-align:left}
+/* An open order's row that is tight (a kind's tag by the name, and "Cancelling" or a long price beside it): the tag goes under the market's name, and the table stays as wide as its pane. */
+@media (min-width:701px){ #acct tr[data-mark]>td:first-child{white-space:normal} #acct tr[data-mark]>td:first-child>.pairname{white-space:nowrap} }
 .tag.wait{background:var(--warn-soft);color:var(--warn)}
 .tag.b{background:var(--up-soft);color:var(--up-ink)} .tag.s{background:var(--down-soft);color:var(--down-ink)}
 .bar{display:inline-block;width:54px;height:6px;border-radius:3px;background:var(--chip);vertical-align:middle;margin-right:8px;overflow:hidden}
@@ -187,6 +242,9 @@ td.act .mini{padding:0 7px}
 .pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
 .pool .stat b{font-size:15px}
 .pool .acts{grid-column:1/-1;display:flex;gap:8px}
+.pool .stat.lent{grid-column:span 3}
+.pool .stat.lent b{white-space:nowrap}
+.pool .stat.lent .apr{font-weight:400;color:var(--ink2)}
 
 /* details */
 #details{grid-area:details;font-size:12px;color:var(--ink2)}
@@ -209,17 +267,21 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 
 #ntabs{display:none}
 .modes{margin:12px 12px 0}.modes button{flex:1}
-.health{display:inline-flex;align-items:center;gap:8px}
-.health .hb{width:64px;height:8px;border-radius:4px;background:var(--chip);overflow:hidden;display:inline-block}
-.health .hb i{display:block;height:100%;background:var(--up)}
-.health.mid .hb i{background:var(--warn)} .health.low .hb i{background:var(--down)}
-.tag.risk{background:var(--down);color:#fff;font-weight:650}
-.posgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:14px 12px}
-.posgrid .stat b{font-size:15px}
-.poshead{display:flex;align-items:center;gap:10px;padding:10px 12px 0;flex-wrap:wrap}
-.poshead b{font-size:16px} .poshead .sp{flex:1}
 .close{min-height:44px;padding:0 18px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
 th.grp{text-align:center;border-bottom:0;padding-bottom:0}
+
+/* A WINDOW SHORTER THAN THE PAGE, three columns: the chart and the book give way, down to their least (300), so that
+   the trades and the account pane end at the window's edge when the exchange opens (`--strip`: the strip's height,
+   measured; 32px: the gaps and the page's edges). The panes under them keep their height: the Pool tab draws its
+   charts in no less (366 is its least at this width), and only where the chart is at its least do they give the few
+   points down to that. A window shorter still scrolls. The row of the chart is of that height whatever the form
+   beside it needs: a form taller than both rows makes the page longer under the panes, and moves none of them. A
+   window of 908 or more is as before: 440 over 380. */
+@media (min-width:1101px){
+  #app{--rows:calc(100vh - var(--strip,58px) - 32px);--top:clamp(300px,calc(var(--rows) - 380px),440px);grid-template-rows:auto var(--top) auto auto}
+  #chart,#book{height:var(--top)}
+  #account,#trades{max-height:clamp(366px,calc(var(--rows) - var(--top)),380px)}
+}
 
 @media (max-width:1100px) and (min-width:701px){
   #app{grid-template-columns:minmax(0,1fr) 300px;
@@ -234,6 +296,9 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #strip .wideonly{display:none}
   #live{margin-left:auto}
   #ntabs{display:flex;position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line)}
+  /* (what is in view begins under that kept row, as it ends at the kept box of the order button: its height, the
+     buttons' 46 and the line) */
+  html{scroll-padding-top:47px}
   #ntabs button{flex:1;min-height:46px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent;font-size:13px}
   #ntabs button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
   #app[data-ntab=chart]>.panel:not(#strip):not(#chart):not(#details),
@@ -246,7 +311,8 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   .lv{min-height:44px;font-size:15px} .tr{min-height:32px;font-size:14px}
   #trades,#account{max-height:none}
   #acct{min-height:260px;max-height:560px}
-  .pool,.posgrid{grid-template-columns:1fr 1fr}
+  .pool{grid-template-columns:1fr 1fr}
+  .pool .stat.lent{grid-column:1/-1} .pool .stat.lent b{white-space:normal}
   #picker{left:8px;top:54px}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}
@@ -265,6 +331,22 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
 dialog{max-height:calc(100vh - 24px);overflow:auto}
 dialog .body{padding:4px 4px 0}
 dialog .sum{margin-bottom:4px}
+/* LINES THAT EACH SAY AN AMOUNT OF THE SAME TWO TOKENS (leaving a pool: what comes out, and the least of it) STAND ON
+   ONE GRID: the amounts end under one another, the coins begin under one another, and so do the names. The second token
+   stands under the first, its "+" before it, at every width: two amounts and two names in one line fit a sheet only
+   where all four are short, and a line that breaks where it must puts nothing under anything. Each line's figures are
+   three columns ("+", amount, token) that end where the sum's lines end; its two tokens are of the same columns. The
+   lines are of the same two tokens, so the token's column is as wide in one as in the other, and what ends against it
+   ends at one place. */
+.sum .both{align-items:baseline}
+.sum .both>span{white-space:nowrap}
+.sum .both>b{display:grid;grid-template-columns:auto auto auto;column-gap:4px;row-gap:3px;font-size:12px}
+.sum .both .of{grid-column:2/-1;display:grid;grid-template-columns:subgrid;align-items:center;margin-top:0}
+.sum .both .of:first-child{grid-row:1}
+.sum .both .of:last-child,.sum .both .plus{grid-row:2}
+.sum .both .plus{grid-column:1;justify-self:end}
+.sum .both .amt{justify-self:end}
+.sum .both .tok{justify-self:start}
 dialog .sum .mini{margin:-12px -10px}
 dialog #dmsg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
 .primary:disabled{background:var(--chip);color:var(--ink3);cursor:not-allowed}
@@ -311,3 +393,279 @@ span.does{font-size:12.5px;line-height:1.25;white-space:normal}
 /* the word at the foot of the page never takes a press meant for what is under it (its link or its one button does) */
 #toast{pointer-events:none} #toast a,#toast button{pointer-events:auto}
 td.wrap{white-space:normal}
+/* the depth chart's eight zooms on a narrow page: one line across the panel, each an equal part of it */
+@media (max-width:700px){
+  #chart .phead{padding-left:8px;padding-right:8px}
+  #zooms{flex:1 1 100%;gap:0} #zooms button{flex:1 1 0;min-width:0;padding:0}
+}
+/* THE POOL TAB NEVER SCROLLS INSIDE ITS PANE: the figures and the buttons are always in view, the charts take the height
+   that is left over; a pool with no history says so in one line. The token its figures are said in is chosen beside the tabs. */
+#account .phead{gap:4px} #atabs{flex:0 1 auto;min-width:0} #aunit{flex:none;margin-left:auto}
+#acct.poolpane{display:flex;flex-direction:column}
+#acct.poolpane>*{flex:none}
+#acct.poolpane>#poolread{height:26px;line-height:20px;padding:6px 12px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#acct.poolpane>#poolread{font-size:11.5px} #acct.poolpane>#poolread .key{margin-right:10px;gap:5px}
+#acct.poolpane>#poolchart{flex:1 1 0;height:auto;min-height:0;margin:0}
+#poolchart.none,#acct.poolpane>#poolchart.none{display:none}
+#acct.poolpane .pool{padding:10px 12px 12px;gap:10px 12px}
+@media (max-width:700px){
+  /* a narrow page scrolls as a whole: the pane is as tall as what is in it, and the charts have a height of their own */
+  #account .phead{flex-wrap:wrap} #atabs{flex:1 1 100%} #aunit{margin:6px 8px 0}
+  #acct.poolpane{display:block;min-height:0;max-height:none;overflow:visible}
+  #acct.poolpane>#poolread{height:auto;white-space:normal;padding:8px 12px 0}
+  #acct.poolpane>#poolchart{height:250px}
+}
+/* ONE WAY A TOKEN IS SHOWN (components/token.tsx). SHORT, nearly everywhere: its coin and its short name on one line; a
+   name too long for its place is cut with "…" and never widens the place nor takes a second line (the whole of it
+   is the title, and shows at a press). FULL (the market's strip, a list a token is picked from): coin, name, and the
+   handle whole under it; a long handle breaks inside its own box. */
+.tok{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle;text-align:left;white-space:nowrap;text-transform:none}
+.tok .nm{min-width:0;max-width:var(--tokw,14ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* an amount and the token it is of, in a line of more than one: never on two lines */
+.of{white-space:nowrap}
+/* HISTORY: NO NAME AND NO FIGURE IS CUT, AT ANY WIDTH, in its lines and in the orders that rest above them. A figure
+   is one piece, and so is a token: its coin and its name, once in its cell. Where a table is short of room it is THE
+   LINE THAT GIVES WAY, never what it says:
+   - the day goes over the time of day;
+   - A TOKEN GOES UNDER ITS FIGURE (`Of`: the figure, and its token under it at the same edge);
+   - A MARKET'S SECOND NAME GOES UNDER ITS FIRST (the stroke stays with the first: it stands in room the first name
+     keeps for it, at the end of that name's last line, so it is never alone on a line);
+   - a line of two figures (what a pool took or gave) breaks between the two;
+   - what a line is (its tag: "Moved to margin") goes onto two lines at its spaces;
+   - last, A LONG NAME (token.tsx `long`: a person's own label of more than fourteen letters) goes onto more lines
+     at its spaces. A name of up to fourteen letters stays on one line, and no word of a name is broken.
+   So the least a column takes is its longest figure, its longest name of up to fourteen letters, or the longest
+   word of a longer one; where the columns' least together is more than the pane, the table is wider than the pane
+   and the pane scrolls sideways: still nothing is cut. (At 1280 wide, where the pane is at its narrowest for six
+   columns, figures of thirteen whole digits with a fee of ten and names of seventeen letters still fit.) */
+#acct :is(#hlines,#hresting) td .of{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:0 .3em;min-width:0;max-width:100%;vertical-align:middle}
+#acct :is(#hlines,#hresting) td .tok .nm{max-width:none;overflow:visible;text-overflow:clip}
+#acct :is(#hlines,#hresting) td .tok .nm.long{white-space:normal;overflow-wrap:break-word}
+#acct :is(#hlines,#hresting) td :is(.tok:has(>.nm:not(.long)),.nm:not(.long)){flex:none}
+#acct :is(#hlines,#hresting) td.tk{max-width:none;width:auto;overflow:visible;white-space:normal}
+#acct :is(#hlines,#hresting) td.tk .pair{--stroke:.5em;--between:.15em;flex-wrap:wrap;gap:0 var(--between);white-space:normal}
+#acct :is(#hlines,#hresting) td.tk .pair>.tok:first-child{padding-right:calc(var(--stroke) + var(--between))}
+#acct :is(#hlines,#hresting) td.tk .pair>.sl{flex:none;align-self:flex-end;width:var(--stroke);margin-left:calc(-1*(var(--stroke) + var(--between)));text-align:center}
+#hlines td .tag{white-space:normal;border-radius:10px;text-align:left}
+@media (min-width:1101px) and (max-width:1499px){ #hlines td[data-time]{width:1%} }
+.tok.full{gap:.5em;white-space:normal}
+.tok.full .nh{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.tok.full .nm{max-width:100%;font-weight:600}
+.tok .hd{min-width:0;overflow-wrap:break-word;white-space:normal;text-wrap:balance}
+.tok.full .hd{font-size:max(11px,.8em);font-weight:400;color:var(--ink2)}
+.tok.full .hd.alone{font-size:inherit;font-weight:600;color:inherit}
+.tok.full>.coin{--coin:1.9em}
+/* the whole of a token, at a press on it: beside it, over the page, until the next press */
+.tok .whole{position:fixed;z-index:60;display:grid;gap:2px;max-width:min(340px,calc(100vw - 16px));padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--shadow);font-size:13px;font-weight:400;line-height:1.3;color:var(--ink);white-space:normal;text-align:left}
+.tok .whole b{font-weight:600}
+.tok .whole .hd{color:var(--ink2);overflow-wrap:anywhere}
+span.tok>span.whole>*{text-align:left}
+/* (a market of the menu written with its handles: each name over its handle, from the left as in the strip) */
+#picker .row .tok span{text-align:left}
+/* ON TOUCH, AND ON THE NARROW PAGE, A TOKEN IS PRESSED OVER AT LEAST 44 PX each way: a box of nothing, laid over it
+   and around it, takes the press for it, and nothing of the page moves for that box. A token inside a control has no
+   press of its own (the control's is the press) and none of this. In a table's later columns the box grows to the
+   left, away from the table's edge, so that it makes no pane wider. WHAT IS DRAWN of every token lies over every
+   token's box: of two tokens nearer than 44 px, a press on the one is never the other's. A CONTROL THAT COMES AFTER
+   A TOKEN lies over its box, and keeps every press of its own (the walk looks at every control it meets). A table's
+   heading, which stays while its rows pass under it, lies over all of these. */
+@media (pointer:coarse),(max-width:700px){
+  .tok:not(:where(button,a,label,summary,[role=option]) *){position:relative}
+  .tok:not(:where(button,a,label,summary,[role=option]) *)::before{content:"";position:absolute;left:50%;top:50%;width:max(100%,44px);height:max(100%,44px);transform:translate(-50%,-50%)}
+  td:not(:first-child) .tok:not(:where(button,a,label,summary,[role=option]) *)::before{left:auto;right:0;transform:translateY(-50%)}
+  .tok>.coin,.tok>.nm,.tok>.nh{position:relative;z-index:1}
+  :where(button,a,label,summary,[role=option],input,select){position:relative}
+}
+/* THE COIN, and its other side: its issuer's picture. It turns over under the pointer, and at a press on its token. */
+.coin{--coin:1.25em;display:inline-block;position:relative;flex:none;width:var(--coin);height:var(--coin);vertical-align:-.25em;font-style:normal}
+.coin .faces{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .3s}
+.coin .face{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;backface-visibility:hidden;-webkit-backface-visibility:hidden;transition:visibility 0s .15s}
+.coin .face.back{border-radius:24%;transform:rotateY(180deg);visibility:hidden}
+.coin.turns:hover .faces,.tok.turned .coin.turns .faces{transform:rotateY(180deg)}
+/* (A COIN SHOWS ONE FACE. Where the page is painted with no depth, as Playwright's WebKit paints it, a face turned
+   away is drawn too, mirrored and on top of the other: the back is not visible until the coin is turned over, nor
+   the front after it, each from the half of the turn) */
+.coin.turns:hover .face.back,.tok.turned .coin.turns .face.back{visibility:visible}
+.coin.turns:hover .face:not(.back),.tok.turned .coin.turns .face:not(.back){visibility:hidden}
+.coin i.face{background:hsl(var(--hue) 55% 42%)}
+.coin i.face.back{background:hsl(var(--hue) 28% 30%)}
+.coin i.face::before{content:attr(data-l);position:absolute;inset:0;display:grid;place-items:center;color:#fff;font:700 calc(var(--coin)*.58)/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-transform:none}
+.coin.two>.coin{position:absolute;inset:0;width:100%;height:100%;vertical-align:0;clip-path:inset(0 52% 0 0)}
+.coin.two>.coin+.coin{clip-path:inset(0 0 0 52%)}
+@media (prefers-reduced-motion:reduce){.coin .faces,.coin .face{transition:none}}
+.pair{display:inline-flex;align-items:center;gap:.25em;min-width:0;max-width:100%;vertical-align:middle;white-space:nowrap}
+.pair.full{flex-wrap:wrap;gap:.2em .6em}
+.pair .sl{color:var(--ink3)}
+/* THE FEE THAT TELLS A MARKET (or its pool's shares) FROM ANOTHER OF THE SAME TWO TOKENS: after the name, small, and
+   never cut off with it. After a market's two names it goes under them where the two do not fit on one line: the
+   names are not cut short to make room for it. */
+.pair-fee{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 .35em;min-width:0;max-width:100%;vertical-align:middle}
+.pair-fee>.fee,.tok>.fee{font-size:max(11px,.85em);font-weight:500;color:var(--ink2)}
+/* (a row of the menu that says of which market it is the side pool: those words take a second line where they would run under the row's price) */
+#picker .row .sidetag{white-space:normal;text-align:left}
+#pair .tok.full .hd{font-size:12px}
+/* a unit after a field's number leaves the number its room */
+.inp em{flex:none;max-width:50%;min-width:0}
+/* the sheets: the reason the button is off stands in the message line, calm; what a press was answered with, as before */
+dialog #dmsg.why{color:var(--ink2)}
+/* WHAT A PRESS WAS ANSWERED WITH (components/answer.tsx): said calmly where nobody did anything wrong (the person said
+   no, or nobody answered). "Details" beside it is a word underlined, and the text as it came stands under the words
+   once it is pressed, in small, breaking wherever it must. Where a finger presses, "Details" is 44 px high and the
+   line is no higher for it (the press reaches over the line's edges; the text under it begins below that). */
+#msg.calm,dialog #dmsg.calm{color:var(--ink2)}
+.det,.det:hover{background:none}
+.det{min-height:0;margin:0 0 0 4px;padding:0 6px;font-size:12px;font-weight:500;color:var(--ink2);text-decoration:underline}
+.det:first-child{margin-left:-6px}
+.raw{display:block;margin-top:6px;font-size:12px;color:var(--ink3);white-space:normal;overflow-wrap:anywhere}
+@media (pointer:coarse),(max-width:700px){
+  .det{min-height:44px;margin:-13px 0 -13px 4px}
+  .raw{margin-top:14px}
+}
+dialog h3 .tok,dialog h3 .pair{font-weight:600}
+/* THE NEW MARKET'S SHEET: a row a token (what it is, what it is called for short in the market, how much of it), then
+   what funds the market, as figures */
+dialog.wide{width:min(480px,calc(100vw - 24px))}
+/* ITS FOOT STAYS IN VIEW, AND ITS TITLE: the line that says why and the two buttons stand at the sheet's foot whatever
+   the sheet holds. Where the window leaves it less than its rows take, the rows scroll between the title and the
+   foot, and the sheet itself does not; the line gives up none of its own height to them. WHILE ROWS ARE UNDER THE
+   FOOT, 2 px of the shade's tone stand over it from edge to edge (the sign the order form's held lines have); the
+   end of the rows lies over them, so a sheet that shows all its rows is drawn as it was. (The end of the rows is
+   drawn by the box that scrolls and the sign by the line, and a browser may set the one a point off the other: the
+   end is 4 px, a point more than the sign each way. With the 4 px over it, it is the 8 px that stood between the
+   last row and the line: a token's press box that reaches under the last row is inside them, and holds no scroll
+   open; and what is brought into view, a field by its focus or a list of tokens as it opens, stops those 8 px over
+   the foot.) */
+dialog.wide[open]{display:flex;flex-direction:column}
+dialog.wide>form{display:flex;flex-direction:column;min-height:0}
+dialog.wide .body{overflow-y:auto;scroll-padding-bottom:8px}
+dialog.wide .body::after{content:"";display:block;position:relative;z-index:3;height:4px;margin:4px -4px 0;background:var(--panel)}
+dialog.wide #dmsg{flex:none;position:relative;z-index:2;margin-top:0}
+dialog.wide #dmsg::before{content:"";position:absolute;inset:-3px -12px auto;height:2px;background:var(--shade)}
+.mkrow{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 10px;margin:12px 12px 0;align-items:stretch}
+.mkrow.named{grid-template-columns:minmax(0,1fr) 7.5em}
+.mkrow .lbl{font-size:12px;color:var(--ink2)}
+.mkrow .chosen{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:46px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--field);text-align:left;min-width:0}
+.mkrow .chosen[aria-expanded=true]{border-color:var(--accent)}
+.mkrow .chosen:disabled{background:none;cursor:default}
+.mkrow .chosen .car{flex:none;width:0;height:0;border:5px solid transparent;border-top-color:var(--ink2);margin-top:5px}
+.mkrow .inp{min-width:0}
+.mkrow .short{padding:0 10px}
+.mkrow .short input{text-align:left;padding:0;font-weight:600}
+.mkrow .fill{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:2px 12px;min-width:0}
+.mkrow .fill .amt{flex:1 1 170px}
+.mkrow .avail{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.mkrow .avail>div{display:flex;align-items:center;gap:8px;min-width:0}
+.mkrow .avail span{color:var(--ink2)}
+.mkrow .avail .mini{min-width:44px;padding:0 0 0 4px;text-align:right}
+.tokens{grid-column:1/-1;display:grid;max-height:min(290px,46vh);overflow-y:auto;border:1px solid var(--line);border-radius:8px}
+.tokens>button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;padding:6px 10px;text-align:left;border-bottom:1px solid var(--line2)}
+.tokens>button:last-child{border-bottom:0}
+.tokens>button:hover,.tokens>button[aria-selected=true]{background:var(--chip)}
+.tokens .has{flex:none;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.tokens>button[data-v=other]{color:var(--accent);font-weight:550}
+#m-funds>div{display:grid;grid-template-columns:104px minmax(0,1fr);justify-content:normal;align-items:baseline}
+#m-funds b{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:2px 5px;min-width:0;text-align:right;font-weight:600}
+#m-funds .tok{--tokw:26ch}
+/* the account tables show a coin with every token: closer columns, and a coin a little smaller, keep a row inside its panel */
+#acct td,#acct th{padding-left:4px;padding-right:4px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
+#acct td .coin{--coin:1.1em} #acct td .tok{gap:.2em} #acct td .pair{gap:.15em} #acct td .mini.when{padding-left:4px;padding-right:4px}
+/* THE COLUMN THAT NAMES A ROW'S TOKEN OR ITS MARKET (td.tk) takes the room the other columns leave, up to its share of
+   the table, and never more: a name too long for it is cut with "…" there, and the row stays inside its panel. A name
+   in another column of these tables has the width of a short name; a wider window gives it more. */
+#acct td.tk{max-width:0;width:23%;overflow:hidden;white-space:normal} #acct td.tk.most{width:45%}
+@media (max-width:700px){ #acct td.tk,#acct td.tk.most{width:100%} }
+/* (where a token is pressed over 44 px, its box reaches past this column above and below, on a wide page that is touched: a
+   name too long for the column is cut at the column's sides only; so is the line that reads the pool's charts) */
+@media (pointer:coarse),(max-width:700px){ @supports (overflow:clip){ #acct td.tk,#acct.poolpane>#poolread{overflow-x:clip;overflow-y:visible} } }
+/* (a narrow row that says more under its market's name: the name is the first of its lines, close under the row above,
+   whose last button keeps its own press; the token's box begins at the token and reaches down over the row's own lines) */
+@media (max-width:700px){ #acct td.tk:has(.show-n) .tok:not(:where(button,a,label,summary,[role=option]) *)::before{top:0;transform:translateX(-50%)} }
+#acct td.tk .tok,#acct td.tk .pair{max-width:100%}
+#acct td .tok{--tokw:clamp(4.6em,calc((100vw - 1280px)*.25 + 4.6em),9em)}
+#acct td.tk .tok{--tokw:none}
+/* AN EMPTY CHART SAYS SO IN WORDS, whole and at the plot's middle, at every width. (What the plot does with its
+   picture, `#plot svg`: as wide and as high as the plot, is of the chart's own drawing. The small sign over the words
+   of an empty chart is no chart: it keeps its own size, and leaves the words their room.) */
+#plot .empty{height:100%;min-height:0;padding:12px}
+#plot .empty svg{flex:none;width:44px;height:44px}
+/* THE ACCOUNT'S TABS ON A PHONE ARE ALL IN VIEW, EACH NAME WHOLE: the five a network has (Open orders, Positions,
+   Balances, History, Pool) with their counts fit the row of a window 390 wide, set closer and a little smaller, and
+   share what is left over; no name is cut at the pane's edge. (More tabs than fit, or a count at its widest: the row
+   moves along itself as before, account.tsx.) */
+@media (max-width:700px){
+  #atabs{gap:0}
+  #atabs button{flex:1 0 auto;padding:0 6px;font-size:13px}
+  #atabs .n{min-width:18px;margin-left:4px;padding:0 5px}
+}
+/* BALANCES ON A PHONE: A ROW IS TWO LINES. The token and its figures; and under them what can be done with it, IN ONE
+   ROW (Deposit, Withdraw, Transfer beside one another, each whole and 44 high), never one under the other. The
+   columns are the table's own still: the table is one grid, the heading and each row its sub-grids, so the figures
+   stand under their headings; the row of presses takes the row's whole width. The token's name has the room the
+   figures leave. */
+@media (max-width:700px){
+  #acct table.bals{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--figs,1),auto)}
+  #acct table.bals :is(thead,tbody){display:contents}
+  #acct table.bals tr{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center}
+  #acct table.bals th:last-child,#acct table.bals :is(td,th).hide-n{display:none}
+  #acct table.bals td:not(.hide-n){height:auto;min-height:40px;display:flex;align-items:center;justify-content:flex-end;border-bottom:0;padding-top:4px;padding-bottom:0}
+  /* (what a pool's shares are worth stands under their name, as in a wider window) */
+  #acct table.bals td.tk{width:auto;max-width:none;flex-direction:column;align-items:flex-start;justify-content:center}
+  #acct table.bals td.tk>*{min-width:0;max-width:100%}
+  #acct table.bals td.act{grid-column:1/-1;gap:2px;min-height:44px;padding:0 4px 2px;white-space:nowrap;border-bottom:1px solid var(--line2)}
+  #acct table.bals td.act .mini{flex:none}
+  /* (the room a finger has at a token of the Margin heading reaches a pixel past the heading at the pane's edge: it ends there, and the pane has nothing to scroll sideways) */
+  @supports (overflow:clip){ #acct table.bals th{overflow-x:clip;overflow-y:visible} }
+}
+/* THE ORDER BUTTON STANDS AT THE SAME PLACE IN BOTH FORMS where its box is kept at the window's foot: the room under
+   it is the margin form's (margin.css `#under`: a clear 8 px under the button, then the 44 px in which what a refusal
+   offers is pressed, the line at their middle; here the line is what a press was answered with). Wherever a finger
+   presses or the page is not three columns; three columns under a pointer keep the lower room of both forms. */
+@media (max-width:1100px),(pointer:coarse),(pointer:none){ #form:not([data-mode=margin]) .gobox #msg{margin-top:20px;min-height:20px;line-height:20px} }
+/* THE ORDER FORM ON A PHONE (both forms; the margin form's own in margin.css): WHAT AN ORDER DOES IS IN VIEW WITH
+   THE BUTTON, the form at its head and nothing scrolled. The form is one grid of two columns of one width:
+   - Spot / Margin and Buy / Sell share the first row, each half of it and of one height (where the market has no
+     margin, Buy / Sell has the row);
+   - THE AMOUNT AND THE TOTAL STAND SIDE BY SIDE (`.half`: form.tsx), their boxes of one width. Each box holds its
+     figure alone; the token stands on the label's line, beside the label, by its coin and its name. What fills the
+     amount (25% / 50% / 75% / Max) is a row under both;
+   - ADVANCED IS A PRESS AT THE RIGHT END OF THE ROW OF KINDS (Limit, Market, ...; form.tsx `useFoldInRow`): the
+     word and the fold's chevron in the row's own type and height, 44 px to a finger, and no line of its own. What
+     it opens stands where it stood, under the fields. No press of the row gives way for it (each is as wide as
+     its word and its padding, and no narrower): where they do not all fit one row the form itself keeps the fold
+     on its line (a direct child of the form, as in a wide window). What is set inside the closed fold is a line of text where the fold's line stood (`.foldset`);
+   - the rest is set closer: the gaps over the fields, over the lines and over the button; and the Advanced line
+     where the row does not hold the press: closed, it stands in 35 px of the form and is pressed over its 44 all
+     the same: its box reaches down over the empty band above the lines (no field and no line of the form stands
+     under it).
+   A price, a stop's amount and the fields of Advanced have the form's whole width, the token in the box.
+   THE PRICE'S LABEL STANDS INSIDE ITS BOX, AT THE LEFT (form.tsx `PriceLabel`; both forms): the figure is written from
+   the right as everywhere, its token after it, and the label takes no line of its own over the box (that line is the
+   order's lines' instead). The amount and the total keep their labels over their boxes. */
+@media (max-width:700px){
+  #form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:8px;grid-auto-flow:row dense}
+  #form>*{grid-column:1/-1}
+  #form>#modes{grid-column:1;margin:8px 0 0 12px}
+  #form>#modes~.sides{grid-column:2;margin:8px 12px 0 0;padding:2px 0}
+  #form>.sides{padding-top:8px}
+  #form>.types{padding-top:2px}
+  #form>.types>button.fold{display:block;width:auto;margin:0 0 0 auto;padding:0 26px 0 14px;font-size:14px}
+  #form>.foldset{margin:4px 12px 0;font-size:13px;font-weight:550;line-height:18px;color:var(--ink)}
+  #form>.foldset span{white-space:nowrap}
+  #form>.fld{margin-top:6px}
+  #form .fld>span{margin-bottom:2px}
+  #form>.fld.half{grid-column:1;margin-right:0}
+  #form>#f-total.half{grid-column:2;margin-left:0;margin-right:12px}
+  #form .fld.half>span,#form .fld.half>.lrow>span:first-child{display:flex;align-items:center;gap:.5em;height:17px;min-width:0;white-space:nowrap}
+  #form .fld.half>span em{flex:0 1 auto;display:flex;min-width:0;font-style:normal}
+  #form .fld.half .inp{padding:0 10px}
+  #form .fld.half .inp input{padding-right:0}
+  #form .inp>.lbl{flex:none;margin-right:8px;font-size:12px;color:var(--ink2);white-space:nowrap}
+  #form>.pct{margin-top:6px}
+  #form>.fold{margin-top:0}
+  #form>.fold[aria-expanded=false]{margin-bottom:-9px}
+  #form>.sum:is(#lines,#mlines){margin-top:4px;padding-top:4px}
+  /* (the order's lines begin right under the row of parts here: a token of their first line is pressed over its 44 px
+     from the line's top downward, and takes nothing of the press over it) */
+  #form>.sum:is(#lines,#mlines)>div:first-child .tok:not(:where(button,a,label,summary,[role=option]) *)::before{top:0;transform:translateX(-50%)}
+  #form #gobox>#go{margin-top:6px}
+}

@@ -6,12 +6,15 @@
 #![allow(non_snake_case)]
 
 mod bench;
+mod clock;
 mod direct;
 mod driver;
 mod events;
 mod indexed;
 mod join;
 mod lines;
+mod margin_reads;
 mod proportion;
 mod queries;
+mod stage2;
 mod tested;

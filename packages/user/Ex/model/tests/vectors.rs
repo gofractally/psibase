@@ -56,7 +56,7 @@ fn every_rule_and_text_is_covered() {
 fn every_planted_fault_fails_its_family() {
     let all = common::all();
     let mut still = vec![];
-    for f in Fault::ALL.iter().filter(|f| !f.family().is_empty()) {
+    for f in Fault::ALL.iter().filter(|f| f.has_family()) {
         let prefix = format!("{}-", f.family());
         let caught: Vec<&String> = all
             .iter()

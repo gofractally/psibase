@@ -8,17 +8,24 @@
 //! - [`Open`]: one market that a view has open: its pool, its book (the
 //!   best levels a side), its tape, and the candle and pool-point series a
 //!   view asked for.
-//! - [`Mine`]: the person's orders in EVERY market. (Their balances are no
-//!   part of the picture: the wallet says them, `seam_held`.)
+//! - [`Mine`]: the person's orders in EVERY market, and what they owe in
+//!   each. (Their balances, a margin account's too, are no part of the
+//!   picture: the wallet says them, `seam_held`.)
 //!
 //! Every event carries new absolute values (R-A): applying one twice, or
 //! without the one before it, leaves the fields it names right. The one
-//! append, `traded`, is keyed by `seq`.
+//! append, the tape (`traded` and `coverMade`), is keyed by `seq`.
 
+use ex_model::cover::Chase;
+use ex_model::fault::Faults;
+use ex_model::margin::{placed_kind, Debt, Position};
 use ex_model::math::{ASK, BID};
+use ex_model::params::MarginParams;
+use ex_model::tape::Row;
 use ex_model::wide::w;
+use ex_model::wide::W;
 use ex_model::Price;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Rank = u32;
 
@@ -33,6 +40,9 @@ pub enum Ev {
         share_token: u32,
         base_precision: u8,
         side_pool_of: u32,
+        /// The short names the creator gave the two tokens; empty: none.
+        base_name: String,
+        quote_name: String,
     },
     PoolChanged {
         market: u32,
@@ -85,6 +95,84 @@ pub enum Ev {
     },
     /// The whole configuration: the level limit and the least take.
     ConfigChanged { max_levels: u32, min_take: u64 },
+    /// 8: a market's clock after its step (once a market and block time,
+    /// before anything else of the first action that names the market).
+    ClockChanged { market: u32, clock: Clock },
+    /// 9: a market's two surcharge pots.
+    SurchargeChanged { market: u32, base: u64, quote: u64 },
+    /// 10, sent to its account alone: after an action of theirs, their
+    /// margin account's two balances and what they owe (none: nothing).
+    PositionChanged {
+        account: u64,
+        market: u32,
+        held: [u64; 2],
+        owes: Option<Position>,
+        /// The collateral a unit a forced cover in part wrote on the group
+        /// the loan stands in; zero: none, the group's own figure stands.
+        ratio: W,
+    },
+    /// 7: a market's no-chase row of a token, whole: written by a forced
+    /// cover that bought that token from the pool.
+    ChaseChanged {
+        market: u32,
+        token: u32,
+        chase: Chase,
+    },
+    /// 11: a token's debt in a market, the row whole.
+    DebtChanged { market: u32, token: u32, debt: Debt },
+    /// 13 (part 3), to everybody: one purchase a forced cover made. What its
+    /// row of the tape is made from, and nothing else of the event: the
+    /// token owed (which was bought), the cover's own time, the two
+    /// amounts, and its number on the tape.
+    CoverMade {
+        market: u32,
+        token: u32,
+        time: u32,
+        bought: u64,
+        sold: u64,
+        seq: u64,
+    },
+    /// 15, sent to its account alone: a forced cover touched that
+    /// account's loan in `market`, in an action of anybody's. Its figures
+    /// are the history line's to say (the exchange's index keeps it): what
+    /// is taken from the event is that the line exists, and of which market.
+    Covered { account: u64, market: u32 },
+    /// 16: a market's parameters, whole.
+    ParamsChanged { market: u32, params: MarginParams },
+    /// 17: the parts that are open.
+    OpenChanged { open: u32 },
+}
+
+/// A market's clock: the time of its last step, its average, and the three
+/// figures of its deviation (`ex_model::stage2::Market2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Clock {
+    pub slow: i64,
+    pub time: u32,
+    pub variance: u128,
+    pub sample: i64,
+    pub sum: i128,
+}
+
+/// What stage 2 adds to an open market: all a preview needs of it but the
+/// exit queue (events 12 and 14 are not folded).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Two {
+    /// The parts that are open (`ex_model::params::bit`).
+    pub open: u32,
+    /// None: the market has no stage 2 row.
+    pub clock: Option<Clock>,
+    pub params: Option<MarginParams>,
+    /// The surcharge pots: base, quote.
+    pub pot: [u64; 2],
+    /// By token: the token's debt in this market.
+    pub debts: BTreeMap<u32, Debt>,
+    /// By token: the market's no-chase row of it (margin part 3). The token
+    /// is the one a forced cover bought from the pool; a trade that hands
+    /// the pool that token inside the market's `chaseWindow` pays more than
+    /// the fee. A row is written over and never removed: one whose window
+    /// has ended stands and says nothing.
+    pub chases: BTreeMap<u32, Chase>,
 }
 
 pub const DAY: u32 = 86_400;
@@ -151,18 +239,53 @@ impl Candle {
     }
 }
 
-/// A trade of the tape, as the node's ring and event 3 both say it. (Event
-/// 3's `fee` is no part of it: no view shows a public trade's fee, and the
-/// open pool point takes it from the event as it is heard.)
+/// A row of the tape, as the node's ring and the event that made it both
+/// say it: a trade (event 3) or a forced cover (event 13). (Event 3's `fee`
+/// is no part of it: no view shows a public trade's fee, and the open pool
+/// point takes it from the event as it is heard.)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Trade {
     pub seq: u64,
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    /// The price reached.
+    /// A trade's: the price reached. A cover's: its own average, what was
+    /// sold over what was bought as quote a base.
     pub px: Px,
+    /// A trade's: its block's. A cover's: the cover's own second.
     pub time: u32,
+    /// THE MARK: true, a forced cover's row; false, a trade's.
+    pub cover: bool,
+}
+
+impl Trade {
+    /// EVENT 13'S ROW, by the model's one function for it
+    /// (`ex_model::tape::Row::of_cover`: the side and the two amounts by the
+    /// token owed, the price, the cover's own time). None: one of the two
+    /// amounts is 0, and the cover has its number and no row.
+    fn of_cover(base_token: u32, e: &Ev) -> Option<Trade> {
+        let Ev::CoverMade {
+            token,
+            time,
+            bought,
+            sold,
+            seq,
+            ..
+        } = *e
+        else {
+            return None;
+        };
+        let row = Row::of_cover(base_token, token, time, bought, sold, seq, Faults::NONE)?;
+        Some(Trade {
+            seq: row.seq,
+            side: row.side,
+            base: row.base,
+            quote: row.quote,
+            px: (row.px.m, row.px.x),
+            time: row.time,
+            cover: row.cover,
+        })
+    }
 }
 
 /// One interval of a pool: the closing reserves WITH their fee pots and the
@@ -205,11 +328,15 @@ pub struct MarketP {
     /// The values of the load: live only through an open book.
     pub best_bid: Option<Price>,
     pub best_ask: Option<Price>,
+    /// The short names the market's creator gave its two tokens, for this
+    /// market; empty: none. No action changes them.
+    pub base_name: String,
+    pub quote_name: String,
 }
 
 impl MarketP {
     pub fn created(e: &Ev) -> Option<MarketP> {
-        match *e {
+        match e {
             Ev::MarketCreated {
                 market,
                 base,
@@ -218,14 +345,18 @@ impl MarketP {
                 share_token,
                 base_precision,
                 side_pool_of,
+                base_name,
+                quote_name,
             } => Some(MarketP {
-                id: market,
-                base,
-                quote,
-                bp: base_precision,
-                fee_ppm,
-                share_token,
-                side_pool_of,
+                id: *market,
+                base: *base,
+                quote: *quote,
+                bp: *base_precision,
+                fee_ppm: *fee_ppm,
+                share_token: *share_token,
+                side_pool_of: *side_pool_of,
+                base_name: base_name.clone(),
+                quote_name: quote_name.clone(),
                 ..MarketP::default()
             }),
             _ => None,
@@ -298,6 +429,7 @@ fn trade_of(e: &Ev) -> Option<(u32, Trade, u64)> {
                 quote,
                 px,
                 time,
+                cover: false,
             },
             fee,
         )),
@@ -354,6 +486,8 @@ impl Base {
                 }
             }
             Ev::ConfigChanged { max_levels, .. } => self.max_levels = *max_levels,
+            // (A clock's time is the time of the block its step was made in.)
+            Ev::ClockChanged { clock, .. } => self.chain_time = self.chain_time.max(clock.time),
             _ => {}
         }
     }
@@ -479,8 +613,8 @@ impl Side {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
     pub block: u32,
-    /// The newest CHAIN time heard of: the time of the newest trade or
-    /// pool change. 0: none known.
+    /// The newest CHAIN time heard of: the time of the newest trade, pool
+    /// change or step of the market's clock. 0: none known.
     pub chain_time: u32,
     /// The time of the last pool change HEARD (event 1). 0: none since the load.
     pub pool_time: u32,
@@ -517,6 +651,9 @@ pub struct Open {
     /// (`lib.rs::opened`): a series read asked of one market is not taken
     /// by the one that took its place.
     pub made: u64,
+    /// Stage 2: the parts open, the clock, the parameters, the surcharge
+    /// pots and the debts.
+    pub two: Two,
 }
 
 /// One event of a market onto one series of its candles: a trade into the
@@ -630,6 +767,17 @@ impl Open {
                     }
                 }
             }
+            // A FORCED COVER IS A ROW OF THE TAPE, under its own number, and feeds nothing else: not the last
+            // price, not the day's figures, not a candle, not a pool point (the pool's own event says what the
+            // cover did to the pool).
+            Ev::CoverMade { market, .. } if *market == self.market.id => {
+                if let Some(row) = Trade::of_cover(self.market.base, e) {
+                    self.tape.insert(row.seq, row);
+                    while self.tape.len() > TAPE_KEPT {
+                        self.tape.pop_first();
+                    }
+                }
+            }
             Ev::ConfigChanged {
                 max_levels,
                 min_take,
@@ -637,6 +785,33 @@ impl Open {
                 self.max_levels = *max_levels;
                 self.min_take = *min_take;
             }
+            Ev::ClockChanged { market, clock } if *market == self.market.id => {
+                self.chain_time = self.chain_time.max(clock.time);
+                self.two.clock = Some(*clock);
+            }
+            Ev::SurchargeChanged {
+                market,
+                base,
+                quote,
+            } if *market == self.market.id => self.two.pot = [*base, *quote],
+            Ev::DebtChanged {
+                market,
+                token,
+                debt,
+            } if *market == self.market.id => {
+                self.two.debts.insert(*token, debt.clone());
+            }
+            Ev::ChaseChanged {
+                market,
+                token,
+                chase,
+            } if *market == self.market.id => {
+                self.two.chases.insert(*token, *chase);
+            }
+            Ev::ParamsChanged { market, params } if *market == self.market.id => {
+                self.two.params = Some(*params);
+            }
+            Ev::OpenChanged { open } => self.two.open = *open,
             _ => {}
         }
     }
@@ -727,7 +902,13 @@ pub struct MyOrder {
     pub s: u128,
     /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
+    /// Its kind AS IT WAS PLACED (0 STANDARD, 1 POST_ONLY), and ...
     pub kind: u8,
+    /// ... whether it was placed from the person's margin account of its
+    /// market: the two an order's row says in one number, read back by the
+    /// model's `placed_kind` where the row's number arrives (the order's
+    /// event), and said apart by the read.
+    pub margin: bool,
     pub remaining: u64,
     /// What it can collect, which is what a claim PAYS it: ALONE in its generation, all the
     /// generation is due; sharing it, `floor(s * (acc - acc0) / 2^64)`, what it earned since it joined
@@ -739,6 +920,10 @@ pub struct MyOrder {
 impl MyOrder {
     pub fn claimable(&self) -> u64 {
         self.earned
+    }
+    /// An order of the person's margin account of its market.
+    pub fn margin(&self) -> bool {
+        self.margin
     }
     fn at(&self) -> (u32, u8, u16, i8, u32) {
         (self.market, self.side, self.m, self.x, self.generation)
@@ -771,14 +956,37 @@ impl MyOrder {
 /// A generation as its `levelChanged` says it: (R, S, acc, open, due, n).
 pub type Level = (u64, u128, u128, bool, u64, u32);
 
-/// The person's orders in every market.
+/// The person's orders in every market, and what they owe.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mine {
     pub block: u32,
     pub followed: bool,
     /// Whose orders: the account's NUMBER.
     pub user: u64,
+    /// By id. Written through [`Mine::put`] and [`Mine::drop_order`] alone,
+    /// which keep `by_market` with it.
     pub orders: BTreeMap<u64, MyOrder>,
+    /// THE INDEX of the orders by (market, id): the orders of one market
+    /// are a range of it, never a scan of them all.
+    pub by_market: BTreeSet<(u32, u64)>,
+    /// By market: what the person owes there (no row: nothing). One loan a
+    /// market. As the load (`me.margin`) or the person's own event 10 said.
+    pub owes: BTreeMap<u32, Position>,
+    /// By market: the collateral a unit that a forced cover in part wrote
+    /// on the group the person's loan stands in (no row: none was written,
+    /// the group's own figure stands). As the load or event 10 said.
+    pub ratio: BTreeMap<u32, W>,
+    /// By market: THE MARGIN ACCOUNT'S TWO ROWS (base, quote) AS THE
+    /// EXCHANGE'S OWN EVENT 10 LAST SAID THEM, and the block it said them
+    /// in. NOBODY IS SHOWN THIS FIGURE (the wallet's is the one shown,
+    /// `seam_held`): it is what the wallet's reading is held against
+    /// before the two are joined (`query::World::one_block`). The
+    /// exchange sends event 10 for every action of its own that moved a
+    /// row of the account or changed its loan, so this is the account
+    /// after the exchange's last doing there. No row: no event 10 of the
+    /// market was heard since the part was read (the read says what is
+    /// owed and not the rows).
+    pub rows: BTreeMap<u32, (u32, [u64; 2])>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -789,6 +997,42 @@ pub struct Mine {
 }
 
 impl Mine {
+    /// An order is held (or held anew).
+    pub fn put(&mut self, order: MyOrder) {
+        self.by_market.insert((order.market, order.id));
+        self.orders.insert(order.id, order);
+    }
+
+    /// An order is gone.
+    pub fn drop_order(&mut self, id: u64) {
+        if let Some(order) = self.orders.remove(&id) {
+            self.by_market.remove(&(order.market, id));
+        }
+    }
+
+    /// The orders of one market, by id: a range of the index.
+    pub fn of_market(&self, market: u32) -> impl Iterator<Item = &MyOrder> {
+        self.by_market
+            .range((market, 0)..=(market, u64::MAX))
+            .filter_map(|(_, id)| self.orders.get(id))
+    }
+
+    /// What the person's MARGIN orders of one market hold and can collect:
+    /// ((base, quote) resting, (base, quote) to collect).
+    pub fn margin_orders(&self, market: u32) -> ((u64, u64), (u64, u64)) {
+        let (mut rests, mut due) = ((0u64, 0u64), (0u64, 0u64));
+        for o in self.of_market(market).filter(|o| o.margin()) {
+            if o.side == BID {
+                rests.1 = rests.1.saturating_add(o.remaining);
+                due.0 = due.0.saturating_add(o.claimable());
+            } else {
+                rests.0 = rests.0.saturating_add(o.remaining);
+                due.1 = due.1.saturating_add(o.claimable());
+            }
+        }
+        (rests, due)
+    }
+
     pub fn apply(&mut self, block: u32, e: &Ev) {
         self.block = self.block.max(block);
         if self.recent.0 != block {
@@ -832,7 +1076,7 @@ impl Mine {
                 // `open` false: the order is gone (the model and the service
                 // send its last `s` with it, not 0: CONTRACT-NOTES).
                 if !*open {
-                    self.orders.remove(order);
+                    self.drop_order(*order);
                     return;
                 }
                 match self
@@ -853,6 +1097,8 @@ impl Mine {
                         }
                     }
                     None => {
+                        // The event has the row's number: the model reads it back.
+                        let (kind, margin) = placed_kind(*kind);
                         let mut new = MyOrder {
                             id: *order,
                             market: *market,
@@ -862,7 +1108,8 @@ impl Mine {
                             generation: *generation,
                             s: *s,
                             acc0: *acc0,
-                            kind: *kind,
+                            kind,
+                            margin,
                             remaining: 0,
                             earned: 0,
                             open: true,
@@ -871,22 +1118,48 @@ impl Mine {
                             Some((_, level)) => new.follow(*level),
                             None => self.unknown += 1,
                         }
-                        self.orders.insert(*order, new);
+                        self.put(new);
                     }
+                }
+            }
+            // The person's own (the node sends it to nobody else; one that
+            // names another account is not theirs whoever sent it).
+            Ev::PositionChanged {
+                account,
+                market,
+                held,
+                owes,
+                ratio,
+            } if *account == self.user => {
+                self.rows.insert(*market, (block, *held));
+                match owes {
+                    Some(position) => {
+                        self.owes.insert(*market, position.clone());
+                    }
+                    None => {
+                        self.owes.remove(market);
+                    }
+                }
+                if owes.is_some() && !ratio.is_zero() {
+                    self.ratio.insert(*market, *ratio);
+                } else {
+                    self.ratio.remove(market);
                 }
             }
             _ => {}
         }
     }
 
-    /// Per token: what the person's open orders hold (in the token each
-    /// offers) and what they can collect (in the token each receives).
+    /// Per token: what the person's open SPOT orders hold (in the token
+    /// each offers) and what they can collect (in the token each
+    /// receives). (A margin order's are its margin account's:
+    /// [`Mine::margin_orders`].)
     pub fn in_orders(
         &self,
         markets: &dyn Fn(u32) -> Option<(u32, u32)>,
     ) -> BTreeMap<u32, (u64, u64)> {
         let mut out: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
-        for o in self.orders.values() {
+        for o in self.orders.values().filter(|o| !o.margin()) {
             let Some((base, quote)) = markets(o.market) else {
                 continue;
             };

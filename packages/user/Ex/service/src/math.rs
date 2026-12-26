@@ -484,24 +484,27 @@ pub fn sell_proceeds(x: u64, y: u64, k: u128, dx: u64) -> u64 {
 /// the base reserve would reach it; with the reserve not above it the ask
 /// is taken first. Nothing: over every reserve there can be.
 pub fn base_limit(k: u128, p: Price) -> Option<u128> {
-    let q = if p.x >= 0 {
-        k / ((p.m as u128) << p.x as u32)
-    } else {
-        let (hi, lo) = mul_wide(k, 1u128 << (-(p.x as i32)) as u32);
-        div_wide(hi, lo, p.m as u128)?
-    };
-    Some(isqrt(q) as u128 + 1)
+    Some(isqrt(k_over_p(k, p)?) as u128 + 1)
 }
 
-/// The pool's quote reserve at and under which the pool is dearer than a
-/// BID at `p`: `isqrt(floor(k * p)) + 1`.
-pub fn quote_limit(k: u128, p: Price) -> Option<u128> {
-    let q = if p.x >= 0 {
+/// `floor(k / p)`.
+fn k_over_p(k: u128, p: Price) -> Option<u128> {
+    if p.x >= 0 {
+        Some(k / ((p.m as u128) << p.x as u32))
+    } else {
+        let (hi, lo) = mul_wide(k, 1u128 << (-(p.x as i32)) as u32);
+        div_wide(hi, lo, p.m as u128)
+    }
+}
+
+/// `floor(k * p)`.
+fn k_times_p(k: u128, p: Price) -> Option<u128> {
+    if p.x >= 0 {
         let (hi, lo) = mul_wide(k, (p.m as u128) << p.x as u32);
         if hi != 0 {
             return None;
         }
-        lo
+        Some(lo)
     } else {
         let s = (-(p.x as i32)) as u32;
         let (hi, lo) = mul_wide(k, p.m as u128);
@@ -509,14 +512,68 @@ pub fn quote_limit(k: u128, p: Price) -> Option<u128> {
             return None;
         }
         // `s` is 1 to 64: the high word's low bits come down.
-        (hi << (128 - s)) | (lo >> s)
-    };
-    Some(isqrt(q) as u128 + 1)
+        Some((hi << (128 - s)) | (lo >> s))
+    }
+}
+
+/// THE HAND-OVER THAT KNOWS THE FEE (the tested model's `v_lim_fee`). A
+/// pool leg pays its band's `rate` ppm, an order's fill the market's `fee`
+/// ppm. Where the rate is the higher, the pool is left for an ASK at `p`
+/// earlier, where after both fees the order is the cheaper fill: at the
+/// base reserve `isqrt(floor(floor(k / p) * (10^6 - fee) / (10^6 - rate))) + 1`,
+/// never under [`base_limit`]. With the rate not over the fee it is
+/// [`base_limit`].
+pub fn base_limit_at(k: u128, p: Price, fee: u32, rate: u64) -> Option<u128> {
+    let plain = base_limit(k, p)?;
+    if rate <= fee as u64 {
+        return Some(plain);
+    }
+    let v = mul_div(k_over_p(k, p)?, PPM - fee as u128, PPM - rate as u128)?;
+    Some((isqrt(v) as u128 + 1).max(plain))
+}
+
+/// The same for a BID at `p`, over the quote reserve:
+/// `isqrt(floor(floor(k * p) * (10^6 - fee) / (10^6 - rate))) + 1`, never
+/// under [`quote_limit`].
+pub fn quote_limit_at(k: u128, p: Price, fee: u32, rate: u64) -> Option<u128> {
+    let plain = quote_limit(k, p)?;
+    if rate <= fee as u64 {
+        return Some(plain);
+    }
+    let v = mul_div(k_times_p(k, p)?, PPM - fee as u128, PPM - rate as u128)?;
+    Some((isqrt(v) as u128 + 1).max(plain))
+}
+
+/// The pool's quote reserve at and under which the pool is dearer than a
+/// BID at `p`: `isqrt(floor(k * p)) + 1`.
+pub fn quote_limit(k: u128, p: Price) -> Option<u128> {
+    Some(isqrt(k_times_p(k, p)?) as u128 + 1)
+}
+
+/// A LEVEL AHEAD of a pool leg: its price, the market's fee an order's
+/// fill pays and the rate the pool leg pays where the pool stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ahead {
+    pub p: Price,
+    pub fee: u32,
+    pub rate: u64,
+}
+
+impl Ahead {
+    /// By the price alone (stage 1's hand-over).
+    pub fn plain(p: Price) -> Ahead {
+        Ahead { p, fee: 0, rate: 0 }
+    }
 }
 
 /// The most base a buy's pool leg may take before an ask at `p`.
 pub fn buy_room(x: u64, k: u128, p: Price) -> u64 {
-    let Some(limit) = base_limit(k, p) else {
+    buy_room_at(x, k, Ahead::plain(p))
+}
+
+/// The same where the order's fill and the pool leg pay different rates.
+pub fn buy_room_at(x: u64, k: u128, a: Ahead) -> u64 {
+    let Some(limit) = base_limit_at(k, a.p, a.fee, a.rate) else {
         return 0;
     };
     (x as u128).saturating_sub(limit) as u64
@@ -526,7 +583,12 @@ pub fn buy_room(x: u64, k: u128, p: Price) -> u64 {
 /// the base reserve `ceil(k / limit)`, and nothing unless the quote
 /// reserve is above the limit.
 pub fn sell_room(x: u64, y: u64, k: u128, p: Price) -> u64 {
-    let Some(limit) = quote_limit(k, p) else {
+    sell_room_at(x, y, k, Ahead::plain(p))
+}
+
+/// The same where the order's fill and the pool leg pay different rates.
+pub fn sell_room_at(x: u64, y: u64, k: u128, a: Ahead) -> u64 {
+    let Some(limit) = quote_limit_at(k, a.p, a.fee, a.rate) else {
         return 0;
     };
     if y as u128 <= limit {
@@ -567,22 +629,55 @@ pub fn sell_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio) -> bool {
 /// (N6: the pool's last atom is not for sale), that ends before the level
 /// ahead (the hand-over) and leaves the pool within the worst price `l`.
 pub fn buy_pool_leg(x: u64, y: u64, k: u128, left: u64, level: Option<Price>, l: Ratio) -> u64 {
+    buy_pool_leg_at(x, y, k, left, level.map(Ahead::plain), Some(l), |_, _| true)
+}
+
+/// A buy's pool leg with one more bound: the largest such `dx` for which
+/// `more(dx, its cost)` holds too (`more` never true again once false as
+/// `dx` grows). No worst price: an entry's conversion.
+pub fn buy_pool_leg_at(
+    x: u64,
+    y: u64,
+    k: u128,
+    left: u64,
+    level: Option<Ahead>,
+    l: Option<Ratio>,
+    more: impl Fn(u64, u128) -> bool,
+) -> u64 {
     let mut hi = left.min(x.saturating_sub(MIN_RESERVE));
-    if let Some(p) = level {
-        hi = hi.min(buy_room(x, k, p));
+    if let Some(a) = level {
+        hi = hi.min(buy_room_at(x, k, a));
     }
-    largest(hi, |dx| buy_within(x, y, k, dx, l))
+    largest(hi, |dx| {
+        l.is_none_or(|l| buy_within(x, y, k, dx, l)) && more(dx, buy_cost(x, y, k, dx))
+    })
 }
 
 /// The pool leg of a take's sell: the largest `dx <= left` that ends before
 /// the level ahead, or with no level before the pool's last quote atom
 /// ([`sell_last_room`]), and leaves the pool within the worst price `l`.
 pub fn sell_pool_leg(x: u64, y: u64, k: u128, left: u64, level: Option<Price>, l: Ratio) -> u64 {
+    sell_pool_leg_at(x, y, k, left, level.map(Ahead::plain), Some(l), |_, _| true)
+}
+
+/// A sell's pool leg with one more bound: the largest such `dx` for which
+/// `more(dx, its proceeds)` holds too.
+pub fn sell_pool_leg_at(
+    x: u64,
+    y: u64,
+    k: u128,
+    left: u64,
+    level: Option<Ahead>,
+    l: Option<Ratio>,
+    more: impl Fn(u64, u64) -> bool,
+) -> u64 {
     let mut hi = left.min(u64::MAX - x).min(sell_last_room(x, y, k));
-    if let Some(p) = level {
-        hi = hi.min(sell_room(x, y, k, p));
+    if let Some(a) = level {
+        hi = hi.min(sell_room_at(x, y, k, a));
     }
-    largest(hi, |dx| sell_within(x, y, k, dx, l))
+    largest(hi, |dx| {
+        l.is_none_or(|l| sell_within(x, y, k, dx, l)) && more(dx, sell_proceeds(x, y, k, dx))
+    })
 }
 
 /// Rule 9: the pool, as its reserves stand, against the typed limit, exact

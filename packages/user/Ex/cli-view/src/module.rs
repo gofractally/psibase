@@ -54,8 +54,11 @@ fn key_of(line: &str) -> Option<&'static str> {
 }
 
 fn redraw() {
-    let (lines, hint, failed, said) =
-        with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty()));
+    let (lines, detail, hint, failed, said) = with(|m| {
+        let lines = model::lines(m);
+        let detail = model::detail(m, &lines);
+        (lines, detail, m.hint(), m.failed, !m.message.is_empty())
+    });
     SCREEN.with(|screen| {
         let mut screen = screen.borrow_mut();
         let Some(screen) = screen.as_mut() else {
@@ -85,6 +88,10 @@ fn redraw() {
                         _ if line.starts_with(model::NOT_LIVE) => {
                             Line::styled(line.clone(), Style::new().fg(Color::Yellow))
                         }
+                        // (What failed a read, as it came: no word of a person's.)
+                        _ if detail == Some(at) => {
+                            Line::styled(line.clone(), Style::new().fg(Color::DarkGray))
+                        }
                         _ => Line::from(line.clone()),
                     }
                 })
@@ -109,10 +116,16 @@ fn watch() {
                 continue;
             }
             let watch = live::watch(&app, request.clone(), move |item| {
-                with(|m| m.item(slot, item.map_err(|e| e.text().to_string())));
+                // (A press of Enter that waited for this answer goes with it: `Model::due`.)
+                let due = with(|m| {
+                    m.item(slot, item.map_err(|e| e.text().to_string()));
+                    m.due()
+                });
                 redraw();
                 // (Not inside this watch's own call: the watches are held while they are changed.)
                 pcp::rt::spawn(async {
+                    watch();
+                    run(due).await;
                     watch();
                     Ok(())
                 });
@@ -135,7 +148,10 @@ async fn run(asks: Vec<Ask>) {
                 amount,
                 worst_price,
                 at_least,
-            } => p.take(market, side, amount, worst_price, at_least).await,
+            } => {
+                p.take(market, side, amount, worst_price, at_least, None)
+                    .await
+            }
             Ask::Cancel(order) => p.cancel(order).await,
             Ask::CancelAll(market) => p.cancel_all(market).await,
             Ask::SetExpiry {

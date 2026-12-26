@@ -77,7 +77,11 @@ A live query is opened by the wallet's own view or by another app's plugin
 field's own rule, which is the rule of the call it is made of
 (`tests/live_apps.rs`). For another app's plugin: `heldBy(tokens)` (the rows
 whose trustee is the app that asks, by the broker's stamp; no grant, as
-`held_by_app`), `userBalances(tokens)` and `acceptances` (the person's own:
+`held_by_app`), `transfersWith(token, first, after)` (the person's transfers
+that app took part in, kept from the person's history by the same stamp; no
+grant, as `transfers_with_app`; the newest page is answered again when the
+wallet takes a movement that names the person, a page after an entry never),
+`userBalances(tokens)` and `acceptances` (the person's own:
 its own page and the read grant, as `balance_of_user` and `acceptances`),
 `tokens(ids)` (public). Every other field is the wallet's own view's and
 fails for anybody else.
@@ -187,7 +191,7 @@ failure `not-the-caller`, and nothing is read, written or asked.
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided; what the person makes of their own list (`name_token`, `move_token`, `move_issuer`, `group_by_issuer`, `fold_issuer`) |
 | `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
-| `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of, read with the sender as the key; no grant, no question |
+| `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `transfers_with_app` (the signed-in account's transfers the asking app took part in), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
 
@@ -210,6 +214,23 @@ without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
   never an argument: `held_by_app(token, page)` takes no account, and the
   node is asked for the sender's rows alone. `first_fuel` is the same
   rule for one address (the fuel the resource app holds).
+- **Its own transfers: without asking** (gofractally/psibase#3209). The
+  same rule for the record of what moved: `transfers_with_app(token, page)`
+  tells an app's plugin the signed-in account's transfers in which the
+  app's own account is the trustee or the beneficiary of the address the
+  funds left or of the one they went to (a deposit, a take-out, a payout),
+  each as the token service's log holds it: number, time, token, both
+  addresses, amount, flags, by, memo and the data's bytes. The token
+  service answers each of these to the app's own account already
+  (`transfersOf`), so nothing is told that the app could not read. The
+  service's list of a person's history takes no filter, so a page of that
+  history is read and the app's transfers are kept from it: a page can
+  hold fewer entries than were read, or none, and says where the history
+  goes on (`page_info.end_cursor`: the last entry READ). Nothing else of
+  the page is told: not the person's transfers with anybody else, and not
+  the words of a transfer that waited unless the app is a party of the
+  address it waited at. The history is read at the node each time: the
+  wallet keeps none of it on the device yet.
 - **Anybody else's addresses: the person's grant.** The person's own
   balances, which tokens they accepted, what they created, what ANOTHER
   app holds for them: `request_read` and the reads under it

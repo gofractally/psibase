@@ -19,8 +19,11 @@ type Query {
   "The open market's price levels, at most 100 a side, best first."
   book(market: Int!): [Level!]
   """
-  The open market's trades, newest first, at most 100; `before`: a
-  trade's seq, for the page of older ones.
+  The open market's tape, newest first, at most 100; `before`: a
+  row's seq, for the page of older ones. A row is a trade or a FORCED
+  COVER (`cover` true): the exchange sold or bought to pay a loan
+  down. A cover's `px` is its own average price and its `time` its
+  own second; it is in no candle, no volume and no last price.
   """
   trades(market: Int!, last: Int, before: UInt64): [Trade!]
   """
@@ -35,12 +38,46 @@ type Query {
   for an interval in which the pool changed.
   """
   poolHistory(market: Int!, interval: Int!, last: Int, before: Int): [PoolPoint!]
-  "STAGE 2: always empty."
-  rateHistory(market: Int!, token: Int!, interval: Int!, last: Int, before: Int): [RatePoint!]!
   "The block the picture is as of. (Whether it is live: `followed` of the answer.)"
   stamp: Stamp!
-  "The person's open orders, of one market or of all, at most 256."
+  """
+  The person's open orders, of one market or of all, at most 256.
+  `cancelRepays`, `claimRepays` are said of a margin order whose
+  market is open on this device (`market`, `positions`) once the
+  wallet has said the margin account.
+  """
   orders(market: Int): [Order!]
+  """
+  Margin in one market: whether it is open, the collateral a loan
+  must have, and of each token what is borrowed, the rate now and the
+  least loan. Selecting it opens the market. Null: no such market, or
+  not held yet.
+  """
+  marginMarket(market: Int!): MarginMarket
+  """
+  THE PERSON'S MARGIN ACCOUNTS: of `market`, one row (an account that
+  holds nothing and owes nothing too); of all (null), at most 100:
+  the markets in which they owe and those whose margin account the
+  wallet says holds something (of the tokens of the markets this
+  device knows). What an account HOLDS is the wallet's figure, live;
+  what is OWED is the exchange's, by its own arithmetic, as of
+  `Owes.asOf`. A row is said once its market is open here (selecting
+  this opens each: its pool, book, tape and every event of it) and
+  the wallet has said both its tokens.
+  """
+  positions(market: Int): [Position!]
+  """
+  What moving `amount` of `token` between two of the person's places
+  would do now, one of them the margin account of `market`, and the
+  most that can be moved. `from` and `to`, each WALLET (the person's
+  own balance), SPOT (the exchange balance) or MARGIN: WALLET to
+  MARGIN (`deposit` with the target MARGIN), SPOT to MARGIN
+  (`to_margin`), MARGIN to SPOT (`to_spot`), MARGIN to WALLET
+  (`withdraw_margin`). From the WALLET the amount is taken to arrive:
+  what the wallet holds is the wallet's to say, and `most` is null.
+  Any other pair: refused, `bad target`. Null: not held yet.
+  """
+  marginMove(market: Int!, token: Int!, amount: UInt64!, from: String!, to: String!): MoveQuote
   "The person's stops on this device, newest first, at most 100."
   stops(market: Int): [Stop!]
   """
@@ -66,14 +103,19 @@ type Query {
   """
   The person's history with the exchange, newest first, at most 100 a
   page; `before`: an entry's seq, for older ones. `what`: any of FILL
-  (a trade the person made as the taker), PAYOUT (proceeds of their
-  orders paid to them), ENTER, EXIT (a pool entered, left), DEPOSIT,
-  WITHDRAW. The trades, payouts and pool lines are
-  the exchange's own lines of the person, as many as it keeps; what
-  filled a resting order, one fill at a time, is kept by nobody (the
-  order's row says what rests and what is ready: `orders`). The
-  deposits and withdrawals are the person's transfers with the
-  exchange. Whether a line may be missing: `historyState`.
+  (a trade the person made as the taker), PAYOUT (the proceeds of an
+  order paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
+  margin order that borrowed at its posting), REPAY (a payout or a
+  move paid back some of a loan), MOVE (funds moved into or out of a
+  margin account), FORCED_COVER (the exchange sold some of a margin
+  account's collateral and paid its loan down with it), DEPOSIT,
+  WITHDRAW. The trade, loan and cover lines are the exchange's own
+  lines of the person, as many as it keeps; what filled a resting
+  order, one fill at a time, is kept by nobody (the order's row says
+  what rests and what is ready: `orders`). The deposits, withdrawals,
+  payouts, moves and pool lines are the person's transfers with the
+  exchange, as the wallet records them. Whether a line may be
+  missing: `historyState`.
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
@@ -96,7 +138,9 @@ type Query {
   What an order would do now, worked out from the picture with the
   service's arithmetic. `atLeast` null: a limit order; a number: a
   market order (0: fill what fits; the amount: all or nothing).
-  `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
+  `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT,
+  or MARGIN (from the person's margin account of the market: what it
+  borrows, and why it would be refused, are in the answer).
   `amount`: base atoms. The limit is `limitQuote / limitBase`.
   """
   quote(market: Int!, mode: String, side: String!, amount: UInt64!, limitQuote: UInt64!, limitBase: UInt64!, kind: String, atLeast: UInt64): Quote
@@ -117,6 +161,20 @@ type Query {
   depth(market: Int!): [Depth!]
   "Points of the open market's pool curve around where it stands."
   poolCurve(market: Int!, points: Int): [CurvePoint!]
+  """
+  THE MOST an order from the person's margin account of `market` can
+  be now, in base atoms, before anything is typed: the largest amount
+  whose order the service takes as the account stands. `side`: BUY or
+  SELL. `taking` false: a limit order at `limitQuote / limitBase`;
+  true: a market order with that as its worst price, whose most is
+  what the order would trade. `most` 0: none is taken, and `refused`
+  says why in the service's own text. Null: not held yet. (Worked
+  out of what the module holds: nothing is asked of the node. A form
+  asks it when "Max" or a part of it is pressed and lets go at the
+  first answer; kept open, it is said anew when the market or the
+  account changes.)
+  """
+  orderMost(market: Int!, side: String!, limitQuote: UInt64!, limitBase: UInt64!, taking: Boolean!): OrderMost
 }
 
 """
@@ -138,6 +196,13 @@ type Market {
   last: Px
   prevClose: Px
   day: Candle
+  """
+  The short names the market's creator gave its base and its
+  quote token, for this market: 0 to 8 characters, each a
+  capital letter or a digit. "": none given.
+  """
+  baseName: String!
+  quoteName: String!
 }
 
 "A token as the wallet names it. `name` null: not known to this app."
@@ -205,7 +270,17 @@ type Level {
   remaining: UInt64!
 }
 
-"A public trade. `px`: the price it reached."
+"""
+A row of a market's tape: a public trade, or a forced cover.
+`px`: the price a trade reached. `cover` (the last field): true,
+the row is a FORCED COVER, the exchange's own sale (`side` SELL)
+or purchase (BUY) of `base` to pay a loan down; its `px` is then
+the cover's own average price, the fee in it (`quote` over
+`base`), not a price the market reached, and its `time` the
+cover's own second. false: a trade. A cover's `seq` is its own
+number in the one sequence trades and covers share; it is in no
+candle, no volume, no last price and no day figure.
+"""
 type Trade {
   seq: UInt64!
   side: String!
@@ -213,6 +288,7 @@ type Trade {
   quote: UInt64!
   px: Px!
   time: Int!
+  cover: Boolean!
 }
 
 """
@@ -238,15 +314,6 @@ type Ratio {
   base: UInt64!
 }
 
-"STAGE 2: the borrowing rate of one token over one interval."
-type RatePoint {
-  start: Int!
-  token: Int!
-  ratePpm: Int!
-  borrowed: UInt64!
-  lendable: UInt64!
-}
-
 """
 The block the picture is as of. (Whether it is live is no field of
 the schema: it is `followed` of every answer, the library's word.
@@ -261,6 +328,13 @@ type Stamp {
 One of the person's orders. `remaining`, `claimable`, `open` follow
 the public figures of its price level. `expires` and `auto` are this
 device's own record, not the service's: NONE, ARMED, ASK or DUE.
+`kind`: STANDARD or POST_ONLY. `mode`: SPOT, or MARGIN (an order of
+the person's margin account of its market: it pays from that
+account and is paid into it). `cancelRepays`, `claimRepays`: of a
+margin order, what of the person's loan a cancel and a claim would
+pay back now, in atoms of the token owed (what the order gives back
+or pays goes to the margin account, and what that then holds of the
+token owed pays the loan); null: a spot order, or nothing is owed.
 """
 type Order {
   id: UInt64!
@@ -273,6 +347,197 @@ type Order {
   open: Boolean!
   expires: Int
   auto: String!
+  mode: String!
+  cancelRepays: UInt64
+  claimRepays: UInt64
+}
+
+"""
+Margin in one market. `open`: margin is open on this network.
+`openMarginPpm`: the collateral a loan must have, in millionths of
+what is owed (1,250,000: 1.25 times); 0: not said. `base`, `quote`:
+null where the token has no debt row in this market (margin was
+never open here). `asOf`: the chain's time the figures are of.
+"""
+type MarginMarket {
+  market: Int!
+  open: Boolean!
+  openMarginPpm: Int!
+  base: MarginSide
+  quote: MarginSide
+  asOf: Int!
+}
+
+"""
+One token of a market, as borrowers see it. `borrowed`: all that is
+owed of it in this market, interest to `asOf` in it. `ratePpm`: the
+rate now, a year. `minBorrow`: the least loan one action may make.
+"""
+type MarginSide {
+  token: Int!
+  borrowed: UInt64!
+  ratePpm: Int!
+  minBorrow: UInt64!
+}
+
+"""
+The person's margin account of one market: one a market. `held`:
+its two balances, as the wallet says them (live). `inOrders`,
+`claimable`: what the person's margin orders of the market hold and
+can collect. `owes`: null, nothing is owed.
+"""
+type Position {
+  market: Int!
+  held: Pair!
+  inOrders: Pair!
+  claimable: Pair!
+  owes: Owes
+}
+
+"An amount of each of a market's two tokens, in atoms."
+type Pair {
+  base: UInt64!
+  quote: UInt64!
+}
+
+"""
+WHAT THE PERSON OWES in a market, as of `asOf` (the chain's time of
+the newest event heard of the market: nothing here reads a clock,
+and in a silent market the figures stand still). `amount`: what is
+owed, of `token`, the interest up to `asOf` in it. `collateral`: the
+margin account's balance of the other token, `collateralToken`.
+`ratePpm`: the rate now, a year; `interestDay`: the interest of a
+day at it, atoms of the token owed. `holds`: the collateral is 1.25
+times what is owed, by the service's test on the pool as it stands;
+false: only a market order that pays the loan down is accepted.
+`at`, `inADay`, `dueAt`: THE FORCED-COVER PRICE, the same a day on,
+and the chain time at which interest alone brings it. `at` is the
+price at which a first part of the collateral is sold to pay the
+loan down, said as the two reserves (atoms) of a pool of the
+market standing at it: the price is `quote` over `base`. Null:
+no price brings a cover (`dueAt` null: not in any time a clock
+holds). IT IS AN APPROXIMATE FIGURE, to be drawn as one ("≈"):
+it is a price of the market's SLOW AVERAGE (ten minutes by
+default), not of the last trade, so a move the average has not
+yet followed has not reached it; it MOVES WHEN OTHERS BORROW OR
+PAY BACK the same token; a forced cover in part of the group the
+loan stands in writes it anew; and `inADay` and `dueAt` hold the
+rate still, which moves each period: the day-on figure holds only
+if nobody touches the market in the day, no cover falls due,
+nobody else borrows or pays back the token and no trade moves the
+pool. As of `asOf`, like every figure here.
+`borrowed`: what was borrowed and is not paid back,
+no interest in it; `cost`: what that was traded for, of the other
+token; `entry`: the two as a price, quote over base (null: either
+is 0). `level`: THE MARGIN LEVEL, in millionths (1,600,000: 1.60
+times): the largest figure in the 1.25's place with which that
+same test of the service still holds, so `holds` is `level` being
+at or over the market's `openMarginPpm`. Rounded down; 4,294,967,295
+stands for that and anything over it.
+"""
+type Owes {
+  token: Int!
+  amount: UInt64!
+  collateralToken: Int!
+  collateral: UInt64!
+  ratePpm: Int!
+  interestDay: UInt64!
+  at: Pair
+  inADay: Pair
+  dueAt: Int
+  holds: Boolean!
+  borrowed: UInt64!
+  cost: UInt64!
+  entry: Ratio
+  asOf: Int!
+  details: OwesDetails!
+  level: Int!
+}
+
+"""
+Behind "Details" only: how the service files the loan.
+"""
+type OwesDetails {
+  step: Int!
+  units: String!
+  counted: UInt64!
+}
+
+"""
+What moving funds into or out of a margin account would do now.
+`repays`: what of the loan the move pays back (funds of the token
+owed that come in pay it first). After it: `heldAfter`, `owesAfter`,
+`holdsAfter` as in `MarginQuote`. `most`: the most of this token
+this move can move now; null: not known. `refused`: null, the move
+would be accepted; else the service's own text, and `refusal` its
+kind and figures where it is one of `Refusal`'s (the figures after
+are then the account as it stands). `levelAfter`: the margin level
+after the move, as `Owes.level`; null: nothing is owed after it.
+"""
+type MoveQuote {
+  repays: UInt64!
+  heldAfter: Pair!
+  owesAfter: UInt64!
+  holdsAfter: Boolean!
+  most: UInt64
+  refused: String
+  refusal: Refusal
+  levelAfter: Int
+}
+
+"""
+WHY A MARGIN ACTION WOULD BE REFUSED NOW: the service's own test,
+the first that fails, run on what is pictured. `kind`:
+NOT_OPEN (margin is not open on this network);
+NOT_THIS_MARKET (a move of a token that is neither of the market's);
+INSUFFICIENT (a move of more than the account it leaves holds:
+`most` is what it holds);
+OWES_OTHER (the person owes the market's other token, `token`: one
+loan a market);
+BORROW_TOO_SMALL (`least`: the least loan one action may make, of
+`token`);
+UNDER_OPENING (after it the collateral would not be 1.25 times what
+is owed: `more`, atoms of `token`, the collateral, that would make
+this same order pass; `most`, the largest amount that passes, and
+`mostBorrow`, what that one borrows);
+COLLATERAL_IN_USE (taking this out, or resting it in an order,
+would leave less than 1.25 times what is owed: `most` passes);
+DEBT_LIMIT (the pool lends no more of the token: `most`,
+`mostBorrow`);
+UNDER_MAINTENANCE, RISK_GROUP_FULL, RISK_GROUPS_IN_USE (the
+service's further limits on a loan: `most`, `mostBorrow` where an
+amount passes);
+POOL_LENT_OUT (the pool cannot pay this out now);
+OFF_GRID (an order's price has more digits than a price this far
+from the average may have: `below`, `above`, the nearest prices
+either side at which an order may rest now).
+A figure that is null: not known, or none passes.
+`leastOrder`: NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE.
+Of an order refused for being too large (the kinds that say a
+`most`), where every amount that is not too large (or none is) is
+under the smallest order of this kind at this price: `most` and
+`mostBorrow` are then null, and this is that smallest order, IN
+THE UNIT `most` AND THE ORDER'S `amount` ARE IN (atoms of the base
+token, whichever side): a limit order's minimum at its price; a
+market order's least, which the service measures on what the order
+hands over (of a buy the quote token, with the fee), said here as
+the amount that hands over as much. Null everywhere else: an
+amount passes (a `most` equal to the smallest order is said); the
+refusal is of a kind that says no `most`, or of a move; or the
+smallest order is not too large and is refused for something else
+(its loan would be under the least loan).
+It is NOT `least`, the least LOAN of BORROW_TOO_SMALL.
+"""
+type Refusal {
+  kind: String!
+  token: Int
+  more: UInt64
+  most: UInt64
+  mostBorrow: UInt64
+  least: UInt64
+  below: Price
+  above: Price
+  leastOrder: UInt64
 }
 
 """
@@ -301,7 +566,9 @@ type Stop {
 """
 The person's funds for one token. `spot`: the exchange balance.
 `wallet`: what is in the person's wallet, as the wallet says it
-(live); null: this app may not read it.
+(live); null: this app may not read it. `inOrders`, `claimable`:
+of the person's SPOT orders (a margin order's are its margin
+account's: `positions`).
 """
 type Balance {
   token: TokenInfo!
@@ -312,20 +579,60 @@ type Balance {
 }
 
 """
-One line of the person's history. `what`: FILL, a trade the person
-made as the taker (`side`; `base`, `quote`: both sides of the deal;
-`fee`; `avg`: its average price, quote/base; `token`, `amount`:
-what the person got; `order`: the order the placing left resting,
-if one). PAYOUT, proceeds of the person's orders paid to them
-(`base`, `quote`: what was paid of each token, null where nothing;
-`order`: the one order, null: several, summed). ENTER, EXIT: the
-person entered or left a market's pool (`base`, `quote`: what was
-paid into the pool for the shares, or out of it for them;
-`incoming`: false for an entry). DEPOSIT, WITHDRAW:
-the person's own transfer into and out of their exchange balance
-(`token`, `amount`, `memo`). `seq`: the line's place in the list,
-and what `before` takes. `final`: the line is older than an hour, or
-(a deposit, a withdrawal) is kept on the device.
+One line of the person's history. `seq`: the line's place in the
+list, and what `before` takes.
+
+LINES THAT ARE A TRANSFER OF THE PERSON'S WITH THE EXCHANGE, as the
+wallet records it (`token`, `amount`: what moved): DEPOSIT,
+WITHDRAW: into and out of their exchange balance (`memo`). PAYOUT:
+the proceeds of ONE order paid to them (`order`; `base` or `quote`:
+the amount again, under the token of the market it is; `mode`: SPOT
+or MARGIN, by the account it was paid into). MOVE: funds moved into
+or out of a margin account (`market`; `to`: MARGIN, SPOT or WALLET;
+`incoming`: into the margin account). ENTER, EXIT: a market's pool
+entered or left (`token`, `amount`: the pool's shares handed to
+them, or handed back; `base`, `quote`: what was paid into the pool
+for the shares, or out of it for them, null where nothing;
+`incoming`: false for an entry).
+
+LINES THAT ONLY THE EXCHANGE CAN SAY, of which it keeps the newest:
+FILL, a trade the person made as the taker (`side`; `base`,
+`quote`: both sides of the deal; `fee`; `avg`: its average price,
+quote/base; `token`, `amount`: what the person got; `order`: the
+order the placing left resting, if one). BORROW: a margin order
+borrowed at its posting and did not trade (`side`, `order`;
+`token`, `amount`: what was borrowed). REPAY: a payout, or a move
+into the margin account, paid back some of a loan (`token`,
+`amount`: the token owed and what was paid back; `interest`: the
+part of that which was interest; `order`: the payout's one order,
+null: a `cancelAll`'s payouts together, or a move; `to`: MARGIN
+where it was a move; not `incoming`). What was paid out or moved
+is that payout's or that move's own line. FORCED_COVER (margin; the
+exchange's doing, in an action of anybody's): the exchange sold
+some of the margin account's collateral and paid the loan down
+with it. `side`: SELL, base was sold (quote was owed); BUY, base
+was bought back with quote (base was owed). `base`, `quote`: the
+two amounts, the one sold and the one paid back, the charge in
+what was sold; `avg`: quote over base, the cover's own price;
+`token`, `amount`: the token owed and what of the loan was paid
+back (not `incoming`: nothing came to the person); `fee`: THE
+CHARGE, in atoms of `feeToken`, which is the token SOLD (the
+collateral's), as the exchange takes it: nothing is converted here.
+
+`final`: the line is older than an hour, or (a transfer's line) is
+kept on the device. `mode`: SPOT or MARGIN (the person's margin
+account of the market); null: a deposit, a withdrawal. Of a FILL,
+a BORROW, a REPAY and a FORCED_COVER of a margin account:
+`borrowed`, what the action borrowed, atoms of the token it handed
+over; `repaid`, what it paid back of the loan, atoms of the token
+owed, and `interest`, the part of that which was interest (the
+exchange's own figures); null otherwise. `loanToken`: the token
+of the loan the action borrowed or paid back, which those three
+are atoms of (one loan a market, of one token); null: neither.
+A forced cover's line says `repaid` and `loanToken` and no
+`interest` (null: the exchange says none of it). `feeToken`: the
+token `fee` is atoms of, on a FORCED_COVER line; null on every
+other line (a trade's fee is as it was).
 """
 type Entry {
   seq: UInt64!
@@ -343,6 +650,13 @@ type Entry {
   avg: Ratio
   memo: String!
   final: Boolean!
+  mode: String
+  borrowed: UInt64
+  repaid: UInt64
+  interest: UInt64
+  to: String
+  loanToken: Int
+  feeToken: Int
 }
 
 """
@@ -394,6 +708,60 @@ type Quote {
   (it has `minimum`).
   """
   leastTake: UInt64!
+  """
+  What the pool's protection charges on top of the fee when the
+  price is away from its average, in atoms of the token handed
+  over (it is in `atMost`). 0: none.
+  """
+  surcharge: UInt64!
+  """
+  Why the order would be refused, as a kind and its figures, where
+  the refusal is one of `Refusal`'s kinds (`refused` has the
+  service's own text for every refusal). Null: not refused, or
+  refused for another reason.
+  """
+  refusal: Refusal
+  """
+  A MARGIN order that would be accepted: what it borrows and what
+  the margin account is after it. Null: a SPOT order; a refused
+  one (`refusal` has the figures); or the person's margin account
+  is not known (nobody signed in, the wallet has not said it).
+  """
+  margin: MarginQuote
+}
+
+"""
+What a margin order that would be accepted does to the person's
+margin account of the market. `borrows`: WHAT IT BORROWS, at the
+trade or AT ITS POSTING, in atoms of the token it pays with;
+`borrowsNow`: part of that loan is for what would wait in the book
+(interest runs while it waits). `uses`: what it pays with from the
+account's own funds. `repays`: what it pays back of the loan, atoms
+of the token owed. After it: `heldAfter` (the account's two
+balances), `owesToken` and `owesAfter` (null and 0: nothing is
+owed), `collateralAfter` (the balance of the other token),
+`interestDayAfter` (atoms of the token owed a day, at the rate now),
+`holdsAfter` (the collateral is 1.25 times what is owed, by the
+service's test). `atAfter`, `inADayAfter`: the forced-cover price
+after it, as `Owes.at` and `Owes.inADay` (the same function, asked
+of the market as this order would leave it; null: nothing is owed
+after it, or no price brings a cover). `levelAfter`: the margin
+level after it, as `Owes.level`; null: nothing is owed after it.
+"""
+type MarginQuote {
+  uses: UInt64!
+  borrows: UInt64!
+  borrowsNow: Boolean!
+  repays: UInt64!
+  heldAfter: Pair!
+  owesToken: Int
+  owesAfter: UInt64!
+  collateralAfter: UInt64!
+  interestDayAfter: UInt64!
+  holdsAfter: Boolean!
+  atAfter: Pair
+  inADayAfter: Pair
+  levelAfter: Int
 }
 
 "What entering a pool would do now."
@@ -409,12 +777,6 @@ type PoolEntry {
   levels: Int!
   whole: Boolean!
   refused: String
-}
-
-"An amount of each of a market's two tokens, in atoms."
-type Pair {
-  base: UInt64!
-  quote: UInt64!
 }
 
 "A typed decimal price as the exact fraction, and where it would rest."
@@ -442,4 +804,18 @@ One point of a pool's curve: the price the pool would be at after
 type CurvePoint {
   base: UInt64!
   quote: UInt64!
+}
+
+"""
+The most a margin order of one side can be now (`orderMost`), as a
+form asks when "Max" or a part of it is pressed. `most`: in base
+atoms, an amount whose order is taken as the account stands; of a
+market order, what the order would trade. 0: no order is taken, and
+`refused` says why in the service's own text (what the smallest
+order that is not too small a thing is refused with). `refused` is
+null where an order can be had.
+"""
+type OrderMost {
+  most: UInt64!
+  refused: String
 }

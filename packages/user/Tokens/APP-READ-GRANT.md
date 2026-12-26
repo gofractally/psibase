@@ -23,6 +23,13 @@ not ask for itself.
     cannot ask it about another app's holdings or about the user's own balance.
   - `first_fuel(token)`: for the resource app, the first movement into the fuel it
     holds for the account.
+  - `transfers_with_app(token, page) -> Connection<AppTransfer>` (gofractally/psibase#3209):
+    the signed-in account's transfers the ASKING app took part in (the app is the trustee
+    or the beneficiary of the address the funds left or of the one they went to), newest
+    first, each as the token service's log holds it. It takes no account either. The
+    user's transfers with anybody else are not in it, and what the sender of a transfer
+    that waited said is told only where the app is a party of the address it waited at.
+    As a live query it is the field `transfersWith`.
 - **A read about anybody else's addresses needs the user's grant**: the user's own
   balances, which tokens they accepted, what another trustee holds for them. That is
   the rest of this page, and it is unchanged: asked once, kept on the device, and

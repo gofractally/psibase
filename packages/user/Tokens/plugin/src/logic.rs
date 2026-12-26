@@ -965,6 +965,31 @@ const HISTORY_FIELDS: &str =
 /// ([`RawHistory::without_fuel_use`], [`RawHistory::of_address`]), and
 /// may then show fewer rows than the page has.
 pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    history_query_of(HISTORY_FIELDS, user, token, first, after)
+}
+
+/// What is asked of each entry where the page is read FOR AN APP'S OWN
+/// READ ([`app_history_query`]): as [`HISTORY_FIELDS`], and the bytes the
+/// transfer carried.
+const APP_HISTORY_FIELDS: &str =
+    "seq transfer { time tokenId from to amount flags memo by data waited { memo } }";
+
+/// The page an app's own read keeps its transfers from
+/// ([`RawHistory::with_app`]): the user's history exactly as
+/// [`history_query`] asks it (the same list, the same cursors), with the
+/// data each transfer carried. The service takes no filter here either:
+/// the app's transfers are kept from the page read.
+pub fn app_history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    history_query_of(APP_HISTORY_FIELDS, user, token, first, after)
+}
+
+fn history_query_of(
+    fields: &str,
+    user: &str,
+    token: u32,
+    first: u32,
+    after: &str,
+) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
     if token != 0 {
@@ -979,7 +1004,7 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
     }
     // `headBlock` beside it: the block both were read at.
     Ok(format!(
-        "query {{ history({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
+        "query {{ history({args}) {{ edges {{ cursor node {{ {fields} }} }} \
          pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
 }
@@ -2486,6 +2511,13 @@ struct TransferJson {
     flags: u8,
     memo: String,
     by: String,
+    /// The bytes the transfer carried, as the node's text door writes
+    /// them (the scalar `TransferData`): THE LIST OF THE BYTES' NUMBERS
+    /// (`[10, 31]`; `[]` for none). Empty where the query did not ask for
+    /// them. (Not hex digits: those are psio's interoperable JSON, which
+    /// no read of the wallet's is answered in.)
+    #[serde(default)]
+    data: Vec<u8>,
     waited: Option<WaitedJson>,
 }
 
@@ -2511,6 +2543,20 @@ struct PageInfoJson {
     /// before this one ends.
     #[serde(default)]
     end_cursor: Option<serde_json::Value>,
+}
+
+impl PageInfoJson {
+    /// Where the history goes on from: older entries remain exactly when
+    /// the service says a page comes before this one, and the list then
+    /// continues from the last entry the service READ (a page may leave
+    /// entries out). Empty: the history ends with this page.
+    fn next(self) -> String {
+        match self.end_cursor {
+            Some(serde_json::Value::String(text)) if self.has_previous_page => text,
+            Some(serde_json::Value::Number(n)) if self.has_previous_page => n.to_string(),
+            _ => String::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2732,19 +2778,158 @@ impl RawHistory {
                 time: node.time,
             });
         }
-        // Older entries remain exactly when the service says a page
-        // comes before this one; it continues from the last entry the
-        // service READ (a page may leave entries out).
-        let next = match self.0.page_info.end_cursor {
-            Some(serde_json::Value::String(text)) if self.0.page_info.has_previous_page => text,
-            Some(serde_json::Value::Number(n)) if self.0.page_info.has_previous_page => {
-                n.to_string()
-            }
-            _ => String::new(),
-        };
         Ok(ActivityPageData {
             items,
-            next,
+            next: self.0.page_info.next(),
+            block: self.1,
+        })
+    }
+}
+
+/// ONE TRANSFER AN APP TOOK PART IN, as that app's own read is answered
+/// it ([`RawHistory::with_app`]): the entry as the log holds it, nothing
+/// worked out from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTransferLine {
+    /// The entry's number: its cursor and its place in the user's list.
+    pub seq: u64,
+    pub token_id: u32,
+    /// The address the funds left: trustee, beneficiary, kind, tag.
+    pub from: (String, String, u8, u64),
+    /// The address the funds are at after the movement, likewise.
+    pub to: (String, String, u8, u64),
+    /// What moved, in the token's smallest unit.
+    pub units: u64,
+    /// The same as decimal text with the token's places.
+    pub amount: String,
+    pub flags: u8,
+    pub by: String,
+    pub memo: String,
+    /// The bytes the transfer carried.
+    pub data: Vec<u8>,
+    /// For an entry that ended a transfer that waited: what its sender
+    /// said, WHERE THE APP IS A PARTY OF THE ADDRESS IT WAITED AT (so of
+    /// the transfer that sent it there). Empty otherwise.
+    pub sent_memo: String,
+}
+
+/// A page of an app's transfers: what was kept of a page of the user's
+/// history, where that history goes on from, and the block it was read at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTransferPage {
+    pub items: Vec<AppTransferLine>,
+    /// The number of the last entry the service READ where older entries
+    /// remain (it can be past the last item: a page leaves entries out);
+    /// empty where the history ends with this page.
+    pub next: String,
+    pub block: u32,
+}
+
+impl PlaceJson {
+    /// Whether `account` (by its number) is one of the address's two
+    /// accounts: its trustee or its beneficiary.
+    fn has(&self, account: u64) -> bool {
+        account_value(&self.trustee).is_ok_and(|v| v == account)
+            || account_value(&self.beneficiary).is_ok_and(|v| v == account)
+    }
+
+    fn parts(&self) -> (String, String, u8, u64) {
+        (
+            self.trustee.clone(),
+            self.beneficiary.clone(),
+            self.kind,
+            self.tag,
+        )
+    }
+}
+
+impl TransferJson {
+    /// Whether `app` (by its number) is a party of the transfer: one of
+    /// the two accounts of the address the funds left or of the one they
+    /// went to. No account (0) is a party of nothing.
+    fn is_with(&self, app: u64) -> bool {
+        app != 0 && (self.from.has(app) || self.to.has(app))
+    }
+}
+
+impl RawHistory {
+    /// The tokens of the transfers [`RawHistory::with_app`] keeps for
+    /// `app`, each once: their decimal places are needed to write the
+    /// amounts. (Not the page's other tokens: nothing is read because of
+    /// a transfer the app is no party of.)
+    pub fn token_ids_with(&self, app: &str) -> Result<Vec<u32>> {
+        let app = account_value(app)?;
+        let mut ids: Vec<u32> = self
+            .0
+            .edges
+            .iter()
+            .filter_map(|edge| edge.node.transfer.as_ref())
+            .filter(|transfer| transfer.is_with(app))
+            .map(|transfer| transfer.token_id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    /// THE PAGE, OF ONE APP: the transfers in which `app` is a party (the
+    /// trustee or the beneficiary of the address the funds left, or of
+    /// the one they went to), newest first, each as the log holds it.
+    /// Everything else of the page is left out: the user's transfers
+    /// with anybody else, and the entries that are no transfer (a
+    /// token's change, a sweep). So the page may hold fewer entries than
+    /// were read, or none, with more to follow.
+    ///
+    /// WHAT THE SENDER OF A TRANSFER THAT WAITED SAID is another
+    /// transfer's memo: it is told with the entry that ended the wait
+    /// only where `app` is a party of the address the funds waited at
+    /// (that address is the `to` of the transfer that sent them, so the
+    /// app is a party of that transfer too). An app that only received
+    /// what had waited between two others is not told their words.
+    ///
+    /// `app` is no account (the empty name): nothing is kept.
+    pub fn with_app(self, app: &str, precisions: &BTreeMap<u32, u8>) -> Result<AppTransferPage> {
+        let app = account_value(app)?;
+        let mut items = Vec::new();
+        for edge in self.0.edges {
+            let Some(node) = edge.node.transfer else {
+                continue;
+            };
+            if !node.is_with(app) {
+                continue;
+            }
+            // (An entry's number is its cursor, which the service writes
+            // as text: 64 bits do not fit a number of an answer in text.)
+            let seq = edge
+                .cursor
+                .as_str()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| query_error("a history entry has no number"))?;
+            let units = raw_amount(&node.amount)?;
+            let precision = precisions.get(&node.token_id).copied().unwrap_or(0);
+            // (The service says `waited` only of an entry whose `from` is
+            // the address the funds waited at.)
+            let sent_memo = match node.waited {
+                Some(sent) if node.from.has(app) => sent.memo,
+                _ => String::new(),
+            };
+            items.push(AppTransferLine {
+                seq,
+                token_id: node.token_id,
+                from: node.from.parts(),
+                to: node.to.parts(),
+                units,
+                amount: decimal::format(units, precision),
+                flags: node.flags,
+                by: node.by,
+                memo: node.memo,
+                data: node.data,
+                sent_memo,
+            });
+        }
+        Ok(AppTransferPage {
+            items,
+            next: self.0.page_info.next(),
             block: self.1,
         })
     }

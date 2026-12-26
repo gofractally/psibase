@@ -78,9 +78,10 @@ pub struct MockTokens {
     /// bit (`service/src/rules.rs`, `TERMS_SPOT`), so no pair of `ex` and
     /// a person has a chain and a person's transfers with it read EMPTY
     /// on a chain. A trustee named here is answered as if every row of
-    /// its had the bit: only the plugin's own tests name one (the history
-    /// reader has nothing else to read); the join names none, and holds
-    /// this to the chain.
+    /// its had the bit: only this crate's own tests name one; the plugin's
+    /// name none (the history reader reads the person's transfers from
+    /// the wallet: [`MockTokens::transfers_with`]), nor does the join,
+    /// which holds this to the chain.
     pub links: BTreeSet<String>,
     /// A READ THAT DOES NOT COME BACK: the call ends the request in these
     /// words, as a service's abort does (the node answers 500 with them).
@@ -321,6 +322,122 @@ impl MockTokens {
     }
 }
 
+// ------------------------------------------------------------------
+// THE WALLET PLUGIN'S READ OF THE PERSON'S TRANSFERS AN APP TOOK PART IN:
+// the live field `transfersWith(token, first, after)` and the call
+// `transfers_with_app` (Tokens' client plugin, `plugin::transfers_with`).
+// A page of THE PERSON'S OWN HISTORY is read, and of it only the transfers
+// with the asking app as a party are kept. No row needs a link for it.
+
+/// One transfer of such a page: the wallet's `AppTransfer`. Its accounts
+/// are still the model's names here: an `AppTransfer`'s accounts are TEXT
+/// of which equal text is not promised (a spelling, or the `#` text of a
+/// number), and which text an answer writes is the host's to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTransfer {
+    /// The transfer's number: its place in the person's history.
+    pub seq: u64,
+    /// The high half of `seq`.
+    pub time: u32,
+    pub token: u32,
+    pub from: Address,
+    pub to: Address,
+    /// What moved, in the token's smallest unit.
+    pub units: u64,
+    /// The same as decimal text with the token's places.
+    pub amount: String,
+    pub flags: u8,
+    pub by: String,
+    pub memo: String,
+    /// The bytes the transfer carried (pjson); empty: none.
+    pub data: Vec<u8>,
+}
+
+/// A page of [`MockTokens::transfers_with`], newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppTransfers {
+    pub transfers: Vec<AppTransfer>,
+    /// `pageInfo.endCursor`. Where older entries were not read: the number
+    /// of the last entry READ, which may be one the page left out (the
+    /// next `after`). Else the last transfer of the page; none: an empty
+    /// page.
+    pub end: Option<u64>,
+    /// `pageInfo.hasNextPage`: older entries of the person's history were
+    /// not read.
+    pub more: bool,
+}
+
+impl MockTokens {
+    /// `transfersWith(token, first, after)`: `first` entries (at least 1,
+    /// at most [`PAGE_MAX`]) of `user`'s OWN history are read, after the
+    /// entry `after` (none: from the newest), newest first, and those in
+    /// which `app` (the broker's word for who asks, never an argument) is
+    /// the trustee or the beneficiary of either address are kept. So A
+    /// PAGE MAY HOLD FEWER THAN WERE READ, OR NONE, WITH `more` TRUE: the
+    /// person's other transfers are read past. `token` 0 is every token;
+    /// another number reads the person's history of that token alone.
+    /// `Err`: nobody is signed in (`not-signed-in`), or the node ended the
+    /// read ([`MockTokens::ends`]: the field fails in the node's words).
+    pub fn transfers_with(
+        &self,
+        ledger: &Ledger,
+        app: &str,
+        user: Option<&str>,
+        token: u32,
+        first: u32,
+        after: Option<u64>,
+    ) -> Result<AppTransfers, String> {
+        let user = user.ok_or("not-signed-in")?;
+        if let Some(why) = &self.ends {
+            return Err(why.clone());
+        }
+        let first = first.clamp(1, PAGE_MAX) as usize;
+        let mut history = self
+            .log
+            .iter()
+            .rev()
+            .filter(|r| r.party(user) && (token == 0 || r.token == token))
+            .filter(|r| after.is_none_or(|after| r.seq < after));
+        let read: Vec<&TransferRecord> = history.by_ref().take(first).collect();
+        let more = history.next().is_some();
+        let transfers: Vec<AppTransfer> = read
+            .iter()
+            .filter(|r| r.party(app))
+            .map(|r| {
+                Ok(AppTransfer {
+                    seq: r.seq,
+                    time: r.time(),
+                    token: r.token,
+                    from: r.from.clone(),
+                    to: r.to.clone(),
+                    units: r.amount,
+                    amount: decimal(
+                        r.amount,
+                        ledger.tokens.get(&r.token).map_or(0, |t| t.precision),
+                    ),
+                    flags: r.flags,
+                    by: r.by.clone(),
+                    memo: r.memo.clone(),
+                    data: match r.data.as_str() {
+                        "" => Vec::new(),
+                        text => psio::pjson_json::from_json(text)
+                            .map_err(|_| format!("a transfer's data is no pjson: {text}"))?,
+                    },
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let end = match more {
+            true => read.last().map(|r| r.seq),
+            false => transfers.last().map(|t| t.seq),
+        };
+        Ok(AppTransfers {
+            transfers,
+            end,
+            more,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +569,154 @@ mod tests {
         assert_eq!(second.transfers[0].seq, t.log[149].seq);
         let third = t.transfers_in("ex", None, None, second.last, 100).unwrap();
         assert_eq!((third.transfers.len(), third.more), (50, false));
+    }
+
+    /// alice's history: deposits to the exchange (every third entry) among
+    /// her transfers to bob, which the exchange has no part in.
+    fn mixed(n: u32) -> (MockTokens, Ledger) {
+        let mut t = MockTokens::new();
+        for i in 0..n {
+            let to = match i % 3 {
+                0 => Address::spot("alice"),
+                _ => Address::wallet("bob"),
+            };
+            t.record(
+                100 + i,
+                1,
+                &Address::wallet("alice"),
+                &to,
+                1 + i as u64,
+                "alice",
+                "",
+                "",
+            );
+        }
+        // (bob's own deposit: no entry of alice's history.)
+        t.record(
+            900,
+            1,
+            &Address::wallet("bob"),
+            &Address::spot("bob"),
+            5,
+            "bob",
+            "",
+            "",
+        );
+        let mut ledger = Ledger::default();
+        ledger
+            .create(
+                1,
+                ex_model::ledger::Token {
+                    precision: 2,
+                    flags: 0,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            )
+            .unwrap();
+        (t, ledger)
+    }
+
+    #[test]
+    fn an_apps_page_keeps_only_its_transfers_of_the_entries_read_and_goes_on_from_the_last_read() {
+        let (t, ledger) = mixed(10);
+        let seq = |i: usize| t.log[i].seq;
+        let page = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 4, None)
+            .unwrap();
+        // The newest four of ALICE'S entries are 9, 8, 7, 6 (bob's deposit is not hers); the exchange's: 9, 6.
+        let seqs: Vec<u64> = page.transfers.iter().map(|x| x.seq).collect();
+        assert_eq!(seqs, [seq(9), seq(6)]);
+        assert_eq!((page.end, page.more), (Some(seq(6)), true));
+        assert_eq!(page.transfers[0].time, 109);
+        assert_eq!(
+            (page.transfers[0].units, page.transfers[0].amount.as_str()),
+            (10, "0.10")
+        );
+        // A SHORT PAGE: entries 5, 4 are read; the exchange's are none of them; the page goes on from 4.
+        let short = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 2, page.end)
+            .unwrap();
+        assert_eq!(
+            (short.transfers.len(), short.end, short.more),
+            (0, Some(seq(4)), true),
+            "an empty page with more: the next page goes on from the last entry READ"
+        );
+        // The rest: 3, 2, 1, 0; the exchange's: 3, 0. Nothing older: the end is the page's last transfer.
+        let rest = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 100, short.end)
+            .unwrap();
+        let seqs: Vec<u64> = rest.transfers.iter().map(|x| x.seq).collect();
+        assert_eq!(seqs, [seq(3), seq(0)]);
+        assert_eq!((rest.end, rest.more), (Some(seq(0)), false));
+    }
+
+    #[test]
+    fn an_apps_page_reads_at_most_a_hundred_entries_and_one_at_the_least() {
+        let (t, ledger) = mixed(250);
+        let page = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 4_000, None)
+            .unwrap();
+        // Entries 249..=150 are read: the exchange's are those with i % 3 == 0, 34 of them.
+        assert_eq!((page.transfers.len(), page.more), (34, true));
+        assert_eq!(page.end, Some(t.log[150].seq));
+        let one = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 0, None)
+            .unwrap();
+        assert_eq!(
+            (one.transfers.len(), one.end, one.more),
+            (1, Some(t.log[249].seq), true)
+        );
+    }
+
+    #[test]
+    fn an_apps_page_is_of_nobody_signed_out_and_empty_of_a_person_without_entries() {
+        let (mut t, ledger) = mixed(3);
+        assert_eq!(
+            t.transfers_with(&ledger, "ex", None, 0, 100, None),
+            Err("not-signed-in".to_string())
+        );
+        assert_eq!(
+            t.transfers_with(&ledger, "ex", Some("carol"), 0, 100, None),
+            Ok(AppTransfers::default())
+        );
+        // One token's history alone.
+        assert_eq!(
+            t.transfers_with(&ledger, "ex", Some("alice"), 2, 100, None),
+            Ok(AppTransfers::default())
+        );
+        t.ends = Some("the run was ended".into());
+        assert_eq!(
+            t.transfers_with(&ledger, "ex", Some("alice"), 0, 100, None),
+            Err("the run was ended".to_string())
+        );
+    }
+
+    /// The data of a transfer is answered as the bytes the transfer
+    /// carried: the pjson of the text the model wrote.
+    #[test]
+    fn an_apps_transfer_carries_its_data_as_bytes() {
+        let (mut t, ledger) = mixed(0);
+        t.record(
+            950,
+            1,
+            &Address::spot("alice"),
+            &Address::wallet("alice"),
+            3,
+            "ex",
+            "",
+            r#"{"v":1,"w":"move","mk":7}"#,
+        );
+        let page = t
+            .transfers_with(&ledger, "ex", Some("alice"), 0, 100, None)
+            .unwrap();
+        let said: serde_json::Value =
+            serde_json::from_str(&psio::pjson_json::to_json(&page.transfers[0].data).unwrap())
+                .unwrap();
+        assert_eq!(said, serde_json::json!({ "v": 1, "w": "move", "mk": 7 }));
+        assert_eq!(page.transfers[0].by, "ex");
     }
 
     #[test]

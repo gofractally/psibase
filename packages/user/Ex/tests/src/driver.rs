@@ -42,7 +42,7 @@ fn sorted(v: &Value) -> Value {
     }
 }
 
-fn same(a: &Value, b: &Value) -> bool {
+pub(super) fn same(a: &Value, b: &Value) -> bool {
     sorted(&norm(a)) == sorted(&norm(b))
 }
 
@@ -76,6 +76,11 @@ pub(super) const SHIFT: u32 = 1_000_000_000;
 /// `ex`'s own refusals (`actions.md` section 6). Any other expected text
 /// is the token service's, whose wording the model does not have: for
 /// those only "refused" is compared.
+/// The token service's refusals as the model names them: for these only
+/// "refused" is compared.
+pub(super) const TOKENS_TEXTS: &[&str] =
+    &["NoDeposits", "NotOpen", "MayNotWithdraw", "HolderRejected"];
+
 pub(super) const TEXTS: &[&str] = &[
     "no market",
     "no token",
@@ -84,6 +89,7 @@ pub(super) const TEXTS: &[&str] = &[
     "same token",
     "token not listable",
     "bad fee",
+    "bad name",
     "market exists",
     "token frozen",
     "pool too small",
@@ -104,6 +110,7 @@ pub(super) const TEXTS: &[&str] = &[
     "bad number",
     "fault: paid",
     "fault: due",
+    "fault: clock",
     "not this market's token",
     "too much",
 ];
@@ -126,7 +133,7 @@ impl Run {
     }
 
     /// The vector's number of a chain's token (0: the vector has none).
-    fn named(&self, chain_id: u32) -> u64 {
+    pub(super) fn named(&self, chain_id: u32) -> u64 {
         self.names
             .iter()
             .find(|n| n.1 == chain_id)
@@ -147,13 +154,23 @@ impl Run {
             "open" => b.open(sender, tk("token")),
             "createMarket" => {
                 let (base, quote) = (tk("base"), tk("quote"));
-                b.create_market(
+                let name = |which: &str| args.get(which).and_then(|n| n.as_str());
+                let names = [name("baseName"), name("quoteName")];
+                // A NAME TOO LONG CANNOT BE PACKED (the type bounds it at
+                // 8): the step is played by showing that, and its refusal
+                // is the packing's. The vector calls it `bad name`.
+                if names.iter().flatten().any(|n| n.len() > crate::NAME_BYTES) {
+                    return b.unpackable(names);
+                }
+                b.create_market_named(
                     sender,
                     base,
                     quote,
                     arg(args, "baseAmount"),
                     arg(args, "quoteAmount"),
                     arg(args, "feePpm") as u32,
+                    names[0],
+                    names[1],
                 )
             }
             "enterPool" => b.enter_pool(
@@ -209,22 +226,53 @@ impl Run {
                 ratio_of(&args["worstPrice"]),
                 arg(args, "atLeast"),
             ),
+            "poke" => b.poke(sender, arg(args, "market") as u32),
+            "setOpen" => b.set_open(sender, arg(args, "bits") as u32),
+            "setParams" => {
+                let p = &args["params"];
+                let field = |name: &str| arg(p, name) as u32;
+                let params = crate::MarginParams {
+                    speedPpm: field("speedPpm"),
+                    slowWindow: field("slowWindow"),
+                    exitRatePpm: field("exitRatePpm"),
+                    exitDay: field("exitDay"),
+                    exitGapCap: field("exitGapCap"),
+                    exitGenerationsMax: field("exitGenerationsMax"),
+                    surchargeCapPpm: field("surchargeCapPpm"),
+                    deviationFloorPpm: field("deviationFloorPpm"),
+                    openMarginPpm: field("openMarginPpm"),
+                    maintMarginPpm: field("maintMarginPpm"),
+                    penaltyPpm: field("penaltyPpm"),
+                    debtLimitPpm: field("debtLimitPpm"),
+                    stepCapPpm: field("stepCapPpm"),
+                    stepsMax: field("stepsMax"),
+                    minBorrow: field("minBorrow"),
+                    ratePeriod: field("ratePeriod"),
+                    rateGainPpm: field("rateGainPpm"),
+                    rateMaxStepPpm: field("rateMaxStepPpm"),
+                    rateTargetPpm: field("rateTargetPpm"),
+                    rateFloorPpm: field("rateFloorPpm"),
+                    rateCeilingPpm: field("rateCeilingPpm"),
+                    rateInitialPpm: field("rateInitialPpm"),
+                    rateCatchupMax: field("rateCatchupMax"),
+                    coverMin: field("coverMin"),
+                    chaseWindow: field("chaseWindow"),
+                };
+                b.set_params(sender, arg(args, "market") as u32, params)
+            }
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
             "toMargin" | "toSpot" | "withdrawMargin" => {
-                let w = crate::Wrapper::push_from(&b.chain, sender);
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
-                let r = match action {
-                    "toMargin" => w.toMargin(m, t, a),
-                    "toSpot" => w.toSpot(m, t, a),
-                    _ => w.withdrawMargin(m, t, a),
+                let trace = {
+                    let w = b.ex(sender);
+                    match action {
+                        "toMargin" => w.toMargin(m, t, a).trace,
+                        "toSpot" => w.toSpot(m, t, a).trace,
+                        _ => w.withdrawMargin(m, t, a).trace,
+                    }
                 };
-                Done {
-                    refused: r.trace.error_text(),
-                    result: Value::Null,
-                    sent: vec![],
-                    events: vec![],
-                }
+                b.done(trace, Value::Null)
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {
@@ -240,6 +288,7 @@ impl Run {
                     result: Value::Null,
                     sent: vec![],
                     events: vec![],
+                    more: vec![],
                 }
             }
             // A person's own deposit or withdrawal.
@@ -255,13 +304,14 @@ impl Run {
                     result: Value::Null,
                     sent: vec![],
                     events: vec![],
+                    more: vec![],
                 }
             }
             other => panic!("the driver does not know the action {other}"),
         }
     }
 
-    fn row(&self, address: &Address, token: u32) -> u64 {
+    pub(super) fn row(&self, address: &Address, token: u32) -> u64 {
         if address.kind.0 == 0 {
             self.b.wallet(address.trustee, token)
         } else {
@@ -430,13 +480,18 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             .map(|m| (m.id, run.b.pool(m.id)))
             .map(|(id, p)| (id, p.t, p.k))
             .collect();
-        let done = run.play(sender, action, &step["args"]);
+        let mut done = run.play(sender, action, &step["args"]);
         match (
             expect.get("refused").and_then(|r| r.as_str()),
             &done.refused,
         ) {
             (Some(want), Some(got)) => {
                 // A refusal of the token service has its own text: only "refused" is compared.
+                // Any other text must be one this driver knows, so that a new
+                // refusal of `ex` cannot pass with its text unread.
+                if !TEXTS.contains(&want) && !TOKENS_TEXTS.contains(&want) {
+                    return Err(at(&format!("a refusal the driver does not know: {want}")));
+                }
                 if want != got && TEXTS.contains(&want) && !action.starts_with("tokens.") {
                     return Err(at(&format!("refused `{got}`, expected `{want}`")));
                 }
@@ -474,6 +529,27 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             run.names.push((named, made));
         }
         if let Some(want) = expect.get("result") {
+            // A stage 1 vector's take states neither `stopped` nor
+            // `surcharge`: with the protections closed no take pays one.
+            if want.is_object() && want.get("surcharge").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    o.remove("stopped");
+                    if o.remove("surcharge").is_some_and(|s| num(&s) != 0) {
+                        return Err(at("a surcharge, and the vector states none"));
+                    }
+                }
+            }
+            // A vector written before margin states neither `borrowed`
+            // nor `repaid`: mode 0 borrows nothing.
+            if want.is_object() && want.get("borrowed").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    for name in ["borrowed", "repaid"] {
+                        if o.remove(name).is_some_and(|s| num(&s) != 0) {
+                            return Err(at(&format!("`{name}`, and the vector states none")));
+                        }
+                    }
+                }
+            }
             if !same(want, &done.result) {
                 return Err(at(&format!("result {}, expected {want}", done.result)));
             }
@@ -654,6 +730,24 @@ fn play(dir: &str, name: &str) {
     if let Err(why) = run(fresh_chain(), &vector) {
         panic!("vector {name}: {why}");
     }
+}
+
+/// A REFUSAL TEXT THIS DRIVER DOES NOT KNOW FAILS THE VECTOR: only "refused"
+/// is compared for the token service's texts, and for no other. Here
+/// `names-lowercase` is played with its first refusal (`bad name`, which
+/// the service gives) written as a text nobody listed.
+#[test]
+fn a_refusal_text_the_driver_does_not_know_fails_the_vector() {
+    let path = format!("{}/names-lowercase.vec.json", folder("vectors"));
+    let mut vector: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(vector["steps"][0]["expect"]["refused"], "bad name");
+    assert_eq!(run(fresh_chain(), &vector), Ok(()));
+    vector["steps"][0]["expect"]["refused"] = json!("a text of tomorrow");
+    let why = run(fresh_chain(), &vector).unwrap_err();
+    assert!(
+        why.contains("a refusal the driver does not know: a text of tomorrow"),
+        "{why}"
+    );
 }
 
 // One test per vector file: `vector_<name>` for the shared vectors of

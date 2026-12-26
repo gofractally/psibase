@@ -3,7 +3,7 @@
 //! model, and comparing a vector with what the model gives.
 
 use crate::check::{check_invariants, check_state};
-use crate::fault::Faults;
+use crate::fault::{Fault, Faults};
 use crate::ledger::{flags, terms, Address, Ledger, Token};
 use crate::math::{Pair, Price, Ratio, ASK, BID, BUY};
 use crate::model::*;
@@ -33,6 +33,16 @@ fn small<T: TryFrom<u64>>(v: &Value, name: &str) -> R<T> {
         .as_u64()
         .and_then(|n| T::try_from(n).ok())
         .ok_or_else(|| format!("`{name}`: not a small number"))
+}
+
+/// An optional trailing text of an action: an absent key (the older caller) and `null` are
+/// the empty text.
+fn text_or_none(v: &Value, name: &str) -> R<String> {
+    match v.get(name) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(t)) => Ok(t.clone()),
+        Some(_) => Err(format!("`{name}`: not text")),
+    }
 }
 
 fn text<'a>(v: &'a Value, name: &str) -> R<&'a str> {
@@ -118,6 +128,8 @@ pub fn setup(v: &Value) -> R<Model> {
             n => n.as_u64().ok_or("config.min_take: not a u64")?,
         };
     }
+    // Stage 2 (vectors-2.md): `config.open`, `config.params`.
+    crate::vector2::setup(v, &mut m)?;
     Ok(m)
 }
 
@@ -132,6 +144,8 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             base_amount: big(a, "baseAmount")?,
             quote_amount: big(a, "quoteAmount")?,
             fee_ppm: small(a, "feePpm")?,
+            base_name: text_or_none(a, "baseName")?,
+            quote_name: text_or_none(a, "quoteName")?,
         },
         "enterPool" => Action::EnterPool {
             market: small(a, "market")?,
@@ -216,7 +230,10 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             token: small(a, "token")?,
             on: field(a, "on")?.as_bool().ok_or("`on`")?,
         },
-        other => return Err(format!("unknown action `{other}`")),
+        other => {
+            return crate::vector2::action(other, a)?
+                .ok_or_else(|| format!("unknown action `{other}`"))
+        }
     })
 }
 
@@ -231,10 +248,18 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             base_amount,
             quote_amount,
             fee_ppm,
-        } => (
-            "createMarket",
-            json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm }),
-        ),
+            base_name,
+            quote_name,
+        } => {
+            let mut args = json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm });
+            // A name not given is a key not written (the older caller's form).
+            for (key, name) in [("baseName", base_name), ("quoteName", quote_name)] {
+                if !name.is_empty() {
+                    args[key] = json!(name);
+                }
+            }
+            ("createMarket", args)
+        }
         Action::EnterPool {
             market,
             base,
@@ -325,6 +350,7 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
         Action::TokensSetReject { token, on } => {
             ("tokens.setReject", json!({ "token": token, "on": on }))
         }
+        Action::Two(a) => crate::vector2::action_json(a),
     }
 }
 
@@ -389,6 +415,8 @@ fn event(e: &Event) -> Value {
             base_precision,
             side_pool_of,
             quote_precision,
+            base_name,
+            quote_name,
         } => (
             "marketCreated",
             json!([
@@ -399,7 +427,9 @@ fn event(e: &Event) -> Value {
                 share_token,
                 base_precision,
                 side_pool_of,
-                quote_precision
+                quote_precision,
+                base_name,
+                quote_name
             ]),
         ),
         Event::ConfigChanged {
@@ -493,15 +523,27 @@ fn event(e: &Event) -> Value {
     json!({ "name": name, "fields": fields })
 }
 
-fn expect(r: &Result<Outcome, String>) -> Value {
+/// `stage2`: the vector states `config.open` (vectors-2.md): events 8 to 17
+/// are merged into the fixed order and a take's result has its new fields.
+fn expect(r: &Result<Outcome, String>, stage2: bool) -> Value {
     match r {
         Err(text) => json!({ "refused": text }),
-        Ok(out) => json!({
-            "refused": null,
-            "result": answer(&out.result),
-            "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
-            "events": out.events.iter().map(event).collect::<Vec<_>>(),
-        }),
+        Ok(out) => {
+            let mut result = answer(&out.result);
+            let events = if stage2 {
+                crate::vector2::take_more(out, &mut result);
+                crate::vector2::lent_more(out, &mut result);
+                crate::vector2::events(out, event)
+            } else {
+                out.events.iter().map(event).collect::<Vec<_>>()
+            };
+            json!({
+                "refused": null,
+                "result": result,
+                "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
+                "events": events,
+            })
+        }
     }
 }
 
@@ -514,7 +556,9 @@ fn side_name(side: u8) -> &'static str {
 }
 
 /// The rows of Tokens and the answers of the queries a driver compares at the end.
-pub fn finals(m: &Model) -> Value {
+/// `stage2`: the file is a stage 2 vector, whose `me.orders` query asks an
+/// order's `mode` too (SPOT or MARGIN, after `kind`).
+pub fn finals(m: &Model, stage2: bool) -> Value {
     let rows: Vec<Value> = m
         .ledger
         .rows
@@ -528,6 +572,14 @@ pub fn finals(m: &Model) -> Value {
             "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares product }} }} }}"),
             "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t), "product": s(mk.k) } } } }
         }));
+        // Point (e): the short names, asked of a market that was given one (the files of
+        // markets without names stay as they were).
+        if !(mk.base_name.is_empty() && mk.quote_name.is_empty()) {
+            queries.push(json!({
+                "query": format!("public {{ market(id: {id}) {{ baseName quoteName }} }}"),
+                "answer": { "public": { "market": { "baseName": mk.base_name, "quoteName": mk.quote_name } } }
+            }));
+        }
         // What the index service answers (one block late on a chain): list 12.
         queries.push(json!({
             "query": format!("public {{ market(id: {id}) {{ last {{ m x }} }} }}"),
@@ -579,12 +631,45 @@ pub fn finals(m: &Model) -> Value {
                 let (remaining, _) = m.order_figures(*id).unwrap();
                 let claimable = m.order_pays(*id);
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
-                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
-                    "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
+                // `kind` is the kind AS PLACED, whatever number the row keeps for a
+                // margin order; the mode is said apart.
+                let (kind, margin) = crate::margin::placed_kind(o.kind);
+                let f = m.faults;
+                // PLANTED (MgFinalKindOfRow): the row's own number, anything but 0 POST_ONLY.
+                // PLANTED (MgFinalKindStandard): every margin order STANDARD.
+                let kind = if f.has(Fault::MgFinalKindOfRow) {
+                    o.kind
+                } else if f.has(Fault::MgFinalKindStandard) && margin {
+                    0
+                } else {
+                    kind
+                };
+                // PLANTED (MgFinalModeSpot): SPOT, whatever the order.
+                let margin = margin && !f.has(Fault::MgFinalModeSpot);
+                let mut node = Map::new();
+                node.insert("id".into(), s(id));
+                node.insert("market".into(), json!(o.market));
+                node.insert("side".into(), json!(side_name(o.side)));
+                node.insert(
+                    "kind".into(),
+                    json!(if kind == 0 { "STANDARD" } else { "POST_ONLY" }),
+                );
+                if stage2 {
+                    node.insert("mode".into(), json!(if margin { "MARGIN" } else { "SPOT" }));
+                }
+                node.insert("price".into(), price(o.price));
+                node.insert("generation".into(), json!(o.g));
+                node.insert("shares".into(), s(o.s));
+                node.insert("acc0".into(), s(o.acc0));
+                node.insert("remaining".into(), s(remaining));
+                node.insert("claimable".into(), s(claimable.unwrap_or(u64::MAX)));
+                node.insert("open".into(), json!(open));
+                json!({ "node": node })
             })
             .collect();
+        let mode = if stage2 { " mode" } else { "" };
         queries.push(json!({
-            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
+            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind{mode} price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
             "answer": { "me": { "orders": { "edges": nodes } } }
         }));
     }
@@ -635,6 +720,8 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     m.faults = faults;
     let mut out = v.clone();
     let mut clock = 0u32;
+    let stage2 = crate::vector2::is_stage2(v);
+    let (mut block, mut block_time) = (0u32, None);
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()
@@ -652,8 +739,13 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
             field(step, "args").map_err(at)?,
         )
         .map_err(at)?;
-        // One block a step: block numbers are the step's place, from 1.
-        m.at_block(i as u32 + 1);
+        // One block a step: block numbers are the step's place, from 1. In a
+        // stage 2 vector two steps with one `time` are one block.
+        if block_time != Some(time) || !stage2 {
+            block = if stage2 { block + 1 } else { i as u32 + 1 };
+            block_time = Some(time);
+        }
+        m.at_block(block);
         let r = m.step(time, sender, &act);
         let r = match r {
             Ok((next, outcome)) => {
@@ -666,9 +758,17 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
             }
             Err(text) => Err(text),
         };
-        out["steps"][i]["expect"] = expect(&r);
+        out["steps"][i]["expect"] = expect(&r, stage2);
     }
-    out["final"] = finals(&m);
+    out["final"] = finals(&m, stage2);
+    if stage2 {
+        let mut more = vec![];
+        crate::vector2::finals(&m, &mut more);
+        out["final"]["queries"]
+            .as_array_mut()
+            .expect("queries")
+            .extend(more);
+    }
     Ok(out)
 }
 
@@ -816,6 +916,7 @@ pub const TEXTS: &[&str] = &[
     "token not listable",
     "token frozen",
     "bad fee",
+    "bad name",
     "market exists",
     "pool too small",
     "margin not open",
@@ -870,5 +971,12 @@ pub fn uncovered(all: &[Value]) -> Vec<String> {
             missing.push(format!("text `{text}`"));
         }
     }
+    // Stage 2: the rules and refusals of the sub-stages built.
+    missing.extend(
+        crate::vector2::coverage(all)
+            .into_iter()
+            .filter(|(_, by)| by.is_none())
+            .map(|(what, _)| format!("stage 2: {what}")),
+    );
     missing
 }

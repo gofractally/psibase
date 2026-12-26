@@ -3,33 +3,50 @@
 //! device's table are the caller's.
 //!
 //! A LINE OF THE HISTORY IS READ FROM ONE OF TWO PLACES, and from nowhere
-//! else:
+//! else; NO KIND OF LINE HAS TWO SOURCES, and none falls back on the other:
 //!
-//! - THE PERSON'S OWN LINES, `me.history` ([`Lines`]): the trades they made
-//!   as the taker (FILL), the proceeds of their orders paid to them
-//!   (PAYOUT), and the pools they entered and left (ENTER, EXIT). The
-//!   exchange's index keeps them, a line an action of the person's own,
-//!   and answers them to the person alone.
-//! - THE PERSON'S TRANSFERS WITH `ex`, `me.transfers` ([`Reader`]): of
-//!   these ONLY a deposit and a withdrawal (DEPOSIT, WITHDRAW). Every other
-//!   transfer (the legs of a trade, of a claim, of a cancel, of the pool)
-//!   is walked past and kept nowhere: nothing is put together from legs.
+//! - THE PERSON'S TRANSFERS WITH `ex`, from the wallet's record of the
+//!   person's own history ([`Reader`]; `seam_transfers.rs`, the wallet's
+//!   live `transfersWith`): a deposit and a withdrawal (DEPOSIT,
+//!   WITHDRAW), the proceeds of an order paid to them (PAYOUT, one line an
+//!   order), funds moved into or out of a margin account (MOVE), and a
+//!   pool entered or left (ENTER, EXIT). Which transfer is which line is
+//!   `memo.rs`'s to say, and each line is ONE transfer: every other
+//!   transfer (the legs of a trade, a cancel's give-back, a loan and its
+//!   payment) is walked past and kept nowhere, and nothing is put
+//!   together from legs. The wallet keeps a person's transfers for 548
+//!   days.
+//! - THE EXCHANGE'S OWN LINES OF THE PERSON, `me.history` ([`Lines`]):
+//!   what only the exchange knows. The trades they made as the taker, with
+//!   the price and the fee (FILL); a loan taken when an order was posted
+//!   (BORROW); a loan paid back by a payout or by a move into the margin
+//!   account, with the interest in it (REPAY); a forced cover
+//!   (FORCED_COVER). The exchange's index keeps the newest of them, a
+//!   line an action of the person's own, and answers them to the person
+//!   alone. ITS LINES OF A PAYOUT, A MOVE AND A POOL ARE NOT SHOWN: the
+//!   transfer says each of those. Of such a line only what the transfer
+//!   cannot say is shown, as a line of its own: what it paid back of a
+//!   loan and the interest in that (REPAY).
 //!
 //! Nothing says what a resting order was filled by, one fill at a time:
 //! nobody keeps that. What an order still has resting and what it has
 //! ready to be collected is the order's own row (`orders`: `remaining`,
 //! `claimable`); what it was paid before is its PAYOUT lines.
 //!
-//! THE TRANSFERS. `me.transfers` gives them NEWEST FIRST. A walk asks with
-//! no `before`, then with `before = upTo` while `more` is true, and STOPS
-//! when a page reaches the newest seq the device already holds whole, or
-//! `more` is false. It never judges by a page's length. A walk that is
-//! interrupted leaves a gap between what is new and what was held: the seq
-//! walked down to is kept ([`Saved::resume`]) and the walk goes on from
-//! there next time, before the cache is called whole. A record is FINAL
-//! (kept on the device, never read again) when a later read gave it again
-//! unchanged, or when it is older than [`FINAL_AGE_S`] by the device's
-//! clock.
+//! THE TRANSFERS. The wallet gives them NEWEST FIRST, a page at a time:
+//! what it kept of the entries of the person's history that it read, the
+//! number of the last entry it READ (`up_to`: where the next page goes on
+//! from) and whether older entries were not read (`more`). A PAGE MAY HOLD
+//! FEW TRANSFERS, OR NONE, WITH `more` TRUE (the person's other transfers
+//! are read past by the wallet): a walk asks from the newest, then after
+//! `up_to` while `more` is true, and STOPS when a page reaches the newest
+//! seq the device already holds whole, or `more` is false. It never judges
+//! by a page's length. A walk that is interrupted leaves a gap between
+//! what is new and what was held: the seq walked down to is kept
+//! ([`Saved::resume`]) and the walk goes on from there next time, before
+//! the cache is called whole. A record is FINAL (kept on the device, never
+//! read again) when a later read gave it again unchanged, or when it is
+//! older than [`FINAL_AGE_S`] by the device's clock.
 //!
 //! THE LINES. An answer AS OF BLOCK B holds the line of an action of block
 //! B: a query reads the exchange's rows and its index as of one and the
@@ -51,10 +68,12 @@
 //!
 //! ONE LIST, NEWEST FIRST ([`select`]): both kinds by their time. While
 //! transfers older than those walked are unread, none of the person's own
-//! lines that is older than the oldest transfer walked is shown (an unread
-//! page may hold a deposit that belongs above it): the view asks for the
-//! older page first. Below the gap of an unfinished walk no transfer is
-//! shown until the gap is closed.
+//! lines that is older than the oldest entry the wallet read is shown (an
+//! unread page may hold a deposit that belongs above it): the view asks
+//! for the older page first. Below the gap of an unfinished walk no
+//! transfer is shown until the gap is closed. THE EXCHANGE KEEPS FEWER
+//! LINES THAN THE WALLET KEEPS TRANSFERS: once its lines are read down to
+//! the oldest it keeps, every transfer walked is shown, however old.
 
 use crate::memo::what;
 use ex_client_api::live::{Entry, Ratio, BUY};
@@ -79,7 +98,8 @@ pub const LINES_PAGE: usize = 100;
     psio::JsonText,
 )]
 pub struct Saved {
-    /// Every transfer with a seq in `(bottom, whole]` was walked. 0: nothing.
+    /// Every entry of the person's history with a number in `(bottom,
+    /// whole]` was read, and what is a line of it is held. 0: nothing.
     pub whole: u64,
     /// An unfinished walk: the next `before`. Transfers between `whole` and
     /// it are not read yet. 0: none.
@@ -96,7 +116,7 @@ pub struct Saved {
     pub bottom_time: u32,
 }
 
-/// What to ask of `me.transfers` next.
+/// What to ask of the wallet's `transfersWith` next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     /// The newest page (`before` none), or the walk's next (`before`).
@@ -115,8 +135,7 @@ impl Ask {
 }
 
 /// One transfer of a page: its seq and time, and the line it is where it
-/// is a deposit or a withdrawal ([`crate::memo::decode`]); none: a transfer
-/// that is walked past.
+/// is one ([`crate::memo::decode`]); none: a transfer that is walked past.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Walked {
     pub seq: u64,
@@ -126,7 +145,7 @@ pub struct Walked {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reader {
-    /// The deposits and withdrawals held, by the transfer's seq.
+    /// The lines held that are a transfer's, by the transfer's seq.
     pub rows: BTreeMap<u64, Entry>,
     pub saved: Saved,
     /// Something says newer records may exist (the app opened; an event of
@@ -134,6 +153,11 @@ pub struct Reader {
     pub due: bool,
     /// A walk is under way: its page was asked for and has not come.
     pub asked: Option<Ask>,
+    /// A page came since the app was opened: what is held is what the
+    /// wallet said of the person's transfers, be it none. (Until then
+    /// only what the device kept is held, and of a new device nothing:
+    /// that is not "no transfers".)
+    pub read: bool,
     /// The walk under way started at the newest record (not at a kept
     /// `resume`): when it ends nothing newer is unread.
     from_top: bool,
@@ -207,12 +231,23 @@ impl Reader {
     }
 
     /// The page asked for: its transfers, newest first (`is_final` of a
-    /// line not yet said), `up_to` (the last transfer walked: the next
-    /// `before`), `more`.
-    pub fn page(&mut self, rows: Vec<Walked>, up_to: u64, more: bool, now: u32) -> Changed {
+    /// line not yet said), `up_to` (the number of the last entry of the
+    /// person's history the wallet READ: the next `before`; it is past the
+    /// page's last transfer where the wallet left entries out, and a page
+    /// may hold no transfer at all), `low_time` (the time of that entry),
+    /// `more`.
+    pub fn page(
+        &mut self,
+        rows: Vec<Walked>,
+        up_to: u64,
+        low_time: u32,
+        more: bool,
+        now: u32,
+    ) -> Changed {
         let Some(asked) = self.asked.take() else {
             return Changed::default();
         };
+        self.read = true;
         let before = self.saved.clone();
         let hi = asked.before().unwrap_or(u64::MAX);
         let mut keep = Vec::new();
@@ -222,12 +257,15 @@ impl Reader {
         let given: Vec<u64> = rows.iter().map(|r| r.seq).collect();
         self.rows
             .retain(|seq, e| e.is_final || *seq < lo || *seq >= hi || given.contains(seq));
-        // The time of the last transfer walked (the page's oldest).
-        let low_time = rows.last().map(|r| r.time);
-        let mut reached = false;
+        // How far down the page reached, in time: the last entry the wallet read, which is as old as the
+        // page's last transfer or older. (A page that read nothing says no time.)
+        let low_time = (up_to != 0).then_some(low_time);
+        // The page read down to what is held whole: by the last entry READ, though none of the entries down
+        // there is a transfer of the page (the person's other transfers are read past).
+        let mut reached = up_to != 0 && up_to <= self.saved.whole;
         for row in rows {
             reached |= row.seq <= self.saved.whole;
-            // (A transfer that is no deposit and no withdrawal is walked past.)
+            // (A transfer that is no line is walked past.)
             let Some(mut e) = row.line else { continue };
             let held = self.rows.get(&e.seq);
             if held.is_some_and(|h| h.is_final) {
@@ -245,9 +283,11 @@ impl Reader {
             }
             self.rows.insert(e.seq, e);
         }
-        // The newest transfer of a walk from the top: what is whole reaches up to it when the walk ends.
+        // The newest transfer of a walk from the top: what is whole reaches up to it when the walk ends. (Of a
+        // newest page that holds no transfer: up to the last entry it read. Every entry from the newest down
+        // to there was read, and none is a transfer with the exchange.)
         if asked == Ask::Newer(None) {
-            self.top = given.first().copied().unwrap_or(0);
+            self.top = given.first().copied().unwrap_or(up_to);
         }
         match asked {
             Ask::Newer(_) => {
@@ -328,7 +368,8 @@ impl Reader {
 
 /// What a line of `me.history` is: the person traded as the taker;
 /// proceeds of their orders were paid to them; they entered a pool; they
-/// left one.
+/// left one; a margin order of theirs borrowed at its posting and did not
+/// trade; they moved funds into or out of a margin account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kind {
     Took,
@@ -336,6 +377,11 @@ pub enum Kind {
     Paid,
     Entered,
     Exited,
+    Borrowed,
+    Moved,
+    /// A forced cover touched the person's loan (margin part 3): the
+    /// exchange's doing, in an action of anybody's.
+    Covered,
 }
 
 /// One line of `me.history` as the exchange answers it.
@@ -353,15 +399,39 @@ pub struct Line {
     pub quote: u64,
     pub fee: u64,
     pub order: Option<u64>,
+    /// The action was of the person's margin account of the market.
+    pub margin: bool,
+    /// What the action borrowed (atoms of the token it handed over) and
+    /// paid back of the loan (atoms of the token owed), and the part of
+    /// that which was interest: THE EXCHANGE'S OWN FIGURES of the line,
+    /// none worked out here.
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub interest: u64,
+    /// The token of the loan the action borrowed or paid back (what the
+    /// three figures are atoms of), as the exchange says it; none: neither.
+    pub loan_token: Option<u32>,
+    /// Of funds moved: MARGIN, SPOT or WALLET.
+    pub to: Option<String>,
 }
 
-/// The line as the views are given it. A trade: what the person got (a
-/// buy: the base; a sell: the quote), both sides of the deal, its fee, and
-/// its average price; the order the placing left resting. A payout: what
-/// was paid, of each token; the one order, none: of several, summed. A
-/// pool entered or left: what was paid into it for the shares (out of the
-/// person's exchange balance: not incoming) or out of it for them
-/// (incoming), of each token.
+/// The line as the views are given it, of a line that only the exchange
+/// can say; of every other line an entry of no kind ([`what::NONE`]),
+/// which is held for its number and its time and never shown.
+///
+/// A trade (FILL): what the person got (a buy: the base; a sell: the
+/// quote), both sides of the deal, its fee, and its average price; the
+/// order the placing left resting; of a MARGIN order, what the action
+/// borrowed, paid back, and the interest in that. A loan at an order's
+/// posting (BORROW): what was borrowed, of the token the order offers. A
+/// forced cover (FORCED_COVER). A LOAN PAID BACK BY A PAYOUT OR BY A MOVE
+/// INTO THE MARGIN ACCOUNT (REPAY): how much of the token owed, and the
+/// interest in that; the payout's one order, or that it was a move (`to`).
+///
+/// NOT SHOWN, because the person's transfer says each (`memo.rs`): a
+/// payout, a move, a pool entered or left. A payout's and a move's line is
+/// read only for what it paid back of a loan; one that paid nothing back
+/// says nothing here.
 pub fn entry(l: &Line) -> Entry {
     let common = Entry {
         seq: order_key(l.time, true, l.n),
@@ -369,48 +439,87 @@ pub fn entry(l: &Line) -> Entry {
         market: Some(l.market),
         order: l.order,
         incoming: true,
+        mode: Some(if l.margin { "MARGIN" } else { "SPOT" }.to_string()),
+        borrowed: l.margin.then_some(l.borrowed),
+        repaid: l.margin.then_some(l.repaid),
+        interest: l.margin.then_some(l.interest),
+        loan_token: l.loan_token,
         ..Entry::default()
     };
-    if l.kind == Kind::Took {
-        let buy = l.side == BUY;
-        return Entry {
-            what: what::FILL.into(),
+    match l.kind {
+        Kind::Borrowed => Entry {
+            what: what::BORROW.into(),
             side: Some(l.side.clone()),
-            token: if buy { l.base_token } else { l.quote_token },
-            amount: if buy { l.base } else { l.quote },
+            // (The loan's token is the exchange's to say: a loan's line has it.)
+            token: l.loan_token.unwrap_or_default(),
+            amount: l.borrowed,
+            ..common
+        },
+        // (The exchange sold collateral and paid the loan down with it. The charge is of the token sold,
+        // which is the one of the market's two that is not owed.)
+        Kind::Covered => Entry {
+            what: what::FORCED_COVER.into(),
+            side: Some(l.side.clone()),
+            token: l.loan_token.unwrap_or_default(),
+            amount: l.repaid,
+            incoming: false,
             base: Some(l.base),
             quote: Some(l.quote),
             fee: Some(l.fee),
+            fee_token: l.loan_token.map(|owed| {
+                if owed == l.base_token {
+                    l.quote_token
+                } else {
+                    l.base_token
+                }
+            }),
             avg: (l.base != 0).then_some(Ratio {
                 quote: l.quote,
                 base: l.base,
             }),
+            // (The exchange says no interest of a cover's payment.)
+            interest: None,
             ..common
-        };
-    }
-    Entry {
-        what: match l.kind {
-            Kind::Entered => what::ENTER,
-            Kind::Exited => what::EXIT,
-            _ => what::PAYOUT,
-        }
-        .into(),
-        token: if l.base != 0 {
-            l.base_token
-        } else {
-            l.quote_token
         },
-        amount: if l.base != 0 { l.base } else { l.quote },
-        incoming: l.kind != Kind::Entered,
-        base: (l.base != 0).then_some(l.base),
-        quote: (l.quote != 0).then_some(l.quote),
-        ..common
+        Kind::Took => {
+            let buy = l.side == BUY;
+            Entry {
+                what: what::FILL.into(),
+                side: Some(l.side.clone()),
+                token: if buy { l.base_token } else { l.quote_token },
+                amount: if buy { l.base } else { l.quote },
+                base: Some(l.base),
+                quote: Some(l.quote),
+                fee: Some(l.fee),
+                avg: (l.base != 0).then_some(Ratio {
+                    quote: l.quote,
+                    base: l.base,
+                }),
+                ..common
+            }
+        }
+        // The loan's part of a payout or of a move, where it has one. (What was paid out or moved, and to
+        // where, is the transfer's line.)
+        Kind::Paid | Kind::Moved if l.margin && (l.repaid != 0 || l.borrowed != 0) => Entry {
+            what: what::REPAY.into(),
+            token: l.loan_token.unwrap_or_default(),
+            amount: l.repaid,
+            incoming: false,
+            to: (l.kind == Kind::Moved).then(|| l.to.clone()).flatten(),
+            ..common
+        },
+        Kind::Paid | Kind::Moved | Kind::Entered | Kind::Exited => Entry {
+            seq: common.seq,
+            time: l.time,
+            what: what::NONE.into(),
+            ..Entry::default()
+        },
     }
 }
 
 /// THE PLACE OF A LINE IN THE ONE LIST, and its name to the views (`seq`):
-/// by its time; within a second a deposit or a withdrawal (by its
-/// transfer's seq) under the person's own lines (by their number).
+/// by its time; within a second a line that is a transfer (by the
+/// transfer's seq) under the exchange's own lines (by their number).
 pub fn order_key(time: u32, own_line: bool, low: u64) -> u64 {
     ((time as u64) << 32) | ((own_line as u64) << 31) | (low & 0x7fff_ffff)
 }
@@ -630,8 +739,10 @@ impl Lines {
 }
 
 /// THE ONE LIST: newest first, at most `last` lines before `before` (a
-/// line's `seq`) that fit. Deposits and withdrawals from the transfers
-/// walked, the person's trades and payouts from their own lines.
+/// line's `seq`) that fit. From the transfers walked, the lines a transfer
+/// is; from the exchange's own lines of the person, those that only the
+/// exchange can say ([`entry`]): a line it keeps of something a transfer
+/// says is not shown a second time.
 pub fn select(
     transfers: &Reader,
     lines: &Lines,
@@ -643,7 +754,11 @@ pub fn select(
 ) -> Vec<Entry> {
     let from = transfers.lines_from();
     let after = lines.shown_after();
-    let own = lines.rows.values().filter(|e| e.time >= from).cloned();
+    let own = lines
+        .rows
+        .values()
+        .filter(|e| e.what != what::NONE && e.time >= from)
+        .cloned();
     // (Above an unfinished walk's gap every transfer is shown; below it only once it is closed.)
     let moved = transfers
         .rows

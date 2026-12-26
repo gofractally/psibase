@@ -118,6 +118,48 @@ pub const LINE_ENTERED: u8 = 3;
 /// shares were paid out of the pool, of each token.
 pub const LINE_EXITED: u8 = 4;
 
+/// A margin placing that traded nothing and BORROWED (`placeLimit`, mode
+/// 1): `side` and `order` are the resting order's; `loan.borrowed` is what
+/// it borrowed. `traded_base`, `traded_quote`, `fee`, `px` and `seq` are 0.
+pub const LINE_BORROWED: u8 = 5;
+/// The sender MOVED funds (`toMargin`, `toSpot`, `withdrawMargin`):
+/// `traded_base` or `traded_quote` is the atoms moved, under the token
+/// moved, the other 0; `loan.to` says where to.
+pub const LINE_MOVED: u8 = 6;
+
+/// `Loan.to`: where a move went. 0: the line is no move.
+pub const TO_MARGIN: u8 = 1;
+pub const TO_SPOT: u8 = 2;
+pub const TO_WALLET: u8 = 3;
+
+/// THE MARGIN PART OF A LINE: there, the line's mode is MARGIN (the action
+/// paid from or into the sender's margin rows, or moved funds); not there,
+/// SPOT. `borrowed`: the sum of the action's transfers that were a loan,
+/// atoms of the token handed over. `repaid`: the sum of its transfers that
+/// paid a loan back, atoms of the token owed. `interest`: the part of
+/// `repaid` that was interest: `repaid` less what the position's
+/// `principal` fell by (the principal before the action, plus `borrowed`,
+/// less the principal after it; never under 0). `token`: the token of the
+/// loan the action borrowed or paid back, 0: neither.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
+pub struct Loan {
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub interest: u64,
+    pub token: u32,
+    pub to: u8,
+}
+
 /// What an entry paid into a pool, or an exit was paid out of it.
 #[derive(
     Debug,
@@ -174,12 +216,15 @@ pub struct Record {
     /// with [`LINE_NONE`].
     pub sender: AccountNumber,
     /// What the sender's line is: [`LINE_NONE`], [`LINE_TOOK`],
-    /// [`LINE_PAID`], [`LINE_ENTERED`], [`LINE_EXITED`].
+    /// [`LINE_PAID`], [`LINE_ENTERED`], [`LINE_EXITED`], [`LINE_BORROWED`],
+    /// [`LINE_MOVED`].
     pub line: u8,
     /// The order of the line (see `line`); 0: none.
     pub order: u64,
     /// With [`LINE_ENTERED`] and [`LINE_EXITED`], and with no other line:
-    /// what was pooled. (The record's LAST field, and optional: a record
-    /// without it is the bytes it always was.)
+    /// what was pooled.
     pub pooled: Option<Pooled>,
+    /// The line's margin part ([`Loan`]); none: the line's mode is SPOT.
+    /// Always there with [`LINE_BORROWED`] and [`LINE_MOVED`].
+    pub loan: Option<Loan>,
 }

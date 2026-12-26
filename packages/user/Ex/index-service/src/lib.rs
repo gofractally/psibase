@@ -244,6 +244,48 @@ pub mod tables {
             (self.account, self.slot)
         }
     }
+
+    /// THE MARGIN PART OF A LINE (`ex::index::Loan`), under the line's own
+    /// key. A ROW OF ITS OWN, because a line's row is as the first
+    /// installed package declared it and a chain that holds such rows
+    /// takes no other size of them (`Packages::setSchema`). Written only
+    /// with a line that has a margin part; `n` is that line's number. A
+    /// slot is used again every [`crate::person::LINES`] lines, and a line
+    /// without a margin part leaves the slot's old row here as it lies: the
+    /// row belongs to the line in its slot ONLY WHERE `n` IS THAT LINE'S
+    /// NUMBER. So nothing is ever removed, and an account holds at most
+    /// 148 of these rows. Written and read as [`PersonRow`] is.
+    #[table(name = "LoanTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct LoanRow {
+        pub account: psibase::AccountNumber,
+        pub slot: u16,
+        /// The number of the line this row is of.
+        pub n: u64,
+        pub borrowed: u64,
+        pub repaid: u64,
+        pub interest: u64,
+        /// The token of the loan; 0: the action neither borrowed nor paid back.
+        pub token: u32,
+        /// `ex::index::TO_MARGIN`, `TO_SPOT`, `TO_WALLET`; 0: no move.
+        pub to: u8,
+    }
+    impl LoanRow {
+        #[primary_key]
+        fn pk(&self) -> (psibase::AccountNumber, u16) {
+            (self.account, self.slot)
+        }
+    }
 }
 
 /// Whether the price `a` is over `b`: by `x`, then `m` (list 14: a `Px`
@@ -257,7 +299,9 @@ pub fn higher(a: ex::Px, b: ex::Px) -> bool {
 pub mod service {
     use crate::tables::*;
     use crate::{higher, person, tape, DAY, INTERVALS, KEPT};
-    use ex::index::{Record, LINE_ENTERED, LINE_EXITED, LINE_NONE, PAID, TRADED};
+    use ex::index::{
+        Record, LINE_BORROWED, LINE_ENTERED, LINE_EXITED, LINE_MOVED, LINE_NONE, PAID, TRADED,
+    };
     use psibase::*;
 
     /// One record of `ex`.
@@ -284,7 +328,14 @@ pub mod service {
         };
         // (What was pooled comes with a pool line, and with no other.)
         let pool_line = r.line == LINE_ENTERED || r.line == LINE_EXITED;
-        if r.kind > PAID || r.line > LINE_EXITED || r.pooled.is_some() != pool_line {
+        // (A line that only borrowed, and a move, come with their margin part.)
+        let loan_line = r.line == LINE_BORROWED || r.line == LINE_MOVED;
+        if r.kind > PAID
+            || r.line > LINE_MOVED
+            || r.pooled.is_some() != pool_line
+            || (loan_line && r.loan.is_none())
+            || (r.line == LINE_NONE && r.loan.is_some())
+        {
             abort_message("not a record");
         }
         // The time `ex` put in its events (list 11), not this thread's own.
@@ -456,6 +507,22 @@ pub mod service {
                     order: r.order,
                 },
             };
+            // The line's margin part: a row of its own, in the line's slot,
+            // with the line's number.
+            if let Some(loan) = r.loan {
+                LoanTable::new()
+                    .put(&LoanRow {
+                        account: who,
+                        slot: person::slot(head.written),
+                        n: head.written,
+                        borrowed: loan.borrowed,
+                        repaid: loan.repaid,
+                        interest: loan.interest,
+                        token: loan.token,
+                        to: loan.to,
+                    })
+                    .unwrap();
+            }
             LineTable::new()
                 .put(&LineRow {
                     account: who,

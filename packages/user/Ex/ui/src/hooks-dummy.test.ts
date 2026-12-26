@@ -1,12 +1,13 @@
 // The dummy hooks answer the page as the plugin will: these tests hold the
 // answers the views are built on. Every one goes through the contract
 // (src/hooks.ts) and nothing else.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
-import { type Dummy, type DummyOptions, HELD_WORDS, TAPE_KEPT, UNREAD_WORDS, makeDummy } from "./hooks-dummy";
+import { type Dummy, type DummyOptions, HELD_WORDS, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
 import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
+import { readRows } from "./lib/rows";
 import { gridRatio, minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -20,7 +21,237 @@ afterEach(() => {
     made = [];
 });
 const now = <T,>(live: Live<T>) => first(live);
-const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
+
+describe("the mock-up's margin account", () => {
+    it("a refusal offers no amount that would fail, as the plugin answers it: a most under the smallest order is not said and that smallest order is; a most whose loan is under the least loan is not said either, and then no smallest order; a loan under the least loan is refused as one", async () => {
+        const order = (amount: bigint, at = "60000"): OrderInput => ({ market: 1, mode: "MARGIN", side: "BUY", amount, limit: price(at, "BUY"), kind: "STANDARD", expires: null, auto: false });
+        // ("waiting": the account can borrow 60 USD more, less than the smallest order at that price)
+        const waiting = await now(dummy({ margin: "waiting" }).quote(order(1_000_000n), null));
+        expect([waiting.refusal!.kind, waiting.refusal!.most, waiting.refusal!.most_borrow, waiting.refusal!.least_order, waiting.minimum > 0n, waiting.refusal!.more! > 0n]).toEqual(["UNDER_OPENING", null, null, waiting.minimum, true, true]);
+        // ("small": 20 USD where the least loan is 100 USD. A market purchase: nothing passes, and it is the loan that
+        // refuses the smallest order, so no smallest order is said; one small enough for the collateral is too small a loan)
+        const d = dummy({ margin: "small" }), small = await now(d.quote(order(1_000_000n, "70000"), 0n)); // prettier-ignore
+        expect([small.refusal!.kind, small.refusal!.most, small.refusal!.most_borrow, small.refusal!.least_order, small.refusal!.more! > 0n]).toEqual(["UNDER_OPENING", null, null, null, true]);
+        const least = (await now(d.margin_market(1)))!.quote!.min_borrow;
+        const loan = await now(d.quote(order(100_000n, "70000"), 0n));
+        // (a waiting order uses only what is free: there the smallest order is too large, and is said)
+        const rests = await now(d.quote(order(1_000_000n), null));
+        expect([rests.refusal!.kind, rests.refusal!.most, rests.refusal!.least_order, rests.minimum > 0n]).toEqual(["COLLATERAL_IN_USE", null, rests.minimum, true]);
+        expect([loan.refusal!.kind, loan.refusal!.least, loan.refusal!.token, least]).toEqual(["BORROW_TOO_SMALL", least, 2, 1_000_000n]);
+        // ("long": an amount passes: it is offered, with what it borrows, and no smallest order)
+        const long = await now(dummy({ margin: "long" }).quote(order(2_000_000_000n), null));
+        expect([long.refusal!.kind, long.refusal!.most! >= long.minimum, long.refusal!.most_borrow! > 0n, long.refusal!.least_order]).toEqual(["UNDER_OPENING", true, true, null]);
+    });
+
+    it("the sample's most of an order is an amount whose order would be accepted, with no reason; or nought, with the exchange's own reason: what it refuses the smallest order for where the account does not carry even that one, what it refuses the most's own order for where its loan is under the least loan; never that the amount is too small", async () => {
+        const most = (d: Dummy, taking: boolean, at = "60000") => now(d.order_most!(1, "BUY", price(at, "BUY"), taking));
+        const order = (amount: bigint, taking: boolean, at = "60000"): [OrderInput, bigint | null] => [{ market: 1, mode: "MARGIN", side: "BUY", amount, limit: price(at, "BUY"), kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null];
+        expect([await most(dummy({ margin: "waiting" }), false), await most(dummy({ margin: "small" }), false), await most(dummy({ margin: "small" }), true, "70000")]).toEqual([{ most: 0n, refused: "under the opening margin" }, { most: 0n, refused: "collateral in use" }, { most: 0n, refused: "borrow too small" }]);
+        for (const taking of [false, true]) {
+            const d = dummy({ margin: "long" }), max = await most(d, taking, taking ? "70000" : "60000");
+            expect([taking, max.most > 0n, max.refused, (await now(d.quote(...order(max.most, taking, taking ? "70000" : "60000")))).refused]).toEqual([taking, true, null, null]);
+        }
+        // (nobody signed in: nought, and nothing is said of an account there is none of)
+        expect(await most(dummy({ margin: "long", show: "signedout" }), false)).toEqual({ most: 0n, refused: null });
+    });
+
+    it("a move into margin and back to the exchange balance each leave the history line the plugin leaves, a MOVE that says where to; out to the wallet leaves two, the move to the exchange balance and the withdrawal", async () => {
+        const d = dummy({ margin: "empty" });
+        expect([(await d.to_margin(1, 2, 5_000n)).state, (await d.to_spot(1, 2, 3_000n)).state, (await d.withdraw_margin(1, 2, 1_000n)).state]).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
+        const rows = rowsOf(await now(d.history(null, ["MOVE", "WITHDRAW"], null, 4, null)));
+        expect(rows.map((e) => [e.what, e.to, e.mode, e.market, e.token, e.amount, e.incoming])).toEqual([
+            ["WITHDRAW", null, null, null, 2, 1_000n, false],
+            ["MOVE", "SPOT", "MARGIN", 1, 2, 1_000n, false],
+            ["MOVE", "SPOT", "MARGIN", 1, 2, 3_000n, false],
+            ["MOVE", "MARGIN", "MARGIN", 1, 2, 5_000n, true],
+        ]);
+    });
+
+    /** What a line says of a loan: its kind, the order and the place it names, its own amount, and its loan part. */
+    const loanOf = (e: Entry) => [e.what, e.order, e.to, e.token, e.amount, e.loan_token, e.repaid, e.interest, e.borrowed];
+    it("a move into margin that pays the loan back: the move's own line, which has NO loan part, and the exchange's line of what was paid back, REPAY, which says the move paid it and stands above it; a move of the token that is not owed pays nothing back and leaves the one line; one of more than is owed pays back what is owed", async () => {
+        const d = dummy({ margin: "long" }), owed = readRows(await now(d.positions(1)))[0].owes!; // prettier-ignore
+        const seen = new Set((rowsOf(await now(d.history(null, null, null, 100, null)))).map((e) => e.seq));
+        const made = async () => rowsOf(await now(d.history(null, null, null, 100, null))).filter((e) => !seen.has(e.seq) && (seen.add(e.seq), true));
+        expect([owed.token, owed.amount > 2_000_000n]).toEqual([USD, true]);
+        expect((await d.to_margin(1, USD, 1_000_000n)).state).toBe("APPLIED");
+        const [repaid, moved, ...more] = await made();
+        expect([loanOf(repaid), loanOf(moved), more]).toEqual([["REPAY", null, "MARGIN", USD, 1_000_000n, USD, 1_000_000n, 0n, 0n], ["MOVE", null, "MARGIN", USD, 1_000_000n, null, null, null, null], []]);
+        expect([repaid.market, repaid.mode, repaid.incoming, moved.incoming, repaid.time === moved.time, repaid.seq > moved.seq]).toEqual([1, "MARGIN", false, true, true, true]);
+        expect(readRows(await now(d.positions(1)))[0].owes!.amount).toBe(owed.amount - 1_000_000n);
+        // (the base token is not owed: all of it is collateral)
+        expect((await d.to_margin(1, BTC, 1_000n)).state).toBe("APPLIED");
+        expect((await made()).map(loanOf)).toEqual([["MOVE", null, "MARGIN", BTC, 1_000n, null, null, null, null]]);
+        // (more than is owed: what is owed is paid back, and the rest is held)
+        const left = owed.amount - 1_000_000n;
+        expect((await d.to_margin(1, USD, left + 70_000n)).state).toBe("APPLIED");
+        expect((await made()).map(loanOf)).toEqual([["REPAY", null, "MARGIN", USD, left, USD, left, 0n, 0n], ["MOVE", null, "MARGIN", USD, left + 70_000n, null, null, null, null]]);
+        expect([readRows(await now(d.positions(1)))[0].owes, readRows(await now(d.positions(1)))[0].held.quote]).toEqual([null, 70_000n]);
+    });
+
+    it("from the wallet into margin is the plugin's three lines of one press: the deposit, the move into the margin account, and what that paid back of the loan, the exchange's own line above the two transfers", async () => {
+        const d = dummy({ margin: "long" }), before = rowsOf(await now(d.history(null, null, null, 100, null))).map((e) => e.seq); // prettier-ignore
+        expect((await d.deposit(USD, 2_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
+        const made = rowsOf(await now(d.history(null, null, null, 100, null))).filter((e) => !before.includes(e.seq));
+        expect(made.map(loanOf)).toEqual([["REPAY", null, "MARGIN", USD, 2_000_000n, USD, 2_000_000n, 0n, 0n], ["MOVE", null, "MARGIN", USD, 2_000_000n, null, null, null, null], ["DEPOSIT", null, null, USD, 2_000_000n, null, null, null, null]]);
+        expect(made.map((e) => [e.market, e.mode])).toEqual([[1, "MARGIN"], [1, "MARGIN"], [null, null]]); // prettier-ignore
+    });
+
+    it("an order of the margin account cancelled: what it gives back of itself is no payout, and what that pays back of the loan is a REPAY that names the order. Cancel all: ONE such line for the orders it cancelled, which names none, beside a payout's line for each order that had proceeds", async () => {
+        let d = dummy({ margin: "waiting" });
+        const all = async (d: Dummy) => rowsOf(await now(d.history(null, null, null, 100, null)));
+        // (2,500 USD were borrowed for the buy order 9120, which waits whole)
+        const loan = readRows(await now(d.positions(1)))[0].owes!, waits = (await now(d.orders(1))).find((o) => o.id === 9120n)!; // prettier-ignore
+        expect([loan.token, loan.amount, waits.mode, waits.remaining, waits.cancel_repays]).toEqual([USD, 25_000_000n, "MARGIN", 25_000_000n, 25_000_000n]);
+        let before = (await all(d)).map((e) => e.seq);
+        expect((await d.cancel(9120n)).state).toBe("APPLIED");
+        expect((await all(d)).filter((e) => !before.includes(e.seq)).map(loanOf)).toEqual([["REPAY", 9120n, null, USD, 25_000_000n, USD, 25_000_000n, 0n, 0n]]);
+        expect(readRows(await now(d.positions(1)))[0].owes).toBeNull();
+
+        d = dummy({ margin: "waiting" });
+        before = (await all(d)).map((e) => e.seq);
+        const due = (await now(d.orders(1))).find((o) => o.id === 9102n)!.claimable;
+        expect((await d.cancel_all(1)).state).toBe("APPLIED");
+        const made = (await all(d)).filter((e) => !before.includes(e.seq));
+        expect(made.map(loanOf)).toEqual([["REPAY", null, null, USD, 25_000_000n, USD, 25_000_000n, 0n, 0n], ["PAYOUT", 9102n, null, BTC, due, null, null, null, null]]);
+        expect([due > 0n, made[0].market, made[0].mode, made[0].incoming, made[0].time === made[1].time]).toEqual([true, 1, "MARGIN", false, true]);
+    });
+
+    it("a loan paid back is the exchange's own line: while the index is behind, the move's line is said at once (it is the wallet's) and the payment's is not, and the history says so; read again, it stands above the move", async () => {
+        const d = dummy({ margin: "long", index: "behind" }), before = rowsOf(await now(d.history(null, null, null, 100, null))).map((e) => e.seq); // prettier-ignore
+        const made = async () => rowsOf(await now(d.history(null, null, null, 100, null))).filter((e) => !before.includes(e.seq)).map((e) => e.what);
+        expect((await d.to_margin(1, USD, 1_000_000n)).state).toBe("APPLIED");
+        expect([await made(), await now(d.history_state)]).toEqual([["MOVE"], { behind: true, failed: null }]);
+        d.refresh();
+        expect([await made(), await now(d.history_state)]).toEqual([["REPAY", "MOVE"], { behind: false, failed: null }]);
+    });
+
+    it("the order a node says its answers in (`answers: \"late\"`): at a press the account is said again as it stands, the receipt comes while it is still said so, and what the press changed is said after the receipt; where nothing is asked for, what the press changed is said before its receipt and nothing is said at the press. EVERY ANSWER IS STAMPED AND THE RECEIPT NAMES ITS BLOCK: no answer stamped before it says what the press changed, and the first stamped with it does; `receipt: \"noblock\"`: the receipt names none", async () => {
+        const play = async (options: DummyOptions) => {
+            const d = dummy({ margin: "long", ...options }), said: [bigint, number | undefined][] = []; // prettier-ignore
+            const stop = d.positions(1)((list, stamp) => void said.push([readRows(list)[0].held.base, stamp?.block]));
+            const sent = d.take(1, "SELL", 1_000_000n, price("1", "SELL"), 0n, "MARGIN");
+            const atPress = said.length;
+            const receipt = await sent;
+            const atReceipt = said.length;
+            await vi.waitFor(() => expect(said.at(-1)![0]).not.toBe(said[0][0]));
+            stop();
+            return { receipt, held: said[0][0], began: said[0][1]!, said, atPress, atReceipt };
+        };
+        const late = await play({ answers: "late" });
+        // (at the press: the same account again, under the same block; the receipt names the next block; then the account after)
+        expect([late.receipt.state, late.receipt.block, late.atPress, late.atReceipt]).toEqual(["APPLIED", late.began + 1, 2, 2]);
+        expect(late.said.slice(0, 2)).toEqual([[late.held, late.began], [late.held, late.began]]);
+        expect([late.said.length, late.said[2][0] < late.held, late.said[2][1]]).toEqual([3, true, late.receipt.block]);
+        const plain = await play({});
+        expect([plain.receipt.state, plain.receipt.block, plain.atPress, plain.atReceipt, plain.said.length]).toEqual(["APPLIED", plain.began + 1, 1, 2, 2]);
+        expect([plain.said[1][0] < plain.held, plain.said[1][1]]).toEqual([true, plain.receipt.block]);
+        // (the two say the same account in the end)
+        expect(late.said[2][0]).toBe(plain.said[1][0]);
+        // A HOST THAT NAMES NO BLOCK: the receipt has none; the answers are stamped all the same
+        const none = await play({ receipt: "noblock" });
+        expect([none.receipt.state, "block" in none.receipt, none.said[1][1]]).toEqual(["APPLIED", false, none.began + 1]);
+        // (a refusal names none either)
+        const refused = await dummy({ margin: "long" }).take(1, "SELL", 0n, price("1", "SELL"), 0n, "MARGIN");
+        expect([refused.state, "block" in refused]).toEqual(["REFUSED", false]);
+    });
+
+    /** A sale out of the play's margin account, with what the account's query and one a trade does not move (`exit`) are answered from before the press on: the base token held and the block; how often. */
+    const selling = (options: DummyOptions) => {
+        const d = dummy({ margin: "long", ...options }), said: [bigint, number | undefined][] = [], unmoved = { said: 0 }; // prettier-ignore
+        const stops = [d.positions(1)((list, stamp) => void said.push([readRows(list)[0].held.base, stamp?.block])), d.exit!(1)(() => void unmoved.said++)];
+        return { d, said, unmoved, sell: (amount: bigint) => d.take(1, "SELL", amount, price("1", "SELL"), 0n, "MARGIN"), stop: () => stops.forEach((stop) => stop()), quiet: () => new Promise((done) => setTimeout(done, 60)) };
+    };
+
+    it("another's transaction before the press in its block (`answers: \"busy\"`): nothing is said at the press; under the block the receipt names the account is FIRST said as it stood before the press, the receipt comes while it is still said so, and what the press changed is said after it under the same block; a refused press leaves the block all the same, and its receipt names none", async () => {
+        const at = selling({ answers: "busy" });
+        const sent = at.sell(1_000_000n), atPress = at.said.length; // prettier-ignore
+        const receipt = await sent, atReceipt = at.said.length; // prettier-ignore
+        await vi.waitFor(() => expect(at.said.length).toBe(3));
+        const [held, began] = at.said[0] as [bigint, number];
+        expect([receipt.state, receipt.block, atPress, atReceipt]).toEqual(["APPLIED", began + 1, 1, 2]);
+        expect([at.said[1], at.said[2][0] < held, at.said[2][1]]).toEqual([[held, began + 1], true, began + 1]);
+        await at.quiet();
+        expect(at.said.length).toBe(3);
+        const left = at.said[2][0], refused = await at.sell(0n); // prettier-ignore
+        await vi.waitFor(() => expect(at.said.length).toBe(5));
+        expect([refused.state, "block" in refused, at.said.slice(3)]).toEqual(["REFUSED", false, [[left, began + 2], [left, began + 2]]]);
+        at.stop();
+    });
+
+    it("the block that follows a press (`next`): after an applied press, once what it changed has been said, every open query is answered again as it stands under the next number, one a trade does not move too; after a refused press none is played; where none is asked for none comes; where the source is not live the block comes and nothing is said", async () => {
+        // (the mock's own order: what the press changed before its receipt, then the block that follows)
+        let at = selling({ next: 0 });
+        let receipt = await at.sell(1_000_000n);
+        await at.quiet();
+        const [held, began] = at.said[0] as [bigint, number];
+        expect([receipt.block, at.said.length, at.said[1][0] < held, at.said.slice(1).map((answer) => answer[1]), at.said[2][0], at.unmoved.said]).toEqual([began + 1, 3, true, [began + 1, began + 2], at.said[1][0], 2]);
+        // (a refused press: the account again, under the block it stood at, and no block after it)
+        await at.sell(0n);
+        await at.quiet();
+        expect([at.said.length, at.said[3], at.unmoved.said]).toEqual([4, [at.said[2][0], began + 2], 2]);
+        at.stop();
+        // (a node's orders: the block that follows comes after what the press changed)
+        for (const answers of ["late", "busy"] as const) {
+            at = selling({ next: 0, answers });
+            receipt = await at.sell(1_000_000n);
+            await at.quiet();
+            const blocks = at.said.map((answer) => answer[1]), last = at.said.at(-1)!, changed = at.said.at(-2)!; // prettier-ignore
+            expect([answers, receipt.block, blocks.slice(-3), changed[0] < held, last[0], at.said.slice(0, -2).every((answer) => answer[0] === held)]).toEqual([answers, began + 1, [answers === "late" ? began : began + 1, began + 1, began + 2], true, changed[0], true]);
+            at.stop();
+        }
+        // NONE ASKED FOR: what the press changed, and nothing after it
+        at = selling({});
+        await at.sell(1_000_000n);
+        await at.quiet();
+        expect([at.said.length, at.said[1][1], at.unmoved.said]).toEqual([2, began + 1, 1]);
+        at.stop();
+        // NOT LIVE (`show: "busy"`): the person's own press is read, the block after it is not said; a query opened then says the chain has gone on
+        const d = dummy({ show: "busy", next: 0 }), stamps: [number, boolean][] = []; // prettier-ignore
+        const stop = d.stamp((stamp) => void stamps.push([stamp.block, stamp.live]));
+        const bought = await d.take(1, "BUY", 100_000n, price("70000", "BUY"), 0n, "SPOT");
+        await new Promise((done) => setTimeout(done, 60));
+        const first = stamps[0][0];
+        expect([bought.state, stamps, (await now(d.stamp)).block]).toEqual(["APPLIED", [[first, false], [first + 1, false]], first + 2]);
+        stop();
+    });
+
+    it("a move of more than its account holds is refused with the most the move can move: the one figure its quote says as the most, as the plugin's does", async () => {
+        const d = dummy({ margin: "long" });
+        // (out of an account whose loan most of its funds carry: of the 0.1 held, a part can leave)
+        const out = (await now(d.margin_move(1, 3, 10_000_000_000n, "MARGIN", "SPOT")))!;
+        expect([out.refusal?.kind, out.most !== null && out.most > 0n && out.most < 10_000_000n, out.refusal?.most]).toEqual(["INSUFFICIENT", true, out.most]);
+        // (into it from the exchange balance: all of that balance can come, and that is the most)
+        const into = (await now(d.margin_move(1, 2, 10n ** 15n, "SPOT", "MARGIN")))!;
+        expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, readRows(await now(d.balances([2])))[0].spot]);
+        // (the same amount from the wallet: it is taken to arrive, as the plugin takes it; it pays the whole loan, and the
+        // most is the wallet's to say)
+        const owed = readRows(await now(d.positions(1)))[0].owes!;
+        const arrives = (await now(d.margin_move(1, 2, 10n ** 15n, "WALLET", "MARGIN")))!;
+        expect([owed.token, arrives.refused, arrives.refusal, arrives.most, arrives.repays, arrives.owes_after]).toEqual([2, null, null, null, owed.amount, 0n]);
+        // (two places that are no move of a margin account)
+        for (const [from, to] of [["WALLET", "SPOT"], ["SPOT", "WALLET"], ["MARGIN", "MARGIN"]] as const) expect((await now(d.margin_move(1, 2, 1n, from, to)))!.refused).toBe("bad target");
+    });
+
+    it("`margin: \"wide\"` is a short of dust with every amount of its row at its widest: 0.00004623 BTC owed, 4.4 USD and 0.00001234 BTC held, both tokens by labels of the person's own, the base token's longer than names are shown", async () => {
+        const d = dummy({ margin: "wide" });
+        const [wide] = readRows(await now(d.positions(1)));
+        expect([wide.held.base, wide.held.quote, wide.owes?.token, wide.owes?.amount]).toEqual([1_234n, 44_000n, 3, 4_623n]);
+        const m = (await now(d.markets(100, null))).find((x) => x.id === 1)!;
+        expect([m.base.own_name, m.quote.own_name]).toEqual(["My bitcoin savings account", "My dollar savings"]);
+        // (the short it is beside owes a tenth of a coin, and its tokens go by no label of the person's)
+        const s = dummy({ margin: "short" }), [short] = readRows(await now(s.positions(1))), plain = (await now(s.markets(100, null))).find((x) => x.id === 1)!; // prettier-ignore
+        expect([short.held.base, short.held.quote, short.owes?.token, short.owes?.amount, plain.base.own_name, plain.quote.own_name]).toEqual([0n, 96_000_000n, 3, 10_000_000n, null, null]);
+    });
+
+    it("`tokens: \"longest\"` gives both tokens of the margin market a label of the person's own, each longer than names are shown; `tokens: \"long\"` labels the quote token alone", async () => {
+        const named = async (options: DummyOptions) => { const m = (await now(dummy(options).markets(100, null))).find((x) => x.id === 1)!; return [m.base.own_name, m.quote.own_name]; }; // prettier-ignore
+        expect(await named({ margin: "long", tokens: "longest" })).toEqual(["My bitcoin savings account", "My dollar savings account"]);
+        expect(await named({ margin: "long", tokens: "long" })).toEqual([null, "My dollar savings"]);
+        expect(await named({ margin: "long" })).toEqual([null, null]);
+    });
+});
+const spot = async (d: Dummy, token: number) => readRows(await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore
 const price = (text: string, side: "BUY" | "SELL") => parsePrice(text, 8, 4, side) as Ratio;
 const limit = (side: "BUY" | "SELL", text: string, amount: bigint, more: Partial<OrderInput> = {}): OrderInput => ({ market: 1, mode: "SPOT", side, amount, limit: price(text, side), kind: "STANDARD", expires: null, auto: true, ...more });
@@ -65,9 +296,10 @@ describe("a limit order", () => {
     });
 });
 
-// THE HISTORY'S LINES are what the exchange keeps of a person: their trades as the taker, and the proceeds of their
-// orders paid to them; with deposits and withdrawals. (The dummy's person has three orders in market 1: 9101 a buy
-// nothing was filled of, 9102 a buy filled in part with its proceeds waiting, 9107 a sell nothing was filled of.)
+// THE HISTORY'S LINES are the exchange's own (a person's trades as the taker, a loan paid back) and the transfers the
+// wallet's record has (the proceeds of an order paid to them, a line an order; deposits and withdrawals; moves; a pool
+// entered or left). (The dummy's person has three orders in market 1: 9101 a buy nothing was filled of, 9102 a buy
+// filled in part with its proceeds waiting, 9107 a sell nothing was filled of.)
 describe("the history's lines", () => {
     const lines = async (d: Dummy) => rowsOf(await now(d.history(null, null, null, 100, null)));
     const order = async (d: Dummy, id: bigint) => (await now(d.orders(null))).find((o) => o.id === id);
@@ -116,6 +348,8 @@ describe("the history's lines", () => {
         let [line] = await lines(d);
         expect((await lines(d)).length).toBe(n + 1);
         expect([line.what, line.market, line.order, line.base, line.quote, line.token, line.amount, line.incoming, line.avg]).toEqual(["PAYOUT", 1, 9102n, due, null, BTC, due, true, null]);
+        // (the account it was paid into; and a payout has no loan part)
+        expect([line.mode, line.borrowed, line.repaid, line.interest, line.loan_token, line.to]).toEqual(["SPOT", null, null, null, null, null]);
         expect((await spot(d, BTC)).spot).toBe(had + due);
         // Collected: nothing waits in the order.
         expect((await order(d, 9102n))!.claimable).toBe(0n);
@@ -131,22 +365,27 @@ describe("the history's lines", () => {
         expect([line.what, line.order, line.base, line.quote]).toEqual(["PAYOUT", 9102n, due, null]);
         expect((await spot(d, USD)).spot).toBe(usd + left);
     });
-    it("cancel all is ONE line: the proceeds of the orders it cancelled, summed by token, and no order; none where they paid nothing", async () => {
+    it("cancel all leaves a payout's line for EACH order that had proceeds, which names that order and says the one token it paid, and none for an order that had none: no line sums them; none at all where they paid nothing", async () => {
         let d = dummy();
         const mine = await ownAsk(d);
         expect((await d.take(1, "BUY", 100_000_000n, ANY_BUY, 0n)).state).toBe("APPLIED");
-        const [bought, sold, n] = [(await order(d, 9102n))!.claimable, (await order(d, mine))!.claimable, (await lines(d)).length];
+        const [bought, sold, before] = [(await order(d, 9102n))!.claimable, (await order(d, mine))!.claimable, (await lines(d)).map((e) => e.seq)];
+        // (her four orders in the market: two have proceeds waiting, a purchase's and a sale's; nothing was filled of the other two)
+        expect((await now(d.orders(1))).map((o) => [o.id, o.claimable])).toEqual([[9101n, 0n], [9102n, bought], [9107n, 0n], [mine, sold]]); // prettier-ignore
         expect([bought > 0n, sold > 0n]).toEqual([true, true]);
         expect((await d.cancel_all(1)).state).toBe("APPLIED");
-        const [line] = await lines(d);
-        expect((await lines(d)).length).toBe(n + 1);
-        expect([line.what, line.market, line.order, line.base, line.quote]).toEqual(["PAYOUT", 1, null, bought, sold]);
+        const made = (await lines(d)).filter((e) => !before.includes(e.seq));
+        expect(made.map((e) => [e.what, e.market, e.order, e.token, e.amount, e.base, e.quote, e.mode, e.incoming])).toEqual([
+            ["PAYOUT", 1, mine, USD, sold, null, sold, "SPOT", true],
+            ["PAYOUT", 1, 9102n, BTC, bought, bought, null, "SPOT", true],
+        ]);
+        expect(made.map((e) => [e.borrowed, e.repaid, e.interest, e.loan_token])).toEqual([[null, null, null, null], [null, null, null, null]]); // prettier-ignore
 
         d = dummy();
         await d.claim(9102n);
-        const before = (await lines(d)).length;
+        const had = (await lines(d)).map((e) => e.seq);
         expect((await d.cancel_all(1)).state).toBe("APPLIED");
-        expect((await lines(d)).length).toBe(before);
+        expect((await lines(d)).map((e) => e.seq)).toEqual(had);
     });
     it("while the index is behind, the person's own trade is not in the history and the history says so; read again, it is there", async () => {
         const d = dummy({ index: "behind" }), before = (await lines(d)).map((e) => e.seq); // prettier-ignore
@@ -161,12 +400,38 @@ describe("the history's lines", () => {
         const d = dummy({ index: "failed" }), before = (await lines(d)).map((e) => e.seq); // prettier-ignore
         expect((await d.take(1, "BUY", 100_000n, ANY_BUY, 0n)).state).toBe("APPLIED");
         expect([(await lines(d)).map((e) => e.seq), await now(d.history_state)]).toEqual([before, { behind: false, failed: UNREAD_WORDS }]);
-        // (A deposit is the wallet's line, not the exchange's: it is said at once.)
+        // (A deposit is the wallet's line, not the exchange's: it is said at once. This one is made a second after the trade.)
+        d.advance(1);
         expect((await d.deposit(USD, 1_000_000n, "SPOT", null, false)).state).toBe("APPLIED");
         expect((await lines(d)).map((e) => e.what).slice(0, 1)).toEqual(["DEPOSIT"]);
         d.refresh();
         // (Each in its own place: the deposit was made after the trade.)
         expect([(await lines(d)).map((e) => e.what).slice(0, 2), await now(d.history_state)]).toEqual([["DEPOSIT", "FILL"], { behind: false, failed: null }]);
+    });
+    it("a payout is the wallet's line too: while the index is behind it is said at once, and the history is not behind for it", async () => {
+        const d = dummy({ index: "behind" }), before = (await lines(d)).map((e) => e.seq); // prettier-ignore
+        expect((await d.claim(9102n)).state).toBe("APPLIED");
+        const [line, ...rest] = await lines(d);
+        expect([line.what, line.order, rest.map((e) => e.seq), await now(d.history_state)]).toEqual(["PAYOUT", 9102n, before, { behind: false, failed: null }]);
+    });
+    it("the order of the list: by time, newest first; WITHIN ONE SECOND the exchange's own lines (her trades) stand above the transfers' (a deposit, a payout), whichever was made first, and among each the later stands above", async () => {
+        const d = dummy(), before = (await lines(d)).map((e) => e.seq); // prettier-ignore
+        const made = async () => (await lines(d)).filter((e) => !before.includes(e.seq));
+        // (one second: a deposit, a trade, a payout, another trade)
+        expect((await d.deposit(USD, 1_000_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        expect((await d.take(1, "BUY", 100_000n, ANY_BUY, 0n)).state).toBe("APPLIED");
+        expect((await d.claim(9102n)).state).toBe("APPLIED");
+        expect((await d.take(1, "BUY", 200_000n, ANY_BUY, 0n)).state).toBe("APPLIED");
+        const second = await made();
+        expect(second.map((e) => [e.what, e.what === "FILL" ? e.base : e.token])).toEqual([["FILL", 200_000n], ["FILL", 100_000n], ["PAYOUT", BTC], ["DEPOSIT", USD]]); // prettier-ignore
+        expect(new Set(second.map((e) => e.time)).size).toBe(1);
+        // (a second later: a transfer made then stands above them all, the trades too)
+        d.advance(1);
+        expect((await d.deposit(BTC, 1_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        const all = await made();
+        expect(all.map((e) => [e.what, e.time - second[0].time])).toEqual([["DEPOSIT", 1], ["FILL", 0], ["FILL", 0], ["PAYOUT", 0], ["DEPOSIT", 0]]);
+        // (the lines' own numbers say that order: the newest the highest)
+        expect(all.every((e, i) => i === 0 || e.seq < all[i - 1].seq)).toBe(true);
     });
 });
 
@@ -195,7 +460,7 @@ describe("cancel all", () => {
         const d = dummy();
         await more(d, 29);
         expect((await ids(d, 1)).length).toBe(32);
-        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null });
+        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null, block: expect.any(Number) });
         const all = await d.cancel_all(1);
         expect([all.state, all.more, await ids(d, 1)]).toEqual(["APPLIED", false, []]);
     });
@@ -264,6 +529,64 @@ describe("a market order", () => {
         const d = dummy(), q = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)), asks = (await now(d.book(1))).filter((l) => l.side === "SELL"); // prettier-ignore
         expect(asks.length).toBeGreaterThanOrEqual(32);
         expect(q.reach).toEqual(asks[31].price);
+    });
+});
+
+describe("a quote says what the order takes", () => {
+    /** What an applied action took from the exchange balance of a token. */
+    const fall = async (d: Dummy, token: number, send: () => Promise<{ state: string }>) => {
+        const before = (await spot(d, token)).spot;
+        expect((await send()).state).toBe("APPLIED");
+        return before - (await spot(d, token)).spot;
+    };
+    it("`at_most` is what leaves the balance the order pays from, to the atom, as the plugin says it: of a purchase that waits; of one at the market, the trade and its fee and not the most it could have cost; of one that trades and waits; of a sale, in the base token", async () => {
+        // (a purchase that waits: what waits)
+        let d = dummy();
+        const waits = limit("BUY", "63900.1234", 1_000_000n), q1 = await now(d.quote(waits, null)); // prettier-ignore
+        expect([q1.base, q1.rests, q1.at_most > 0n, await fall(d, USD, () => d.place_limit(waits))]).toEqual([0n, 1_000_000n, true, q1.at_most]);
+        // (at the market, inside a worst price it does not reach: the trade and the fee)
+        d = dummy();
+        const worst = price("70000", "BUY"), q2 = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)); // prettier-ignore
+        expect([q2.base, q2.at_most, q2.at_most < (1_000_000n * worst.quote) / worst.base, await fall(d, USD, () => d.take(1, "BUY", 1_000_000n, worst, 0n))]).toEqual([1_000_000n, q2.quote + q2.fee, true, q2.at_most]);
+        // (a limit purchase that trades up to its price and leaves the rest waiting)
+        d = dummy();
+        const crosses = limit("BUY", "64010", 30_000_000n), q3 = await now(d.quote(crosses, null)); // prettier-ignore
+        expect([q3.base > 0n, q3.rests > 0n, q3.at_most > q3.quote + q3.fee, await fall(d, USD, () => d.place_limit(crosses))]).toEqual([true, true, true, q3.at_most]);
+        // (a sale at the market pays with the base token: what it sells and the fee)
+        d = dummy();
+        const floor = price("60000", "SELL"), q4 = await now(d.quote(limit("SELL", "60000", 1_000_000n), 0n)); // prettier-ignore
+        expect([q4.base, q4.at_most, await fall(d, BTC, () => d.take(1, "SELL", 1_000_000n, floor, 0n))]).toEqual([1_000_000n, q4.base + q4.fee, q4.at_most]);
+    });
+
+    it("the mock-up's forced cover is on the market's tape as the plugin says one: one marked row, the exchange's sale, at the cover's own second, of what was sold after its charge for what that paid back; the trades around it, the last price, the day's figures and the candles are what they are without it", async () => {
+        const d = dummy({ margin: "covered" }), plain = dummy({ margin: "long" }); // prettier-ignore
+        const tape = await now(d.trades(1, 100, null)), covers = tape.filter((row) => row.cover); // prettier-ignore
+        const line = rowsOf(await now(d.history(null, null, null, 50, null))).find((e) => e.what === "FORCED_COVER")!;
+        expect([covers.length, covers[0].side, covers[0].time, covers[0].quote, covers[0].base]).toEqual([1, "SELL", line.time, line.quote, line.base! - line.fee!]);
+        // (newest first, each row with a number of its own)
+        expect(tape.every((row, i) => i === 0 || (tape[i - 1].seq > row.seq && tape[i - 1].time >= row.time))).toBe(true);
+        expect(tape.filter((row) => !row.cover)).toEqual(await now(plain.trades(1, 100, null)));
+        const market = (await now(d.market(1)))!, without = (await now(plain.market(1)))!; // prettier-ignore
+        expect([market.last, market.prev_close, market.day]).toEqual([without.last, without.prev_close, without.day]);
+        expect(await now(d.candles(1, 3600, 50, null))).toEqual(await now(plain.candles(1, 3600, 50, null)));
+    });
+
+    it("after the mock-up's forced cover a purchase in that market pays over the fee, as the plugin says a trade back: the surcharge is said apart and is INSIDE the fee, `at_most` holds both, and that is what the purchase takes and what its history line says it was charged; a sale there, a purchase in another market, and the same purchase where nothing was covered pay the fee alone", async () => {
+        const worst = price("70000", "BUY"), buys = limit("BUY", "70000", 1_000_000n); // prettier-ignore
+        const d = dummy({ margin: "covered" }), back = await now(d.quote(buys, 0n)), plain = await now(dummy({ margin: "long" }).quote(buys, 0n)); // prettier-ignore
+        // (the same trade in both; only what is charged differs, by the surcharge)
+        expect([plain.surcharge, back.surcharge > 0n, [back.base, back.quote], back.fee, back.at_most]).toEqual([0n, true, [plain.base, plain.quote], plain.fee + back.surcharge, back.quote + plain.fee + back.surcharge]);
+        // (the same of an order of the margin account, and of a limit order that trades)
+        const onLoan = await now(d.quote({ ...buys, mode: "MARGIN" }, 0n)), crossing = await now(d.quote(limit("BUY", "64010", 30_000_000n), null)); // prettier-ignore
+        expect([onLoan.surcharge, crossing.surcharge > 0n, crossing.fee > crossing.surcharge]).toEqual([back.surcharge, true, true]);
+        // (a sale there; a purchase in another market: the fee alone)
+        const second = (await now(d.market(2)))!;
+        const sale = await now(d.quote(limit("SELL", "60000", 1_000_000n), 0n)), other = await now(d.quote({ ...buys, market: 2, amount: 10n ** BigInt(second.base.precision) / 100n, limit: parsePrice("4000", second.base.precision, second.quote.precision, "BUY") as Ratio }, 0n)); // prettier-ignore
+        expect([sale.fee > 0n, sale.surcharge, other.fee > 0n, other.surcharge]).toEqual([true, 0n, true, 0n]);
+        // (the press: what it takes is the quote's figure, and its line of the history says all it was charged)
+        expect(await fall(d, USD, () => d.take(1, "BUY", 1_000_000n, worst, 0n))).toBe(back.at_most);
+        const line = ((await now(d.history(1, ["FILL"], null, 1, null))) as Entry[])[0];
+        expect([line.side, line.base, line.fee]).toEqual(["BUY", back.base, back.fee]);
     });
 });
 
@@ -379,7 +702,8 @@ describe("the pool", () => {
         // converted is there as the other token), out of the exchange balance.
         expect(e.paid_in.base).toBeLessThan(5_100_000n);
         expect(e.paid_in.quote).toBeGreaterThan(0n);
-        expect(rowsOf(await now(d.history(null, ["ENTER"], null, 1, null)))[0]).toMatchObject({ what: "ENTER", market: 1, token: BTC, amount: e.paid_in.base, incoming: false, base: e.paid_in.base, quote: e.paid_in.quote, order: null, fee: null, avg: null }); // prettier-ignore
+        // (the line's own token and amount are the pool's shares she got for it)
+        expect(rowsOf(await now(d.history(null, ["ENTER"], null, 1, null)))[0]).toMatchObject({ what: "ENTER", market: 1, token: m.share_token, amount: e.shares, incoming: false, base: e.paid_in.base, quote: e.paid_in.quote, order: null, fee: null, avg: null }); // prettier-ignore
     });
     it("keeps the conversion's fee BESIDE the reserves, as the service does (lib/pool `enter`)", async () => {
         const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, 10_000_000n, 0n, m.fee_ppm, m.pool.base * m.pool.quote); // prettier-ignore
@@ -389,6 +713,24 @@ describe("the pool", () => {
         expect(after).toEqual(want.after);
         expect(after.fee_base - m.pool.fee_base).toBeGreaterThanOrEqual(want.entry.fee);
         expect(after.base - m.pool.base).toBe(want.entry.sold.base + want.entry.paid_in.base - (after.fee_base - m.pool.fee_base - want.entry.fee));
+    });
+    it("what an entry converted is a trade, and is on the tape as the service puts it there (rule 4): a sale where the base was in excess, a purchase where the quote was, with what was traded of each token; it is the newest row, the last price and the newest candle's close, and the open queries are told; an entry in the pool's proportion converts nothing and leaves no row", async () => {
+        for (const [a, b, side] of [[10_000_000n, 0n, "SELL"], [0n, 10_000_000n, "BUY"]] as const) {
+            const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, a, b, m.fee_ppm, m.pool.base * m.pool.quote).entry, before = await now(d.trades(1, 5, null)); // prettier-ignore
+            let top = 0n, close: Ratio | null = null; // prettier-ignore
+            const stops = [d.trades(1, 1, null)((rows) => (top = rows[0].seq)), d.candles(1, 60, 1, null)((rows) => (close = rows[0].close))];
+            expect((await d.enter_pool(1, a, b, 0n)).state).toBe("APPLIED");
+            const tape = await now(d.trades(1, 6, null)), row = tape[0], traded = { base: want.sold.base + want.bought.base, quote: want.sold.quote + want.bought.quote }; // prettier-ignore
+            expect([side, traded.base > 0n, traded.quote > 0n]).toEqual([side, true, true]);
+            expect([row.side, row.base, row.quote, row.cover, row.time, row.seq > before[0].seq]).toEqual([side, traded.base, traded.quote, false, d.now(), true]);
+            expect(tape.slice(1).map((t) => t.seq)).toEqual(before.map((t) => t.seq));
+            expect([top, close, (await now(d.market(1)))!.last]).toEqual([row.seq, traded, { quote: traded.quote, base: traded.base }]);
+            for (const stop of stops) stop();
+        }
+        const d = dummy(), m = (await now(d.market(1)))!, p = m.pool, a = 1_000_000n, b = (a * (p.quote + p.fee_quote) + p.base + p.fee_base - 1n) / (p.base + p.fee_base), before = await now(d.trades(1, 5, null)); // prettier-ignore
+        const none = enter(p, a, b, m.fee_ppm, p.base * p.quote).entry;
+        expect([none.sold.base + none.bought.base, (await d.enter_pool(1, a, b, 0n)).state]).toEqual([0n, "APPLIED"]);
+        expect((await now(d.trades(1, 5, null))).map((t) => t.seq)).toEqual(before.map((t) => t.seq));
     });
     it("is left at once in stage 1: the shares go and both tokens arrive", async () => {
         const d = dummy(), m = (await now(d.market(1)))!, btc = await spot(d, BTC), usd = await spot(d, USD), shares = await spot(d, m.share_token); // prettier-ignore
@@ -400,7 +742,8 @@ describe("the pool", () => {
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
         // HER LINE: what the shares were paid out of the pool, of each token, into the exchange balance.
         const got = { base: (await spot(d, BTC)).spot - btc.spot, quote: (await spot(d, USD)).spot - usd.spot };
-        expect(rowsOf(await now(d.history(null, ["EXIT"], null, 1, null)))[0]).toMatchObject({ what: "EXIT", market: 1, token: BTC, amount: got.base, incoming: true, base: got.base, quote: got.quote, order: null }); // prettier-ignore
+        // (the line's own token and amount are the pool's shares she gave for it)
+        expect(rowsOf(await now(d.history(null, ["EXIT"], null, 1, null)))[0]).toMatchObject({ what: "EXIT", market: 1, token: m.share_token, amount: 100_000_000n, incoming: true, base: got.base, quote: got.quote, order: null }); // prettier-ignore
     });
     it("is priced from the product it keeps: a trade does not change it, an entry and an exit set it again", async () => {
         // (trades of one atom: the least a market order hands over is set to one atom)
@@ -439,27 +782,43 @@ describe("the pool", () => {
         const all = await now(d.markets(100, null)), m = all.at(-1)!; // prettier-ignore
         expect(all.length).toBe(count + 2);
         expect(m).toMatchObject({ fee_ppm: 3000, pool: { base: 100_000_000n, quote: 3_200_000n, shares: 100_000_000n } });
-        expect((await spot(d, m.share_token)).token.name).toBeNull();
+        // (the wallet knows a pool's shares by their issuer and their number, and by no name)
+        expect((await spot(d, m.share_token)).token.name).toBe(`ex.#${m.share_token}`);
         expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect(await d.create_market(USD, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
+    });
+    it("a market keeps the short names its maker gave its two tokens, and one made with none has none; a name that is not one to eight capitals and digits is refused and nothing is made", async () => {
+        const d = dummy(), before = await now(d.markets(100, null)); // prettier-ignore
+        // (every sample market has its maker's two; the look-alike's maker called both USD)
+        expect(before.map((m) => [m.base_name, m.quote_name])).toEqual([["BTC", "USD"], ["ETH", "USD"], ["PSI", "USD"], ["BTCUSD", "USD"], ["BTCS", "USD27"], ["USD", "USD"]]);
+        for (const bad of ["", "btc", "BT C", "BTC-1", "ABCDEFGHI"]) {
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: bad, quote: "PSI" })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad name" })]);
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH", quote: bad })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad name" })]);
+        }
+        expect((await now(d.markets(100, null))).length).toBe(before.length);
+        expect((await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH2", quote: "ABCDEFGH" })).state).toBe("APPLIED");
+        expect((await d.create_market(4, 1, 100n, 100n, 800)).state).toBe("APPLIED");
+        expect((await now(d.markets(100, null))).slice(before.length).map((m) => [m.fee_ppm, m.base_name, m.quote_name])).toEqual([[700, "ETH2", "ABCDEFGH"], [800, "", ""]]);
     });
     it("on a network with no market the person has nothing at the exchange and the wallet lists their tokens; the first market is paid in from the wallet, and stands", async () => {
         const d = dummy({ markets: "none" });
         expect([await now(d.markets(100, null)), await now(d.balances(null)), await now(d.orders(null))]).toEqual([[], [], []]);
         const lines = async () => (await now(d.wallet_tokens))!.map((b) => [b.token.id, b.token.name, b.wallet, b.spot]);
-        expect(await lines()).toEqual([[1, "PSI", 500_000_000n, 0n], [2, "USD", 820_000_000n, 0n], [3, "BTC", 25_000_000n, 0n]]); // prettier-ignore
+        // (each by its handle, as the wallet writes it: the longest a handle can be among them)
+        expect(await lines()).toEqual([[1, "psi", 500_000_000n, 0n], [2, "mybank.usd", 820_000_000n, 0n], [3, "bridge-a.btc-main", 25_000_000n, 0n], [9, "mybanc.usd", 640_000_000n, 0n], [10, "intercontinentalexchange+255.usd-savings-2027-a", 90_000_000n, 0n]]); // prettier-ignore
         // More than the wallet has: refused, and nothing has moved.
         expect(await d.create_market(1, USD, 500_000_001n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
-        expect((await lines()).map((l) => l[2])).toEqual([500_000_000n, 820_000_000n, 25_000_000n]);
+        expect((await lines()).map((l) => l[2])).toEqual([500_000_000n, 820_000_000n, 25_000_000n, 640_000_000n, 90_000_000n]);
         expect((await d.create_market(1, USD, 10_000_000n, 2_500_000n, 1000)).state).toBe("APPLIED");
         const all = await now(d.markets(100, null));
         expect(all.map((m) => [m.base.id, m.quote.id, m.fee_ppm, m.pool.base, m.pool.quote])).toEqual([[1, USD, 1000, 10_000_000n, 2_500_000n]]);
         // What it took came out of the wallet; all of it is in the pool, and its shares are the person's.
-        expect((await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+        expect(readRows(await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
         expect((await spot(d, all[0].share_token)).spot).toBe(10_000_000n);
         // (Making a market is its pool's first entry: the line says what was paid into the pool, of each token.)
         const made = rowsOf(await now(d.history(null, null, null, 10, null)));
-        expect(made.map((e) => [e.what, e.token, e.amount])).toEqual([["ENTER", 1, 10_000_000n], ["DEPOSIT", USD, 2_500_000n], ["DEPOSIT", 1, 10_000_000n]]); // prettier-ignore
+        // (the entry's own token and amount: the new pool's shares, which are the person's)
+        expect(made.map((e) => [e.what, e.token, e.amount])).toEqual([["ENTER", all[0].share_token, 10_000_000n], ["DEPOSIT", USD, 2_500_000n], ["DEPOSIT", 1, 10_000_000n]]); // prettier-ignore
         expect(made[0]).toMatchObject({ market: all[0].id, incoming: false, base: 10_000_000n, quote: 2_500_000n });
         // (The pair at that fee is there now.)
         expect(await d.create_market(USD, 1, 10_000_000n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
@@ -476,7 +835,7 @@ describe("the pool", () => {
         const closed = dummy({ markets: "none", show: "nowallet" });
         expect(await now(closed.wallet_tokens)).toBeNull();
         await closed.request_read();
-        expect((await now(closed.wallet_tokens))!.map((b) => b.token.id)).toEqual([1, 2, 3]);
+        expect((await now(closed.wallet_tokens))!.map((b) => b.token.id)).toEqual([1, 2, 3, 9, 10]);
     });
 });
 
@@ -493,6 +852,20 @@ describe("live data, never asked for twice", () => {
         expect(seen.market).toBeGreaterThan(1);
         expect(seen.pool).toBeGreaterThan(1);
         for (const stop of stops) stop();
+    });
+    it("somebody else's trade in the market and the way that are said (how a walk moves a price up, and back): six purchases there, then six sales, then a purchase, each the newest trade of that market and the way that was said, and no trade in another market", async () => {
+        const d = dummy();
+        const newest = async (market: number) => (await now(d.trades(market, 1, null)))[0];
+        const other = (await newest(2)).seq, seen: unknown[] = []; // prettier-ignore
+        // (a row of ways that trades whose way is drawn by lot would not take: such a trade leans back toward where the market began)
+        const ways = [...Array<"BUY">(6).fill("BUY"), ...Array<"SELL">(6).fill("SELL"), "BUY" as const];
+        for (const side of ways) {
+            const was = (await newest(1)).seq;
+            d.tick_once(1, side);
+            const trade = await newest(1);
+            seen.push([trade.seq !== was, trade.side]);
+        }
+        expect([seen, (await newest(2)).seq === other]).toEqual([ways.map((side) => [true, side]), true]);
     });
     it("not live: nothing is pushed for what others do; the person's own action, a newly opened query or Refresh reads it again", async () => {
         const d = dummy({ show: "busy" });
@@ -538,7 +911,7 @@ describe("live data, never asked for twice", () => {
     });
     it("markets come by id, a page at a time; the change shown is since 00:00 UTC (prev_close, day)", async () => {
         const d = dummy(), all = await now(d.markets(100, null)); // prettier-ignore
-        expect(all.map((m) => m.id)).toEqual([1, 2, 3, 4]);
+        expect(all.map((m) => m.id)).toEqual([1, 2, 3, 4, 5, 6]);
         expect((await now(d.markets(2, null))).map((m) => m.id)).toEqual([1, 2]);
         expect((await now(d.markets(2, "2"))).map((m) => m.id)).toEqual([3, 4]);
         expect((await now(d.markets(1000, null))).length).toBeLessThanOrEqual(100);
@@ -570,8 +943,6 @@ describe("live data, never asked for twice", () => {
         expect(after[0].fee_quote - rows[0].fee_quote).toBe(fee);
         expect(after[0].fee_base).toBe(rows[0].fee_base);
         expect(after.slice(1)).toEqual(rows.slice(1));
-        expect(await now(d.rate_history(1, USD, 3600, 10, null))).toEqual([]);
-        expect((await now(dummy({ stage2: true }).rate_history(1, USD, 3600, 10, null))).length).toBe(10);
     });
 });
 
@@ -610,29 +981,64 @@ describe("the contract's shape", () => {
         await pages.page(null, a.older!, 25);
         expect(d.asked.history.length).toBe(2);
     });
+    it("`network`: the flags are a network's (the live hooks' own: hooks-live.test.ts holds those to the same), over the same figures; the first market's margin is open and no other's", async () => {
+        const d = dummy({ margin: "long", network: true });
+        expect(await now(d.features)).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true });
+        expect([(await now(d.margin_market(1)))?.open, (await now(d.margin_market(2)))?.open, (await now(dummy({ network: true }).margin_market(1)))?.open]).toEqual([true, false, undefined]);
+        // (without the option: the mock-up's own flags, stage 2 with them)
+        expect((await now(dummy({ margin: "long" }).features)).stage2).toBe(true);
+        // (the sample page of a margin state opens its form on Margin; a page that shows none does not say so, and a network's flags never do)
+        expect([(await now(dummy({ margin: "long" }).features)).margin_first, (await now(dummy({}).features)).margin_first]).toEqual([true, undefined]);
+    });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false });
-        expect(await now(d.margin_market(1))).toBeNull();
+        expect(await now(d.features)).toEqual({ stage2: false, lending: false });
+        expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, null, [], null]);
         expect(await now(d.order_extras)).toEqual([]);
-        expect(await now(d.margin_balances(1))).toEqual([]);
-        expect(await now(d.open_positions)).toEqual([]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { kind: "LEND" }), null))).toMatchObject({ refused: "bad kind" });
         expect((await now(d.orders(null))).every((o) => o.kind !== "LEND")).toBe(true);
     });
-    it("with stage 2 on the Margin account takes a deposit and lets go only of what may move", async () => {
-        const d = dummy({ stage2: true, show: "position" });
-        const held = async () => (await now(d.margin_balances(1))).find((b) => b.token.id === BTC)!;
-        const btc = await held();
-        expect(btc.movable).toBeGreaterThan(0n);
-        expect(btc.movable).toBeLessThan(btc.amount);
-        expect(await d.to_spot(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect(await d.withdraw_margin(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect((await d.to_spot(1, BTC, btc.movable / 2n)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
+    it("with stage 2 on and no state of the margin account asked for, lending and stops are there and nothing of margin is: its queries are empty and every way into a margin account says margin not open", async () => {
+        const d = dummy({ stage2: true });
+        expect(await now(d.features)).toEqual({ stage2: true, lending: true });
+        expect([(await now(d.lending_market(1)))?.id, (await now(d.orders(null))).some((o) => o.kind === "LEND"), (await now(d.stops(null))).length]).toEqual([1, true, 1]);
+        expect([await now(d.margin_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, [], null]);
+        for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
+        expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
+    });
+    it("a margin account takes a deposit and lets go only of what may move", async () => {
+        // (0.1 BTC held against 4,000 USD owed: what is over 1.25 times the loan may leave, and no more)
+        const d = dummy({ margin: "long" });
+        const held = async () => readRows(await now(d.positions(1)))[0].held.base;
+        const had = await held(), movable = (await now(d.margin_move(1, BTC, 1n, "MARGIN", "SPOT")))!.most!; // prettier-ignore
+        expect(movable).toBeGreaterThan(0n);
+        expect(movable).toBeLessThan(had);
+        expect(await d.to_spot(1, BTC, movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect(await d.withdraw_margin(1, BTC, movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect((await d.to_spot(1, BTC, movable / 2n)).state).toBe("APPLIED");
+        expect(await held()).toBe(had - movable / 2n);
         expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+        expect(await held()).toBe(had - movable / 2n + 1_000_000n);
+    });
+});
+
+describe("the sample market's pace", () => {
+    it("is once a second where the address says nothing, the address's own number otherwise and never under 200 ms; off, it stands still", () => {
+        expect([pace(null), pace(""), pace("off"), pace("500"), pace("3000"), pace("199"), pace("0"), pace("-40"), pace("soon")]).toEqual([1000, 1000, 0, 500, 3000, 200, 200, 200, 1000]);
+    });
+    it("at that pace others trade: after twenty seconds the markets stand as after twenty trades of others, and not as they began", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const paced = dummy({ tick: pace(null) }), twin = dummy(), still = dummy(); // prettier-ignore
+            const pools = async (d: Dummy) => (await now(d.markets(100, null))).map((m) => [m.id, m.pool.base, m.pool.quote]);
+            await vi.advanceTimersByTimeAsync(20_000);
+            for (let i = 0; i < 20; i++) twin.tick_once();
+            expect(await pools(paced)).toEqual(await pools(twin));
+            expect(await pools(twin)).not.toEqual(await pools(still));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
