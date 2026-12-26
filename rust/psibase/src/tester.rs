@@ -132,6 +132,9 @@ impl Chain {
     pub fn start_block(&self) {
         unimplemented!();
     }
+    fn claim_gas_record(&self) -> crate::claim_gas::Record {
+        unimplemented!();
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -764,6 +767,17 @@ impl Chain {
             .kv_get::<CodeRow, _>(CodeRow::DB, &crate::code_key(account))
             .expect("a code row the chain wrote")?;
         (code.codeHash != Checksum256::default()).then(|| crate::code_id(&code.codeHash))
+    }
+
+    /// This chain's claim gas record as its state holds it
+    /// ([`crate::ClaimGasRow`], native table 32): the pair in force, the
+    /// pair before it and the block that changed it. The default record
+    /// where the chain never wrote the row.
+    fn claim_gas_record(&self) -> crate::claim_gas::Record {
+        self.kv_get::<crate::ClaimGasRow, _>(crate::ClaimGasRow::DB, &crate::claim_gas_key())
+            .expect("a claim gas row the chain wrote")
+            .unwrap_or_default()
+            .record()
     }
 
     /// THE CLAIM A TRANSACTION CARRIES FOR A PUBLIC KEY, as whoever signs
@@ -1424,8 +1438,25 @@ impl Chain {
         result
     }
 
+    /// THE PAIR A TRANSACTION THAT NAMES THIS CHAIN'S HEAD IS HELD TO: the
+    /// one in force at the head by the chain's own claim gas record, read
+    /// from its state each time ([`crate::ClaimGasRow`],
+    /// [`crate::claim_gas::in_force`]). The default pair on a chain that
+    /// never wrote a pair, which is every chain whose test did not write
+    /// one.
+    fn claim_gas_pair(&self) -> crate::claim_gas::Pair {
+        let status = self.status.borrow();
+        let head = status.as_ref().and_then(|status| status.head.as_ref());
+        crate::claim_gas::in_force(
+            &self.claim_gas_record(),
+            head.map(|head| head.header.blockNum),
+        )
+    }
+
     /// What a signer reads of this chain ([`crate::SigningHead`]): the head
-    /// names itself, with its whole id. `None` before the chain has a
+    /// names itself, with its whole id, and carries the pair a transaction
+    /// that names it is held to (this chain's own, where a test wrote one;
+    /// the default pair otherwise). `None` before the chain has a
     /// block. A test that signs a transaction signs for this
     /// ([`crate::sign_transaction`]); the header [`Chain::fill_tapos`]
     /// fills names the same block.
@@ -1436,7 +1467,7 @@ impl Chain {
             head.header.blockNum,
             &head.blockId,
             crate::seconds_of(head.header.time),
-            crate::claim_gas::DEFAULT_PAIR,
+            self.claim_gas_pair(),
         ))
     }
 
@@ -1444,11 +1475,14 @@ impl Chain {
     /// check, one for each claim in the claims' order, counted in this
     /// chain's pair: what a test that signs states in `tapos.claimBudget`
     /// before it packs its transaction ([`crate::signature_budget`]: what
-    /// a check by each verifier needs). A verifier with no need stated,
-    /// or more claims than the limit covers, fails the test with the
-    /// reason.
+    /// a check by each verifier needs under that pair, its pages at that
+    /// pair's price). THE PAIR IS THE CHAIN'S, read from its claim gas
+    /// record: the one a transaction that names the head is held to, and
+    /// the default pair on a chain that never wrote one. A verifier with
+    /// no need stated, or more claims than the limit covers, fails the
+    /// test with the reason.
     pub fn signature_budget(&self, verifiers: &[AccountNumber]) -> u16 {
-        crate::signature_budget(crate::claim_gas::DEFAULT_PAIR, verifiers)
+        crate::signature_budget(self.claim_gas_pair(), verifiers)
             .unwrap_or_else(|why| panic!("{why}"))
     }
 
