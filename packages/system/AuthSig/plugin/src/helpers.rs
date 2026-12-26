@@ -88,6 +88,56 @@ pub enum Asked<'a> {
     WaitingOn(&'a str),
 }
 
+impl Asked<'_> {
+    /// The method of `queries` that asks this, as the interface file names
+    /// it.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Asked::Account(_) => "get-status",
+            Asked::PartnerOf(_) => "get-partner-accounts",
+            Asked::WaitingOn(_) => "get-partner-requests",
+        }
+    }
+}
+
+/// The app that calls, as the host names it (`host:client/api`,
+/// `get-sender`: "the account name of the caller app"), where it is
+/// auth-sig's own page.
+const OWN_PAGE: &str = "auth-sig";
+
+/// THE THREE READS OF AUTH-SIG'S OWN PAGE (`queries.get-status`,
+/// `get-partner-accounts`, `get-partner-requests`): answered to that page,
+/// and to no other app (gofractally/psibase#3383).
+///
+/// WHO ASKS is the host's word for the app that calls. Any other app is
+/// refused in words (`NotOwnPage`, with the method it asked) BEFORE
+/// anything of what it asked is looked at, before the service is asked,
+/// and with no question put to the person. No trust level opens these: a
+/// read must not be a way to put the prompt for one in front of a person,
+/// and an app that was given trust for something else is not thereby told
+/// which accounts the person is the recovery partner of. The service
+/// answers the two lists to the partner alone, signed in to auth-sig; this
+/// plugin reads as exactly that, so it answers auth-sig's page alone.
+///
+/// The records themselves are `read_records`'s: see there for what is
+/// asked and how a refusal of the service is said.
+pub fn read_for_page(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+    for_page_through(&Client::get_sender(), asked, post_pql)
+}
+
+/// `read_for_page` for the app `sender`, asking the service through `post`:
+/// the plugin's own call, or a played host in the tests below.
+fn for_page_through(
+    sender: &str,
+    asked: Asked<'_>,
+    post: impl FnMut(&[u8]) -> Result<Vec<u8>, CommonTypes::Error>,
+) -> Result<Vec<Status>, CommonTypes::Error> {
+    if sender != OWN_PAGE {
+        return Err(NotOwnPage(asked.method()).into());
+    }
+    records_through(asked, post)
+}
+
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
 /// checker as the 8 bytes of its code's id.
 ///
@@ -128,7 +178,12 @@ pub enum Asked<'a> {
 /// record" and "no account" are said only where the service says so. A
 /// call the host could not make, or that the node did not answer, fails
 /// the read as the host said it, and nothing here reads those words.
-pub fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+///
+/// WHO IS ANSWERED IS NOT DECIDED HERE, and this is not reachable from
+/// outside this file: the reads of auth-sig's page go through
+/// `read_for_page`, which answers that page alone; the signer's own read of
+/// a sign-in key (`sign_in_key`) is the other caller.
+fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
     records_through(asked, post_pql)
 }
 
