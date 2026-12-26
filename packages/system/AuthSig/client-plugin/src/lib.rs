@@ -91,10 +91,11 @@ pub struct Record {
     pub freeze_seconds: u32,
     pub pending: Option<PendingChange>,
     /// How many sets of new keys wait for the partner while the account is
-    /// frozen. NOT ASKED WITH ONE ACCOUNT'S RECORD ([`Asked::Account`]:
-    /// the query of that read does not select them), where it is 0; it is
-    /// for a partner's list of what waits on it.
-    pub recovery_requests: u32,
+    /// frozen. None: NOT READ. The read of one account's record
+    /// ([`Asked::Account`]) does not select them, and what was not read is
+    /// not 0. An entry of a partner's lists always has it: the sets are
+    /// read with the entry, and this is how many there are.
+    pub recovery_requests: Option<u32>,
 }
 
 /// Which records a read asks the key service for.
@@ -111,40 +112,69 @@ pub enum Asked<'a> {
 
 /// THE ONE READ OF THE KEY SERVICE: the records `asked` names.
 ///
-/// ONE ACCOUNT'S RECORD ([`Asked::Account`]) is asked of the key service's
-/// query side (`auth-sig+1`) as a compiled query, through the host
-/// (`host::query_as`, [`host::PQL`]: the host posts the bytes to the
-/// service's `/pql` and hands back the bytes of the answer). The request
-/// is made and the answer is read by `auth_sig_record`, the one maker and
-/// the one reader of those bytes, held to the service's own vector
+/// Every one of the three is asked of the key service's query side
+/// (`auth-sig+1`) as a compiled query, through the host (`host::query_as`,
+/// [`host::PQL`]: the host posts the bytes to the service's `/pql` and
+/// hands back the bytes of the answer). Each request is made and each
+/// answer is read by `auth_sig_record`, the one maker and the one reader
+/// of those bytes, held to the service's own vector
 /// (packages/system/AuthSig/test/vectors/record-pql.json); this function
 /// reads none of them. Nothing is asked by the text door, and `verifier`
 /// (a member the service no longer has) is not asked.
 ///
+/// ONE ACCOUNT'S RECORD ([`Asked::Account`]) is one request. The sets of
+/// new keys that wait for its partner are not in it: the record is handed
+/// on with their number not read.
+///
+/// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) are
+/// read WHOLE, page after page, [`auth_sig_record::PAGE`] accounts to a
+/// page: the crate says which page to ask next and when the list is whole,
+/// and a list is handed on whole or not at all. Each account of a list
+/// comes with the sets of new keys that wait for it, as they were read.
+/// The service answers a list to the partner's own session alone.
+///
 /// What is no record fails the read, in words ([`not_read`]): a key whose
 /// stored id is 8 zero bytes (they name no code), a request the service
-/// refused, a field it could not answer, an answer that is not one. "No
-/// record" is said only where the service says so.
-///
-/// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) ARE
-/// NOT READ YET, and are refused in words: the vector has no case of them,
-/// so there are no bytes of the service to hold a reader to, and none is
-/// written against bytes of its own making. (When they are read: the
-/// service answers them to the partner's own session alone, and they are
-/// read whole.)
+/// refused, a field it could not answer, an answer that is not one, the
+/// record of another account, a page a list cannot be read on from. "No
+/// record" and "no account" are said only where the service says so. A
+/// call the host could not make, or that the node did not answer, fails
+/// the read as the host said it, with the host's kind, and nothing here
+/// reads those words.
 async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
-    match asked {
-        Asked::Account(name) => {
-            let account = AccountNumber::from_text(name)
-                .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))?
-                .value;
+    use auth_sig_record::{List, Listing};
+    let (Asked::Account(name) | Asked::PartnerOf(name) | Asked::WaitingOn(name)) = asked;
+    let account = AccountNumber::from_text(name)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))?
+        .value;
+    let list = match asked {
+        Asked::Account(_) => {
             let answer = host::query_as(host::PQL, auth_sig_record::request(account)).await?;
             let record = auth_sig_record::read(account, &answer).map_err(not_read)?;
-            Ok(record.map(plain).into_iter().collect())
+            return Ok(record
+                .map(|record| plain(record, None))
+                .into_iter()
+                .collect());
         }
-        Asked::PartnerOf(_) | Asked::WaitingOn(_) => Err(Error::new(
-            "a recovery partner's lists cannot be read by this build yet",
-        )),
+        Asked::PartnerOf(_) => List::Accounts,
+        Asked::WaitingOn(_) => List::Waiting,
+    };
+    let mut page = auth_sig_record::first_page(list, account, auth_sig_record::PAGE);
+    loop {
+        let answer = host::query_as(host::PQL, page.request().to_vec()).await?;
+        match page.answered(&answer).map_err(not_read)? {
+            Listing::More(next) => page = next,
+            Listing::Whole(listed) => {
+                return listed
+                    .into_iter()
+                    .map(|entry| {
+                        let sets = u32::try_from(entry.recovery_requests.len())
+                            .map_err(|_| bad("more sets of new keys than can be counted"))?;
+                        Ok(plain(entry.record, Some(sets)))
+                    })
+                    .collect()
+            }
+        }
     }
 }
 
@@ -166,7 +196,9 @@ fn not_read(why: auth_sig_record::NotRecord) -> Error {
 /// A record as its one reader gave it, in this plugin's plain members: an
 /// account as the text of its number, a key as its text, a time as the
 /// chain writes it, a state and a kind in the service's own letters.
-fn plain(record: auth_sig_record::Record) -> Record {
+/// `sets`: how many sets of new keys were read with it; none: they were
+/// not read (one account's record does not ask for them: see [`Record`]).
+fn plain(record: auth_sig_record::Record, sets: Option<u32>) -> Record {
     let name = |account: u64| AccountNumber::new(account).text();
     let key = |key: &auth_sig_record::Key| StoredKey {
         key: key.pem(),
@@ -189,8 +221,7 @@ fn plain(record: auth_sig_record::Record) -> Record {
             freeze_seconds: pending.freeze_seconds,
             requested: pending.requested.text(),
         }),
-        // Not asked with one account's record: see `Record`.
-        recovery_requests: 0,
+        recovery_requests: sets,
     }
 }
 

@@ -2,9 +2,10 @@ add_system_test(AuthSig src/AuthSig-test.cpp src/AuthSig-control-test.cpp)
 
 # The query service's pql door, and the two files that are held to what it
 # answers: vectors/record-pql.json (the packed request and answer of each
-# case) and ../schema.bin (the schema a page's queries are prepared against
-# at build time). The test reads them where they are in the source tree, and
-# a run with PSIO_WRITE_FIXTURES=1 in its environment writes them there.
+# case, and of each page of a recovery partner's two lists) and ../schema.bin
+# (the schema a page's queries are prepared against at build time). The test
+# reads them where they are in the source tree, and a run with
+# PSIO_WRITE_FIXTURES=1 in its environment writes them there.
 add_system_test(AuthSig-pql src/AuthSig-pql-test.cpp)
 foreach(suffix "" "-debug")
     if(TARGET AuthSig-pql-test${suffix})

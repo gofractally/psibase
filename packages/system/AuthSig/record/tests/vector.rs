@@ -9,20 +9,25 @@
 //! side is bent to the other here: a case the reader does not read as the
 //! file says is a finding about one of them.
 //!
+//! THE PAIR OF A CASE THAT THIS CRATE IS HELD TO IS `prepared`: the query
+//! whose text names no account, the account its parameter. The case's
+//! first pair (`request`, `answer`) is the same selection with the account
+//! written in the text, which this crate does not ask.
+//!
 //! An account's number is taken from its name by the client plugins' own
-//! codec, which has no part in the bytes of the file.
+//! codec, which has no part in the bytes of the file. How the file's plain
+//! members are read is `common/mod.rs`, for this and for `lists.rs`.
+
+mod common;
 
 use auth_sig_record::{
-    read, request, ChangeKind, Key, NotRecord, Pending, PriorOwner, Record, State, Time,
+    ids_request, read, read_ids, request, ChangeKind, Key, NotRecord, State, Time,
 };
-use psibase_client_plugin::AccountNumber;
+use common::{file, hex, member, name, number, record_of, text, u32_of, unhex};
 use serde_json::Value;
 
-const VECTOR: &str = include_str!("../../test/vectors/record-pql.json");
-
 fn cases() -> Vec<Value> {
-    let file: Value = serde_json::from_str(VECTOR).expect("the vector file is JSON");
-    file["cases"].as_array().expect("`cases`").clone()
+    file()["cases"].as_array().expect("`cases`").clone()
 }
 
 fn case(account: &str) -> Value {
@@ -32,130 +37,20 @@ fn case(account: &str) -> Value {
         .unwrap_or_else(|| panic!("no case for `{account}`"))
 }
 
-/// A member that must be there: a case without it is not read as if it
-/// were null.
-fn member<'a>(of: &'a Value, name: &str) -> &'a Value {
-    of.get(name)
-        .unwrap_or_else(|| panic!("no member `{name}` in {of}"))
+/// The pair of `case` this crate is held to: its `request` and `answer`.
+fn pair(case: &Value) -> &Value {
+    member(case, "prepared")
 }
 
-fn text<'a>(of: &'a Value, name: &str) -> &'a str {
-    member(of, name)
-        .as_str()
-        .unwrap_or_else(|| panic!("`{name}` is not text in {of}"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0 && text.is_ascii(), "not hex: {text}");
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
-        .collect()
-}
-
-fn number(name: &str) -> u64 {
-    AccountNumber::from_text(name)
-        .unwrap_or_else(|| panic!("`{name}` is no account"))
-        .value
-}
-
-fn name(number: u64) -> String {
-    AccountNumber::new(number).text()
-}
-
-/// None: the member is null.
-fn optional<'a>(of: &'a Value, name: &str) -> Option<&'a Value> {
-    Some(member(of, name)).filter(|value| !value.is_null())
-}
-
-fn u32_of(value: &Value) -> u32 {
-    u32::try_from(value.as_u64().expect("a number")).expect("32 bits")
-}
-
-fn key_of(key: &Value) -> Key {
-    Key {
-        checker: unhex(text(key, "checker"))
-            .try_into()
-            .expect("a checker is 8 bytes"),
-        key: unhex(text(key, "key")),
-        seq: member(key, "seq").as_u64().expect("`seq`"),
-    }
-}
-
-/// A time of the file, read by psio's own reader of RFC 3339 text.
-fn time_of(text: &str) -> Time {
-    let point = psio::time::TimePoint::<psio::time::Seconds>::from_rfc3339(text).expect("a time");
-    let time = Time::of_seconds(point.ticks()).expect("a time with a text");
-    // The text the crate writes for it is the file's.
-    assert_eq!(time.text(), text);
-    time
-}
-
-fn state_of(name: &str) -> State {
-    let state = match name {
-        "normal" => State::Normal,
-        "paused" => State::Paused,
-        "frozen" => State::Frozen,
-        other => panic!("the file has a state `{other}`"),
-    };
-    assert_eq!(state.name(), name);
-    state
-}
-
-fn kind_of(name: &str) -> ChangeKind {
-    let kind = match name {
-        "ownerKeys" => ChangeKind::OwnerKeys,
-        "partner" => ChangeKind::Partner,
-        "delays" => ChangeKind::Delays,
-        other => panic!("the file has a kind `{other}`"),
-    };
-    assert_eq!(kind.name(), name);
-    kind
-}
-
-/// The record of a case, from its plain members; None: it has no record.
-fn record_of(case: &Value) -> Option<Record> {
-    let record = optional(case, "record")?;
-    Some(Record {
-        account: number(text(record, "account")),
-        owner: key_of(member(record, "owner")),
-        active: key_of(member(record, "active")),
-        partner: optional(record, "partner").map(|p| number(p.as_str().expect("a name"))),
-        pause_seconds: u32_of(member(record, "pauseSeconds")),
-        freeze_seconds: u32_of(member(record, "freezeSeconds")),
-        state: state_of(text(record, "state")),
-        state_since: optional(record, "stateSince").map(|t| time_of(t.as_str().expect("a time"))),
-        state_until: optional(record, "stateUntil").map(|t| time_of(t.as_str().expect("a time"))),
-        pending: optional(record, "pending").map(|pending| Pending {
-            kind: kind_of(text(pending, "kind")),
-            owner: optional(pending, "owner").map(key_of),
-            active: optional(pending, "active").map(key_of),
-            partner: optional(pending, "partner").map(|p| number(p.as_str().expect("a name"))),
-            pause_seconds: optional(pending, "pauseSeconds").map(u32_of),
-            freeze_seconds: optional(pending, "freezeSeconds").map(u32_of),
-            requested: time_of(text(pending, "requested")),
-        }),
-        prior_owners: member(record, "priorOwners")
-            .as_array()
-            .expect("`priorOwners`")
-            .iter()
-            .map(|prior| PriorOwner {
-                key: key_of(prior),
-                expires: time_of(text(prior, "expires")),
-                paused: member(prior, "paused").as_bool().expect("`paused`"),
-            })
-            .collect(),
-        next_request_id: u32_of(member(record, "nextRequestId")),
-    })
+/// The whole body of the answer of the case for `account`.
+fn answer(account: &str) -> Vec<u8> {
+    unhex(text(pair(&case(account)), "answer"))
 }
 
 /// THE FAULTS THIS CATCHES: a request that is not, byte for byte, the one
 /// the service's own test sent (another selection, the account's number in
-/// another place or order, parameters where the file has none); and a
+/// another place or order, the account written into the query where the
+/// file gives it as the query's parameter); and a
 /// reader that reads the service's answer otherwise than the file's plain
 /// members say (a member skipped, two keys swapped, a checker taken from
 /// elsewhere, a record made up where there is none).
@@ -169,10 +64,10 @@ fn an_accounts_record_is_asked_and_read_as_auth_sigs_own_vector_has_it() {
         let said = text(case, "name");
         assert_eq!(
             hex(&request(account)),
-            text(case, "request"),
+            text(pair(case), "request"),
             "the request of: {said}"
         );
-        let read = read(account, &unhex(text(case, "answer")));
+        let read = read(account, &unhex(text(pair(case), "answer")));
         assert_eq!(read, Ok(record_of(case)), "the answer of: {said}");
         records.extend(read.unwrap());
     }
@@ -212,6 +107,87 @@ fn an_accounts_record_is_asked_and_read_as_auth_sigs_own_vector_has_it() {
     assert_eq!(records.iter().filter(|r| r.partner.is_some()).count(), 2);
 }
 
+/// THE FAULTS THIS CATCHES: a request for an account's sets of new keys
+/// that is not, byte for byte, the one the service's own test sent (the
+/// account written into the query and not given as its parameter; another
+/// selection); a reader that counts another number of sets than the
+/// service stores, or tells them in another order; "no record" and "no set
+/// waits" taken for each other.
+#[test]
+fn an_accounts_sets_of_new_keys_are_asked_and_read_by_id_as_the_vector_has_them() {
+    let part = member(member(&file(), "recovery"), "requests").clone();
+    let cases = member(&part, "cases").as_array().expect("`cases`");
+    assert_eq!(cases.len(), 3, "the cases of the file");
+    let mut read = Vec::new();
+    for case in cases {
+        let said = text(case, "name");
+        assert_eq!(
+            hex(&ids_request(number(text(case, "account")))),
+            text(case, "request"),
+            "the request of: {said}"
+        );
+        let ids: Option<Vec<u32>> = member(case, "ids")
+            .as_array()
+            .map(|ids| ids.iter().map(u32_of).collect());
+        assert_eq!(
+            read_ids(&unhex(text(case, "answer"))),
+            Ok(ids.clone()),
+            "the answer of: {said}"
+        );
+        read.push(ids);
+    }
+    // What the cases are there for: no record; a record and no set; two
+    // sets whose ids are not in a row.
+    assert_eq!(read, [None, Some(vec![]), Some(vec![1, 3])]);
+}
+
+/// THE FAULT THIS CATCHES: an answer that tells no set of new keys read as
+/// "no set waits" or as "no record", so that a frozen account whose sets
+/// could not be read is said to have asked for nothing.
+#[test]
+fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
+    let why = read_ids(b"\x01permission denied: only bob is told").unwrap_err();
+    assert_eq!(
+        why,
+        NotRecord::Refused("permission denied: only bob is told".to_string())
+    );
+    assert!(why.permission_denied());
+    assert_eq!(
+        read_ids(&failed("the table could not be read")),
+        Err(NotRecord::Failed {
+            at: "account".to_string(),
+            why: "the table could not be read".to_string()
+        })
+    );
+    assert_eq!(read_ids(&[2]), Err(NotRecord::OtherDefinitions));
+    let of_ids = |account: &str| {
+        let part = member(member(&file(), "recovery"), "requests").clone();
+        let case = member(&part, "cases")
+            .as_array()
+            .expect("`cases`")
+            .iter()
+            .find(|case| case["account"] == account)
+            .expect("the case")
+            .clone();
+        unhex(text(&case, "answer"))
+    };
+    let two = of_ids("frank");
+    for bytes in [
+        Vec::new(),
+        vec![3],
+        vec![0, 0, 0, 0, 0],
+        two[..two.len() - 1].to_vec(),
+        [two.as_slice(), &[0]].concat(),
+        // The whole record of an account is not its sets of new keys.
+        answer("alice"),
+    ] {
+        match read_ids(&bytes) {
+            Err(NotRecord::NotAnAnswer(_)) => {}
+            other => panic!("{} read as {other:?}", hex(&bytes)),
+        }
+    }
+}
+
 /// `answer` with the `nth` place where the 8 bytes `id` stand made 8 zero
 /// bytes.
 fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
@@ -234,7 +210,6 @@ fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
 /// and the refusal says which key.
 #[test]
 fn a_key_whose_stored_id_is_8_zero_bytes_is_refused_in_words() {
-    let answer = |account: &str| unhex(text(&case(account), "answer"));
     // erin: the owner key and the active key have different ids.
     let erin = number("erin");
     let refused = |answer: Vec<u8>, account: u64| read(account, &answer).unwrap_err();
@@ -293,7 +268,7 @@ fn failed(message: &str) -> Vec<u8> {
 #[test]
 fn what_is_no_record_is_refused_in_words_and_never_read_as_no_record() {
     let alice = number("alice");
-    let answer = unhex(text(&case("alice"), "answer"));
+    let answer = answer("alice");
 
     let mut refused = vec![1];
     refused.extend(b"permission denied: only bob is told");
@@ -370,11 +345,9 @@ fn what_is_no_record_is_refused_in_words_and_never_read_as_no_record() {
 fn a_state_the_service_does_not_name_is_refused() {
     const STATE_AT: usize = 45;
     let dave = number("dave");
-    let mut answer = unhex(text(&case("dave"), "answer"));
-    assert_eq!(
-        unhex(text(&case("alice"), "answer"))[STATE_AT],
-        State::Normal.number()
-    );
+    let alice = answer("alice");
+    let mut answer = answer("dave");
+    assert_eq!(alice[STATE_AT], State::Normal.number());
     assert_eq!(answer[STATE_AT], State::Paused.number());
     answer[STATE_AT] = State::Frozen.number();
     assert_eq!(read(dave, &answer).unwrap().unwrap().state, State::Frozen);

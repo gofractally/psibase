@@ -20,7 +20,16 @@
 //! WHAT THE QUERY SELECTS is what that file's `query` selects, and nothing
 //! else: the sets of new keys that wait for the partner while an account is
 //! frozen (`recoveryRequests`) are not in it, so a record read here says
-//! nothing of them.
+//! nothing of them. WHICH SETS WAIT, by their ids and nothing else of them,
+//! is a query of its own ([`ids_request`], [`read_ids`]), held to
+//! `recovery.requests` of the same file: what is asked by whoever shows how
+//! many wait.
+//!
+//! A RECOVERY PARTNER'S TWO LISTS are asked and read here too, page after
+//! page ([`first_page`], [`Page`]): every account of a partner, and those
+//! of them that wait for it, each with its record and its sets of new keys.
+//! That is `lists.rs`; a record in a list is read by the same text that
+//! reads one account's record (`record_of!`).
 //!
 //! NO CHAIN CRATE. The client plugin is built for wasm32-unknown-unknown
 //! with `psi` its only imports, so this crate depends on psio alone (which
@@ -29,15 +38,19 @@
 //! number (`u64`) here; whoever words a refusal says how a number is
 //! written as a name ([`NotRecord::words`]).
 //!
-//! THE ACCOUNT IS IN THE QUERY, NOT BESIDE IT. The file's `query` names the
-//! account in its text, so its `request` carries the account's number
-//! inside the compiled query, as the value of the argument `name`, and has
-//! no parameters. A module cannot compile text, so the query is prepared
-//! here once, with the number 0 in that place, and [`request`] writes the
-//! account's number there: the bytes are the ones the file has. What makes
-//! that sound is checked when this crate is built (see `PLACE`).
+//! THE ACCOUNT IS A PARAMETER OF THE QUERY. The query's text names no
+//! account: the account is its variable `$name`, a parameter of the
+//! compiled query, and its number follows the query in the request. A
+//! module cannot compile text, and has no need to: the query is prepared
+//! once, when this crate is built, and is the same bytes for every account.
+//! The pair of the file this is held to is `prepared` of each case. (The
+//! file's first pair, `request` and `answer`, is the same selection asked
+//! with the account written in the query's text, as a page that compiles
+//! text asks it; the service answers both with the same bytes.)
 
 use core::fmt::Display;
+
+pub use lists::{first_page, List, Listed, Listing, Page, RecoveryRequest, PAGE};
 
 psio_pql_macros::pql_query! {
     mod whole,
@@ -49,7 +62,7 @@ psio_pql_macros::pql_query! {
         ChangeKind = u8,
         DateTimeSeconds = i64,
     ),
-    query = "query { account(name: {value: 0}) { account \
+    query = "query ($name: AccountNumber!) { account(name: $name) { account \
              owner { checker key seq } active { checker key seq } \
              partner pauseSeconds freezeSeconds state stateSince stateUntil \
              pending { kind owner { checker key seq } active { checker key seq } \
@@ -57,49 +70,13 @@ psio_pql_macros::pql_query! {
              priorOwners { checker key seq expires paused } nextRequestId } }",
 }
 
-/// Where the account's number is in the compiled query: its last 8 bytes.
-///
-/// A compiled query is a header (`'p'`, the version, the operation, how
-/// many parameters; how many units; how many bytes of values), the units,
-/// and the values its arguments were given in the text. This one has no
-/// parameters and one argument, `name` of `account`, whose value is the
-/// whole of those bytes: an account's number, 8 bytes, least significant
-/// first. Each of those facts is checked here, when the crate is built: a
-/// schema or a compiler under which one of them does not hold does not
-/// build this crate.
-const PLACE: usize = {
-    let pql = whole::PQL;
-    let units = pql[4] as usize | (pql[5] as usize) << 8;
-    let values = pql[6] as usize | (pql[7] as usize) << 8;
-    assert!(pql[0] == b'p' && pql[1] == 1, "not a compiled query");
-    assert!(
-        pql[3] == 0 && whole::PARAMETERS == 0,
-        "the query has parameters"
-    );
-    assert!(
-        values == 8,
-        "the query's values are not one account's number"
-    );
-    assert!(
-        pql.len() == 8 + 2 * units + values,
-        "the query is not header, units and values"
-    );
-    // The root field's one argument: the last of its arguments, its value
-    // among the query's values, at their start.
-    assert!(
-        pql[12] == 0 && pql[13] == 0x81 && pql[14] == 0 && pql[15] == 0,
-        "`name` is not there"
-    );
-    pql.len() - values
-};
-
 /// THE ONE MAKER OF THE REQUEST: the body of the `POST /pql` that asks
-/// auth-sig's query service for the record of `account` (its number).
+/// auth-sig's query service for the record of `account` (its number). The
+/// account is the query's one parameter: its number follows the query.
 pub fn request(account: u64) -> Vec<u8> {
-    let mut request = psio::graphql::prepared::request(whole::SIGNATURE, whole::PQL, &[]);
-    let at = request.len() - whole::PQL.len() + PLACE;
-    request[at..].copy_from_slice(&account.to_le_bytes());
-    request
+    whole::Variables { name: account }
+        .request()
+        .expect("an account's number fits a request")
 }
 
 // ------------------------------------------------------------ the record
@@ -306,7 +283,8 @@ pub enum NotRecord {
     AnotherAccount { asked: u64, answered: u64 },
     /// The id stored with a key is 8 zero bytes, which name no code.
     /// `key`: which key of the record (`owner`, `active`, `pending.owner`,
-    /// `pending.active`, `priorOwners`).
+    /// `pending.active`, `priorOwners`) or of a set of new keys listed
+    /// with it (`recoveryRequests.owner`, `recoveryRequests.active`).
     NoCode { key: &'static str },
     /// A state that is none of [`State::ALL`], by its number.
     NoSuchState(u8),
@@ -384,6 +362,104 @@ fn time(member: &'static str, seconds: i64) -> Result<Time, NotRecord> {
     Time::of_seconds(seconds).ok_or(NotRecord::NoSuchTime { member, seconds })
 }
 
+/// WHAT AN ANSWER'S BYTES GIVE of `T`, the type a prepared query selects
+/// (`fields`: that query's own `FIELDS`): the one reading of what is around
+/// the data, for every query of this crate. A request the service refused,
+/// a field it could not answer, other definitions and bytes that are no
+/// answer are each a refusal, and so is an answer with neither data nor a
+/// field that failed: none of them is ever read as "nothing there".
+fn data_of<T>(answer: &[u8], fields: &[(u32, &str)]) -> Result<T, NotRecord>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
+    use psio::graphql::prepared::{path, read, Answer};
+    match read::<T>(answer).map_err(NotRecord::NotAnAnswer)? {
+        Answer::Data { errors, .. } if !errors.is_empty() => Err(NotRecord::Failed {
+            at: path(fields, &errors[0]),
+            why: errors[0].message.clone(),
+        }),
+        Answer::Data { data, .. } => data.ok_or(NotRecord::NotAnAnswer(
+            "it has no data and names no field that failed",
+        )),
+        Answer::Refused(why) => Err(NotRecord::Refused(why)),
+        Answer::OtherDefinitions => Err(NotRecord::OtherDefinitions),
+    }
+}
+
+/// THE ONE TEXT THAT READS A RECORD'S MEMBERS, whichever prepared query
+/// selected them. Every prepared query has types of its own for what it
+/// selects (the same members, under other type names), so no function
+/// takes them all: the reading is written once, here, and stands in each
+/// place a record is read, for one account ([`read`]) and for the accounts
+/// of a partner's lists (`lists.rs`).
+///
+/// `$record` names the value the query's reader gave. The record is taken
+/// whole or refused whole: a refusal leaves the function this stands in.
+macro_rules! record_of {
+    ($record:ident) => {{
+        let pending = match $record.pending {
+            None => None,
+            Some(pending) => Some($crate::Pending {
+                kind: $crate::ChangeKind::of_number(pending.kind)
+                    .ok_or($crate::NotRecord::NoSuchKind(pending.kind))?,
+                owner: pending
+                    .owner
+                    .map(|k| $crate::key("pending.owner", k.checker, k.key, k.seq))
+                    .transpose()?,
+                active: pending
+                    .active
+                    .map(|k| $crate::key("pending.active", k.checker, k.key, k.seq))
+                    .transpose()?,
+                partner: pending.partner,
+                pause_seconds: pending.pause_seconds,
+                freeze_seconds: pending.freeze_seconds,
+                requested: $crate::time("pending.requested", pending.requested)?,
+            }),
+        };
+        let mut prior_owners = Vec::with_capacity($record.prior_owners.len());
+        for prior in $record.prior_owners {
+            prior_owners.push($crate::PriorOwner {
+                key: $crate::key("priorOwners", prior.checker, prior.key, prior.seq)?,
+                expires: $crate::time("priorOwners.expires", prior.expires)?,
+                paused: prior.paused,
+            });
+        }
+        $crate::Record {
+            account: $record.account,
+            owner: $crate::key(
+                "owner",
+                $record.owner.checker,
+                $record.owner.key,
+                $record.owner.seq,
+            )?,
+            active: $crate::key(
+                "active",
+                $record.active.checker,
+                $record.active.key,
+                $record.active.seq,
+            )?,
+            partner: $record.partner,
+            pause_seconds: $record.pause_seconds,
+            freeze_seconds: $record.freeze_seconds,
+            state: $crate::State::of_number($record.state)
+                .ok_or($crate::NotRecord::NoSuchState($record.state))?,
+            state_since: $record
+                .state_since
+                .map(|at| $crate::time("stateSince", at))
+                .transpose()?,
+            state_until: $record
+                .state_until
+                .map(|at| $crate::time("stateUntil", at))
+                .transpose()?,
+            pending,
+            prior_owners,
+            next_request_id: $record.next_request_id,
+        }
+    }};
+}
+
+mod lists;
+
 /// THE ONE READER OF THE ANSWER: the record the service's answer to
 /// [`request`]`(account)` gives. `Ok(None)`: the service holds no record
 /// of the account (it is not one that signs with a key).
@@ -394,21 +470,7 @@ fn time(member: &'static str, seconds: i64) -> Result<Time, NotRecord> {
 /// refused, a field it could not answer and other definitions are each a
 /// refusal, never "no record".
 pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
-    let data = match whole::read(answer).map_err(NotRecord::NotAnAnswer)? {
-        whole::Answer::Data { errors, .. } if !errors.is_empty() => {
-            return Err(NotRecord::Failed {
-                at: whole::path(&errors[0]),
-                why: errors[0].message.clone(),
-            })
-        }
-        whole::Answer::Data { data, .. } => data,
-        whole::Answer::Refused(why) => return Err(NotRecord::Refused(why)),
-        whole::Answer::OtherDefinitions => return Err(NotRecord::OtherDefinitions),
-    };
-    // Neither data nor a field that failed: not what this query is answered.
-    let data = data.ok_or(NotRecord::NotAnAnswer(
-        "it has no data and names no field that failed",
-    ))?;
+    let data: whole::Data = data_of(answer, whole::FIELDS)?;
     let Some(record) = data.account else {
         return Ok(None);
     };
@@ -418,60 +480,40 @@ pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
             answered: record.account,
         });
     }
-    let pending = match record.pending {
-        None => None,
-        Some(pending) => Some(Pending {
-            kind: ChangeKind::of_number(pending.kind).ok_or(NotRecord::NoSuchKind(pending.kind))?,
-            owner: pending
-                .owner
-                .map(|k| key("pending.owner", k.checker, k.key, k.seq))
-                .transpose()?,
-            active: pending
-                .active
-                .map(|k| key("pending.active", k.checker, k.key, k.seq))
-                .transpose()?,
-            partner: pending.partner,
-            pause_seconds: pending.pause_seconds,
-            freeze_seconds: pending.freeze_seconds,
-            requested: time("pending.requested", pending.requested)?,
-        }),
-    };
-    let mut prior_owners = Vec::with_capacity(record.prior_owners.len());
-    for prior in record.prior_owners {
-        prior_owners.push(PriorOwner {
-            key: key("priorOwners", prior.checker, prior.key, prior.seq)?,
-            expires: time("priorOwners.expires", prior.expires)?,
-            paused: prior.paused,
-        });
-    }
-    Ok(Some(Record {
-        account: record.account,
-        owner: key(
-            "owner",
-            record.owner.checker,
-            record.owner.key,
-            record.owner.seq,
-        )?,
-        active: key(
-            "active",
-            record.active.checker,
-            record.active.key,
-            record.active.seq,
-        )?,
-        partner: record.partner,
-        pause_seconds: record.pause_seconds,
-        freeze_seconds: record.freeze_seconds,
-        state: State::of_number(record.state).ok_or(NotRecord::NoSuchState(record.state))?,
-        state_since: record
-            .state_since
-            .map(|at| time("stateSince", at))
-            .transpose()?,
-        state_until: record
-            .state_until
-            .map(|at| time("stateUntil", at))
-            .transpose()?,
-        pending,
-        prior_owners,
-        next_request_id: record.next_request_id,
-    }))
+    Ok(Some(record_of!(record)))
+}
+
+// ------------------------------------------- which sets of new keys wait
+
+psio_pql_macros::pql_query! {
+    mod ids,
+    schema = "../schema.bin",
+    scalars(AccountNumber = u64),
+    query = "query ($name: AccountNumber!) { account(name: $name) { recoveryRequests { id } } }",
+}
+
+/// THE ONE MAKER OF THE REQUEST FOR AN ACCOUNT'S SETS OF NEW KEYS BY ID:
+/// the body of the `POST /pql` that asks auth-sig's query service which
+/// sets of new keys wait for the recovery partner of `account` (its
+/// number). The account is the query's one parameter: its number follows
+/// the query. The service answers it to anybody.
+pub fn ids_request(account: u64) -> Vec<u8> {
+    ids::Variables { name: account }
+        .request()
+        .expect("an account's number fits a request")
+}
+
+/// THE ONE READER OF ITS ANSWER: the ids of the sets of new keys that wait,
+/// in the service's order; none of them: no set waits (an account that is
+/// not frozen has none). `Ok(None)`: the service holds no record of the
+/// account. The ids of an account need not be in a row: a set the partner
+/// turned down is gone.
+///
+/// A request the service refused, a field it could not answer and other
+/// definitions are each a refusal, never "no set waits".
+pub fn read_ids(answer: &[u8]) -> Result<Option<Vec<u32>>, NotRecord> {
+    let data: ids::Data = data_of(answer, ids::FIELDS)?;
+    Ok(data
+        .account
+        .map(|record| record.recovery_requests.iter().map(|set| set.id).collect()))
 }
