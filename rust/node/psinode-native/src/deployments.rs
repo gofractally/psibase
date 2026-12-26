@@ -412,12 +412,15 @@ pub fn transition(before: &Database, after: &Database) -> Result<Vec<u8>> {
     transition_proof(&mut Tree::open(before)?, &mut Tree::open(after)?)
 }
 
-/// A loaded revision must carry the deployment directory its head signed.
-/// The empty directory and a chain without commitments both omit ROOT.
-pub(crate) fn check_root(db: &Database, expected: Option<Hash>) -> Result<()> {
+/// A state that is taken (a store that is opened, a snapshot, a state
+/// made by deltas) holds the tree its head names: the root row names
+/// `expected`, the root in the head's header, and a tree with no leaf has
+/// no root row. The root row alone is read; the tree under it is not
+/// walked.
+pub(crate) fn check_root(db: &Database, expected: Hash) -> Result<()> {
     let tree = Tree::open(db)?;
     check(
-        tree.root.map(|link| link.hash) == expected.filter(|hash| *hash != empty()),
+        tree.root.map(|link| link.hash) == Some(expected).filter(|hash| *hash != empty()),
         "deployment directory disagrees with head commitment",
     )
 }
@@ -514,7 +517,8 @@ fn own(error: Error) -> Error {
 /// (`Database::take_deployment_candidates`): the leaf of each is made
 /// again from those two rows, the tree's rows that change are put or
 /// removed, and the root is the one the block's header carries. `previous`
-/// is the root in the header of the block before.
+/// is the root in the header of the block before; for a chain's first
+/// block, the root of the tree with no leaf.
 ///
 /// WHAT IT COSTS IS BOUNDED BY THOSE ACCOUNTS. A block with none reads
 /// nothing, writes nothing and has the root of the block before.
@@ -523,18 +527,11 @@ fn own(error: Error) -> Error {
 /// entries), at most 64 reads of forks, one write of its leaf's row and
 /// at most 64 writes of forks. An account whose leaf is as it was writes
 /// nothing. [`work`] counts all of it.
-pub(crate) fn finish(
-    db: &Database,
-    previous: Option<Hash>,
-    accounts: &BTreeSet<u64>,
-) -> Result<Option<Hash>> {
-    let Some(previous) = previous else {
-        return Ok(None);
-    };
+pub(crate) fn finish(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash> {
     if accounts.is_empty() {
-        return Ok(Some(previous));
+        return Ok(previous);
     }
-    apply(db, previous, accounts).map(Some).map_err(own)
+    apply(db, previous, accounts).map_err(own)
 }
 
 #[cfg(test)]

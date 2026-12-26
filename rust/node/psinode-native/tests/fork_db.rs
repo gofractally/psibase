@@ -85,6 +85,8 @@ fn block(previous: &Checksum256, num: u32, term: u32, commit: u32, salt: u64) ->
         producer: AccountNumber::new(salt),
         term,
         commitNum: commit,
+        // The states of these tests hold no row of the deployment tree.
+        deploymentRoot: Some(psibase::deployments::empty()),
         ..Default::default()
     };
     SignedBlock {

@@ -593,16 +593,16 @@ fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) ->
         let Some(info) = header_of(num)? else {
             return refuse(format!("Missing block {num}"));
         };
+        // Every header has the root of the deployment tree.
+        native(psinode_native::header_validation::deployment_root(
+            &info.header,
+        ))?;
         if let Some(before) = num.checked_sub(1).map(header_of).transpose()?.flatten() {
             if before.blockId != info.header.previous {
                 return refuse(format!("{HEADER_DOES_NOT_LINK}{}", num - 1));
             }
         }
         if let Some(head) = &status.head {
-            native(psinode_native::fork_db::check_deployment_mode(
-                Some(head.header.deploymentRoot.is_some()),
-                &info.header,
-            ))?;
             let linked = if num == head.header.blockNum {
                 info.blockId == head.blockId
             } else if num.checked_add(1) == Some(head.header.blockNum) {
@@ -1146,12 +1146,6 @@ pub fn load_snapshot(
         Some(old_status) => {
             if old_status.chainId != new_status.chainId {
                 return refuse("Snapshot is for a different chain");
-            }
-            if let (Some(old), Some(head)) = (&old_status.head, &new_status.head) {
-                native(psinode_native::fork_db::check_deployment_mode(
-                    Some(old.header.deploymentRoot.is_some()),
-                    &head.header,
-                ))?;
             }
         }
         None => verify_chain_id(&database, &blocks, &new_status)?,

@@ -175,24 +175,19 @@ impl std::fmt::Display for ProducerSet {
     }
 }
 
-/// The synthetic block before genesis has no mode. Every real block,
-/// including light records across gaps, keeps the choice made at genesis.
-pub fn check_deployment_mode(known: Option<bool>, next: &BlockHeader) -> Result<()> {
-    check(
-        known.is_none_or(|enabled| enabled == next.deploymentRoot.is_some()),
-        "deployment commitment mode changed",
-    )
-}
-
-/// Check restored state against its header before publishing or signing it.
+/// A state that is taken as the state of `head` (a store that is opened, a
+/// snapshot, a state that is signed): the head's header has the root of
+/// the deployment tree (`header_validation::deployment_root`), the head's
+/// id is that header's, and the root row of the state's tree names that
+/// root. The root row is all that is compared: the tree's other rows are
+/// not walked here.
 pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
-    if head.header.deploymentRoot.is_some() {
-        check(
-            psibase::block_id(&head.header) == head.blockId,
-            "deployment header differs from head id",
-        )?;
-    }
-    crate::deployments::check_root(db, head.header.deploymentRoot)
+    let root = crate::header_validation::deployment_root(&head.header)?;
+    check(
+        psibase::block_id(&head.header) == head.blockId,
+        "deployment header differs from head id",
+    )?;
+    crate::deployments::check_root(db, root)
 }
 
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
@@ -463,10 +458,9 @@ impl BlockHeaderState {
         info: BlockInfo,
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
-        check_deployment_mode(
-            (prev.block_num() >= 2).then_some(prev.info.header.deploymentRoot.is_some()),
-            &info.header,
-        )?;
+        // Every header has the root of the deployment tree, the first
+        // block's too: a block without it is not held.
+        crate::header_validation::deployment_root(&info.header)?;
         let mut result = BlockHeaderState {
             info,
             revision,
@@ -1895,15 +1889,14 @@ impl ForkDb {
                 this.by_order_index.insert(state.order(), *state.block_id());
                 this.states.insert(*state.block_id(), state);
             }
-            Some(head) => {
-                let mode = Some(head.header.deploymentRoot.is_some());
+            Some(_) => {
                 // Add blocks in [irreversible, head]
                 // for now ignore other forks
                 let mut revision = Some(head_revision);
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
-                    check_deployment_mode(mode, &info.header)?;
+                    crate::header_validation::deployment_root(&info.header)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;

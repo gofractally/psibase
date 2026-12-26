@@ -797,9 +797,13 @@ pub struct BlockHeader {
     // without it has the bytes it had before the member existed.
     pub deltaSet: Option<DeltaSetRef>,
 
-    /// Commitment to this block's app deployments when enabled. The
-    /// trailing optional keeps historical headers byte-for-byte intact.
-    /// When present it is part of the block ID, including in light records.
+    /// The root of the deployment tree as this block leaves it
+    /// (doc/consensus/deployment-directory.md): of every account's code
+    /// and code entries. It is part of the block's id, in a light record
+    /// too. The member is the last and is optional in the bytes, so this
+    /// type reads and packs a header without it; THE RULE is the node's:
+    /// every header of every chain has it, a chain's first block
+    /// included, and a block whose header has none is refused.
     pub deploymentRoot: Option<Checksum256>,
 }
 

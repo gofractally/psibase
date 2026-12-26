@@ -70,9 +70,11 @@ pub const CODE_ID_TABLE: NativeTable = 31;
 /// row, which a service writes.
 pub const CLAIM_GAS_TABLE: NativeTable = 32;
 
-/// Node-owned deployment directory committed by the block header.
+/// The deployment tree, whose root every block's header carries
+/// (`BlockHeader::deploymentRoot`, doc/consensus/deployment-directory.md):
+/// objective, in the `native` database; the node's alone, put and removed
+/// at the end of a block.
 pub const DEPLOYMENT_TABLE: NativeTable = 33;
-const _: () = assert!(DEPLOYMENT_TABLE != RECENT_BLOCK_TABLE);
 
 /// The further code entries of accounts ([`CodeEntriesRow`]): objective,
 /// in the `native` database; one row an account, beside its code row,
