@@ -102,6 +102,7 @@ export default defineConfig((config) => ({
             input: {
                 "passkey-ops": path.resolve(appDirectory, "src/passkey/ops-entry.ts"),
                 main: path.resolve(appDirectory, "index.html"),
+                "git-sign": path.resolve(appDirectory, "git-sign.html"),
                 "http-credential": path.resolve(appDirectory, "http-credential.html"),
                 frame: path.resolve(appDirectory, "frame.html"),
                 // Where the account's passkey is used (section 8).

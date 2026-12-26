@@ -12,6 +12,8 @@ doctest = false
 
 [dependencies]
 ai-client-api = { path = "../../Ai/client-plugin/api", version = "0.29.0" }
+git-client-api = { path = "../../Git/client-plugin/api", version = "0.29.0" }
+github-client-api = { path = "../../Github/client-plugin/api", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 serde_json.workspace = true

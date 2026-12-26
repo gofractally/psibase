@@ -45,7 +45,7 @@ node pside.mjs build examples/headcount --out /path/to/new/headcount-release
 node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.mjs
 ```
 
-The default check covers 411 files. There are 407 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
+The optional native installation includes both clpsi and its matching Vault module. The default check covers 411 files. There are 407 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
 
 ### Install one language
 

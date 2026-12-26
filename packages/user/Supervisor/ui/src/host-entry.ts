@@ -88,7 +88,11 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
 };
 
 /** The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. */
-const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
+const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest, signal?: AbortSignal) => {
+    if (request.op === "git-review") {
+        const {requestGitReview} = await import("./host/git-review");
+        return requestGitReview(account,request,signal);
+    }
     const { vaultRequest } = await import("./vault-client");
     return vaultRequest("host", "host", { ...request, account });
 };

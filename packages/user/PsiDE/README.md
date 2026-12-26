@@ -3,6 +3,7 @@
 [Set up the editor](ide/SOURCE.md) from a matching SDK kit or a network that serves its pinned inputs. The browser IDE, build and verification drivers, examples and tests live in [ide](ide). The platform tree keeps the SDK manifest under version control. Compilers and prepared modules are restored and checked locally.
 
 - [Using the IDE](ide/README.md) covers project starters, the disconnected Home workspace, testing and App Store publication.
+- [Git in Home](../Git/README.md) explains app-scoped repositories, sharing local versions, offline copies and Vault signing.
 - [Git and GitHub](ide/GITHUB.md) covers local branches, merges, rebasing, history transfers and snapshot sync.
 - [The project agent](ide/AI-assistant.md) describes model connections, source access and reviewed drafts.
 - [The application test chain](test-chain/README.md) describes deterministic scenario testing against the bundled services.

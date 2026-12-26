@@ -1,12 +1,11 @@
-// In Home, the only credential the page holds is a version reference. The
-// Rust plugin binds the repository, routes and headers. Supervisor controls
-// delivery and opens Vault's own UI for a new or replacement credential.
+// In Home, PsiDE holds a revocable @github app grant. The GitHub plugin
+// constructs and enforces operations. Only its own view can configure Vault.
 const unavailable =
   "Open PsiDE in Home and sign in with your own account to use Vault.";
 const changed =
   "The Home session changed. Check the active account and try again.";
 const reconnect =
-  "Check the GitHub credential in Vault. Reconnect this repository if needed.";
+  "Check your credential and PsiDE permissions in the GitHub app.";
 const cancelled = () =>
   new DOMException("GitHub operation cancelled.", "AbortError");
 const id = () => crypto.randomUUID().replaceAll("-", "");
@@ -76,7 +75,7 @@ function safeError(e) {
     case "session-ended":
       return Error(changed);
     case "declined":
-      return Error("Vault setup declined.");
+      return Error("GitHub access declined.");
     case "unavailable":
       return Error(unavailable);
     default:
@@ -123,6 +122,7 @@ export async function githubVault(
   const home = new URL(origin);
   home.hostname = "home." + origin.hostname.slice(6);
   let plugin,
+    dock,
     hello,
     lastUser = null,
     lastSession;
@@ -164,7 +164,9 @@ export async function githubVault(
   };
   page.addEventListener("message", receive);
   try {
-    const { clientPlugin } = await common();
+    const lib = await common();
+    const { clientPlugin } = lib;
+    dock = lib.dock;
     plugin = clientPlugin();
     if (
       !["callAs", "state", "onState"].every(
@@ -202,10 +204,10 @@ export async function githubVault(
         throw Error("The GitHub credential changed. Retry the request.");
     }
     check();
-    const dispatch = async (cmd) =>
-      plugin.callAs(account, "github_http", {
-        request: JSON.stringify({ ...cmd, repo }),
-      });
+    function dispatch({ action, ...fields }) {
+      if (action !== "poll") fields.repo = repo;
+      return plugin.callAs(account, "github_" + action, fields);
+    }
     async function send(cmd, operationSignal) {
       check();
       const stop = operationSignal
@@ -224,6 +226,9 @@ export async function githubVault(
       }
       if (stop.aborted) throw cancelled();
       try {
+        if (cmd.action === "release") return;
+        if (cmd.action === "authorize" && /^[a-f0-9]{32}$/.test(reply))
+          return reply;
         return JSON.parse(reply);
       } catch {
         throw Error(reconnect);
@@ -236,17 +241,11 @@ export async function githubVault(
     if (typeof answer?.ready !== "boolean") throw Error(reconnect);
     if (!answer.ready) return { ready: false, state: answer.state };
     if (
-      !answer.version ||
-      answer.policy?.origin !== "https://api.github.com" ||
-      answer.policy.auth !== "bearer" ||
-      answer.policy.delegated !== false ||
-      !Array.isArray(answer.policy.routes)
+      !/^[a-f0-9]{32}$/.test(answer.grant) ||
+      typeof answer.write !== "boolean"
     )
       throw Error(reconnect);
-    return {
-      ready: true,
-      write: answer.policy.routes.some((r) => r.method === "PATCH"),
-    };
+    return { ready: true, write: answer.write };
   }
 
   async function status(input, signal) {
@@ -260,15 +259,26 @@ export async function githubVault(
   }
   async function setup(input, write, signal) {
     const { account, repo, send, check, active } = bind(input, signal, true);
-    const ticket = id();
-    const deadline = Date.now() + 185000;
-    let answer = await send({ action: "setup", ticket, write });
-    while (answer?.pending) {
-      if (Date.now() > deadline) throw Error("Vault setup expired. Try again.");
-      await waitFor(new Promise((resolve) => setTimeout(resolve, 400)), active);
-      answer = await send({ action: "status", ticket });
-    }
-    if (answer?.state === "declined") throw Error("Vault setup declined.");
+    const request = await send({ action: "authorize", write });
+    if (
+      typeof request !== "string" ||
+      !/^[a-f0-9]{32}$/.test(request) ||
+      !dock?.open
+    )
+      throw Error(reconnect);
+    // Only the foreground app can ask Vault to configure its credential.
+    // The receiving plugin resolves this opaque id to the authenticated
+    // caller, repository and scope. Never pass those fields through a URL.
+    dock.open("github", "/?request=" + request);
+    const deadline = Date.now() + 600000;
+    let answer;
+    do {
+      if (Date.now() > deadline)
+        throw Error("GitHub approval expired. Try again.");
+      await waitFor(new Promise((resolve) => setTimeout(resolve, 650)), active);
+      answer = await send({ action: "poll", id: request });
+    } while (answer?.pending);
+    if (answer?.state === "declined") throw Error("GitHub access declined.");
     const info = state(answer);
     if (!info.ready || info.write !== write) throw Error(reconnect);
     await legacy(page, account, repo, true).catch(() => {});
@@ -277,11 +287,9 @@ export async function githubVault(
   }
   async function forget(input, signal) {
     const { account, repo, send, check } = bind(input, signal, true);
-    await send({ action: "forget" });
+    await send({ action: "release" });
     await legacy(page, account, repo, true).catch(() => {
-      throw Error(
-        "Credential removed. Could not clear the previous local cache.",
-      );
+      throw Error("Access removed. Could not clear the previous local cache.");
     });
     check();
   }
@@ -298,17 +306,17 @@ export async function githubVault(
       write: info.write,
       async request({ repo: target, path, method, body, signal }) {
         if (repository(target) !== repo)
-          throw Error("GitHub repository changed. Reconnect to Vault.");
+          throw Error("GitHub repository changed. Request access again.");
         if (method !== "GET" && !info.write)
-          throw Error("Enable push access in Vault for this repository.");
+          throw Error(
+            "Enable push access in the GitHub app for this repository.",
+          );
         const reply = await send(
           {
-            action: "request",
-            version: answer.version,
+            action: "execute",
+            grant: answer.grant,
             job: id(),
-            method,
-            path,
-            body,
+            operation: JSON.stringify(githubOperation(path, method, body)),
           },
           signal,
         );
@@ -331,4 +339,60 @@ export async function githubVault(
     };
   }
   return { user, status, setup, forget, connection };
+}
+
+// The local editor and public reader use GitHub REST. Translate their exact
+// operations at the Home boundary. The receiving plugin independently
+// validates the typed data and constructs the only allowed routes.
+export function githubOperation(path, method, body) {
+  let m;
+  if (method === "GET" && body === undefined) {
+    if (path === "") return { op: "repository" };
+    if ((m = /^\/branches\?per_page=100&page=(\d+)$/.exec(path)))
+      return { op: "branches", page: Number(m[1]) };
+    if ((m = /^\/branches\/([^?#]+)$/.exec(path)))
+      return { op: "branch", branch: decodeURIComponent(m[1]) };
+    if (
+      (m = /^\/commits\?sha=([0-9a-f]{40})&per_page=30&page=(\d+)$/.exec(path))
+    )
+      return { op: "history", sha: m[1], page: Number(m[2]) };
+    if (
+      (m = /^\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})\?per_page=1$/.exec(
+        path,
+      ))
+    )
+      return { op: "compare", base: m[1], head: m[2] };
+    if ((m = /^\/git\/ref\/heads\/([^?#]+)$/.exec(path)))
+      return { op: "ref", branch: decodeURIComponent(m[1]) };
+    if ((m = /^\/git\/(commit|blob)s\/([0-9a-f]{40})$/.exec(path)))
+      return { op: m[1], sha: m[2] };
+    if ((m = /^\/git\/trees\/([0-9a-f]{40})(\?recursive=1)?$/.exec(path)))
+      return { op: "tree", sha: m[1], recursive: !!m[2] };
+  }
+  if (method === "POST" || method === "PATCH") {
+    const input = JSON.parse(body);
+    if (method === "PATCH") {
+      if (
+        input.force === false &&
+        (m = /^\/git\/refs\/heads\/([^?#]+)$/.exec(path))
+      )
+        return {
+          op: "advanceBranch",
+          branch: decodeURIComponent(m[1]),
+          sha: input.sha,
+        };
+    } else {
+      if (path === "/git/refs" && /^refs\/heads\//.test(input.ref))
+        return {
+          op: "createBranch",
+          branch: input.ref.slice(11),
+          sha: input.sha,
+        };
+      if (path === "/git/blobs" && input.encoding === "base64")
+        return { op: "putBlob", content: input.content };
+      if (path === "/git/trees") return { ...input, op: "putTree" };
+      if (path === "/git/commits") return { ...input, op: "putCommit" };
+    }
+  }
+  throw Error("Unsupported GitHub operation.");
 }

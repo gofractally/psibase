@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Repository branches">
+  <rect width="64" height="64" rx="15" fill="#122840"/>
+  <path d="M21 16v32m0-8c0-14 22 0 22-18" stroke="#70e4c1" stroke-width="4.4" fill="none"/>
+  <g fill="#122840" stroke="#f1f9fe" stroke-width="4"><circle cx="21" cy="16" r="5.5"/><circle cx="21" cy="48" r="5.5"/><circle cx="43" cy="19" r="5.5"/></g>
+</svg>

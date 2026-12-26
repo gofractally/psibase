@@ -374,6 +374,12 @@ crate::interface! {
         fn outside(host: String, request: OutsideRequest) -> OutsideResponse;
         /// Use a Vault-bound HTTP credential. See [`http_credential`].
         fn http_credential(request: String) -> String;
+        /// The git plugin's public signing identity, bound to this chain and user.
+        fn git_public_key(account: String) -> String;
+        /// Review and sign an entire unsigned Git commit. The expected key must match.
+        fn git_sign_commit(account: String, repository: String, expected: String, payload: Vec<u8>) -> String;
+        /// Review and sign an entire unsigned annotated Git tag.
+        fn git_sign_tag(account: String, repository: String, expected: String, payload: Vec<u8>) -> String;
         // ---- the user's key in THIS app (see [`app_decap`]); a host
         // without a vault answers "no such method" ----
         /// The secret of each box sealed to the user's key in the asking
@@ -1070,6 +1076,31 @@ pub fn outside(host: impl Into<String>, request: OutsideRequest) -> Call<Outside
 /// request lifetime. A host without the capability reports no such method.
 pub fn http_credential(request: String) -> Call<String> {
     api::Proxy(Remote::new(HOST).timeout(0)).http_credential(request)
+}
+
+/// Public OpenSSH signing key for the signed-in user. Only the git plugin may ask.
+pub fn git_public_key(account: String) -> Call<String> {
+    api::Proxy(Remote::new(HOST)).git_public_key(account)
+}
+
+/// Request the user's approval of the exact unsigned commit. Returns SSHSIG armor.
+pub fn git_sign_commit(
+    account: String,
+    repository: String,
+    expected: String,
+    payload: Vec<u8>,
+) -> Call<String> {
+    api::Proxy(Remote::new(HOST).timeout(0)).git_sign_commit(account, repository, expected, payload)
+}
+
+/// Request the user's approval of an unsigned annotated Git tag. Returns SSHSIG armor.
+pub fn git_sign_tag(
+    account: String,
+    repository: String,
+    expected: String,
+    payload: Vec<u8>,
+) -> Call<String> {
+    api::Proxy(Remote::new(HOST).timeout(0)).git_sign_tag(account, repository, expected, payload)
 }
 
 /// What a plugin asks the user to choose from their own files.

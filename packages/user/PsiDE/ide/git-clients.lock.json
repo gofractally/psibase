@@ -1,0 +1,22 @@
+{
+  "git": {
+    "file": "git/client/client-plugin.wasm",
+    "sha256": "a0ae3b29fe3382cb77e9d28c0d8b9f6001ef40fa42d56c76e9354b057f43ad50",
+    "version": "0.29.0"
+  },
+  "github": {
+    "file": "github/client/client-plugin.wasm",
+    "sha256": "7e274489c93b038b8314c6de9581bee813d422ee28772674b079b648bd88847c",
+    "version": "0.29.0"
+  },
+  "pside": {
+    "file": "pside/client/client-plugin.wasm",
+    "sha256": "c76e33ecec2e11fc7326f1368243ebf24ace085d7fbf7232a38bf0dd5f16ccde",
+    "version": "0.29.0"
+  },
+  "base": {
+    "file": "base.json",
+    "sha256": "85bcd41a0f423640622c3a13447d150f56f8264986f8674d0f9c90009ecb5b52",
+    "version": "0.29.0"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "GitHub",
+  "category": "tools",
+  "summary": "Connect repositories in Vault. Choose which apps can fetch or push, and inspect branches in Home."
+}

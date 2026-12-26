@@ -127,6 +127,18 @@ pub struct Roots {
 }
 
 impl Roots {
+    pub(crate) fn git(
+        &self,
+        name: &str,
+        method: &str,
+        asked: &crate::git::Input,
+    ) -> Result<String, String> {
+        if crate::sealing::number_of(name) != self.account || asked.chain != self.chain {
+            return Err("Git signing account or network changed.".to_string());
+        }
+        crate::git::answer(self.secret.bytes(), self.account, method, asked)
+    }
+
     /// The roots, the master and the secret from the text the secret was handed over as.
     pub fn handed(text: &str) -> Result<Roots, String> {
         let handed: Handed = serde_json::from_str(text).map_err(|_| "not key roots".to_string())?;

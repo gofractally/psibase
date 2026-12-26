@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Git · Repositories</title>
+    <link href="./icon.svg" rel="icon" />
+    <link href="./app.css" rel="stylesheet" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="./icon.svg" width="38" height="38" alt="" /><strong>Git</strong
+      ><span class="local">On this device</span><span id="who"></span>
+    </header>
+    <main>
+      <div class="line heading">
+        <h1>My repositories</h1>
+        <div class="line">
+          <button type="button" id="refresh">Refresh</button>
+          <button type="button" id="apps">Apps</button>
+          <button type="button" id="keys">Signing keys</button>
+        </div>
+      </div>
+      <div id="views" class="line">
+        <button id="account">My account</button
+        ><button id="local">Offline copies</button><small id="ready"></small>
+      </div>
+      <p id="where">
+        Repositories stay on this device. Download a backup before clearing site
+        data.
+      </p>
+      <div id="requests" hidden></div>
+      <div id="status" role="status">Connecting to Home…</div>
+      <div class="grid">
+        <nav>
+          <form id="new">
+            <label for="name">New repository</label>
+            <div class="line">
+              <input
+                id="name"
+                placeholder="my-project"
+                required
+                maxlength="96"
+                autocomplete="off"
+              /><button class="primary">Create</button>
+            </div>
+          </form>
+          <div id="repos"></div>
+        </nav>
+        <section id="empty">
+          <img src="./icon.svg" width="68" height="68" alt="" />
+          <h2>Save your first version</h2>
+          <p>
+            Create a repository, add a file and give the version a name. Come
+            back to see what changed or restore an earlier version.
+          </p>
+          <p>Use a backup to move your history to another device.</p>
+        </section>
+        <section id="repo" hidden>
+          <div class="line heading">
+            <h2 id="title"></h2>
+            <small id="size"></small>
+          </div>
+          <div class="line tools">
+            <button id="save" class="primary" disabled>Save version</button>
+            <button id="share">App access</button
+            ><button id="pin" disabled>Keep offline</button>
+            <button id="export">Download backup</button
+            ><button id="forget" hidden>Remove offline copy</button>
+          </div>
+          <p id="intro">Add files to save your first version.</p>
+          <div class="line tools">
+            <strong>History</strong>
+            <select aria-label="Branch" id="branch"></select
+            ><button id="fork">New branch</button>
+          </div>
+          <div id="history"></div>
+        </section>
+      </div>
+    </main>
+    <dialog id="drawer">
+      <div class="line heading">
+        <h2 id="drawer-title"></h2>
+        <button id="close" aria-label="Close">Close</button>
+      </div>
+      <p id="notice" role="status"></p>
+      <form id="save-form" hidden>
+        <p>
+          Choose files to add or replace by name. Other files stay as they are.
+          Earlier versions remain available to anyone with access.
+        </p>
+        <label for="files">Files</label
+        ><input type="file" multiple required id="files" />
+        <label for="note">What changed?</label
+        ><input
+          id="note"
+          type="text"
+          placeholder="Optional version name"
+          maxlength="240"
+        />
+        <button class="primary">Save version</button>
+      </form>
+      <div id="apps-panel" hidden>
+        <h3>Allow apps to create repositories</h3>
+        <p>
+          Each app gets its own folder, such as <strong>pside/</strong>. You can
+          see its repositories and manage access to each one. Stopping creation
+          leaves existing permissions in place.
+        </p>
+        <form id="create-grant" class="line">
+          <input
+            id="creator"
+            aria-label="App account for new repositories"
+            placeholder="pside"
+            autocomplete="off"
+            required
+            maxlength="63"
+          /><button class="primary">Allow creation</button>
+        </form>
+        <div id="creators"></div>
+        <h3>Share an existing repository</h3>
+        <p>
+          Open a repository and choose App access to grant or revoke read or
+          write permission. An app can keep copies it already read.
+        </p>
+      </div>
+      <div id="sharing" hidden>
+        <p>
+          Read access covers every branch and earlier versions of deleted files.
+          Write access also lets an app add objects and advance branches. Vault
+          asks you to approve each signature.
+        </p>
+        <form class="line" id="grant">
+          <input
+            aria-label="Application account"
+            id="app"
+            value="pside"
+            required
+          /><select aria-label="Permission" id="access">
+            <option value="read">Read</option>
+            <option value="write">Write</option></select
+          ><button class="primary">Grant</button>
+        </form>
+        <div id="grants"></div>
+      </div>
+      <div id="identity" hidden>
+        <p>
+          Your Git public key is separate from your transaction keys. To verify
+          commits on GitHub, add this as a <strong>Signing Key</strong> and use
+          a verified commit email.
+        </p>
+        <textarea
+          readonly
+          rows="4"
+          aria-label="Public SSH signing key"
+          id="key"
+        ></textarea>
+        <div class="line">
+          <button id="copy">Copy key</button
+          ><button id="register" class="primary">Register on chain</button>
+        </div>
+        <h3>Registered keys</h3>
+        <div id="directory"></div>
+      </div>
+      <div id="detail" hidden>
+        <p id="author"></p>
+        <div id="verification"></div>
+        <form id="account-lookup" class="line" hidden>
+          <input
+            id="principal"
+            aria-label="Expected account"
+            required
+          /><button>Check account</button>
+        </form>
+        <div id="verification-result"></div>
+        <div class="line heading">
+          <h3>Changes</h3>
+          <div class="line">
+            <button id="branch-here">Branch here</button
+            ><button class="primary" id="restore" hidden>
+              Restore this version
+            </button>
+          </div>
+        </div>
+        <div id="changes"></div>
+      </div>
+    </dialog>
+    <dialog id="review" aria-labelledby="question">
+      <h2 id="question"></h2>
+      <input id="answer" aria-label="New branch name" maxlength="200" hidden />
+      <div class="line tools">
+        <button id="cancel">Cancel</button
+        ><button class="primary" id="approve">Continue</button>
+      </div>
+    </dialog>
+  </body>
+</html>

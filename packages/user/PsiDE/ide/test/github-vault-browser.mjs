@@ -35,34 +35,34 @@ const mock = `
   const plugin={
     state:()=>state,
     onState:fn=>fn(state),
-    async callAs(user,method,{request}){
-      if (method!=="github_http"||user!=="alice") throw Error("invalid scope");
-      const cmd=JSON.parse(request);
+    async callAs(user,method,args){
+      if(!method.startsWith("github_")||user!=="alice") throw Error("invalid scope");
+      const cmd={action:method.slice(7),...args};
       window.seen??=[];window.seen.push(cmd);
-      if(cmd.action==="setup"){pending=cmd;return JSON.stringify({ready:false,pending:true})}
-      if(cmd.action==="status"){
-        if(pending && pending.ticket===cmd.ticket){
-          grant={ready:true,state:"ready",version:"credential-1",policy:{origin:"https://api.github.com",auth:"bearer",delegated:false,routes:[{method:pending.write?"PATCH":"GET"}]}};
-          pending=null;
-        }
-        return JSON.stringify(grant??{ready:false,state:"missing"});
+      if(cmd.action==="authorize"){pending=cmd;return "f".repeat(32)}
+      if(cmd.action==="poll"&&pending&&cmd.id==="f".repeat(32)){
+        grant={ready:true,state:"ready",grant:"d".repeat(32),write:pending.write};
+        pending=null;
+        return JSON.stringify(grant);
       }
-      if(cmd.action==="request"){
-        if(!grant||cmd.version!==grant.version)throw Error("Missing credential");
+      if(cmd.action==="status") return JSON.stringify(grant??{ready:false,state:"missing"});
+      if(cmd.action==="execute"){
+        if(!grant||cmd.grant!==grant.grant)throw Error("Missing grant");
         const sha="1".repeat(40),tree="2".repeat(40);
         const data={
-          "/git/ref/heads/main":{ref:"refs/heads/main",object:{type:"commit",sha}},
-          ["/git/commits/"+sha]:{sha,parents:[],tree:{sha:tree}},
-          ["/git/trees/"+tree+"?recursive=1"]:{sha:tree,truncated:false,tree:[]},
-        }[cmd.path];
-        if(!data) throw Error("Unexpected path");
+          ref:{ref:"refs/heads/main",object:{type:"commit",sha}},
+          commit:{sha,parents:[],tree:{sha:tree}},
+          tree:{sha:tree,truncated:false,tree:[]},
+        }[JSON.parse(cmd.operation).op];
+        if(!data) throw Error("Unexpected operation");
         return JSON.stringify({status:200,body:JSON.stringify(data),headers:{}});
       }
-      if(cmd.action==="forget"){grant=null;return '{}'}
+      if(cmd.action==="release"){grant=null;return}
       throw Error("Unexpected action");
     }
   };
   export const clientPlugin=()=>plugin;
+  export const dock={open(app,path){if(app!=="github"||path!=="/?request="+"f".repeat(32)) throw Error("Bad route")}};
 `;
 for (const engine of ["chromium", "webkit"]) {
   const browser = await pw[engine].launch({
@@ -139,8 +139,8 @@ for (const engine of ["chromium", "webkit"]) {
     await el("gh-fetch").click();
     await el("gh-review").waitFor();
     const calls = await el("gh-vault").evaluate(() => window.seen);
-    assert.equal(calls.filter((c) => c.action === "request").length, 3);
-    assert(calls.every((c) => c.repo === "team/repo"));
+    assert.equal(calls.filter((c) => c.action === "execute").length, 3);
+    assert(calls.every((c) => c.action === "poll" || c.repo === "team/repo"));
     assert.equal(direct.length, 0);
     await el("gh-remember").uncheck();
     await el("gh-fetch").click();

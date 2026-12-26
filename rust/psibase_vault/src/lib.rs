@@ -104,6 +104,11 @@ pub mod method {
     /// `bytes`: a packed [`crate::roots::Use`]. Gives the 64-byte
     /// signature of each digest under the account's key in that app.
     pub const APP_SIGN: &str = "app-sign";
+    /// Packed Git input scoped to the named account and chain. Only the
+    /// OpenSSH public key or an armored Git signature is returned.
+    pub const GIT_PUBLIC_KEY: &str = "git-public-key";
+    pub const GIT_SIGN_COMMIT: &str = "git-sign-commit";
+    pub const GIT_SIGN_TAG: &str = "git-sign-tag";
     /// `bytes`: a packed [`crate::roots::Use`] with no items: a kind
     /// (plain or extended) and a label. Gives (`bytes`) that key's PUBLIC
     /// key in the app: 33 bytes, or 65.
@@ -363,6 +368,7 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
 }
 
 pub mod derivation;
+pub mod git;
 pub mod roots;
 pub mod sealing;
 
@@ -533,6 +539,18 @@ impl Vault {
             method::ROOTS_FORGET => {
                 self.roots.remove(&r.name);
                 Ok(Reply::default())
+            }
+            method::GIT_PUBLIC_KEY | method::GIT_SIGN_COMMIT | method::GIT_SIGN_TAG => {
+                let held = self
+                    .roots
+                    .get(&r.name)
+                    .ok_or("Sign in through the browser to use the Git signing key.")?;
+                let asked: git::Input =
+                    psio::from_pssz(&r.bytes).map_err(|_| "Invalid Git request.")?;
+                Ok(Reply {
+                    text: held.git(&r.name, &r.method, &asked)?,
+                    ..Reply::default()
+                })
             }
             method::APP_DECAP | method::APP_SIGN => {
                 let held = self.roots.get(&r.name).ok_or_else(|| {

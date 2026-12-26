@@ -29,6 +29,8 @@ import {
 } from "./prompt.mjs";
 import { commit, checkout, bundle, normalizeRepo, workingTreeId } from "./git.mjs";
 import { attachBranches } from "./git-panel.mjs";
+import { readRepo, writeRepo, sameRepo, storeError } from "./git-store.mjs";
+import { signingOptions, attachGitApp } from "./git-app.mjs";
 import { attachGitHub } from "./github-panel.mjs";
 import { createProject, localInput } from "./project.mjs";
 import { attachChainPanel } from "./chain-panel.mjs";
@@ -93,14 +95,20 @@ async function stored(key, value) {
 let repo, fileGeneration, savedRevision = -1;
 const generationKey = key => "file-generation/" + key;
 // Capture the checkout, its ref and its optimistic write token together.
-async function readProject(key) {
-  const db = await database;
+async function readProject(key, migrate = true) {
+  const db = await database.catch(() => null);
+  if (!db) return {};
   return new Promise((resolve,reject)=>{
-    const transaction = db.transaction("projects");
+    const transaction = db.transaction("projects", migrate ? "readwrite" : "readonly");
     const store = transaction.objectStore("projects");
-    const copy = store.get(key), history = store.get(repoKey(key)), version = store.get(generationKey(key));
-    transaction.oncomplete = () => resolve({files:copy.result,repo:history.result,version:version.result});
-    transaction.onabort = () => reject(transaction.error);
+    const copy = store.get(key), version = store.get(generationKey(key));
+    let history;
+    readRepo(store, repoKey(key), value => { history = value; });
+    transaction.oncomplete = () => resolve({files:copy.result,repo:history,version:version.result});
+    // Even a device too full to migrate must be able to open the old
+    // checkout and export it. Never silently replace a failed read.
+    transaction.onabort = () => migrate && transaction.error?.name === "QuotaExceededError"
+      ? resolve(readProject(key, false)) : reject(storeError(transaction));
   });
 }
 const repoKey = (key) => "git/" + key;
@@ -116,7 +124,6 @@ async function refreshBranch() {
   const id = await workingTreeId(current,files);
   if (at === revision && current === repo) branch(id !== current.tree);
 }
-const sameRepo = (a,b) => a?.head===b?.head && (a?.branch||"main")===(b?.branch||"main") && a?.writeID===b?.writeID;
 // The active head can stay the same through a checkout or fetch. Compare the
 // repository generation as well before updating objects, refs and working files.
 // A second tab can never silently replace this project's commit history.
@@ -143,13 +150,13 @@ async function saveCommit(key, next, previous, copy, sync) {
         tx.abort();
         return;
       }
-      next.writeID = write;
       store.put(write, generationKey(key));
-      store.put(next, repoKey(key));
       store.put(copy, key);
       if (sync?.after) store.put(sync.after, remoteKey(key, sync.after.localBranch));
+      writeRepo(store, repoKey(key), {...next,writeID:write}, prior.result);
     };
     tx.oncomplete = () => {
+      next.writeID = write;
       if (editing && workspace === key) {
         fileGeneration = write;
         savedRevision = currentRevision;
@@ -162,7 +169,7 @@ async function saveCommit(key, next, previous, copy, sync) {
           ? Error(
               "Git history or working files changed. Save a copy and reopen the project.",
             )
-          : tx.error,
+          : storeError(tx),
       );
   });
 }
@@ -383,6 +390,8 @@ $("commit").onsubmit = async (e) => {
       previous,
       $("message").value,
       $("author").value,
+      undefined,
+      await signingOptions(projectName()),
     );
     if (at !== revision || key !== workspace)
       throw Error("The project changed. Review the source and try again.");
@@ -1465,7 +1474,7 @@ async function activate(key, sourceFiles, reset = false, updatedRepo) {
     select.value = workspace;
     throw Error("The working files could not be saved. Download Source before reloading.");
   }
-  const state = updatedRepo ? { version:fileGeneration, repo:updatedRepo } : await readProject(key).catch(()=>({}));
+  const state = updatedRepo ? { version:fileGeneration, repo:updatedRepo } : await readProject(key);
   const item = examples.find((p) => p.folder === key);
   let data = sourceFiles || (!reset && state.files);
   const pristine = !data;
@@ -1591,6 +1600,13 @@ let updateDeployment;
 const vaultReady = github.startVault();
 const bridge = await publisher({ onChange: () => updateDeployment?.() });
 await vaultReady;
+attachGitApp({
+  current: currentGit,
+  persist: persistGit,
+  status: gitStatus,
+  open: addWorkspace,
+  reviewAction: github.reviewAction,
+});
 verification({
   current: () => built,
   save: downloadBlob,

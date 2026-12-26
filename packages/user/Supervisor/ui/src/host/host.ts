@@ -57,7 +57,7 @@ import type { OutsideStore } from "./outside-store";
 import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
 import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
-import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
+import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, hexOf, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
@@ -1995,6 +1995,36 @@ export class ClientHost {
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
                 return void settle(door(request).then((said) => appKeyAnswer(request, said)));
+            }
+            // The Git plugin may serve a different foreground app, but it
+            // cannot impersonate the root page, account or chain. No app
+            // permissions or wallet auto-approval can sign a Git object.
+            case "git_public_key":
+            case "git_sign_commit":
+            case "git_sign_tag": {
+                if (call.notification) return;
+                const door = this.keysFor(call);
+                if (!door) return;
+                const page = pageThatAsked(this.open,call.root,call.origin);
+                if (call.from !== "git" || call.app !== "git" || typeof page === "string" || !page.page || isTerminal(page))
+                    return this.fail(id,failure("host","Git signing requires the Git plugin and an open application page."));
+                if (!this.deps.user || args?.account !== this.deps.user)
+                    return this.fail(id,failure("not-signed-in","Git signing requires the current account."));
+                const chain = this.deps.chain.toLowerCase();
+                if (!/^[0-9a-f]{64}$/.test(chain)) return this.fail(id,failure("host","Unknown signing chain."));
+                let request: import("./git-review").GitRequest = {op:"ks/git-public-key",chain};
+                if (call.method !== "git_public_key") {
+                    const {repository,expected} = args;
+                    const payload = args.payload?.length <= 2097152 ? hexOf(args.payload) : undefined;
+                    if (!payload || payload.length > 2097152 || typeof repository !== "string" || repository.length > 256 || typeof expected !== "string" || expected.length > 256)
+                        return this.fail(id,failure("host","Invalid Git signing request."));
+                    request = {op:"git-review",app:page.app,kind:call.method === "git_sign_tag" ? "tag" : "commit",chain,repository,expected,payload};
+                }
+                return void settle(door(request,page).then((said) => {
+                    if (pageThatAsked(this.open,call.root,call.origin) !== page || !said.ok || typeof said.value !== "string")
+                        throw Error(failure("host",said.code === "declined" ? "Git signing declined." : "Git key unavailable. Check the account, chain and public key, then unlock Vault."));
+                    return said.value;
+                }));
             }
             // THE ASKING PLUGIN'S APP'S OWN SUB-SEED KEYS (./vault-keys.ts): a wallet's extended public keys and its
             // signatures. The app is the broker's word and the account is this host's user, as above. ONE RULE MORE

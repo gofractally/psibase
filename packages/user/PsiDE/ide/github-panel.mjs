@@ -116,12 +116,12 @@ export function attachGitHub({
     gh("vault").hidden = !owner;
     gh("forget").hidden = true;
     gh("connect").disabled = !repo;
-    gh("connect").textContent = "Connect in Vault";
+    gh("connect").textContent = "Request access";
     gh("vault-note").textContent = "";
     if (!owner) return;
     gh("owner").textContent = "@" + owner;
     gh("help").textContent =
-      "Enter your fine-grained token only in Vault. Turn off Use Vault to read public repositories anonymously.";
+      "Review access in the GitHub app. Turn off Use GitHub to read public repositories anonymously.";
     if (!repo) return;
     try {
       const saved = await vault.status(repo);
@@ -129,9 +129,9 @@ export function attachGitHub({
       gh("forget").hidden =
         !saved.ready &&
         !saved.previous &&
-        !["expired", "exhausted"].includes(saved.state);
+        !["expired", "exhausted", "changed"].includes(saved.state);
       if (saved.ready) {
-        gh("connect").textContent = "Reconnect in Vault";
+        gh("connect").textContent = "Request access again";
         gh("vault-note").textContent =
           repo +
           " · " +
@@ -139,15 +139,15 @@ export function attachGitHub({
           (gh("remember").checked ? "" : " · using anonymous access");
       } else if (saved.previous) {
         gh("vault-note").textContent =
-          "Reconnect in Vault to replace this repository’s old saved token.";
-      } else if (["expired", "exhausted"].includes(saved.state)) {
+          "Request access again to replace this repository’s old saved token.";
+      } else if (["expired", "exhausted", "changed"].includes(saved.state)) {
         gh("vault-note").textContent =
-          "Reconnect in Vault to renew access to " + repo + ".";
+          "Request access again to renew access to " + repo + ".";
       }
     } catch {
       if (tick === vaultEpoch)
         gh("vault-note").textContent =
-          "Cannot check Vault. Turn off Use Vault for anonymous reads.";
+          "Cannot check GitHub access. Turn off Use GitHub for anonymous reads.";
     }
   }
   function startVault() {
@@ -174,7 +174,7 @@ export function attachGitHub({
       const repo = validRepo();
       if (!repo || !vaultOwner()) return;
       ++vaultEpoch;
-      status("Check the repository and enter your GitHub token in Vault…");
+      status("Review this repository in GitHub, then return to PsiDE…");
       const saved = await vault.setup(repo, gh("write").checked, signal);
       guard(signal);
       gh("remember").checked = true;
@@ -196,9 +196,9 @@ export function attachGitHub({
         !vaultOwner() ||
         !(await approve(
           signal,
-          "Forget this GitHub credential?",
-          repo + " on this device. The token remains valid on GitHub.",
-          "Forget credential",
+          "Remove PsiDE’s access?",
+          repo + " on this device. Other apps keep their access.",
+          "Remove access",
         ))
       )
         return;
@@ -208,12 +208,12 @@ export function attachGitHub({
       setupToken();
       await syncVault();
       guard(signal);
-      status("Removed the saved credential from this device.");
+      status("Removed PsiDE’s access on this device.");
     });
   async function credentials(signal) {
     const input = request(signal);
     if (vaultOwner() && gh("remember").checked) {
-      status("Checking Vault…");
+      status("Checking repository access…");
       input.credential = await vault.connection(input.repo, signal);
       guard(signal);
     }
@@ -312,7 +312,13 @@ export function attachGitHub({
   // Native confirm() is suppressed in cross-origin Home frames.
   async function approve(signal, question, detail, action) {
     guard(signal);
+    const accepted = await reviewAction(signal, question, detail, action);
+    guard(signal);
+    return accepted;
+  }
+  async function reviewAction(signal, question, detail, action) {
     const pop = gh("approval");
+    if (pop.open) throw Error("Finish the open review first.");
     gh("question").textContent = question;
     gh("detail").textContent = detail;
     gh("confirm").textContent = action;
@@ -326,7 +332,6 @@ export function attachGitHub({
       pop.addEventListener("close", resolve, { once: true }),
     );
     signal.removeEventListener("abort", cancel);
-    guard(signal);
     return pop.returnValue === "approve";
   }
   function guard(signal) {
@@ -816,5 +821,5 @@ export function attachGitHub({
         );
       }
     });
-  return { reset, startVault, browseProject: () => remoteTab(true) };
+  return { reset, startVault, reviewAction, browseProject: () => remoteTab(true) };
 }

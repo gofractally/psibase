@@ -132,6 +132,12 @@ export function mockGitHub(remote) {
             ...body.parents.map((id) => "parent " + id),
             "author " + who(body.author),
             "committer " + who(body.committer),
+            ...(body.signature
+              ? [
+                  "gpgsig " +
+                    body.signature.replace(/\n$/, "").replaceAll("\n", "\n "),
+                ]
+              : []),
             "",
             body.message,
           ].join("\n"),

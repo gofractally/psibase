@@ -1,10 +1,18 @@
-# GitHub in PsiDE
+# Git and GitHub in PsiDE
 
-Open PsiDE in Home. Click **GitHub** in the footer to browse a linked project. **Git → GitHub** opens the connection and sync form. Public reads can go directly to `api.github.com`. For authenticated requests, Supervisor uses a credential stored in Vault. Synchronization runs in your browser without a companion, App Store service or Git proxy.
+## Local repositories in Home
+
+Open **Git → This browser → Account repositories & signing**. Choose whether PsiDE may create repositories under `pside/`, read a repository, or read and update it. **Request access** opens [Git](../../Git/README.md) for your decision. Return to PsiDE, create a repository or refresh the list, and choose **Save branch to Git**. This is a local copy on this device. Signing in Vault needs its own approval.
+
+In the installed Home app you can open Git once online, choose **Keep offline**, and use the copy in airplane mode. Anyone with this browser profile can open it. When connected, use **Copy to my account** and then **Fetch branch** in PsiDE. An editor workspace has its own local history and also works offline.
+
+## Connect to GitHub
+
+Open PsiDE in Home. Click **GitHub** in the footer to browse a linked project. **Git → GitHub** opens the connection and sync form. Public reads can go directly to `api.github.com`. For authenticated requests, the GitHub app grants PsiDE access to one repository. Supervisor uses a token stored in Vault. Synchronization runs in your browser without a companion, App Store service or Git proxy.
 
 ## Browse branches and revisions
 
-1. In an unlinked project, enter a GitHub URL or `owner/repository` and choose **Browse history**. For private repositories, [connect in Vault](#authorize-github) first. To try a public example, enter `octocat/Hello-World`.
+1. In an unlinked project, enter a GitHub URL or `owner/repository` and choose **Browse history**. For private repositories, [request GitHub access](#authorize-github) first. To try a public example, enter `octocat/Hello-World`.
 2. Choose a branch at the left. Filter loaded names by typing in **Filter branches**. The list identifies the default branch, protected branches and your linked branch. Use **Load more branches** for additional pages.
 3. Follow the colored parent lines. A ring indicates a merge. Branch labels identify the heads of loaded branches. **Compare with…** adds a second branch to the same graph. Shared commits appear once. This compares ancestry, with no merge or file changes. A branch may be entirely contained in the other.
 4. Select a commit to read its author, date and message. Follow a parent to jump to its row, copy the full SHA or open the GitHub commit page for file changes. **Load older commits** retrieves the next available page for each displayed history. Off-page parents become clickable once loaded. **Refresh** rereads heads and starts at the newest page. Extremely wide histories use the parent list in place of the graph.
@@ -48,7 +56,7 @@ Use this mode to copy files between projects that do not share Git history. **Sy
 
 1. Save a local commit under **Git**. Choose the **GitHub** tab. Fetch the destination and review its owner, branch, head and paths. A new repository can start with a README.
 2. Choose **Link this project**. Confirm the connection. Linking sends no files.
-3. Review additions, replacements and any proposed deletions. Paths marked **Keep** remain in the destination. Give the change a commit message. If needed, [connect in Vault](#authorize-github) with push access. Choose **Push one snapshot** and confirm. Pushing to a public repository makes the changes public.
+3. Review additions, replacements and any proposed deletions. Paths marked **Keep** remain in the destination. Give the change a commit message. If needed, [request GitHub access](#authorize-github) with push access. Choose **Push one snapshot** and confirm. Pushing to a public repository makes the changes public.
 4. For later changes, commit locally and fetch again. A changed remote head blocks an outdated push. A clean linked project can update after a compatible remote advance. When histories diverge, open the fetched state in a separate project. Compare and reconcile before sending anything.
 
 ## Authorize GitHub
@@ -56,13 +64,16 @@ Use this mode to copy files between projects that do not share Git history. **Sy
 Signing in to github.com gives GitHub its own browser session. PsiDE uses a [separate API credential](https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api). GitHub [allows cross-origin API requests](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests).
 
 1. Sign in to your own account in Home, open **Git → GitHub** and enter the repository. Leave **Allow pushes when connecting** off for read-only access. Turn it on before connecting if you plan to publish.
-2. Expand **Connect your own GitHub repository**. Use its link to create a short-lived fine-grained token. If Home blocks opening the link, visit [GitHub token settings](https://github.com/settings/personal-access-tokens). Choose the resource owner, **Only select repositories** and this repository alone. Grant **Contents** read access for private fetches or read and write for pushes. Review the expiry. Organization approvals and branch rules still apply.
-3. Click **Connect in Vault**. In Home’s Vault dialog, review the account, PsiDE, GitHub API destination, repository and permissions before entering the token. Approve and check that PsiDE shows **fetch only** or **fetch and push**. Fetch to confirm GitHub accepts it. Saving a credential does not test the token with GitHub.
-4. Keep **Use Vault** checked to reuse the connection on this device. Clear it for anonymous public reads. To change permissions, replace an expired token or migrate a credential saved by an older editor, reconnect in Vault. PsiDE does not open the old sealed token. Successful setup removes the old cached entry when browser storage is available.
+2. Click **Request access**. Home opens the GitHub app. Review **@pside**, the repository and requested access. Skip token setup if the GitHub app already has a suitable connection.
+3. For a new connection create a [fine-grained token](https://github.com/settings/personal-access-tokens) on GitHub. Choose the resource owner, **Only select repositories** and this repository alone. Grant **Contents** read access for private fetches or read and write for pushes. Review the expiry. Organization approvals and branch rules still apply.
+4. Choose **Connect in Vault** in the GitHub app. Check the account, @github, API destination, repository and permissions. Enter the token only in Vault. Grant PsiDE the requested access separately, then return to PsiDE. Fetch to confirm the token works.
+5. Keep **Use GitHub** checked to reuse the grant on this device. Clear it for anonymous public reads. A credential saved by an older PsiDE release belongs to that editor and cannot transfer to @github. Reconnect once. Revoke the older credential on GitHub if it is no longer needed.
 
 ### What the connection permits
 
-Home opens a trusted Vault dialog. The installed editor and its client plugin receive a credential version and GitHub responses. The token stays out of the editor, plugin arguments, project, Git history and exports. Supervisor checks the account, PsiDE, credential version and allowed GitHub API routes for this repository. A write grant allows PsiDE to create Git objects and publish branch updates. It applies across branches in that repository. Trust the installed release and grant only the access you need. **Forget credential** removes the saved connection on this device. Unlinking does not revoke access. To invalidate the token everywhere, [revoke it on GitHub](https://github.com/settings/personal-access-tokens).
+The installed editor receives an app-specific grant and GitHub responses. The token stays out of the editor, plugin arguments, project, Git history and exports. Fetch access includes the repository’s full history, including deleted content. Push access permits Git object uploads, branch creation and fast-forward updates across the repository. The [GitHub plugin](../../Github/README.md) checks caller, repository, operation and grant. Supervisor binds network delivery to the selected Vault connection, credential version and approved routes. Signed history pushes preserve the signature and check the commit ID GitHub returned before moving the branch.
+
+**Remove access** in PsiDE releases only this editor’s grant. To revoke other grants or disconnect the repository, open the GitHub app. Unlinking a project leaves permissions unchanged. To invalidate a token everywhere, [revoke it on GitHub](https://github.com/settings/personal-access-tokens).
 
 The standalone editor opened from a local file or loopback web server has no Home session. Only there, a temporary password field lets you provide a fine-grained token directly to the local editor. It clears when you close Git or change the repository or branch. Use Home for Vault-backed synchronization.
 

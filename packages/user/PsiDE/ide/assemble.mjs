@@ -43,6 +43,9 @@ for (const file of [
   "github-full.mjs",
   "git-sync.mjs",
   "git-panel.mjs",
+  "git-store.mjs",
+  "git-app.mjs",
+  "git-exchange.mjs",
   "git-integrate.mjs",
   "git-diff.mjs",
   "pinned.mjs",
@@ -155,6 +158,8 @@ await put("psibase.json", {
   account: "pside",
   site: { "single-page": false, "content-policy": policy },
   dependencies: {
+    git: { reason: "Share selected repositories and sign Git commits with your Vault." },
+    github: { reason: "Connect to the GitHub repositories you approve." },
     ai: { reason: "Use a model you connect in AI for approved assistant requests." },
     ipfs: { reason: "Store the reviewed release in your Files." },
     appstore: { reason: "Approve the exact release before making it live." },

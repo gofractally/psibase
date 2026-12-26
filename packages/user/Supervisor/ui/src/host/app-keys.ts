@@ -29,6 +29,7 @@ export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; labe
 
 /** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less the account: the frame that asks says whose it is. */
 export type AppKeyRequest =
+    | import("./git-review").GitRequest
     | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
     | { op: "ks/app-pub"; app: string; label: string }
     | { op: "ks/app-xpub"; app: string; label: string }
@@ -42,13 +43,13 @@ export type AppKeyRequest =
     // (The app's own sub-seed keys, for its own plugin in its own page's call: ./vault-keys.ts.)
     | OwnKeyRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, import("./git-review").GitRequest | { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
 
 /** Has the vault's frame do it for `account`. Only a document can: a worker's host asks one of its frames. */
-export type AppKeyDoor = (account: string, request: AppKeyRequest) => Promise<AppKeySaid>;
+export type AppKeyDoor = (account: string, request: AppKeyRequest, signal?: AbortSignal) => Promise<AppKeySaid>;
 
 /** The failure kinds of rust/psibase_client_plugin/src/lib.rs that are this service's own. */
 export const VAULT_LOCKED = "vault-locked";
@@ -61,7 +62,7 @@ export const MAX_APP_ITEMS = 256;
 
 const HEX = /^(?:[0-9a-f]{2})*$/;
 /** Bytes as a plugin's arguments carry them (hex of either case, or a list of numbers), as lowercase hex; undefined: not bytes. */
-const hexOf = (value: unknown): string | undefined => {
+export const hexOf = (value: unknown): string | undefined => {
     if (typeof value === "string") return HEX.test(value.toLowerCase()) ? value.toLowerCase() : undefined;
     if (Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("");
     return undefined;

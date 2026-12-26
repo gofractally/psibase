@@ -1,0 +1,29 @@
+
+fn synthetic_login() -> Result<()> {
+    use p256::pkcs8::EncodePrivateKey;
+    use std::io::Read;
+    let home = Home::locate()?;
+    let vault = VaultClient::new(&home);
+    let mut rng = std::fs::File::open("/dev/urandom")?;
+    let mut random = || -> Result<[u8; 32]> {
+        let mut b = [0u8; 32];
+        rng.read_exact(&mut b)?;
+        Ok(b)
+    };
+    let hex = |b: [u8; 32]| b.iter().map(|n| format!("{n:02x}")).collect::<String>();
+    let chain = hex(random()?);
+    let account = psibase_vault::sealing::number_of("alice");
+    let signing =
+        p256::SecretKey::from_slice(&random()?)?.to_pkcs8_pem(p256::pkcs8::LineEnding::LF)?;
+    let handed = format!(
+        r#"{{"chain":"{chain}","account":"{account}","secret":"{}"}}"#,
+        hex(random()?)
+    );
+    vault.take_in("alice", &signing, &hex(random()?), &handed)?;
+    Session {
+        chain: Some(chain),
+        user: Some("alice".into()),
+        ..Session::default()
+    }
+    .save(&home)
+}

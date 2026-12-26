@@ -497,6 +497,36 @@
           </div>
           <div id="git-comparison"><p id="git-distance"></p><button class="plain" id="git-compare">Compare files</button></div>
         </div>
+      <details id="git-account" hidden>
+        <summary>Account repositories &amp; signing</summary>
+        <p>Ask Git for access, then approve the request in Git. You can choose an existing repository there.</p>
+        <div class="actions">
+          <select id="git-access" aria-label="Permission to request from Git">
+            <option value="create">Create repositories for PsiDE</option>
+            <option value="read">Read an existing repository</option>
+            <option value="write">Read and update an existing repository</option>
+          </select>
+          <button id="git-request">Request access</button>
+        </div>
+        <form id="git-create-form" class="actions">
+          <label>pside/<input id="git-create-name" aria-label="New repository name" placeholder="my-project" size="16" required maxlength="96" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+          <button id="git-create" type="submit">Create repository</button>
+        </form>
+        <p id="git-access-status" role="status" hidden></p>
+        <div class="actions">
+          <button id="git-manage">Open Git</button>
+          <button id="git-available">Refresh</button>
+          <select id="git-shared" aria-label="Account repository"><option value="">Select a repository</option></select>
+          <button id="git-send" disabled>Save branch to Git</button>
+        </div>
+        <div class="actions">
+          <select id="git-shared-branch" aria-label="Shared branch"></select>
+          <button id="git-copy">Open as project</button>
+          <button id="git-receive">Fetch branch</button>
+          <label><input type="checkbox" id="git-sign" disabled> Sign with Vault</label>
+        </div>
+        <p>Commits stay in the editor until you save a branch to Git. For GitHub, use a verified address in the author field, like Alex &lt;alex@example.org&gt;.</p>
+      </details>
       <form id="commit">
         <label
           >Author<input id="author" value="PsiDE User" required maxlength="120"
@@ -535,22 +565,22 @@
           <label id="gh-temporary" hidden>Fine-grained token</label>
           <div id="gh-vault" hidden>
             <div class="gh-vault-row">
-              <label><input id="gh-remember" type="checkbox" checked /> Use Vault for <strong id="gh-owner"></strong> on this device</label>
-              <button id="gh-forget" class="plain" hidden>Forget credential</button>
+              <label><input id="gh-remember" type="checkbox" checked /> Use GitHub for <strong id="gh-owner"></strong> on this device</label>
+              <button id="gh-forget" class="plain" hidden>Remove access</button>
             </div>
             <div class="gh-vault-row">
               <label><input id="gh-write" type="checkbox" /> Allow pushes when connecting</label>
-              <button id="gh-connect" disabled>Connect in Vault</button>
+              <button id="gh-connect" disabled>Request access</button>
             </div>
             <span id="gh-vault-note" role="status"></span>
           </div>
-          <p id="gh-help">You can read public repositories without a token. For private repositories or pushes, sign in to your own account in Home and connect in Vault.</p>
+          <p id="gh-help">You can read public repositories without a token. For private repositories or pushes, sign in to Home and request access from the GitHub app.</p>
           <details id="gh-access"><summary>Connect your own GitHub repository</summary>
             <ol>
               <li>Sign in to GitHub and <a id="gh-new-token" href="https://github.com/settings/personal-access-tokens/new?name=PsiDE&amp;expires_in=7&amp;contents=read" rel="noreferrer noopener" target="_blank">create a GitHub token ↗</a>.</li>
               <li>Check the resource owner. Choose <strong>Only select repositories</strong> and pick <strong id="gh-target">your repository</strong>.</li>
               <li>Under <strong>Contents</strong>, choose <strong>Read and write</strong> to push or <strong>Read-only</strong> to fetch. Review the 7-day expiry and generate the token.</li>
-              <li id="gh-last-step">Select <strong>Allow pushes</strong> if needed. Click <strong>Connect in Vault</strong>, check the repository and permissions, then enter your token in Vault. Fetch and review the branch before pushing.</li>
+              <li id="gh-last-step">Select <strong>Allow pushes</strong> if needed. Click <strong>Request access</strong>. In the GitHub app, connect through Vault if needed, then allow PsiDE to use this repository. Fetch and review the branch before pushing.</li>
             </ol>
             <p>If the link is blocked, open GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
           </details>

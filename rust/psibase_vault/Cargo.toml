@@ -18,6 +18,7 @@ crate-type = ["rlib", "cdylib"]
 # needs of the world (a key file's bytes, randomness) its host hands it in
 # the request.
 psio.workspace = true
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "alloc"] }

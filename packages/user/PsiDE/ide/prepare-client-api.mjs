@@ -11,7 +11,7 @@ import {
 import { execFileSync } from "node:child_process";
 import { brotliDecompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { resolve, join } from "node:path";
+import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PsszSchema,
@@ -24,7 +24,8 @@ import {
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repo = resolve(process.argv[2] || "../psibase");
 const packages = join(repo, "build/share/psibase/packages");
-const index = JSON.parse(read(join(packages, "index.json")));
+const gitRelease = process.env.PSIDE_GIT_CLIENTS;
+const index = gitRelease ? [] : JSON.parse(read(join(packages, "index.json")));
 const trusted = JSON.parse(read(join(root, "prepare-client-api.lock.json")));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -33,7 +34,37 @@ const match = (ok, what) => {
 };
 const entries = {};
 
+// Optional Git release overlay. Require an independently reviewed baseline
+// catalog and all three compiled plugins before interpreting any new schema.
+// No writes to the historical SDK lock or automatic binary re-pinning.
+const overlays = new Map();
+if (gitRelease) {
+  const inputs = JSON.parse(read(gitRelease, "utf8"));
+  const checked = (key) => {
+    const {file, sha256} = inputs[key] || {};
+    match(typeof file === "string" && /^[a-f0-9]{64}$/.test(sha256), "Missing reviewed input for " + key);
+    const bytes = read(resolve(dirname(gitRelease),file));
+    match(hash(bytes) === sha256, "Unreviewed Git release input for " + key);
+    return bytes;
+  };
+  const base = JSON.parse(checked("base"));
+  match(base.format === 1 && Object.keys(base.accounts).length === Object.keys(trusted).length, "Invalid baseline catalog");
+  for (const [account, [pkg, digest]] of Object.entries(trusted)) {
+    const entry = base.accounts[account];
+    match(entry?.account === account && entry.package === pkg && entry.sha256 === digest, "Unreviewed baseline plugin for @" + account);
+    entries[account] = entry;
+  }
+  for (const [account, name] of [["git","Git"],["github","Github"],["pside","PsiDE"]]) {
+    const wasm = checked(account);
+    const {version, sha256} = inputs[account];
+    match(typeof version === "string" && /^\d+\.\d+\.\d+([-+][A-Za-z0-9.-]+)?$/.test(version), "Missing release version for @" + account);
+    overlays.set(account,{wasm,version});
+    trusted[account]=[name,sha256];
+  }
+}
+
 function installed(account, name) {
+  if (overlays.has(account)) return overlays.get(account);
   // AI and PsiDE are locally built clients. Their digests are reviewed and
   // checked below just like the plugins from the package mirror.
   if (account === "ai") {
@@ -306,6 +337,31 @@ function liveQuery(dir, methods) {
 
 // Explain JSON contracts that the binary's String signatures cannot express.
 // These notes only annotate existing methods on reviewed, pinned clients.
+function describeGit(account, methods) {
+  if (!["github", "git", "pside"].includes(account)) return;
+  const notes = {
+    status:"Check a single repository without prompting. Only authorized apps receive a ready grant and write scope.",
+    authorize:"Request fetch-only or push access. On a user click open @github at /?request=<returned id> in Home. Never supply credentials.",
+    poll:"Poll an authorization request by opaque id. A completed reply contains a ready grant or a denial.",
+    execute:'Supply owner/repository, grant, random 32-digit lowercase hex job and a JSON operation such as {"op":"branches","page":1}. Supports Git objects and fast-forward pushes only. Returns HTTP status, body and pagination headers.',
+    cancel:"Cancel your own unfinished GitHub operation by repository and job id.",
+    release:"Remove this app’s access to the repository. Other apps retain access.",
+  };
+  for (const method of methods) {
+    if(account === "git" || account === "pside" && method.name.startsWith("git_")) {
+      const name=method.name;
+      if(["public_key","git_key"].includes(name)) method.description="Read the current Git public signing key.";
+      if(["sign_commit","git_sign"].includes(name)) method.description="Sign the exact Git commit payload for a repository and expected public key with the user’s permission.";
+      if(["repository","git_repo"].includes(name)) method.description="Request read, write or create permission. Create within your own app namespace or work with explicitly shared local repositories. Only Git can issue grants.";
+      continue;
+    }
+    if(account === "pside" && !method.name.startsWith("github_")) continue;
+    const name = account === "pside" ? method.name.slice(7) : method.name;
+    if (Object.hasOwn(notes, name)) method.description = (account==="github"?"Call from your app’s client plugin. ":"PsiDE view only. ") + notes[name];
+    else if(account==="github")method.description="GitHub view only. Other apps cannot call this method.";
+  }
+}
+
 function describeInference(account, methods) {
   if (account !== "ai" && account !== "pside") return;
   const notes = {
@@ -333,6 +389,7 @@ function describeInference(account, methods) {
 }
 
 for (const [account, [name, sha256]] of Object.entries(trusted)) {
+  if (gitRelease && !overlays.has(account)) continue;
   const { wasm, version } = installed(account, name);
   match(hash(wasm) === sha256, "Unreviewed client for @" + account);
   const { api, docs } = sources(name, account);
@@ -340,6 +397,7 @@ for (const [account, [name, sha256]] of Object.entries(trusted)) {
   const exported =
     kind === "wit" ? wit(wasm, docs) : pssz(pluginSchema(wasm), docs);
   describeInference(account, exported.methods);
+  describeGit(account,exported.methods);
   entries[account] = {
     account,
     package: name,
