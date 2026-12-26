@@ -2306,6 +2306,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psio",
@@ -2375,6 +2376,14 @@ version = "0.29.0"
 dependencies = [
  "paste",
  "psio",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
 ]
 
 [[package]]
