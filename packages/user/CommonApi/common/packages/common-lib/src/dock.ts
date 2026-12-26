@@ -67,6 +67,20 @@
 // not answered. A document the frame loaded by itself is given no word by
 // the dock, asked or not, and is never greeted.
 //
+// THE DOCK'S CHALLENGE. A browser can fire the frame's `load` again with
+// this same document still in it (seen when the tab steps back over a
+// place the page pushed into its history), and the dock cannot tell that
+// from a document that came into the frame by itself. So at a load after
+// the first it asks, `{ dock: 1, type: "challenge", challenge }` addressed
+// to the app's origin, and until it is answered it takes nothing the frame
+// says and gives it no press and no key. THE DOCUMENT THAT HOLDS THE WORD
+// ANSWERS AT ONCE: `{ dock: 1, type: "proof", word, challenge }`, to the
+// dock's origin only, the challenge as it came. A document that was given
+// no word says nothing, and the dock covers it when its short wait is over.
+// THE WORD IS KEPT IN THIS DOCUMENT'S OWN MEMORY AND NOWHERE ELSE: not in
+// storage, a cookie, the address or the window's name, where a later
+// document of this origin could read it and answer in this one's place.
+//
 // WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
 // another address in its frame by itself. Where it would (a route the dock
 // names on a page that does not move within itself, a press on a plain
@@ -738,6 +752,15 @@ const start = (): Promise<DockHello | null> => {
                 if (!state.inDock) enter();
                 post({ type: "hello", word, path: state.loadedAt ?? here() });
                 for (const path of state.goAfterHello?.splice(0) ?? []) post({ type: "go", path });
+                return;
+            }
+            if (said.type === "challenge") {
+                // THE DOCK ASKS WHETHER THE DOCUMENT IT GAVE THE WORD TO IS STILL THE ONE IN THE FRAME (the header,
+                // "The dock's challenge"): answered with the word and the challenge as it came, to the dock's origin
+                // only. A document that was given no word has nothing to answer with, and says nothing.
+                const challenge = (said as { challenge?: unknown }).challenge;
+                if (state.word === undefined || typeof challenge !== "string" || !challenge || challenge.length > MAX_WORD) return;
+                post({ type: "proof", word: state.word, challenge });
                 return;
             }
             // The dock did not load what this page asked it to.
