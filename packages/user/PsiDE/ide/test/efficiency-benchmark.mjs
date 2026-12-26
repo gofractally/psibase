@@ -1,6 +1,6 @@
-// Run the same workload on built projects or on the unmodified SDK fixtures.
-// node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE
-// Pass --baseline as the second argument for the pinned original Tickets.
+// Run both revisions through the same locked SDK. The reference replay kit
+// contains native Cargo binaries, which cannot establish a PsiSDK size baseline.
+// node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE [--baseline]
 // No project JavaScript runs. Only the SDK's disposable service VM runs Wasm.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,9 +11,17 @@ import { loadSchema, prepareArtifact } from "../sdk/pql/pql-prepare.js";
 import { loadPrepared } from "../sdk/pql/pql-prepared.js";
 import { PsszSchema } from "../sdk/pql/pssz.js";
 
-const [, , give, tickets] = process.argv;
-assert(give && tickets, "Specify Funding and Tickets release directories.");
-const baseline = tickets === "--baseline";
+const [give, tickets, option, ...extra] = process.argv.slice(2);
+assert(give && tickets && tickets !== "--baseline" && !extra.length &&
+  (option === undefined || option === "--baseline"),
+  "Use GIVE_RELEASE TICKETS_RELEASE [--baseline]. Build both Tickets revisions with the same SDK.");
+const baseline = option === "--baseline";
+const json = path => JSON.parse(readFileSync(path, "utf8"));
+const lock = json(new URL("../sdk/cargo.lock", import.meta.url));
+const releaseLock = json(join(tickets, "source/pside.lock"));
+assert.deepEqual(releaseLock, lock, "Build Tickets using this SDK's Cargo profile.");
+const { implementation } = json(join(tickets, "source/pside.json"));
+assert(["rust", "cpp"].includes(implementation), "Expected Rust or C++ Tickets.");
 const { steps } = JSON.parse(readFileSync(new URL("../examples/tickets/tests/chain.json",import.meta.url)));
 const evidence = JSON.parse(readFileSync(new URL("./tickets-evidence.json", import.meta.url)));
 const now=steps[0].actions[0].args.starts;
@@ -25,13 +33,10 @@ const call=message=>{
 };
 const sha=b=>createHash("sha256").update(b).digest("hex");
 function boot(account, dir) {
-  let services;
-  if(dir) {
-    const names=[account,account+"+1",...(account==="tickets"?["verify-tkt"]:[])];
-    const modules=names.map(n=>readFileSync(join(dir,"server",n+".wasm")));
-    run.stageServices(modules,account);
-    services=modules.map(sha);
-  }
+  const names=[account,account+"+1",...(account==="tickets"?["verify-tkt"]:[])];
+  const modules=names.map(n=>readFileSync(join(dir,"server",n+".wasm")));
+  run.stageServices(modules,account);
+  const services=modules.map(sha);
   const info=call({op:"boot",seed:false,services,app:account==="tickets"?undefined:account});
   const request=(user,body)=>call({op:"query",service:account,user,path:body?"/pql":"/pql-schema",body:body?Buffer.from(body).toString("hex"):""});
   const schema=loadSchema(Uint8Array.from(Buffer.from(request("alice").body,"hex")));
@@ -52,7 +57,7 @@ function boot(account, dir) {
 }
 const submit=(user,actions,evidence=[])=>call({op:"submit",user,actions,evidence});
 function purchase() {
-  const {query,serviceHashes}=boot("tickets",baseline?null:tickets);
+  const {query,serviceHashes}=boot("tickets",tickets);
   const step=i=>submit(steps[i].as,steps[i].actions,i===19?[evidence[steps[19].actions[0].args.scan]]:[]);
   const created=step(0);
   step(1);
@@ -106,4 +111,8 @@ function campaigns(){
     donationEvent:gift.efficiency.uiEvents.give[1],donationStorage:storage,
     closeWriteBytes:close.efficiency.rows.give.writeBytes};
 }
-console.log(JSON.stringify({baseline,tickets:purchase(),funding:campaigns()},null,2));
+const modules = Object.fromEntries(["tickets", "tickets+1", "verify-tkt"].map(name => {
+  const bytes = readFileSync(join(tickets, "server", name + ".wasm"));
+  return [name, { rawBytes: bytes.length, sha256: sha(bytes) }];
+}));
+console.log(JSON.stringify({baseline,build:{sdk:lock.sdk,implementation,modules},tickets:purchase(),funding:campaigns()},null,2));

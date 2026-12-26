@@ -227,7 +227,7 @@ Use a trusted, prepared IDE directory as the SDK. From that directory run the fo
 ./bin/clpsi pside efficiency --sdk "$PWD" examples/tickets
 ```
 
-The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `clpsi pside test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Pass `--baseline` in place of the second directory with the original Funding release and the pinned Tickets fixture.
+The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `clpsi pside test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Build each Tickets revision with `--clean`, the same SDK and the same language. To use the original Funding schema append `--baseline` after both release directories. The benchmark requires the Tickets source lock to match this SDK and reports the implementation, module hashes and sizes. Compare the same modules with the same compressor. The bundled native replay fixture uses a separate compiler configuration.
 
 ## Source and tests for the application chain
 
