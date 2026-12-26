@@ -558,11 +558,11 @@ const drawPeople = async () => {
                         // THE PERSON'S OWN SEND IS ALL IT STILL TAKES: the page opens that proposal, where "Send now"
                         // is, and says so there. Its address is one more entry of the window's history: Back is this
                         // tab. (Only from this tab, where the person pressed: not from wherever they went meanwhile.
-                        // There it is said where they are.)
+                        // There it is said where they are, with where "Send now" is: no such control is in view.)
                         if (made.sendable && !SAMPLE) {
-                            const words = `${proposed} you press Send now.`;
-                            if (asked !== me || who !== subject() || tabNow().tab !== "people") return say(words);
-                            return (sayNext = words), void (location.hash = at("waiting", made.id));
+                            const words = `${proposed} you press Send now`;
+                            if (asked !== me || who !== subject() || tabNow().tab !== "people") return say(`${words}: see Waiting.`);
+                            return (sayNext = `${words}.`), void (location.hash = at("waiting", made.id));
                         }
                         await drawPeople();
                         say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${made.id}.` : `${proposed} ${r.controlNeeded >= r.approvers ? "all approvers have" : `${r.controlNeeded} of ${r.approvers} approvers ${r.controlNeeded === 1 ? "has" : "have"}`} approved it: see Waiting.`);

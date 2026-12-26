@@ -9,7 +9,8 @@
 //     the window's history (Back is the People tab), and says there, beside "Send now": "Proposed as number N. It
 //     takes effect when you press Send now."
 //   - OTHERWISE it stays on the People tab and says whose approval it waits for, as before.
-//   - The person went elsewhere while it was on its way: they are not taken from where they are.
+//   - The person went elsewhere while it was on its way: they are not taken from where they are, and what is said
+//     there says where "Send now" is: "… when you press Send now: see Waiting."
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -198,7 +199,7 @@ describe("a save on the People tab that was taken, where the person's own send i
         expect([location.hash, said()]).toEqual([`#/${ACCOUNT}/waiting/12`, SEND_NOW]);
     });
 
-    it("THE PERSON WENT TO ANOTHER TAB WHILE IT WAS ON ITS WAY: they are not taken from there, and it is said where they are", async () => {
+    it('THE PERSON WENT TO ANOTHER TAB WHILE IT WAS ON ITS WAY: they are not taken from there, and it is said where they are, with where "Send now" is', async () => {
         let done!: () => void;
         await show(hooksOf(ALONE, true, new Promise<void>((yes) => (done = yes))));
         await savePublic();
@@ -208,7 +209,7 @@ describe("a save on the People tab that was taken, where the person's own send i
         await settle();
         done();
         await settle();
-        expect([location.hash, said()]).toEqual([`#/${ACCOUNT}/waiting`, SEND_NOW]);
+        expect([location.hash, said()]).toEqual([`#/${ACCOUNT}/waiting`, "Proposed as number 12. It takes effect when you press Send now: see Waiting."]);
     });
 });
 
