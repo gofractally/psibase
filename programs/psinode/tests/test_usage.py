@@ -540,6 +540,15 @@ class TestUsage(unittest.TestCase):
         supervisor = 'https://supervisor.%s' % a.hostname
         self.assertEqual(whoami({**cookie, **labelled('same-site', 'navigate', 'document', supervisor + '/')}), (200, 'alice'))
         self.assertEqual(whoami({**cookie, **labelled('same-site', 'no-cors', 'empty', supervisor + '/')}), (200, 'alice'))
+        # ... and what the app's host serves at an address of its files is
+        # served to that fetch as it is to a request with no label at all:
+        # the same status and the same bytes, whatever this node has there
+        def served(headers):
+            api = forwarded_api(a, address)
+            api.session.headers.update(headers)
+            with api.get('/', service='explorer', allow_redirects=False) as reply:
+                return reply.status_code, reply.content
+        self.assertEqual(served({**cookie, **labelled('same-site', 'no-cors', 'empty', supervisor + '/')}), served(cookie))
 
     @testutil.psinode_test
     def test_failed_trial(self, cluster):
