@@ -194,7 +194,7 @@ assembles every file. The repository's `.gitignore` ignores `*.wat`;
 | `psizam_stack_meter` | true, always | shim:331 |
 | `psizam_unfused_madd` | true for the strict profile (code version 0) | shim:332; ECW:78-80 |
 | `epoch_interruption` | true | shim:333; ECW:82 |
-| `max_wasm_stack`, `async_stack_size` | 128 MiB: `native_stack / 2`. 144 MiB for the engines of code version 2, whose `native_stack` is 288 MiB (18 native bytes for a byte of budget where the others have 16: `doc/consensus/tail-calls.md`, section 5) | shim:334-339; wrapper:600-601 |
+| `max_wasm_stack`, `async_stack_size` | 128 MiB: `native_stack / 2`. 160 MiB for the engines of code version 2, which is not half of their `native_stack` (288 MiB): it is the 128 and the whole 32 MiB that tail calls can add at the largest budget, so that one entry has 10 native bytes for a byte of budget where the others have 8 (`doc/consensus/tail-calls.md`, section 5) | shim:334-339; wrapper:600-601 |
 | native stack of the outermost call | mapped, one per thread, guard page below. The C++ maps 256 MiB; here 288 MiB, whichever engine is entered first, because calls nested on it may be into code version 2 (`MAPPED_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
 
 Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with

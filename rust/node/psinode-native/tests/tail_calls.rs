@@ -15,7 +15,7 @@ use common::Scratch;
 use psibase::{
     AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode, Claim,
     CodeByHashRow, CodeRow, Consensus, GenesisActionData, GenesisService, MethodNumber,
-    SignedTransaction, StatusRow, Transaction,
+    SignedTransaction, StatusRow, Transaction, WasmConfigRow,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
@@ -581,6 +581,44 @@ fn verify_mode_runs_no_code_of_version_2() {
             "{name}"
         );
         assert_eq!(chain.run(name, 0, DbMode::transaction()), Ok(()), "{name}");
+    }
+}
+
+/// The engine's limit of the native stack is made for a budget of at most
+/// 16 MiB, the ceiling of `max_stack_bytes` (tail-calls.md, section 5). A
+/// chain's limits are held to the ceiling where a block writes them, so a
+/// larger budget comes into a state only another way; written into the
+/// database directly here. The node runs no code under it, of version 1
+/// or of version 2, and runs both at the ceiling.
+#[test]
+fn a_budget_above_the_ceiling_runs_no_code() {
+    let chain = Chain::new(
+        "tail-calls-budget",
+        vec![
+            service("plainone", 0, 1, TRANSACT_WAT),
+            service("plaintwo", 0, 2, COUNTS_WAT),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("genesis: {e}"));
+    const CEILING: u32 = 16 << 20;
+    let run = |name: &str, max_stack_bytes: u32| {
+        chain.run_after(name, 0, DbMode::transaction(), |bc| {
+            let mut row = WasmConfigRow::default();
+            row.vmOptions.max_stack_bytes = max_stack_bytes;
+            let key = WasmConfigRow::key(psibase::TRANSACTION_WASM_CONFIG_TABLE);
+            bc.db.kv_put(WasmConfigRow::DB, &key, &row).unwrap();
+        })
+    };
+    for name in ["plainone", "plaintwo"] {
+        assert_eq!(run(name, CEILING), Ok(()), "{name}");
+        assert_eq!(
+            run(name, CEILING + 1),
+            Err(
+                "max_stack_bytes is larger than the wasmtime engine's native stack allows"
+                    .to_string()
+            ),
+            "{name}"
+        );
     }
 }
 

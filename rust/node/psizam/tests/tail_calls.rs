@@ -1955,16 +1955,18 @@ fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
         EngineOptions::pooled(FloatProfile::Performance, false, 4)
     );
     assert_eq!(engine_of(2), engine_of(1).with_tail_calls());
-    // What each is given of the native stack: 16 bytes for a byte of the
-    // largest budget, and 18 where the code may make tail calls; wasmtime's
-    // own limit for one entry is half of it.
+    // What each is given of the native stack, in MiB: 16 bytes for a byte
+    // of the largest budget, and 2 more where the code may make tail
+    // calls; and wasmtime's own limit for one entry into a service: half
+    // of the 256, and the whole of the 32 more where the code may make
+    // tail calls (tail-calls.md, section 5).
     assert_eq!(
         [0, 1, 2].map(|version| engine_of(version).native_stack >> 20),
         [256, 256, 288]
     );
     assert_eq!(
         [0, 1, 2].map(|version| engine_of(version).max_wasm_stack() >> 20),
-        [128, 128, 144]
+        [128, 128, 160]
     );
     for version in [0, 1, 2] {
         let unpooled = *runtimes.unpooled(version).unwrap().engine().options();

@@ -12,7 +12,7 @@ use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow, DbId, VMOptions};
 use psizam::engine::{
-    native_bytes_per_budget, service_native_stack_bytes, CodeKey, Compiled, EntryPoint,
+    entry_native_bytes_per_budget, entry_native_stack_bytes, CodeKey, Compiled, EntryPoint,
     HostContext, Instance, InstanceLimits, ObtainError, Scope,
 };
 use std::cell::{Cell, RefCell};
@@ -126,14 +126,19 @@ impl ExecutionContext {
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
-        // What the engine of this code's version is given for a byte of
-        // budget, and its native stack: 16 and 256 MiB, or 18 and 288 MiB
-        // where the code may make tail calls
-        // (doc/consensus/tail-calls.md, section 5).
+        // The engine's limit of the native stack is of one entry into a
+        // service, and the budget has to be what runs out first: 8 native
+        // bytes for a byte of budget within 128 MiB, and 10 within 160 MiB
+        // where the code may make tail calls (doc/consensus/tail-calls.md,
+        // section 5). Either says that `max_stack_bytes` is at most
+        // 16 MiB, which the ceiling of that limit says already wherever a
+        // chain's limits are written in a block. So this refuses only a
+        // setting that came into the state without that check, as with a
+        // state loaded from a snapshot.
         let tail_calls = psizam::admission::admits_tail_calls(code.vmVersion);
         check_as(
-            u64::from(options.max_stack_bytes) * native_bytes_per_budget(tail_calls)
-                <= service_native_stack_bytes(tail_calls),
+            u64::from(options.max_stack_bytes) * entry_native_bytes_per_budget(tail_calls)
+                <= entry_native_stack_bytes(tail_calls),
             Cause::Node,
             "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;
