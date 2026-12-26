@@ -301,10 +301,16 @@ impl ExecutionContext {
             None => {
                 if cache.defers() {
                     // This thread does not stop to load a module (plan
-                    // T32): the run goes to a thread that does.
-                    return Err(Error::caused(
-                        Cause::Node,
-                        crate::vm_engine::MODULE_ELSEWHERE,
+                    // T32): the run goes to a thread that does. THE
+                    // NODE'S OWN FAILURE, AND OF THAT KIND: it says
+                    // nothing of the code or of a block, so a block's
+                    // door would leave a block untaken for it and not
+                    // mark it invalid (doc/consensus/claims-build.md,
+                    // 4.3, line 15 of the list). No thread that executes
+                    // a block has a cache that defers: that is the first
+                    // guard, this kind the second.
+                    return Err(Error::Engine(
+                        crate::vm_engine::MODULE_ELSEWHERE.to_string(),
                     ));
                 }
                 // Loading or compiling the code is not billed to the

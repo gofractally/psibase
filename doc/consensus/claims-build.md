@@ -4671,10 +4671,14 @@ node asks them is below ("What a check costs a node").
       chain for a fault of its own. Found by the second reading of this list, which
       asked of the mark NODE what the door does with it. The engines of services and
       of the index threads fail by the same function now (`vm_engine::engines_unmade`).
-    - line 15, a thread that does not load modules: `Error::Other`, with the node's
-      cause. IT IS NEVER RAISED AT A BLOCK'S DOOR: only a cache made for a thread that
+    - line 15, a thread that does not load modules: `Error::Engine`, in the same
+      words. IT IS NEVER RAISED AT A BLOCK'S DOOR: only a cache made for a thread that
       answers requests puts a load off (`WasmCache::deferring`), and the thread that
-      executes blocks has none such. Were it raised there it would mark the block.
+      executes blocks has none such. That is the first guard, and the kind is the
+      second: were it raised there, the block would be left untaken and not marked
+      (`a_module_left_to_another_thread_is_the_nodes_own_failure` holds the kind; no
+      test brings it to a block's door, where it cannot be raised). AS FIRST BUILT IT
+      WAS `Error::Other` with the node's cause, and the first guard was the only one.
     - line 24, no memory for an instance: the process ends, and no block is judged.
   - Lines 2 to 4 are entered only where a pre-check of this node left a token (4.5).
     The check asks the node's pre-check for such tokens once B0 to B2d have passed, at
