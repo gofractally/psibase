@@ -553,17 +553,36 @@ build of a system service). Of the library
 (`rust/psibase`) those tests run `checker_code` and `hold_checker_code` (through
 `auth-sig` and `auth-multi`), `checker_id` and `is_current_checker` (through
 `get_active` and `auth-multi`) and `claimed_code_id`.
-Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) and
-`verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a credential
-(`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which moves with
-the other node's half. The tests of `verify-384` and of `auth-recover` that sign a
-transaction form its claim with the id of the checker's code (`Chain::key_claim` of the
-tester library, which reads the id from the test's chain); they are not run yet either.
+Changed and compiled, NOT run by those tests: the checkers `verify-384`, `verify-fn5`
+(Falcon) and `verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a
+credential (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which
+moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
+sign a transaction form its claim with the id of the checker's code (`Chain::key_claim`
+of the tester library, which reads the id from the test's chain); those of
+`auth-recover` are not run yet, those of `verify-384` are (below).
 The tests of `verify-384`, `verify-fn5` and `verify-mld` that run `verifySys` by itself
 name the id of the checker's code too, in the action and in the claim they hand it
 (`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
 runs a claim's code, by id, and an account's number there is refused (V2) before any
-code runs. Of `auth-multi` the service is
+code runs. THE TESTER COUNTS THAT RUN AS A NODE COUNTS ITS OWN PRE-CHECK OF A CLAIM
+(4.5), in the tester program written in Rust: a claim's action by itself has no
+transaction, so no budget and no pair, and the run is given one more than the larger
+limit of the record's two pairs, with nothing drawn for a code or a page
+(`run_action`, `rust/node/psitest/src/host.rs`, by `count_pre_check`); a run over that
+fails with `a run is over the budget`, and no other run mode is counted. Held by
+`rust/node/psitest/tests/run_action.rs`, whose chain is three checkers written as text
+and needs no package. Until then the run was not counted: it had no gas and ended at
+its first operator (`wasm trap: all fuel consumed by WebAssembly`). That was seen in
+the test of `verify-384`; by reading it was so in the other two, and for every claim of
+a transaction pushed through the C++ tester library, which asks each claim's code this
+way before it pushes (`verifySignatures`, `libraries/psibase/tester/src/tester.cpp`).
+RUN SINCE, under that tester, the package under test built from this tree and every
+other package taken from a set built earlier: the 6 tests of `verify-384`, against the
+set of `06c997bae7` (one commit after `4edc6fa192`, where this work began) and against
+the set of `2073d56ad5` (240 commits before `4edc6fa192`); the 2 of `verify-fn5` and
+the 2 of `verify-mld`, against the older set only, which holds neither package. All
+pass. No package's tests have run against a set built from the tree this was written
+at. Of `auth-multi` the service is
 built, and what else of its package forms or shows a member's key has moved (below):
 its client plugin and terminal side, run by their own tests with a
 played host; its plugin (the component the browser's host calls), whose rules are run by
