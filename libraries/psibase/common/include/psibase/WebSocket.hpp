@@ -64,14 +64,32 @@ namespace psibase
       /// - Every message the socket had accepted is written before the
       ///   close frame, as for any close.
       ///
-      /// The two node programs do the same in all of this. The one thing
-      /// in which they differ is a send with this flag, and a payload of
-      /// the right form, to a socket that is NO WebSocket: it is refused
-      /// as a flag that kind of socket does not take, in that socket's
-      /// own words. In the node program written in C++ that is at the
-      /// call; in the one written in Rust it is on the socket's own
-      /// thread (rust/node/psinode-http/src/websocket.rs). x-http lets no
-      /// service get that far: its `send` takes a WebSocket only.
+      /// The two node programs do the same in all of this: a payload of
+      /// the wrong form fails the call, with the cause `argument`, in the
+      /// same three sentences checked in the same order; a payload given
+      /// after the close was asked is checked and not kept; and the frame
+      /// carries the same at every close, also at one the node forces and
+      /// at the node's stop.
+      ///
+      /// A SOCKET THAT IS NO WEBSOCKET, sent this flag and a payload of
+      /// the right form: what becomes of the send is that kind of
+      /// socket's to say, as for every flag, and the kinds do not say
+      /// the same. In both node programs:
+      /// - the socket of an HTTP request refuses the flag in its own
+      ///   words, and the socket of a request the node made itself
+      ///   refuses every send;
+      /// - two kinds take no notice of a send's flags at all, so nothing
+      ///   is refused there: the log's socket reads the bytes as a log
+      ///   message, and the producers' socket (0) sends them to the
+      ///   producers.
+      /// Where a socket refuses, the node program written in C++ fails
+      /// the call (but for a send it holds for a block, above). The one
+      /// written in Rust fails the call for a socket of the calling
+      /// thread; for a socket of another thread the call answers 0 and
+      /// the refusal is a line in that thread's log
+      /// (rust/node/psinode-native/src/socket.rs, `Sockets::send`).
+      /// x-http lets no service get that far: its `send` takes a
+      /// WebSocket only.
       static constexpr std::uint32_t close = 8;
       static constexpr std::uint32_t ping  = 9;
       static constexpr std::uint32_t pong  = 10;
