@@ -61,6 +61,11 @@ pub struct NativeFunctions {
     /// The instance's `psibase_alloc` is running for a host call of its
     /// own: any host call it makes but `abortMessage` fails.
     pub in_alloc: bool,
+    /// The instance is of verify code named by its id, on the engines
+    /// that count a claim's gas: its calls to the node are paid from the
+    /// gas of its run (doc/consensus/claims-build.md, 4.1, "The node's
+    /// calls").
+    pub claim_gas: bool,
 }
 
 /// The destination rule (`doc/consensus/host-api.md`, section 1): the
@@ -83,7 +88,7 @@ fn deliver(
 ) -> Result<i64> {
     if dest_size > 0 {
         let count = bytes.len().min(dest_size as usize);
-        charge_bytes(cx, count)?;
+        charge_copied(cx, count)?;
         let mut memory = cx.memory();
         let room = memory
             .slice_mut(Span {
@@ -108,7 +113,7 @@ fn deliver(
     if count == 0 {
         return Ok((full as i64) << 32);
     }
-    charge_bytes(cx, count)?;
+    charge_copied(cx, count)?;
     check_as(
         cx.has_entry(psizam::engine::EntryPoint::Alloc),
         Cause::Alloc,
@@ -157,6 +162,35 @@ fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Resu
         )?;
     }
     Ok(())
+}
+
+/// THE BYTES THE NODE COPIES out of or into the memory of the caller, in
+/// the calls verify code may make (`call`, `getResult`, `setRetval`,
+/// `writeConsole`, `importHandles`, `exportHandles`). Verify code that is
+/// counted pays `claim_draws::BYTE_COPIED` for each, before they are
+/// copied: a run that cannot pay is over its budget
+/// (doc/consensus/claims-build.md, 4.1, "The node's calls"). An index
+/// service pays as for any call ([`charge_bytes`]).
+#[inline]
+fn charge_copied(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Result<()> {
+    if cx.host().claim_gas {
+        return claim_charge(
+            cx,
+            (bytes as u64).saturating_mul(psizam::engine::claim_draws::BYTE_COPIED),
+        );
+    }
+    charge_bytes(cx, bytes)
+}
+
+/// Takes `gas` from the run of verify code that is counted. A run that
+/// has less has none from here on and is over its budget.
+#[inline]
+fn claim_charge(cx: &mut HostContext<'_, NativeFunctions>, gas: u64) -> Result<()> {
+    if cx.charge_gas(gas) {
+        Ok(())
+    } else {
+        Err(crate::transaction_context::run_over())
+    }
 }
 
 fn strict<T>(bytes: &[u8]) -> bool
@@ -669,7 +703,15 @@ fn verify_write_constrained(
         verify_index_config_row(key, value)
     } else if table == nt::CLAIM_GAS_TABLE {
         let block = tc.block_context.current.borrow().header.blockNum;
-        verify_claim_gas_put(key, value, existing, block)
+        verify_claim_gas_put(key, value, existing, block)?;
+        // G6, after G5 and like it before the put's condition is looked
+        // at: a put whose pair differs from the record there is held to
+        // the proofs of the transaction that makes it.
+        let put = psio::from_pssz_trusted::<nt::ClaimGasRow>(value).record();
+        if put.current == claim_gas_record_of(existing)?.current {
+            return Ok(());
+        }
+        claim_gas_changed_by(put.current, &tc.proofs.borrow())
     } else {
         debug_assert!(!service_written_native_table(table));
         Err(Error::caused(
@@ -751,6 +793,28 @@ pub fn verify_claim_gas_put(
     let before = claim_gas_record_of(existing)?;
     psibase::claim_gas::written(&before, &row.record(), block)
         .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
+/// G6 (doc/consensus/claims-build.md, 4.2): whether the transaction a
+/// context runs may make the put that changes the claim gas pair to `put`.
+/// It has a claim, and its own proofs are accepted under the pair it
+/// writes as they were under the pair in force, by what the check of its
+/// proofs left: the runs are not made again (the library's
+/// `claim_gas::changed_by`). A run that is no transaction whose proofs
+/// were checked changes no pair.
+pub fn claim_gas_changed_by(
+    put: psibase::claim_gas::Pair,
+    proofs: &crate::transaction_context::ProofsOf,
+) -> Result<()> {
+    use crate::transaction_context::ProofsOf;
+    let answer = match proofs {
+        ProofsOf::NotJudged => return Ok(()),
+        ProofsOf::Unchecked => Err(psibase::claim_gas::NotWritten::NoClaim),
+        ProofsOf::Checked(checked) => {
+            psibase::claim_gas::changed_by(put, checked.budget, &checked.runs)
+        }
+    };
+    answer.map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
 }
 
 /// The claim gas record of the state `database` reads: the row of native
@@ -2061,6 +2125,12 @@ fn random_bytes(dest: &mut [u8]) -> Result<()> {
 impl Host for NativeFunctions {
     #[inline]
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        // A CALL TO THE NODE BY VERIFY CODE THAT IS COUNTED is paid before
+        // the call is looked at: also one the node then refuses. Not an
+        // abort, which ends the run.
+        if cx.host().claim_gas && name != "abortMessage" {
+            claim_charge(cx, psizam::engine::claim_draws::CALL)?;
+        }
         // Before any gas rule: while the instance makes room for a host
         // call's answer it makes no host call but an abort
         if cx.host().in_alloc && name != "abortMessage" {
@@ -2114,7 +2184,7 @@ impl Host for NativeFunctions {
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
-        charge_bytes(cx, text.len as usize)?;
+        charge_copied(cx, text.len as usize)?;
         // Console output goes to the trace and nowhere else
         if !tc_of(cx).tracing {
             return Ok(());
@@ -2218,7 +2288,7 @@ impl Host for NativeFunctions {
         dest_size: i32,
     ) -> HostResult<i64> {
         let tc = tc_of(cx);
-        charge_bytes(cx, args.len as usize)?;
+        charge_copied(cx, args.len as usize)?;
         // The arguments are read out of the caller's memory before
         // anything runs
         let act = Action {
@@ -2249,7 +2319,7 @@ impl Host for NativeFunctions {
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
-        charge_bytes(cx, data.len as usize)?;
+        charge_copied(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         host.current_act().action_trace.raw_retval = data.to_vec();
@@ -2321,6 +2391,8 @@ impl Host for NativeFunctions {
 
     fn export_handles(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        // (an index service is refused this call before it is looked at)
+        charge_copied(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         check_as(
@@ -2875,6 +2947,13 @@ impl Host for NativeFunctions {
                 cx.charge_gas(u64::from(data.len).saturating_mul(crate::index_gas::SHA256_BYTE)),
                 Cause::Gas,
                 "the event is out of gas",
+            )?;
+        } else if cx.host().claim_gas {
+            // (a hashed byte in place of a copied one; nothing for the 32
+            // bytes written)
+            claim_charge(
+                cx,
+                u64::from(data.len).saturating_mul(psizam::engine::claim_draws::BYTE_HASHED),
             )?;
         }
         let mut memory = cx.memory();

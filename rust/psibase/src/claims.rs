@@ -175,7 +175,7 @@ pub mod claim_gas {
     /// use these: it reads the pair in force from the node
     /// ([`crate::SigningHead`]).
     ///
-    /// The limit holds 10 checks of a BLS signature, 33 by verify-384, 318
+    /// The limit holds 10 checks of a BLS signature, 32 by verify-384, 306
     /// by verify-r1 or 536 by verify-k1 as a signer states them
     /// ([`crate::check_need`]), each with its setup. The setup is what making an instance of the
     /// costliest of those three verifiers, starting it and ending it took,

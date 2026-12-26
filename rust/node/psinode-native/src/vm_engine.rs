@@ -155,7 +155,16 @@ pub struct WasmCache {
     deferred: std::rc::Rc<std::cell::Cell<bool>>,
     /// What the modules of this cache count.
     counts: Counts,
+    /// The cache of the engines that count a claim's gas, for the runs of
+    /// verify code that this cache's thread makes ([`WasmCache::claims`]):
+    /// made when the first such run is. A cache of those engines has none:
+    /// it is that cache.
+    claims: std::rc::Rc<std::cell::OnceCell<WasmCache>>,
 }
+
+/// How many modules a thread's cache of the claim engines keeps in memory:
+/// the verify code a chain's keys name is a handful.
+const CLAIM_MODULES: usize = 64;
 
 /// What the compiled code of a cache counts as it runs: which engines the
 /// cache compiles on.
@@ -203,6 +212,7 @@ impl WasmCache {
             defer: Default::default(),
             deferred: Default::default(),
             counts: Counts::Nothing,
+            claims: Default::default(),
         })
     }
     /// The cache of an index thread: what it compiles counts fuel, and an
@@ -214,6 +224,7 @@ impl WasmCache {
             defer: Default::default(),
             deferred: Default::default(),
             counts: Counts::IndexGas,
+            claims: Default::default(),
         })
     }
     /// The cache of a claim's metered run: what it compiles counts one
@@ -228,7 +239,32 @@ impl WasmCache {
             defer: Default::default(),
             deferred: Default::default(),
             counts: Counts::ClaimGas,
+            claims: Default::default(),
         })
+    }
+    /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS ID IS COMPILED AND RUN
+    /// ON, whichever cache its thread has (doc/consensus/claims-build.md,
+    /// 4.4): the engines that count a claim's gas, on which a run has the
+    /// gas it was given and no other. One rule for the check of a
+    /// transaction's claim, a node's own pre-check of one and a service's
+    /// question (`call` with the flag value 3): none of them runs verify
+    /// code that is not counted. A cache of those engines is its own.
+    ///
+    /// It follows its thread's rule on loading modules (`set_defer`). It
+    /// has no store of artifacts on disk: the store a node was given is
+    /// the other cache's, so a node compiles verify code again after a
+    /// restart.
+    pub fn claims(&self) -> Result<WasmCache> {
+        if self.is_for_claims() {
+            return Ok(self.clone());
+        }
+        if let Some(cache) = self.claims.get() {
+            return Ok(cache.clone());
+        }
+        let mut cache = WasmCache::for_claims(CLAIM_MODULES, None)?;
+        cache.defer = self.defer.clone();
+        cache.deferred = self.deferred.clone();
+        Ok(self.claims.get_or_init(|| cache).clone())
     }
     /// Whether this is an index thread's cache ([`WasmCache::metered`]).
     pub fn is_metered(&self) -> bool {

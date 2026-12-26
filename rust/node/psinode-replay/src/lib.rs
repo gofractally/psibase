@@ -688,19 +688,21 @@ fn speculate(
         });
     }
     let time = next.map(|header| header.time);
-    if !trx.proofs.is_empty() {
+    // All its proofs, under its budget, as a node checks them (also where
+    // it has no claim)
+    let checked = {
         let verify_bc = BlockContext::new_read_only(&node.system_context, revision.clone())
             .map_err(|e| e.to_string())?;
         verify_bc
             .start(time, Default::default(), 0, 0)
             .map_err(|e| e.to_string())?;
-        for i in 0..trx.proofs.len() {
-            let (trace, result) = verify_bc.verify_proof(&shared, i, None, &[0u8; 32]);
-            if result.is_err() {
-                return Ok(trace);
-            }
+        let (mut traces, result) =
+            verify_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+        match result {
+            Ok(checked) => checked,
+            Err(_) => return Ok(traces.pop().expect("the trace of the refusal")),
         }
-    }
+    };
     let bc = BlockContext::new(&node.system_context, revision, node.writer.clone(), true)
         .map_err(|e| e.to_string())?;
     let (producer, term, commit) = match next {
@@ -715,6 +717,7 @@ fn speculate(
         .map_err(|e| e.to_string())?;
     bc.call_start_block()
         .map_err(|e| format!("startBlock: {e}"))?;
+    bc.proofs_checked(checked);
     let (trace, _) = bc.exec(&shared, true, false);
     Ok(trace)
 }
@@ -757,8 +760,20 @@ fn speculative_run(
     let result = (|| -> psinode_native::Result<()> {
         let _session = bc.db.start_write(node.writer.clone())?;
         if verify {
-            return tc.exec_non_trx_action(0, action);
+            // Counted, as a node's pre-check of a claim is
+            // (`run_queue::run_action`)
+            tc.count_pre_check()?;
+            let result = tc.exec_non_trx_action(0, action);
+            return match result {
+                Err(psinode_native::Error::Timeout) => result,
+                _ if tc.claim_run().is_none() => {
+                    Err(psinode_native::transaction_context::run_over())
+                }
+                other => other,
+            };
         }
+        // (a trial run has no check of the transaction's proofs in hand)
+        *tc.proofs.borrow_mut() = psinode_native::transaction_context::ProofsOf::NotJudged;
         bc.db.checkout_empty_subjective()?;
         let result = tc.exec_non_trx_action(0, action);
         bc.db.abort_subjective()?;

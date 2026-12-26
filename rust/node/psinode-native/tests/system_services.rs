@@ -23,7 +23,7 @@ use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
-use psinode_native::transaction_context::TransactionContext;
+use psinode_native::transaction_context::{ClaimDraws, TransactionContext};
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
@@ -293,6 +293,12 @@ impl Chain {
         action: Action,
     ) -> Result<Vec<u8>, String> {
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+        // A run of code by its id is counted, whoever makes it: it is
+        // given far more than any check here uses, and the node draws
+        // nothing for a code or a page from it.
+        if mode.verify_by_id() {
+            tc.count_claim(1 << 40, ClaimDraws::NOTHING);
+        }
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(0, action);
         let trace = tc.take_trace();
@@ -3934,6 +3940,26 @@ fn signed_naming(
     }
 }
 
+/// The budget a test's transaction of `claims` claims states: room for
+/// 150,000,000 units a claim under the default pair, which a check of a
+/// K1, a P-256 or a P-384 signature fits with the pages of its instance
+/// (doc/consensus/claims-build.md, 4.1). No claim: 0.
+fn budget_for(claims: usize) -> u16 {
+    psibase::claim_gas::budget(psibase::claim_gas::DEFAULT_PAIR, &vec![150_000_000; claims])
+        .expect("the default limit holds them")
+}
+
+/// All the proofs of a transaction, under its budget, as a node checks
+/// them before it runs the transaction (`BlockContext::verify_proofs`):
+/// what the node said of them. Accepted, what the check left is the
+/// transaction's when `bc` runs it.
+fn proofs_checked(bc: &BlockContext, trx: &SignedTransaction) -> Result<(), String> {
+    let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    checked
+        .map(|checked| bc.proofs_checked(checked))
+        .map_err(|e| e.what())
+}
+
 /// One transaction of one action in a block of its own at `now + 1`, its
 /// claims naming `named`: what the node said of the proofs (its check of
 /// each claim, by the code the claim names; the first refusal), and what
@@ -3957,16 +3983,10 @@ fn run_naming(
         expiration: TimePointSec::from_ticks(*now + 1 + (*nonce % 8) as i64),
         flags: 0,
         refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
-        claimBudget: 0,
+        claimBudget: budget_for(keys.len()),
     };
     let trx = Rc::new(signed_naming(named, &head.blockId, tapos, vec![act], keys));
-    let mut proofs = Ok(());
-    for i in 0..keys.len() {
-        let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
-        if proofs.is_ok() {
-            proofs = verified.map_err(|e| e.what());
-        }
-    }
+    let proofs = proofs_checked(&bc, &trx);
     let (trace, result, _) = bc.push_shared(trx, true, true);
     let answer = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
@@ -6420,8 +6440,8 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
     let act = || action("alice", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)));
     let bc = chain.block();
     let check = |trx: SignedTransaction| -> Result<(), String> {
-        let (_, verified) = bc.verify_proof(&Rc::new(trx), 0, None, &[0; 32]);
-        verified.map_err(|e| e.what())
+        let (_, verified) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+        verified.map(|_| ()).map_err(|e| e.what())
     };
     let wrong_signature = |result: Result<(), String>| {
         let text = result.expect_err("accepted");
@@ -7661,7 +7681,7 @@ fn run_claims(
         expiration: TimePointSec::from_ticks(*now + 1 + (*nonce % 8) as i64),
         flags: 0,
         refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
-        claimBudget: 0,
+        claimBudget: budget_for(claimed.len()),
     };
     let claims = claimed
         .iter()
@@ -7683,13 +7703,7 @@ fn run_claims(
         proofs,
         subjectiveData: None,
     });
-    let mut proofs = Ok(());
-    for i in 0..claimed.len() {
-        let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
-        if proofs.is_ok() {
-            proofs = verified.map_err(|e| e.what());
-        }
-    }
+    let proofs = proofs_checked(&bc, &trx);
     let (trace, result, _) = bc.push_shared(trx, true, true);
     let answer = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();

@@ -263,17 +263,24 @@ fn push_transaction(
         // Match node admission: objective consumers may rely on verified
         // claims. Proof time is deliberately outside objective transaction
         // timing/limits.
-        let shared = Rc::new(signed.clone());
-        for i in 0..signed.proofs.len() {
+        // All its proofs, under its budget, as a node checks them (also
+        // where it has no claim: it then states the budget 0).
+        {
             let _transaction = TransactionScope::new(id);
-            let (proof_trace, result) = proof_bc.verify_proof(&shared, i, None, &[0u8; 32]);
-            // Who failed it is the run's to say (`fail_trace` reads the mark)
-            trace.cause = proof_trace.cause;
-            trace.action_traces.extend(proof_trace.action_traces);
-            if let Err(e) = result {
-                psinode_native::error::fail_trace(&mut trace, &e);
-                log_transaction("Transaction signature verification failed", &id, &trace);
-                return Err(e);
+            let (proof_traces, result) =
+                proof_bc.verify_proofs(signed.transaction.bytes(), &signed.proofs, None, None, &[]);
+            for proof_trace in proof_traces {
+                // Who failed it is the run's to say (`fail_trace` reads the mark)
+                trace.cause = proof_trace.cause;
+                trace.action_traces.extend(proof_trace.action_traces);
+            }
+            match result {
+                Ok(checked) => bc.proofs_checked(checked),
+                Err(e) => {
+                    psinode_native::error::fail_trace(&mut trace, &e);
+                    log_transaction("Transaction signature verification failed", &id, &trace);
+                    return Err(e);
+                }
             }
         }
         let _transaction = TransactionScope::new(id);

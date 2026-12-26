@@ -67,6 +67,60 @@ impl TimeoutState {
     }
 }
 
+/// WHAT THE NODE DRAWS FROM A COUNTED RUN OF VERIFY CODE besides what its
+/// calls to the node cost (doc/consensus/claims-build.md, 4.1): the
+/// chain's `setup` for each code the run calls, the first time the check
+/// enters it, and for each 64 KiB page of memory an instance of the check
+/// holds, the chain's page (a quarter of the `setup`, rounded down).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimDraws {
+    pub setup: u64,
+    pub page: u64,
+}
+
+impl ClaimDraws {
+    /// The draws under a chain's pair.
+    pub fn of(pair: psibase::claim_gas::Pair) -> ClaimDraws {
+        ClaimDraws {
+            setup: pair.setup,
+            page: psibase::claim_gas::page(pair.setup),
+        }
+    }
+
+    /// Nothing for a code or a page: a node's own pre-check of a claim,
+    /// which has no transaction and so no pair. What it called and how
+    /// many pages it held are counted all the same.
+    pub const NOTHING: ClaimDraws = ClaimDraws { setup: 0, page: 0 };
+}
+
+/// The refusal of a run of verify code that used more than it was given:
+/// the engine stopped it, or a draw of the node was more than it had left.
+pub fn run_over() -> Error {
+    Error::caused(Cause::Gas, psibase::claim_gas::Refusal::RunOver.to_string())
+}
+
+/// WHAT THE NODE KNOWS OF THE PROOFS OF THE TRANSACTION A CONTEXT RUNS,
+/// for the one rule that asks (doc/consensus/claims-build.md, 4.2, G6: a
+/// put that changes the claim gas pair is held to the proofs of the
+/// transaction that makes it).
+#[derive(Debug, Clone, Default)]
+pub enum ProofsOf {
+    /// No transaction whose proofs this node checked is being run: the
+    /// block's start, a callback, a query, anything a node runs for
+    /// itself. Such a run changes no pair.
+    #[default]
+    Unchecked,
+    /// The transaction being run, accepted by the check of its proofs
+    /// (`BlockContext::verify_proofs`): its budget and what each claim's
+    /// run left.
+    Checked(Rc<crate::block_context::ProofsChecked>),
+    /// The rule is not this run's to ask. A node that takes the producers'
+    /// word for the proofs of a block it applies takes it for this too; and
+    /// a node's trial run of a transaction decides no block, and has no
+    /// check of its proofs in hand.
+    NotJudged,
+}
+
 /// C++ `TransactionContextImpl`.
 struct TransactionContextImpl {
     wasm_config: RefCell<WasmConfigRow>,
@@ -149,6 +203,19 @@ pub struct TransactionContext {
     /// instance is given it when it is entered and gives back what is
     /// left). `None` everywhere else: nothing is counted.
     pub fuel: Cell<Option<u64>>,
+    /// A RUN OF VERIFY CODE THAT IS COUNTED (verify mode by id): what the
+    /// node draws from `fuel` for it ([`ClaimDraws`]). Set with the gas
+    /// ([`TransactionContext::count_claim`]).
+    pub claim_draws: Cell<Option<ClaimDraws>>,
+    /// In that run: what it was given, how many codes the code that was
+    /// entered called (each drew one `setup`), and how many pages of
+    /// memory its instances held, its own and theirs (each drew one
+    /// page).
+    pub claim_given: Cell<u64>,
+    pub claim_called: Cell<u64>,
+    pub claim_pages: Cell<u64>,
+    /// The proofs of the transaction this context runs ([`ProofsOf`]).
+    pub proofs: RefCell<ProofsOf>,
     /// Time this context spent making instances, and running their start
     /// function and `start` export (measurements: `index_threads.rs`).
     pub instantiate_time: Cell<Duration>,
@@ -258,6 +325,11 @@ impl TransactionContext {
             event_start: block_context.event_count.get(),
             event_log_start: block_context.events.borrow().len(),
             fuel: Cell::new(None),
+            claim_draws: Cell::new(None),
+            claim_given: Cell::new(0),
+            claim_called: Cell::new(0),
+            claim_pages: Cell::new(0),
+            proofs: RefCell::new(ProofsOf::Unchecked),
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
             tracing,
@@ -288,6 +360,72 @@ impl TransactionContext {
             },
             this: this.clone(),
         })
+    }
+
+    /// THE NEXT RUN OF VERIFY CODE THIS CONTEXT MAKES IS COUNTED: it has
+    /// `gas` and no more, across every code it enters, and the node draws
+    /// from the same gas by `draws` (doc/consensus/claims-build.md, 4.1,
+    /// 4.4). What is left afterwards is in `fuel`: nothing left is a run
+    /// over what it was given. A run of verify code named by its id that
+    /// is not told this has no gas and ends at once.
+    pub fn count_claim(&self, gas: u64, draws: ClaimDraws) {
+        self.fuel.set(Some(gas));
+        self.claim_draws.set(Some(draws));
+        self.claim_given.set(gas);
+        self.claim_called.set(0);
+        self.claim_pages.set(0);
+    }
+
+    /// A NODE'S OWN PRE-CHECK OF A CLAIM IS COUNTED LIKE ANY RUN OF A
+    /// CLAIM'S CODE (doc/consensus/claims-build.md, 4.5). It has the
+    /// claim's action and no transaction, so no budget and no pair: it is
+    /// given the larger `limit` of the record's two pairs, which no
+    /// transaction can give one run more than, and the node draws nothing
+    /// for a code or a page (what those cost hangs on the pair). What it
+    /// used is held to a budget where the claim's transaction is checked.
+    pub fn count_pre_check(&self) -> Result<()> {
+        let record = crate::native_functions::claim_gas_record(&self.block_context.db)?;
+        let most = record.current.limit.max(record.previous.limit);
+        self.count_claim(most.saturating_add(1), ClaimDraws::NOTHING);
+        Ok(())
+    }
+
+    /// What a counted run that has ended left, apart from the pair it was
+    /// made under. `None`: the run is not counted, or it is OVER what it
+    /// was given (doc/consensus/claims-build.md, 4.4): the engine stopped
+    /// it for gas, a draw of the node was more than it had left, or it
+    /// ended, in whatever way, with nothing left. Given one more than a
+    /// limit, each of the three is so exactly where the run used more
+    /// than the limit.
+    pub fn claim_run(&self) -> Option<psibase::claim_gas::Run> {
+        let draws = self.claim_draws.get()?;
+        let left = self.fuel.get().filter(|left| *left > 0)?;
+        let (called, pages) = (self.claim_called.get(), self.claim_pages.get());
+        Some(psibase::claim_gas::Run {
+            // (what the node drew for the codes and the pages is in what
+            // the run used: it is kept apart, by their numbers)
+            counted: (self.claim_given.get() - left) - called * draws.setup - pages * draws.page,
+            called,
+            pages,
+        })
+    }
+
+    /// Draws `amount` from what a counted run has left, between two
+    /// entries of its code (while an instance runs the gas is the
+    /// instance's). A run that has less has none from here on, and is
+    /// refused as a run over its budget is: this is the node's refusal and
+    /// no abort of a service.
+    pub fn draw(&self, amount: u128) -> Result<()> {
+        let Some(left) = self.fuel.get() else {
+            return Ok(());
+        };
+        if u128::from(left) < amount {
+            self.fuel.set(Some(0));
+            self.service_abort.set(false);
+            return Err(run_over());
+        }
+        self.fuel.set(Some(left - amount as u64));
+        Ok(())
     }
 
     /// Says that what this context was made for failed: when it goes, what
@@ -915,23 +1053,43 @@ impl TransactionContext {
         action.sender = AccountNumber::default();
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        // V1 to V3, with 3.2's texts; then the limits for proofs, read
-        // from the state at this call
+        // V1 to V3, with 3.2's texts; then the limits for proofs and the
+        // claim gas pair, read from the state at this call
         let limits = crate::execution_context::check_claimed_code(db, service).and_then(|()| {
-            Ok(db.kv_get_or_default::<WasmConfigRow, _>(
+            let limits = db.kv_get_or_default::<WasmConfigRow, _>(
                 WasmConfigRow::DB,
                 &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-            )?)
+            )?;
+            // THE BUDGET OF THE CALL (claims-build.md, 4.3, "A service's
+            // question"). The code is counted as a transaction's claim
+            // is, by the same table and the same draws, under the pair in
+            // force for no block (the caller names none). It may use what
+            // the one claim of a transaction that states the whole limit
+            // may: the limit less one setup. No call can be given more by
+            // any transaction, so code that answers a claim within its
+            // budget answers a service too.
+            let pair =
+                psibase::claim_gas::in_force(&crate::native_functions::claim_gas_record(db)?, None);
+            let most = pair.limit.checked_sub(pair.setup).ok_or_else(|| {
+                Error::caused(
+                    Cause::Gas,
+                    psibase::claim_gas::Refusal::UnderSetup.to_string(),
+                )
+            })?;
+            Ok((limits, most, ClaimDraws::of(pair)))
         });
         let (ac, result) = match limits {
             Err(e) => (ac, Err(e)),
-            Ok(limits) => {
+            Ok((limits, most, draws)) => {
                 // (the caller's context comes back when this is dropped,
                 // however the call ends)
                 let _open = self.enter_verify_call(limits);
+                // One more than the limit, so that the limit is held to
+                // the unit: over is nothing left (4.4).
+                self.count_claim(most.saturating_add(1), draws);
                 // The count, then V4 (the code is admitted and compiled
                 // under the limits for proofs where it is first loaded)
-                match self
+                let (ac, result) = match self
                     .count_call(service)
                     .and_then(|()| self.get_execution_context(service))
                 {
@@ -944,7 +1102,19 @@ impl TransactionContext {
                         (ac, result.and_then(|()| self.fail_if_told()))
                     }
                     Err(e) => (ac, Err(e)),
-                }
+                };
+                // OVER THE BUDGET, whatever else the code did (returned,
+                // aborted): the node's refusal, which ends the run of the
+                // service that asked and is no answer to it.
+                let result = match result {
+                    Err(Error::Timeout) => Err(Error::Timeout),
+                    _ if self.claim_run().is_none() => {
+                        self.service_abort.set(false);
+                        Err(run_over())
+                    }
+                    other => other,
+                };
+                (ac, result)
             }
         };
         let mut atrace = ac.finish(db);
@@ -1014,6 +1184,14 @@ impl TransactionContext {
             // makes no call), and is told of this one as of an answer.
             aborting: self.aborting.replace(false),
             first_abort: self.first_abort.take(),
+            // The call's own gas and draws (`count_claim`); the caller's
+            // run is not counted this way, and has what it had again
+            // when the call ends.
+            fuel: self.fuel.take(),
+            claim_draws: self.claim_draws.take(),
+            claim_given: self.claim_given.take(),
+            claim_called: self.claim_called.take(),
+            claim_pages: self.claim_pages.take(),
         }
     }
 
@@ -1232,7 +1410,11 @@ impl TransactionContext {
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();
-        let ec = ExecutionContext::new(&self.rc(), &options, service)?;
+        // In verify mode by id the first code a check enters is the one
+        // that was named; every other is code it called, which draws its
+        // `setup` from the run (`ExecutionContext::new`).
+        let called = self.db_mode.get().verify_by_id() && !execution_contexts.borrow().is_empty();
+        let ec = ExecutionContext::new(&self.rc(), &options, service, called)?;
         execution_contexts.borrow_mut().insert(service, ec.clone());
         Ok(ec)
     }
@@ -1402,6 +1584,11 @@ struct VerifyCallOpen<'a> {
     interrupters: usize,
     aborting: bool,
     first_abort: Option<String>,
+    fuel: Option<u64>,
+    claim_draws: Option<ClaimDraws>,
+    claim_given: u64,
+    claim_called: u64,
+    claim_pages: u64,
 }
 
 impl Drop for VerifyCallOpen<'_> {
@@ -1433,6 +1620,11 @@ impl Drop for VerifyCallOpen<'_> {
         *imp.wasm_config.borrow_mut() = std::mem::take(&mut self.wasm_config);
         tc.db_mode.set(self.db_mode);
         tc.verify_made_call.set(self.verify_made_call);
+        tc.fuel.set(self.fuel);
+        tc.claim_draws.set(self.claim_draws);
+        tc.claim_given.set(self.claim_given);
+        tc.claim_called.set(self.claim_called);
+        tc.claim_pages.set(self.claim_pages);
         // What the call was told of aborts is forgotten with it. (The
         // bytes of the abort that ended it, if one did, are in
         // `abort_error` for the caller, which is told of it: `call_impl`.)

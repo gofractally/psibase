@@ -204,7 +204,7 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     assert_eq!(verifier_for(&r1.public_key()), Some(VERIFY_R1));
     assert_eq!(verifier_for(&p384.public_key()), Some(VERIFY_384));
     /// What the check of a P-384 signature needs (`VERIFY_384_NEED`).
-    const P384_NEED: u64 = 125_500_000;
+    const P384_NEED: u64 = 131_000_000;
     let budget_of = |keys: &[CheckedKey]| {
         let signed = sign_transaction(a_transaction(&head), &head, keys).unwrap();
         assert_eq!(signed.proofs.len(), keys.len());

@@ -301,33 +301,45 @@ pub fn hold_checker_code(code: &crate::CodeRow) {
 /// THEY ARE A SIGNER'S STATEMENT, NOT CONSENSUS: a node holds a
 /// transaction to the budget its header states, whatever its signer went
 /// by. EACH IS MADE BY ONE RULE ([`need_by_the_rule`]) from one figure,
-/// recorded beside it: the largest count measured for the Rust build of
-/// the verifier that the Rust node's tests store, over accepted and
-/// refused inputs (32 keys and hashes, each key in both its forms, each
-/// refused for another hash and for another key, and what is refused
-/// before the arithmetic; 8 keys for verify-bls and for verify-384), with
-/// the one call to the node an accepted check makes
-/// (doc/consensus/claims-build.md, 4.1, "Measured"; the Rust node's test
-/// `what_the_stored_checkers_use` pins the counts and holds each figure
-/// here to its measurement).
+/// recorded beside it: the most the node drew from the budget for a check
+/// by the Rust build of the verifier that the Rust node's tests store,
+/// over accepted and refused inputs (32 keys and hashes, each key in both
+/// its forms, each refused for another hash and for another key, and what
+/// is refused before the arithmetic; 8 keys for verify-bls and for
+/// verify-384). It is everything a run is held to beyond its setup: the
+/// engine's count, the one call to the node an accepted check makes, and
+/// a page for each 64 KiB of memory the checker's instance holds, AT THE
+/// DEFAULT `setup` (250,000 a page: 1 page for verify-k1, verify-r1 and
+/// verify-bls, 17 for verify-384)
+/// (doc/consensus/claims-build.md, 4.1, "Measured" and "Memory"; the Rust
+/// node's test `what_the_stored_checkers_use` pins the counts and holds
+/// each figure here to its measurement).
+///
+/// THE PAGES ARE STATED AT THE DEFAULT `setup`. A page costs a quarter of
+/// the chain's `setup`; on a chain whose `setup` is larger a check draws
+/// more for its pages than these numbers hold, and a signer there states
+/// what its checks need itself ([`crate::sign_transaction_stating`]).
 ///
 /// OPEN: a number is of the code a verifier holds today. A verifier whose
 /// code is replaced by costlier code makes transactions that state the old
 /// need fail until the number here follows.
 ///
-/// THE LARGEST COUNT MEASURED for a check by each verifier, with its call
-/// to the node: the figure its need is made from
+/// THE MOST THE NODE DREW from the budget for a check by each verifier,
+/// under the default pair: the figure its need is made from
 /// ([`need_by_the_rule`]). The Rust node's test `what_the_stored_checkers_
-/// use` holds each to its measurement, to the unit.
-pub const VERIFY_K1_MEASURED: u64 = 5_051_522;
-pub const VERIFY_R1_MEASURED: u64 = 9_488_520;
+/// use` holds each to its measurement, to the unit. Each is the largest
+/// count with its call (5,051,522; 9,488,520; 299,540,819; 96,333,284)
+/// and 250,000 for each page of the instance (1, 1, 1 and 17).
+pub const VERIFY_K1_MEASURED: u64 = 5_301_522;
+pub const VERIFY_R1_MEASURED: u64 = 9_738_520;
 /// (`verifySys`, one key)
-pub const VERIFY_BLS_MEASURED: u64 = 299_540_819;
-pub const VERIFY_384_MEASURED: u64 = 96_333_284;
+pub const VERIFY_BLS_MEASURED: u64 = 299_790_819;
+pub const VERIFY_384_MEASURED: u64 = 100_583_284;
 
-/// THE ONE RULE EVERY NEED IS MADE BY: the largest count measured for the
-/// checker, over accepted and refused inputs and with its call to the
-/// node, and 30% more, up to a multiple of 500,000. The 30% is room for
+/// THE ONE RULE EVERY NEED IS MADE BY: the most the node drew from the
+/// budget for a check by the checker, over accepted and refused inputs
+/// (its count, its call to the node and the pages of its instance), and
+/// 30% more, up to a multiple of 500,000. The 30% is room for
 /// the keys and hashes not tried and for a compiler that builds the same
 /// source otherwise: a judgement, not a bound on what a check can use.
 pub const fn need_by_the_rule(measured: u64) -> u64 {
@@ -339,11 +351,11 @@ pub const fn need_by_the_rule(measured: u64) -> u64 {
 
 /// verify-k1: 7,000,000.
 pub const VERIFY_K1_NEED: u64 = need_by_the_rule(VERIFY_K1_MEASURED);
-/// verify-r1: 12,500,000.
+/// verify-r1: 13,000,000.
 pub const VERIFY_R1_NEED: u64 = need_by_the_rule(VERIFY_R1_MEASURED);
-/// verify-bls (`verifySys`, one key): 389,500,000.
+/// verify-bls (`verifySys`, one key): 390,000,000.
 pub const VERIFY_BLS_NEED: u64 = need_by_the_rule(VERIFY_BLS_MEASURED);
-/// verify-384: 125,500,000.
+/// verify-384: 131,000,000.
 pub const VERIFY_384_NEED: u64 = need_by_the_rule(VERIFY_384_MEASURED);
 
 /// Verifiers WITH NO NEED HERE: no build of them is among the modules the
@@ -385,8 +397,9 @@ impl core::fmt::Display for NoCheckNeed {
 
 impl std::error::Error for NoCheckNeed {}
 
-/// The largest count measured for ONE check by `verifier`'s code, with its
-/// call to the node: what its need is made from. An account with no
+/// The most the node drew from the budget for ONE check by `verifier`'s
+/// code under the default pair (its count, its call to the node and the
+/// pages of its instance): what its need is made from. An account with no
 /// number above is refused, as [`check_need`] refuses it.
 pub fn check_measured(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
     match verifier {
@@ -514,9 +527,9 @@ mod tests {
     fn a_signer_states_what_the_verifier_of_each_claim_needs() {
         use crate::claim_gas::{self, Pair};
         assert_eq!(check_need(VERIFY_K1), Ok(7_000_000));
-        assert_eq!(check_need(VERIFY_R1), Ok(12_500_000));
-        assert_eq!(check_need(VERIFY_BLS), Ok(389_500_000));
-        assert_eq!(check_need(VERIFY_384), Ok(125_500_000));
+        assert_eq!(check_need(VERIFY_R1), Ok(13_000_000));
+        assert_eq!(check_need(VERIFY_BLS), Ok(390_000_000));
+        assert_eq!(check_need(VERIFY_384), Ok(131_000_000));
         for name in ["verify-br1", "verify-fn5", "verify-mld"] {
             let verifier: AccountNumber = name.parse().unwrap();
             assert_eq!(
@@ -563,7 +576,7 @@ mod tests {
         let p384 = spki(KeyType::Secp384r1, &[2; 49]);
         assert_eq!(key_check_need(&k1), Ok(VERIFY_K1_NEED));
         assert_eq!(key_check_need(&r1), Ok(VERIFY_R1_NEED));
-        assert_eq!(key_check_need(&p384), Ok(125_500_000));
+        assert_eq!(key_check_need(&p384), Ok(131_000_000));
         for no_key in [&[][..], &k1[..k1.len() - 1], b"verify-k1"] {
             assert_eq!(key_check_need(no_key), Err(NoCheckNeed::NoKeyType));
         }
@@ -583,12 +596,12 @@ mod tests {
         // verifier without a need, and nothing is stated.
         assert_eq!(
             check_needs(&[VERIFY_R1, VERIFY_K1, VERIFY_R1]),
-            Ok(vec![12_500_000, 7_000_000, 12_500_000])
+            Ok(vec![13_000_000, 7_000_000, 13_000_000])
         );
         assert_eq!(check_needs(&[]), Ok(vec![]));
         assert_eq!(
             check_needs(&[VERIFY_K1, VERIFY_384]),
-            Ok(vec![7_000_000, 125_500_000])
+            Ok(vec![7_000_000, 131_000_000])
         );
         assert_eq!(
             check_needs(&[VERIFY_K1, VERIFY_BR1, other]),
@@ -649,6 +662,33 @@ mod tests {
         );
     }
 
+    /// HOW MANY CLAIMS OF EACH VERIFIER THE DEFAULT LIMIT HOLDS, each
+    /// stated as a signer states it and with its setup: the numbers the
+    /// text gives (doc/consensus/claims-build.md, 4.1, "The numbers"). One
+    /// more of each is more than the whole limit.
+    #[test]
+    fn the_default_limit_holds_this_many_claims_of_each_verifier() {
+        use crate::claim_gas::{budget, DEFAULT_PAIR};
+        for (verifier, claims) in [
+            (VERIFY_K1, 536),
+            (VERIFY_R1, 306),
+            (VERIFY_BLS, 10),
+            (VERIFY_384, 32),
+        ] {
+            let need = check_need(verifier).unwrap();
+            assert!(
+                budget(DEFAULT_PAIR, &vec![need; claims]).is_some(),
+                "{verifier}: {claims}"
+            );
+            assert_eq!(
+                budget(DEFAULT_PAIR, &vec![need; claims + 1]),
+                None,
+                "{verifier}: {}",
+                claims + 1
+            );
+        }
+    }
+
     /// EVERY NEED IS MADE BY THE ONE RULE from the largest count measured
     /// for its verifier, which is recorded beside it: a need cannot be
     /// set by eye, and cannot drift from the rule. (The fault: three
@@ -670,10 +710,13 @@ mod tests {
         }
         // The four: the figure, and what the rule makes of it.
         for (verifier, measured, need) in [
-            (VERIFY_K1, 5_051_522, 7_000_000),
-            (VERIFY_R1, 9_488_520, 12_500_000),
-            (VERIFY_BLS, 299_540_819, 389_500_000),
-            (VERIFY_384, 96_333_284, 125_500_000),
+            // (the count with its call, and a page for each of the 1, 1,
+            // 1 and 17 pages the checker's instance holds, at the default
+            // setup: 250,000 each)
+            (VERIFY_K1, 5_051_522 + 250_000, 7_000_000),
+            (VERIFY_R1, 9_488_520 + 250_000, 13_000_000),
+            (VERIFY_BLS, 299_540_819 + 250_000, 390_000_000),
+            (VERIFY_384, 96_333_284 + 17 * 250_000, 131_000_000),
         ] {
             assert_eq!(check_measured(verifier), Ok(measured), "{verifier}");
             assert_eq!(need_by_the_rule(measured), need, "{verifier}");

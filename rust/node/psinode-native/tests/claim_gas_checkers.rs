@@ -16,12 +16,15 @@
 //! the path of a module that takes the stored one's place; `_BR1`: the
 //! module of verify-br1, which has no Rust build and is measured only so).
 //! Nothing is pinned for a module that was named, and what a signer states
-//! must cover it all the same. A count is the engine's: the
-//! module's `start` export, `psibase_alloc` for the arguments, and the
-//! check itself. It holds nothing for the calls to the node (4.1: 500 and
-//! the bytes, which the node does not charge yet); an accepted check makes
-//! one, `setRetval` with one byte, and a refused one aborts, which costs
-//! nothing.
+//! must cover it all the same. A count is the engine's (the module's
+//! `start` export, `psibase_alloc` for the arguments, and the check
+//! itself) and what the node takes for the check's calls to it (4.1: 500
+//! and the bytes): an accepted check makes one, `setRetval` with one byte,
+//! and a refused one aborts, which costs nothing. BESIDE THE COUNT THE
+//! NODE DRAWS A PAGE for each 64 KiB of memory the checker's instance
+//! holds (4.1, "Memory"; a quarter of the chain's `setup`, 250,000 under
+//! the default pair): the pages of each checker are pinned too, and what
+//! a signer states is made from the whole of what the node drew.
 //!
 //! `cargo test -p psinode-native --test claim_gas_checkers -- --nocapture`
 //! prints the table, with times. The times are of this build and this
@@ -38,7 +41,7 @@ use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
-use psinode_native::transaction_context::TransactionContext;
+use psinode_native::transaction_context::{ClaimDraws, TransactionContext};
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
@@ -70,6 +73,10 @@ const OTHER_HASH: [u8; 32] = [0x5b; 32];
 
 /// More gas than any check uses.
 const AMPLE: u64 = 1 << 40;
+
+/// What the node draws for each page of a check's instance under the
+/// default pair: a quarter of its setup.
+const PAGE: u64 = 250_000;
 
 fn account(name: &str) -> AccountNumber {
     name.parse().unwrap()
@@ -184,9 +191,12 @@ impl Chain {
     }
 
     /// One check, as the node runs verify code (`BlockContext::
-    /// verify_proof_of`: a context of its own in this mode, the action by
-    /// itself), with gas counted: in a context of its own, and then once
-    /// more in the same context, where the instance is already made.
+    /// verify_proofs`: a context of its own in this mode, the action by
+    /// itself), counted as the node counts a claim's run under the default
+    /// pair: in a context of its own, and then once more in the same
+    /// context, where the instance is already made. (The proof of
+    /// possession is no claim: a verify service called by its account. It
+    /// is run on the same engines here, and no page is drawn for it.)
     fn check(&self, mode: DbMode, action: Action) -> Check {
         let bc = BlockContext::new(
             &self.counting,
@@ -198,11 +208,20 @@ impl Chain {
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let session = bc.db.start_write(self.writer.clone()).unwrap();
-        tc.fuel.set(Some(AMPLE));
+        if mode.verify_by_id() {
+            tc.count_claim(AMPLE, ClaimDraws::of(psibase::claim_gas::DEFAULT_PAIR));
+        } else {
+            tc.fuel.set(Some(AMPLE));
+        }
         let began = Instant::now();
         let result = tc.exec_non_trx_action(0, action.clone());
         let time = began.elapsed();
-        let gas = AMPLE - tc.fuel.get().unwrap();
+        let drawn = AMPLE - tc.fuel.get().unwrap();
+        let pages = tc.claim_pages.get();
+        // (no checker here calls other code: nothing but pages is drawn
+        // beside the count)
+        assert_eq!(tc.claim_called.get(), 0);
+        let gas = drawn - pages * PAGE;
         let trace = tc.take_trace();
         let answer = match result {
             Ok(()) => Ok(trace.action_traces[0].raw_retval.clone().into()),
@@ -225,6 +244,7 @@ impl Chain {
         Check {
             answer,
             gas,
+            pages,
             again,
             time,
             instantiate,
@@ -238,9 +258,12 @@ impl Chain {
 struct Check {
     /// The return value, or the text it was refused with.
     answer: Result<Vec<u8>, String>,
-    /// What the run used, from the first operator of the instance's
-    /// `start` to the end of the check.
+    /// What the run counted, from the first operator of the instance's
+    /// `start` to the end of the check, with its calls to the node.
     gas: u64,
+    /// The 64 KiB pages of memory the check's instance held: the node drew
+    /// a page for each, beside the count.
+    pages: u64,
     /// What the same check uses on the instance once it is made (an
     /// accepted check only).
     again: Option<u64>,
@@ -720,6 +743,12 @@ fn what_the_stored_checkers_use() {
         // The same count every time, whether or not the module was
         // compiled for this run
         assert_eq!(cold.gas, accepted.gas, "{}", line.name);
+        assert_eq!(
+            (cold.pages, refused.pages),
+            (accepted.pages, accepted.pages),
+            "{}",
+            line.name
+        );
         assert_eq!(cold.again, accepted.again, "{}", line.name);
         let again = accepted.again.unwrap();
         println!(
@@ -935,13 +964,16 @@ fn what_the_stored_checkers_use() {
         sets.push(("BR1", br1, module, ecdsa_inputs(&signed_r1, &hex(R1_ORDER))));
     }
     // For each checker: its kinds of input in the order they are given,
-    // each with the least and the most it used; and the largest of all,
-    // with its call to the node.
+    // each with the least and the most it counted; the pages its instance
+    // held; and the most the node drew for one check, the count and the
+    // pages.
     let mut seen: Vec<Vec<(&str, u64, u64)>> = Vec::new();
     let mut largest: Vec<u64> = Vec::new();
+    let mut held: Vec<u64> = Vec::new();
     for (name, named, _, inputs) in &sets {
         let mut kinds: Vec<(&str, usize, u64, u64)> = Vec::new();
         let mut most = (0u64, "");
+        let mut pages = (u64::MAX, 0u64);
         for input in inputs {
             let action = verify_sys(*named, &input.hash, &input.key, &input.proof);
             let check = chain.check(DbMode::verify(), action);
@@ -958,14 +990,19 @@ fn what_the_stored_checkers_use() {
                 }
                 None => kinds.push((input.kind, 1, check.gas, check.gas)),
             }
-            // An accepted check makes one call to the node, `setRetval`
-            // with a byte (500 and the byte); a refused one aborts, which
-            // costs nothing.
-            let with_call = check.gas + if input.refused.is_none() { 501 } else { 0 };
-            if with_call > most.0 {
-                most = (with_call, input.kind);
+            // (an accepted check makes one call to the node, `setRetval`
+            // with a byte: its 500 and the byte are in the count; a
+            // refused one aborts, which costs nothing)
+            pages = (pages.0.min(check.pages), pages.1.max(check.pages));
+            let drawn = check.gas + check.pages * PAGE;
+            if drawn > most.0 {
+                most = (drawn, input.kind);
             }
         }
+        // (the same for every input: none of these checkers grows its
+        // memory by what it is given)
+        assert_eq!(pages.0, pages.1, "{name}: the pages of its instance");
+        held.push(pages.1);
         println!("    (\"{name}\", &[");
         for (kind, count, least, most) in &kinds {
             println!(
@@ -976,8 +1013,8 @@ fn what_the_stored_checkers_use() {
         }
         println!("    ]),");
         println!(
-            "{name}: the largest, with its call: {} ({})",
-            most.0, most.1
+            "{name}: {} pages; the most drawn for a check, the count and the pages: {} ({})",
+            pages.1, most.0, most.1
         );
         seen.push(kinds.iter().map(|kind| (kind.0, kind.2, kind.3)).collect());
         largest.push(most.0);
@@ -993,16 +1030,19 @@ fn what_the_stored_checkers_use() {
             println!("{}: not the stored module, nothing pinned", line.name);
         }
     }
-    for ((name, _, module, _), seen) in sets.iter().zip(&seen) {
+    for (((name, _, module, _), seen), held) in sets.iter().zip(&seen).zip(&held) {
         if module.stored {
             let pinned = SEEN.iter().find(|pinned| pinned.0 == *name).unwrap();
             assert_eq!(seen[..], *pinned.1, "{name}");
+            let pages = PAGES.iter().find(|pinned| pinned.0 == *name).unwrap();
+            assert_eq!(*held, pages.1, "{name}: the pages of its instance");
         }
     }
 
     // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE FOUR
     // (`psibase::check_need`, the library's table of verifiers) IS MADE BY
-    // ONE RULE FROM THE LARGEST COUNT MEASURED HERE, with its call
+    // ONE RULE FROM THE MOST THE NODE DREW FOR A CHECK HERE, the count
+    // with its call and the pages of the instance
     // (`psibase::need_by_the_rule`: 30% more, up to a multiple of 500,000).
     // The library records that figure beside each need
     // (`psibase::check_measured`), and for a stored module it is this
@@ -1023,7 +1063,7 @@ fn what_the_stored_checkers_use() {
                 // rule makes of this measurement, for whoever gives it one.
                 assert!(psibase::check_need(psibase::VERIFY_BR1).is_err());
                 println!(
-                    "{name}: the largest seen with its call is {largest}; by the rule a signer would state {by_the_rule}"
+                    "{name}: the most drawn for a check is {largest}; by the rule a signer would state {by_the_rule}"
                 );
                 continue;
             }
@@ -1038,21 +1078,26 @@ fn what_the_stored_checkers_use() {
             "{name}: a signer states {stated}, and a check used {largest}"
         );
         println!(
-            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}; by the rule {by_the_rule}",
+            "{name}: a signer states {stated}, {:.0}% above the most drawn for a check, {largest}; by the rule {by_the_rule}",
             (stated - largest) as f64 * 100.0 / *largest as f64,
         );
     }
 }
 
-/// What every kind of input used when this was last measured, for each
+/// The 64 KiB pages the instance of each stored module holds: what its
+/// memory is made with (none of them grows it in a check).
+const PAGES: [(&str, u64); 4] = [("K1", 1), ("R1", 1), ("BLS", 1), ("P-384", 17)];
+
+/// What every kind of input counted when this was last measured, for each
 /// stored module: the kinds in the order they are given, each with the
-/// least and the most. (The run prints these lines, with how many inputs
-/// of the kind there were.)
+/// least and the most. An accepted check has its one call to the node in
+/// it (501). (The run prints these lines, with how many inputs of the
+/// kind there were.)
 #[rustfmt::skip]
 const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
     ("K1", &[
-        ("accepted, key compressed", 4_958_923, 5_051_021), // 32
-        ("accepted, key uncompressed", 4_801_515, 4_893_613), // 32
+        ("accepted, key compressed", 4_959_424, 5_051_522), // 32
+        ("accepted, key uncompressed", 4_802_016, 4_894_114), // 32
         ("refused: another hash, key compressed", 4_957_723, 5_049_821), // 32
         ("refused: another hash, key uncompressed", 4_800_315, 4_892_413), // 32
         ("refused: another key, compressed", 4_957_723, 5_049_821), // 32
@@ -1063,8 +1108,8 @@ const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
         ("refused: a key that is no point", 174_820, 174_820), // 1
     ]),
     ("R1", &[
-        ("accepted, key compressed", 9_407_844, 9_488_019), // 32
-        ("accepted, key uncompressed", 9_297_611, 9_377_786), // 32
+        ("accepted, key compressed", 9_408_345, 9_488_520), // 32
+        ("accepted, key uncompressed", 9_298_112, 9_378_287), // 32
         ("refused: another hash, key compressed", 9_406_647, 9_486_822), // 32
         ("refused: another hash, key uncompressed", 9_296_414, 9_376_589), // 32
         ("refused: another key, compressed", 9_406_647, 9_486_822), // 32
@@ -1075,7 +1120,7 @@ const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
         ("refused: a key that is no point", 130_014, 130_014), // 1
     ]),
     ("BLS", &[
-        ("accepted", 299_540_318, 299_540_318), // 8
+        ("accepted", 299_540_819, 299_540_819), // 8
         ("refused: another hash", 299_539_091, 299_539_091), // 8
         ("refused: another key", 299_539_091, 299_539_091), // 8
         ("refused: the key uncompressed", 14_164, 14_164), // 1
@@ -1084,8 +1129,8 @@ const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
         ("refused: a key outside the group", 11_661_148, 11_661_148), // 1
     ]),
     ("P-384", &[
-        ("accepted, key compressed", 96_332_783, 96_332_783), // 8
-        ("accepted, key uncompressed", 94_069_293, 94_069_293), // 8
+        ("accepted, key compressed", 96_333_284, 96_333_284), // 8
+        ("accepted, key uncompressed", 94_069_794, 94_069_794), // 8
         ("refused: another hash, key compressed", 96_331_607, 96_331_607), // 8
         ("refused: another hash, key uncompressed", 94_068_066, 94_068_066), // 8
         ("refused: another key, compressed", 96_331_607, 96_331_607), // 8
@@ -1097,14 +1142,15 @@ const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
     ]),
 ];
 
-/// What each line of the table used when this was last measured: an
+/// What each line of the table counted when this was last measured: an
 /// accepted check with the instance's `start`, the same check on the
-/// instance once made, the refused check. A stored module that is built
+/// instance once made (each with its one call to the node, 501), the
+/// refused check. A stored module that is built
 /// again changes them.
 const PINNED: [[u64; 3]; 5] = [
-    [4_993_608, 4_992_021, 4_992_408],
-    [9_449_153, 9_447_566, 9_447_956],
-    [299_540_318, 299_538_731, 299_539_091],
-    [299_539_544, 299_537_957, 299_538_193],
-    [96_332_783, 96_331_196, 96_331_607],
+    [4_994_109, 4_992_522, 4_992_408],
+    [9_449_654, 9_448_067, 9_447_956],
+    [299_540_819, 299_539_232, 299_539_091],
+    [299_540_045, 299_538_458, 299_538_193],
+    [96_333_284, 96_331_697, 96_331_607],
 ];

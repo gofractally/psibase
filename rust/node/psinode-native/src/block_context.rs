@@ -16,7 +16,7 @@
 //!
 //! The production side (plan T23) is `call_start_block`, `push_transaction`,
 //! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
-//! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
+//! `verify_proofs`; `callRun` and `callTimer` are in `run_queue.rs`.
 //! Not ported: a producer's deferral of a transaction whose code is
 //! not compiled yet (this node compiles where it runs). A producer does
 //! defer a transaction the block has no room for the events of
@@ -175,6 +175,70 @@ struct VerifyTokenData {
     context: Checksum256,
 }
 
+/// WHAT THE CHECK OF A TRANSACTION'S PROOFS LEAVES of a transaction it
+/// accepted ([`BlockContext::verify_proofs`]; doc/consensus/
+/// claims-build.md, 4.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProofsChecked {
+    /// The transaction's id.
+    pub id: Checksum256,
+    /// The gas the transaction stated under the pair it is held to: what
+    /// its sender is billed, whatever its runs used.
+    pub gas: u64,
+    /// The transaction's `claimBudget`.
+    pub budget: u16,
+    /// For each claim in the order of the claims, what its run left: a put
+    /// of the transaction that changes the claim gas pair is held to them
+    /// (4.2, G6).
+    pub runs: Vec<psibase::claim_gas::Run>,
+}
+
+/// WHAT A NODE REMEMBERS OF ITS OWN PRE-CHECKS OF CLAIMS
+/// (doc/consensus/claims-build.md, 4.5): for the token of a run that
+/// accepted and called no other code, what the run left. A check that is
+/// handed the token takes the run from here and holds the claim to its
+/// budget by it; a token this process does not remember stands for
+/// nothing, and the claim is run. The node's own matter: nothing of it
+/// leaves the process.
+fn claim_runs(
+) -> std::sync::MutexGuard<'static, std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>
+{
+    static RUNS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>,
+    > = std::sync::OnceLock::new();
+    RUNS.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// More pre-checks than a node has waiting; beyond it the memory starts
+/// over, and the claims whose runs are forgotten are run where they are
+/// checked.
+const CLAIM_RUNS_MAX: usize = 1 << 16;
+
+/// Remembers what the pre-check that left `token` used.
+pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
+    let mut runs = claim_runs();
+    if runs.len() >= CLAIM_RUNS_MAX {
+        runs.clear();
+    }
+    runs.insert(*token, run);
+}
+
+/// B1 (doc/consensus/claims-build.md, 4.3): a transaction with no claim
+/// states the budget 0, under whatever pair (the library's `run_limit`
+/// for no claim, which looks at no pair).
+fn check_no_claim_budget(budget: u16) -> std::result::Result<(), psibase::claim_gas::Refusal> {
+    psibase::claim_gas::run_limit(psibase::claim_gas::DEFAULT_PAIR, budget, 0).map(|_| ())
+}
+
+/// Forgets every pre-check this process remembers: what a node that is
+/// started again remembers. Every claim is then run where it is checked,
+/// whatever token comes with it.
+pub fn forget_claim_runs() {
+    claim_runs().clear();
+}
+
 pub struct BlockContext {
     pub system_context: Rc<SystemContext>,
     pub db: Rc<Database>,
@@ -217,6 +281,10 @@ pub struct BlockContext {
     /// The hash of the chain's limits for proofs in this context's state
     /// (`claim_run_context`). Initialized on first use
     proof_limits_id: Cell<Option<Checksum256>>,
+    /// The transactions whose proofs were checked for this block and which
+    /// it has not run yet, by their ids in the order they were given
+    /// ([`BlockContext::proofs_checked`]).
+    checked_proofs: RefCell<std::collections::VecDeque<(Checksum256, Rc<ProofsChecked>)>>,
 
     /// Set by a block producer around a transaction it took from its queue
     /// (`ForkDb::push_transaction`): such a transaction is put off to a
@@ -455,6 +523,7 @@ impl BlockContext {
             removed_code: RefCell::new(BTreeSet::new()),
             services_change_due: Cell::new(false),
             proof_limits_id: Cell::new(None),
+            checked_proofs: RefCell::default(),
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
@@ -1697,131 +1766,272 @@ impl BlockContext {
         Ok(session.write_revision(block_id)?)
     }
 
-    /// Verifies proof `i` of a transaction by running the claim's service
-    /// in `verify` mode. `token`: a verify token from `call_preverify`; a
-    /// matching one skips the verification.
-    pub fn verify_proof(
+    /// The id of the block a transaction names and what its keys signed
+    /// (C++ `BlockContext::signedHashOf`): not its id but the hash over
+    /// the id of the block it names and its id ([`psibase::signed_hash`]).
+    /// The block's id is the row of the record of recent blocks at the
+    /// slot `tapos.refBlockIndex`, read from the state this check runs on.
+    /// No row there: the transaction names no block of this chain.
+    fn named_block_of(
         &self,
-        trx: &Rc<SignedTransaction>,
-        i: usize,
-        error_context: Option<&BlockContext>,
-        token: &Checksum256,
-    ) -> (TransactionTrace, Result<()>) {
-        self.verify_proof_limited(trx, i, None, error_context, token)
+        ref_block_index: u8,
+        id: &Checksum256,
+    ) -> Result<(Checksum256, Checksum256)> {
+        let Some(row) = self.db.kv_get::<nt::RecentBlockRow, _>(
+            nt::RecentBlockRow::DB,
+            &nt::recent_block_key(ref_block_index),
+        )?
+        else {
+            return Err(Error::msg(psibase::NAMES_NO_BLOCK));
+        };
+        Ok((row.blockId, psibase::signed_hash(&row.blockId, id)))
     }
 
-    /// T23. `verifyProof` with its `watchdogLimit` argument: a producer
-    /// bounds the verification of a proof it took from its queue
-    /// (`ForkDb::pushTransaction`, `proof-timeout-ms`).
-    pub fn verify_proof_limited(
-        &self,
-        trx: &Rc<SignedTransaction>,
-        i: usize,
-        watchdog_limit: Option<std::time::Duration>,
-        error_context: Option<&BlockContext>,
-        token: &Checksum256,
-    ) -> (TransactionTrace, Result<()>) {
-        self.verify_proof_of(
-            trx.transaction.bytes(),
-            &trx.proofs,
-            i,
-            watchdog_limit,
-            error_context,
-            token,
-        )
-    }
-
-    /// What the keys of the packed `transaction` signed (C++
-    /// `BlockContext::signedHashOf`): not its id but the hash over the id
-    /// of the block it names and its id ([`psibase::signed_hash`]). The
-    /// block's id is the row of the record of recent blocks at the slot
-    /// `tapos.refBlockIndex`, read from the state this check runs on. No
-    /// row there: the transaction names no block of this chain.
+    /// What the keys of the packed `transaction` signed
+    /// ([`named_block_of`](Self::named_block_of)).
     pub fn signed_hash_of(&self, transaction: &[u8], id: &Checksum256) -> Result<Checksum256> {
         let slot = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
             .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
             .tapos
             .refBlockIndex;
-        let Some(row) = self
-            .db
-            .kv_get::<nt::RecentBlockRow, _>(nt::RecentBlockRow::DB, &nt::recent_block_key(slot))?
-        else {
-            return Err(Error::msg(psibase::NAMES_NO_BLOCK));
-        };
-        Ok(psibase::signed_hash(&row.blockId, id))
+        Ok(self.named_block_of(slot, id)?.1)
     }
 
-    /// The same for a transaction that is in a block's sections: the
-    /// packed transaction and its entry of the proofs section, borrowed.
-    /// The verify service is given what the keys signed
-    /// ([`signed_hash_of`](Self::signed_hash_of)), the claim and the proof
-    /// in its action; nothing else of the transaction reaches it.
-    pub fn verify_proof_of(
+    /// THE CHECK OF ALL THE PROOFS OF ONE TRANSACTION, UNDER ITS BUDGET
+    /// (doc/consensus/claims-build.md, 4.3): the one function every node
+    /// path asks, for every transaction, also one with no claim. It is
+    /// made on a context at the state of the start of the block. In this
+    /// order, the first that fails refusing the transaction:
+    ///
+    /// * B1: with no claim and no proof it states the budget 0, and is
+    ///   accepted here. Nothing else is asked of it: no key signed it for
+    ///   a block and no run of it is held to a pair, so the block it names
+    ///   is not looked up (whether it names one is the rule of the service
+    ///   that runs it, and the first transactions of a chain name none);
+    /// * B0: for every other, the block the transaction names is held;
+    /// * B0a: it has as many proofs as claims;
+    /// * B2: the gas it states, under the pair in force at the block it
+    ///   names, covers one `setup` for each claim;
+    /// * B3: each claim in the order of the claims: its code is found and
+    ///   run (3.2), given what the budget leaves after the setups, `R`,
+    ///   and one more, so that `R` is held to the unit: a run that ends
+    ///   with nothing left is over, whatever else it did;
+    /// * B4: what the runs used, added up, is at most `R`.
+    ///
+    /// Each run is counted on the engines that count a claim's gas, and
+    /// the node draws from the same gas what its calls cost, the `setup`
+    /// of each code it calls and the page of each 64 KiB of memory its
+    /// instances hold (4.1). The texts of B1, B2, B4 and of a run over are
+    /// the library's (`claim_gas::Refusal`).
+    ///
+    /// `tokens`: for each claim what a pre-check of this node left
+    /// (`call_preverify`), zeros for none; a token that stands for the run
+    /// (3.2, 4.5) and whose run this process remembers is held to the
+    /// budget by what that run used, and the code is not run again.
+    /// `watchdog_limit`: a producer's own time limit for one proof
+    /// (`proof-timeout-ms`), which decides no block.
+    ///
+    /// The traces are of the claims whose code was run, in their order;
+    /// where the transaction is refused the last has the error.
+    pub fn verify_proofs(
         &self,
         transaction: &[u8],
         proofs: &[Vec<u8>],
-        i: usize,
         watchdog_limit: Option<std::time::Duration>,
         error_context: Option<&BlockContext>,
-        token: &Checksum256,
-    ) -> (TransactionTrace, Result<()>) {
+        tokens: &[Checksum256],
+    ) -> (Vec<TransactionTrace>, Result<ProofsChecked>) {
+        use psibase::claim_gas;
         let id = psibase::sha256(transaction);
-        let mut trace = TransactionTrace {
-            action_traces: Vec::new(),
-            error: None,
-            cause: None,
-        };
-        let result = (|| -> Result<()> {
+        let mut traces = Vec::new();
+        // Whether the failure is in the last trace already (a claim's run)
+        let mut traced = false;
+        let result = (|| -> Result<ProofsChecked> {
             self.check_active()?;
-            let signed = self.signed_hash_of(transaction, &id)?;
-            let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
-                return Err(Error::msg("proofs and claims must have same size"));
+            let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
+                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+            let budget = body.tapos.claimBudget;
+            let refused =
+                |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
+            // B1, and nothing more of a transaction with no claim and no
+            // proof
+            if body.claims.is_empty() && proofs.is_empty() {
+                check_no_claim_budget(budget).map_err(refused)?;
+                return Ok(ProofsChecked {
+                    id,
+                    gas: 0,
+                    budget,
+                    runs: Vec::new(),
+                });
+            }
+            // B0
+            let (named, signed) = self.named_block_of(body.tapos.refBlockIndex, &id)?;
+            // B0a
+            check(
+                proofs.len() == body.claims.len(),
+                "proofs and claims must have same size",
+            )?;
+            // The pair the transaction is held to: the one in force at the
+            // block it names, whose number is the first 4 bytes of its id.
+            let named = u32::from_be_bytes([named[0], named[1], named[2], named[3]]);
+            let record = crate::native_functions::claim_gas_record(&self.db)?;
+            let pair = claim_gas::in_force(&record, Some(named));
+            // B2
+            let limit = claim_gas::run_limit(pair, budget, proofs.len()).map_err(refused)?;
+            let mut checked = ProofsChecked {
+                id,
+                gas: claim_gas::gas(pair.limit, budget),
+                budget,
+                runs: Vec::with_capacity(proofs.len()),
             };
-            if *token != [0u8; 32] {
-                // V1 to V3 are made whatever the token is: they read THIS
-                // state, and what the token must equal is made from what
-                // they find (claims-build.md, 3.2).
-                crate::execution_context::check_claimed_code(&self.db, act.service)?;
-                if let Some(context) = self.claim_run_context(act.service, false)? {
-                    let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
-                        success: true,
-                        mode: RunMode::VERIFY,
-                        action: act.clone(),
-                        context,
-                    }));
-                    if expected == *token {
-                        // The run is not made again: this node made it, with
-                        // these arguments, on this code under these limits,
-                        // and it called no other code.
-                        return Ok(());
+            let draws = crate::transaction_context::ClaimDraws::of(pair);
+            // B3
+            for i in 0..proofs.len() {
+                let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
+                    return Err(Error::msg("proofs and claims must have same size"));
+                };
+                let token = tokens.get(i).copied().unwrap_or_default();
+                let run = match self.remembered_run(&act, &token)? {
+                    Some(run) => run,
+                    None => {
+                        let (trace, run) = self.run_claim(act, limit, draws, watchdog_limit);
+                        traces.push(trace);
+                        traced = run.is_err();
+                        run?
                     }
+                };
+                if run.used(pair) > u128::from(limit) {
+                    return Err(refused(claim_gas::Refusal::RunOver));
                 }
+                checked.runs.push(run);
             }
-            let t = TransactionContext::new(
-                &self.rc(),
-                Rc::new(SignedTransaction::default()),
-                DbMode::verify(),
-            );
-            if let Some(limit) = watchdog_limit {
-                t.set_watchdog(limit);
+            // B4 (no run is over the limit, so the sum fits its 128 bits)
+            let together: u128 = checked.runs.iter().map(|run| run.used(pair)).sum();
+            if together > u128::from(limit) {
+                return Err(refused(claim_gas::Refusal::TogetherOver));
             }
-            let mut result = t.exec_non_trx_action(0, act);
-            if result.is_ok() && !t.subjective_data.borrow().is_empty() {
-                result = Err(Error::msg("proof called a subjective service"));
-            }
-            if result.is_err() {
-                t.set_failed();
-            }
-            trace = t.take_trace();
-            result
+            Ok(checked)
         })();
         if let Err(e) = &result {
-            crate::error::fail_trace(&mut trace, &e);
-            if let Some(error_context) = error_context {
-                let _ = error_context.call_on_transaction(&id, &trace);
+            if !traced {
+                let mut trace = TransactionTrace {
+                    action_traces: Vec::new(),
+                    error: None,
+                    cause: None,
+                };
+                crate::error::fail_trace(&mut trace, e);
+                traces.push(trace);
+            }
+            if let (Some(error_context), Some(trace)) = (error_context, traces.last()) {
+                let _ = error_context.call_on_transaction(&id, trace);
             }
         }
+        (traces, result)
+    }
+
+    /// The run a token stands for, where it stands for one and this
+    /// process remembers what the run used. V1 to V3 are made whatever the
+    /// token is: they read THIS state, and what the token must equal is
+    /// made from what they find (claims-build.md, 3.2).
+    fn remembered_run(
+        &self,
+        act: &Action,
+        token: &Checksum256,
+    ) -> Result<Option<psibase::claim_gas::Run>> {
+        if *token == [0u8; 32] {
+            return Ok(None);
+        }
+        crate::execution_context::check_claimed_code(&self.db, act.service)?;
+        let Some(context) = self.claim_run_context(act.service, false)? else {
+            return Ok(None);
+        };
+        let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
+            success: true,
+            mode: RunMode::VERIFY,
+            action: act.clone(),
+            context,
+        }));
+        if expected != *token {
+            return Ok(None);
+        }
+        // The run is not made again: this node made it, with these
+        // arguments, on this code under these limits, and it called no
+        // other code.
+        Ok(claim_runs().get(token).copied())
+    }
+
+    /// One claim's code run under the budget: given `limit` and one more,
+    /// in a context of its own in verify mode by id. Its trace, and what
+    /// the run left or the claim's refusal.
+    fn run_claim(
+        &self,
+        act: Action,
+        limit: u64,
+        draws: crate::transaction_context::ClaimDraws,
+        watchdog_limit: Option<std::time::Duration>,
+    ) -> (TransactionTrace, Result<psibase::claim_gas::Run>) {
+        let t = TransactionContext::new(
+            &self.rc(),
+            Rc::new(SignedTransaction::default()),
+            DbMode::verify(),
+        );
+        if let Some(limit) = watchdog_limit {
+            t.set_watchdog(limit);
+        }
+        // (`limit` itself where one more does not fit 64 bits)
+        t.count_claim(limit.saturating_add(1), draws);
+        let mut result = t.exec_non_trx_action(0, act);
+        if result.is_ok() && !t.subjective_data.borrow().is_empty() {
+            result = Err(Error::msg("proof called a subjective service"));
+        }
+        // OVER (4.4, `claim_run`), whatever else the run did. A producer's
+        // own time limit is told apart: it declines the transaction and
+        // says nothing of the budget.
+        let run = t.claim_run();
+        if run.is_none() && !matches!(result, Err(Error::Timeout)) {
+            result = Err(crate::transaction_context::run_over());
+        }
+        if result.is_err() {
+            t.set_failed();
+        }
+        let mut trace = t.take_trace();
+        let result = result.map(|()| run.expect("a run that is not over"));
+        if let Err(e) = &result {
+            crate::error::fail_trace(&mut trace, e);
+        }
         (trace, result)
+    }
+
+    /// THE PROOFS OF A TRANSACTION THIS CONTEXT IS TO RUN WERE CHECKED AND
+    /// ACCEPTED ([`verify_proofs`](Self::verify_proofs), on a context at
+    /// the state of the start of this block): what the check left is the
+    /// transaction's when it runs, for the put that changes the claim gas
+    /// pair (4.2, G6). Said before the transaction is pushed or the
+    /// block's transactions are executed; a transaction of which nothing
+    /// was said runs as one whose proofs were not checked, and changes no
+    /// pair.
+    pub fn proofs_checked(&self, checked: ProofsChecked) {
+        self.checked_proofs
+            .borrow_mut()
+            .push_back((checked.id, Rc::new(checked)));
+    }
+
+    /// What is known of the proofs of the transaction `id`, which this
+    /// context runs next.
+    fn proofs_of(&self, id: &Checksum256) -> crate::transaction_context::ProofsOf {
+        use crate::transaction_context::ProofsOf;
+        let mut checked = self.checked_proofs.borrow_mut();
+        // (in the order they were given, which is the order they run in)
+        if let Some(at) = checked.iter().position(|(given, _)| given == id) {
+            let (_, checked) = checked.remove(at).expect("found above");
+            return ProofsOf::Checked(checked);
+        }
+        if self.received.get() && !self.system_context.verifies_transaction_proofs() {
+            // A node that takes the producers' word for the proofs of the
+            // blocks it applies
+            return ProofsOf::NotJudged;
+        }
+        ProofsOf::Unchecked
     }
 
     /// A producer adds a transaction to the block it is building.
@@ -2052,6 +2262,7 @@ impl BlockContext {
 
             let result = {
                 let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
+                *t.proofs.borrow_mut() = self.proofs_of(&id);
                 let outcome = (|| -> Result<Vec<Vec<u8>>> {
                     t.exec_transaction()?;
                     // It ran to the end although it was deferred:
