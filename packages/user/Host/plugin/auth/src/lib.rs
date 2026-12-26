@@ -4,6 +4,7 @@ use psibase_plugin_workspace_hack as _;
 mod bindings;
 use bindings::*;
 
+mod cookie;
 mod helpers;
 use helpers::*;
 
@@ -13,10 +14,11 @@ use crate::bindings::{
     host::{
         client::api as CallContext,
         db::store::{Bucket, Database, DbMode, StorageDuration},
+        types::types::{Error, PluginId},
     },
     supervisor::bridge::{
         intf as Supervisor,
-        types::{BodyTypes, Header, HttpRequest},
+        types::{BodyTypes, Error as BridgeError, Header, HttpRequest, HttpResponse},
     },
 };
 
@@ -34,41 +36,76 @@ fn bucket_id(user: &str) -> String {
     format!("query_tokens-{}", user)
 }
 
-fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
-    HttpRequest {
-        uri: format!(
-            "{}/{}",
-            CallContext::get_app_url(app),
-            endpoint.trim_start_matches('/')
-        ),
+/// A POST of `json` to `uri` with the browser's credentials, as the
+/// supervisor answers it.
+fn post_json(uri: &str, json: &str) -> Result<HttpResponse, BridgeError> {
+    let req = HttpRequest {
+        uri: uri.to_string(),
         method: "POST".to_string(),
         headers: vec![Header {
             key: "Content-Type".to_string(),
             value: "application/json".to_string(),
         }],
-        body: Some(BodyTypes::Json(body)),
+        body: Some(BodyTypes::Json(json.to_string())),
+    };
+    Supervisor::send_request(&req, true)
+}
+
+/// This plugin's own failures: the code is the place in this list.
+const COOKIE_NOT_SET: u32 = 0;
+
+/// A failure of this plugin's own, with its code and its words.
+fn own_error(code: u32, message: String) -> Error {
+    Error {
+        code,
+        producer: PluginId {
+            service: "host".to_string(),
+            plugin: "auth".to_string(),
+        },
+        message,
     }
 }
 
-const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
-const SET_HOST_COOKIE_PATH: &str = "/common/set-host-cookie";
+/// The supervisor and this plugin's store, as `cookie` asks for them.
+struct Bridge;
 
-fn session_cookie_body(value: &str, max_age: u64) -> String {
-    format!(
-        r#"{{"name": "SESSION", "value": "{}", "maxAge": {}, "httpOnly": true}}"#,
-        value, max_age
-    )
-}
+impl cookie::Node for Bridge {
+    type Failed = Error;
 
-fn set_active_query_token(query_token: &str, app: &str, user: &str) {
-    let req = post_to_app(
-        app,
-        SET_HOST_COOKIE_PATH,
-        session_cookie_body(query_token, COOKIE_MAX_AGE),
-    );
-    Supervisor::send_request(&req, true).unwrap();
+    fn app_url(&mut self, app: &str) -> String {
+        CallContext::get_app_url(app)
+    }
 
-    Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&query_token.to_string()));
+    fn post(&mut self, uri: &str, json: &str) -> Result<u32, Error> {
+        post_json(uri, json)
+            .map(|answer| answer.status)
+            .map_err(|failed| Error {
+                code: failed.code,
+                producer: PluginId {
+                    service: failed.producer.service,
+                    plugin: failed.producer.plugin,
+                },
+                message: failed.message,
+            })
+    }
+
+    fn kept(&mut self, user: &str, app: &str) -> Option<String> {
+        Bucket::new(DB, &bucket_id(user))
+            .get(app)
+            .map(|t| psio::from_pssz::<String>(&t).unwrap())
+    }
+
+    fn keep(&mut self, user: &str, app: &str, token: &str) {
+        Bucket::new(DB, &bucket_id(user)).set(app, &psio::to_pssz(&token.to_string()));
+    }
+
+    fn forget(&mut self, user: &str, app: &str) {
+        Bucket::new(DB, &bucket_id(user)).delete(app);
+    }
+
+    fn not_set(&mut self, words: String) -> Error {
+        own_error(COOKIE_NOT_SET, words)
+    }
 }
 
 /// Asks the node to retire `token` (gofractally/psibase#2328): from then on
@@ -98,16 +135,16 @@ fn remove_active_query_token(app: &str, user: &str) {
         retire_token(&token);
     }
 
-    let req = post_to_app(app, SET_HOST_COOKIE_PATH, session_cookie_body("", 0));
-    Supervisor::send_request(&req, true).unwrap();
+    let (uri, body) = cookie::session_cookie(&CallContext::get_app_url(app), "", 0);
+    post_json(&uri, &body).unwrap();
 
     Bucket::new(DB, &bucket_id(user)).delete(&&app);
 }
 
 impl Api for HostAuth {
-    fn set_session(user: String, app: String, token: String) {
+    fn set_session(user: String, app: String, token: String) -> Result<bool, Error> {
         check_caller(&["host"], "set-session@host:auth/api");
-        set_active_query_token(&token, &app, &user);
+        cookie::set_session(&mut Bridge, &user, &app, &token)
     }
 
     fn clear_session(user: String, app: String) {

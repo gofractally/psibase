@@ -762,6 +762,20 @@ add_test(
         -p login-prompt --test invited
 )
 
+# host:login's own test (packages/user/Host/plugin/login/tests/kept_token.rs): a log-in where the
+# node no longer takes the token kept for the app (the token dropped, the log-in signed anew
+# once), where it refuses the new one too, and where the app's cookie door answers otherwise or
+# is not reached. It includes `src/kept_token.rs` and host:auth's `src/cookie.rs` and links
+# nothing of the components' bindings, so the one test target is named (`--test kept_token`), as
+# for the login prompt above. No entry ran either plugin before.
+add_test(
+    NAME plugin-host-login-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p host-login --test kept_token
+)
+
 # ---------------------------------------------------------------------------
 # The Rust node (the workspace rust/node) against the C++ build of this
 # commit: `ctest -L rust-node`. rust/node/psinode/NOTES.md, section "CI", says
