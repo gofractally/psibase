@@ -99,6 +99,13 @@
 //! - A key in a DEFINER's answer was never settled here: it counts only
 //!   while its id is that of the code a verifier allowed for its type
 //!   holds (`claims_meet`).
+//! - A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are
+//!   keys have the same key bytes, whatever code each names. (A claim is
+//!   an id and a key: one key under two ids would be two claims, and its
+//!   one holder two approvals.) Such a list is refused as a record
+//!   (`validate`), and a definer's answer that is one is refused whole: it
+//!   does not become the record, and while the definer is named no claims
+//!   meet it (`claims_meet`).
 //!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`) or anything sent
@@ -910,7 +917,9 @@ pub mod read {
 
     /// The members of `record`'s account: the stored ones, or the
     /// definer's answer, read to `MAX_DEFINED` members. A definer's
-    /// answer is taken as it is; counts that cannot be met are never met.
+    /// answer is taken as it is; counts that cannot be met are never met,
+    /// and an answer that holds one key twice is met by no claims
+    /// (`claims_meet`).
     pub fn set_of(record: &Record) -> MemberSet {
         match record.definer {
             None => MemberSet {
@@ -1092,6 +1101,7 @@ pub mod service {
     const NEEDS_CONTROL: &str = "changing who controls the account needs its control rule";
     const DEFINED: &str = "only the definer of this account's members may change them";
     const NEW_KEY: &str = "a new key must name the code a verifier allowed for its type holds now";
+    const KEY_TWICE: &str = "the same key is a member twice";
 
     // What the direct path keeps while it asks: the accounts being asked
     // about (outermost first) and how many questions the outermost check
@@ -1221,6 +1231,12 @@ pub mod service {
             .filter(|member| member.level == APPROVE)
             .collect();
         if needed == 0 || claims.is_empty() || approvers.len() < needed {
+            return false;
+        }
+        // A DEFINER'S ANSWER THAT HOLDS ONE KEY TWICE IS REFUSED WHOLE: no
+        // claims meet it, also not those of its other members. (A stored
+        // record never holds one: `validate`.)
+        if defined && one_key_twice(&set.members) {
             return false;
         }
         stack.push(account.value);
@@ -1383,6 +1399,20 @@ pub mod service {
         )
     }
 
+    /// Whether one key is two of `members`: two members that are keys
+    /// have the same key bytes, whatever code each names. A claim is an id
+    /// and a key, so such a key would be two claims, and its one holder
+    /// two approvals.
+    fn one_key_twice(members: &[Member]) -> bool {
+        let mut keys = members.iter().filter_map(|member| member.key.as_ref());
+        while let Some(key) = keys.next() {
+            if keys.clone().any(|other| other.rawData == key.rawData) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn validate(account: AccountNumber, members: &[Member], needed: u8, control: u8) {
         check(members.len() <= MAX_MEMBERS, "too many members");
         let mut approvers = 0;
@@ -1421,6 +1451,9 @@ pub mod service {
                 approvers += 1;
             }
         }
+        // (the same claim twice was refused above, as a member named
+        // twice; this is one key under two ids)
+        check(!one_key_twice(members), KEY_TWICE);
         check(approvers >= 1, "a record has at least one approver");
         check(
             needed >= 1 && needed as usize <= approvers,

@@ -42,9 +42,19 @@ pub fn public(key: &SigningKey) -> Vec<u8> {
         .to_vec()
 }
 
-pub fn claim(key: &SigningKey) -> Claim {
+/// The claim a transaction carries for `key`, and the form a member that
+/// is this key is stored in. Its 8 bytes are THE ID OF THE CODE the key
+/// type's checker account holds on this chain now, read from the chain as
+/// a signer reads it (doc/consensus/claims-build.md, 3.3 and 3.4): never
+/// the checker account's number, which names no code.
+pub fn claim(chain: &Chain, key: &SigningKey) -> Claim {
+    let checker = psibase::verifier_for(&public(key)).unwrap();
+    let code = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(checker))
+        .unwrap()
+        .expect("the checker of the key's type holds code on this chain");
     Claim {
-        service: psibase::verifier_for(&public(key)).unwrap(),
+        service: AccountNumber::new(u64::from_le_bytes(code_id(&code.codeHash))),
         rawData: public(key).into(),
     }
 }
@@ -67,7 +77,7 @@ pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transa
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(k)).collect(),
+        claims: keys.iter().map(|k| claim(chain, k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
     tx.tapos.claimBudget = chain.signature_budget(keys.len());
@@ -166,10 +176,10 @@ pub fn member(account: AccountNumber, level: u8) -> Member {
     }
 }
 
-pub fn key_member(key: &SigningKey, label: &str) -> Member {
+pub fn key_member(chain: &Chain, key: &SigningKey, label: &str) -> Member {
     Member {
         account: None,
-        key: Some(claim(key)),
+        key: Some(claim(chain, key)),
         level: APPROVE,
         label: label.into(),
     }
@@ -258,7 +268,7 @@ pub fn role_over(
     ok(push(
         chain,
         vec![
-            set_record(name, vec![key_member(&first, "")], 1, 1, false),
+            set_record(name, vec![key_member(chain, &first, "")], 1, 1, false),
             accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
         ],
         &[],
@@ -473,7 +483,10 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
     role_with(
         &chain,
         mixed,
-        vec![key_member(&shared, "the key"), member(ALICE, APPROVE)],
+        vec![
+            key_member(&chain, &shared, "the key"),
+            member(ALICE, APPROVE),
+        ],
         2,
         2,
         false,
@@ -2273,7 +2286,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
         set(approvers(&[account!("nobody")]), 1, 1),
         "does not exist",
     );
-    let mut viewing_key = key_member(&key(9), "k");
+    let mut viewing_key = key_member(&chain, &key(9), "k");
     viewing_key.level = VIEW;
     refused(
         set(vec![member(ALICE, APPROVE), viewing_key], 1, 1),
@@ -2281,7 +2294,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     let both = Member {
         account: Some(ALICE),
-        key: Some(claim(&key(9))),
+        key: Some(claim(&chain, &key(9))),
         level: APPROVE,
         label: String::new(),
     };
@@ -2305,7 +2318,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     let k = key(9);
     refused(
         set(
-            vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
+            vec![key_member(&chain, &k, "hardware key"), member(ALICE, VIEW)],
             1,
             1,
         ),
@@ -2313,7 +2326,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     assert!(record_of(&chain, fresh).is_none());
     // A key member acts on the direct path.
-    ok(set(vec![key_member(&k, "hardware key")], 1, 1));
+    ok(set(vec![key_member(&chain, &k, "hardware key")], 1, 1));
     ok(push(
         &chain,
         vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
@@ -2582,7 +2595,7 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
     let k = key(81);
     let team = account!("hideteam");
     let mut members = approvers(&[ALICE, BOB, CAROL]);
-    members.push(key_member(&k, "a key"));
+    members.push(key_member(&chain, &k, "a key"));
     role_with(&chain, team, members, 1, 3, false);
     let auth_of_team = || {
         accounts::Wrapper::push(&chain)

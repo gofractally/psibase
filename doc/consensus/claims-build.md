@@ -512,8 +512,9 @@ Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) 
 (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which moves with
 the other node's half, and those tests still form claims that name an account: they move
 with it. Of `auth-multi` the service is built; everything else of its package that forms
-or shows a member's key (its plugin, its terminal side, its pages, its query service, the
-service's own tests in the tester) has NOT moved (below). Not built: `verify-br1` (it has
+or shows a member's key (its plugin, its terminal side, its pages, its query service) has
+NOT moved (below); its own tests in the tester are mended, compiled and not run. Not
+built: `verify-br1` (it has
 a C++ build only), the relay (below, with step 5), and every service in C++. (Names: the
 package `Credentials` is the account `credential`, and `AuthRecover` is the account
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.)
@@ -556,6 +557,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
+| `auth-multi`: `propose` and `approve` | which keys brought an approval (one number for each claim, `claim_number`), so that two members' approvals by one key count once; not who approved | none asked: the number is over the 8 bytes and the key ("one key, two ids", below) |
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
@@ -693,10 +695,11 @@ Whoever may replace that code replaces the check of every open credential and, f
 account under `auth-recover`, of all three of its keys (the account's key, a key being
 set, the recovery key). That is the chain's authority, as before this set, and it is NOT
 the pair rule: "no upload by anyone can reach a stored key" is true of `auth-sig` and of
-a key in an `auth-multi` record, not of these two (nor of a key in a definer's answer to
-`auth-multi`, below).
+a key in an `auth-multi` record that this build of the service wrote (nothing made
+before it is carried over: this set starts on a new chain), not of these two (nor of a
+key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 13 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 14 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -724,6 +727,33 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   - a stored key moves to the code its checker's account holds now by a `setRecord` that
     names it with that id (other 8 bytes: a new key), and from then it cannot be given
     the id it had.
+- The bound and the three costs written for `auth-sig`'s holds (above) hold for
+  `auth-multi`'s too. Any account can make it hold whatever a flagged checker of a key's
+  type holds now, by a first record on itself, at most 32 keys an action; the hold stays
+  when the key leaves the record or a definer is named; nothing is released. And a
+  stored key under code its checker's account holds no more moves only by the control
+  rule (the `setRecord` just said), not by its one holder.
+- A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are keys have the
+  same key bytes, whatever code each names (`validate`; refused with `the same key is a
+  member twice`). A claim is an id and a key, so one key under two ids is two claims,
+  and its one holder would be two approvals. FOUND by the second reading: members were
+  told apart by whole claims, so a key came in a second time under the id of a second
+  checker of its type, or, once its checker's account held other code, under the id of
+  that code beside the id it was stored with. A DEFINER's answer that holds a key twice
+  is refused WHOLE: it does not become the record (`setDefiner` aborts, as for every
+  answer `validate` refuses), and while the definer is named no claims meet it, also not
+  those of its other members (`claims_meet`: the answer is no, not an abort, so an
+  account that has this one as a member is still decided by its other members). The
+  approvals of a proposal are of members that are accounts and are counted as before.
+- ONE KEY, TWO IDS, WHERE THE MEMBERS ARE ACCOUNTS: FOUND by reading while that mend was
+  built; NOT SETTLED, not built, shown by no test. The service counts each claim for one
+  member, and counts two members' approvals of a proposal once where one key brought
+  both (`claim_number`); both tell claims apart by the 8 bytes and the key together. Two
+  member ACCOUNTS whose own auth service stores the same key under two ids (one settled
+  before the checker's account was given other code, one after) are therefore two
+  approvals by that key's one holder: in a transaction of the account that carries both
+  claims, and as two approvals of a proposal. Told apart by the key's bytes alone they
+  would count once (fewer approvals, never more).
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -734,10 +764,10 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
 - Whoever forms such a member's key takes the id from the list of 3.4 (`/common/checkers`)
   for a new key, and from the record for one that stays. NOT MOVED: the package's plugin
   and its terminal side form a member's key from a checker account's NAME, its query
-  service answers a key's 8 bytes as an account's name, its pages carry that text, and
-  the service's own tests in the tester form keys and claims the same way. Against this
-  service every key they form is refused with the rule's text, so through them no key
-  can be made a member, and nothing wrong is stored, until they move with 3.4.
+  service answers a key's 8 bytes as an account's name, and its pages carry that text.
+  Against this service every key they form is refused with the rule's text, so through
+  them no key can be made a member, and nothing wrong is stored, until they move with
+  3.4. (The service's own tests in the tester are mended: "shown by no test yet".)
 
 **The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
@@ -757,8 +787,10 @@ still goes by the account. So every reader of a claim's 8 bytes has moved, or re
 outright, before this set joins:
 
 - the other node's half of 3.1 and 3.2, and the C++ builds of the services above;
-- `setcode` with `holdCode`: `auth-sig` can settle no key on a chain whose `setcode` has
-  none, and the C++ build has none yet;
+- `setcode` with `holdCode`: on a chain whose `setcode` has none `auth-sig` can settle no
+  key, and `auth-multi` can take no member that is a key (no record with a key can be
+  set, an account's first record included: `settle_keys` ends in `holdCode`). The C++
+  build has none yet;
 - `auth-multi` by the rule above (its service has moved; its clients, which have not,
   are with the last item of this list);
 - the relay's four places (below), or the relay refusing every claim until step 5;
@@ -852,7 +884,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 13), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 14), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -886,19 +918,33 @@ one set of members to every `authSet`).
     change of the record; another key under the stored id, and no claim, approve
     nothing. Two of two keys: one claim is not enough, both are.
 12. `auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker`. A definer
-    answers three keys. The one under the code `verify-k1` holds approves. The one under
+    answers four keys. The one under the code `verify-k1` holds approves. The one under
     code that accepts everything, and a P-256 key under the code of the unflagged
-    `verify-br1`, pass the node's check and approve nothing. After `verify-k1` is given
-    other code the first key approves no more, under the id the definer answers (its
-    code is still stored, held for the key the record once had) or under the new one.
+    `verify-br1`, pass the node's check and approve nothing. A K1 key under the code of
+    `verify-r1`, which is a checker of this chain and of another type of key, approves
+    nothing (that code takes no proof for such a key, so the node refuses the proof too;
+    what is shown is the service's answer). After `verify-k1` is given other code the
+    first key approves no more, under the id the definer answers (its code is still
+    stored, held for the key the record once had) or under the new one.
 13. `auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record`. Three
     definers in turn, each handing the account to the next. The answer with a key under
     code that accepts everything is refused with the rule's text; so is the answer with
     the key the record had before a definer was named, under the id it had then, once
     `verify-k1` holds other code; the answer with keys under the code `verify-k1` and
     `verify-r1` hold now becomes the record, both codes are held, and the key signs.
+14. `auth_multi_refuses_one_key_as_two_members_whatever_code_each_names`. On this chain
+    `verify-br1` carries the flag (here a module that accepts everything), so a P-256 key
+    has two checkers; the key under the second one's code alone is taken and that code
+    held. The one key under both ids is refused with `the same key is a member twice`,
+    as an account's first record and beside the stored key by the control rule. A
+    definer that answers it twice, beside a key it answers once: that key's claim
+    approves nothing, and the answer does not become the record; handed to a definer
+    that answers the same without the second of the two, the key approves. Then
+    `verify-k1` is given other code, and the stored key named again under the id of
+    that code, beside itself, is refused. Nothing of it is stored or held.
 
-How each of 8 to 13 was seen to fail. Run against the module built from the service as
+How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
+against the module built from the service as
 it was before this part: 8, no hold (`held(.., "auth-multi", ..)` false); 9, all six
 stored, twice each; 10, the node refused the stored key's proof after the change, `the
 claim names code this chain does not hold`; 12, the definer's key under code that
@@ -907,6 +953,14 @@ fail there: the service compared whole claims before too. It fails, with 10 and 
 where a fault is put into the service that counts a claim by its key alone. A second
 fault, every key asked for a current checker whether it is in the record or not, fails
 10 alone, where the record is set again with the key as it is.
+
+14 was run against the module as it was before its rule (the module of 8 to 13): the key
+under both ids was stored, as a first record and beside the stored key; the definer's
+answer that holds it twice approved by the key it holds once, and became the record; the
+stored key was taken a second time under the id of the code held now. The fourth key of
+12 did NOT fail there: the id was asked for the key's own type from the start. It fails
+where a fault is put into the service that asks whether the id is that of ANY checker's
+code, of whatever type of key.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -937,8 +991,21 @@ Said above and shown by no test yet:
 - of `auth-multi`: a member that is an ACCOUNT whose own auth service is `auth-multi`
   with a definer (the same function, entered again; not run); a P-384 key (`verify-384`
   has no stored module); a hold taken in a chain's first block, before `init` (shown for
-  `setcode` and `auth-sig`); the service's own tests, which run in the tester and still
-  form a member's key and a claim from the checker account's name: they move with it.
+  `setcode` and `auth-sig`); a definer's key counting again under the new id once the
+  definer answers the id of the code its checker's account holds now; a `setRecord` that
+  is proposed and carried out later (its keys are settled when it runs, by what the
+  checkers' accounts hold then);
+- `auth-multi`'s own tests, which run in the tester
+  (`packages/system/MultiAuth/service/src/tests.rs`, `tests/invites.rs`): MENDED BY
+  READING AND COMPILED, NOT RUN. Their `claim(chain, key)` takes the id of the code the
+  key type's checker account holds on the test chain, read from the chain's code row as
+  a signer reads it, for a transaction's claim and for a member that is a key alike.
+  Before, it took the checker account's number, and every `setRecord` with a member that
+  is a key was refused by the rule. They cannot be run where this part was built: the
+  first whole build of the joined tree on the Linux build machine runs them. By reading,
+  the packages the tester boots carry the C++ builds of `setcode` (no `holdCode`: every
+  record with a key ends there) and of `auth-sig` (not moved to ids: the key of a member
+  that is an account), so these tests wait for those two as well ("Before it joins").
 
 The tests' helper `run_naming` puts a transaction to the chain whatever the node said of
 its proofs, so that the auth service's own answer shows beside the node's. No node does
@@ -953,7 +1020,8 @@ The stored modules were rebuilt in the commits that changed their sources (each
 (`packages/system/Credentials/service/build.sh`). None holds a folder path of the
 machine that built it. With `auth-multi`'s part: `auth-multi` 305,811 bytes (299,827
 built from the service as it was), new among the stored modules
-(`packages/system/MultiAuth/service/build.sh`); no folder path either.
+(`packages/system/MultiAuth/service/build.sh`); no folder path either. With the second
+reading's mend of it (one key, one member): 306,074.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
