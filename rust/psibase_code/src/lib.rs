@@ -322,6 +322,14 @@ mod tests {
         }
     }
 
+    /// A module-like run of bytes of a length: it compresses, and not to
+    /// nothing.
+    fn module_of(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| ((i * 31) ^ (i / 97) ^ (i >> 11)) as u8)
+            .collect()
+    }
+
     /// The modules stored for the node's tests: real services, of 64 KiB
     /// to 300 KiB.
     fn stored_modules() -> Vec<(String, Vec<u8>)> {
@@ -343,6 +351,66 @@ mod tests {
         modules.sort();
         assert!(modules.len() >= 15, "{} stored modules", modules.len());
         modules
+    }
+
+    /// THE WINDOW IS FITTED TO THE MODULE: the smallest of 2^16 and 2^18
+    /// to 2^24 that holds all of it. A module of exactly what a window
+    /// holds has that window, one byte more has the next, and what no
+    /// window holds has the widest. (The same edges as numbers, and the
+    /// bits a stream begins with, are in
+    /// doc/consensus/vectors/code-window.json, which a test of
+    /// `psibase_code_c` reads: this crate has no reader of JSON.)
+    #[test]
+    fn the_window_is_the_smallest_that_holds_the_module() {
+        assert_eq!(code_window_bits(0), 16);
+        assert_eq!(code_window_bits(1), 16);
+        let mut most_before = 0;
+        for bits in [16u8, 18, 19, 20, 21, 22, 23, 24] {
+            let holds = (1usize << bits) - 16;
+            assert_eq!(code_window_bits(holds), bits, "{holds} bytes");
+            assert_eq!(
+                code_window_bits(most_before + 1),
+                bits,
+                "one byte more than the window before"
+            );
+            most_before = holds;
+        }
+        // Never 2^17, and never past the widest.
+        assert_eq!(code_window_bits((1 << 17) - 16), 18);
+        assert_eq!(code_window_bits((1 << 24) - 15), 24);
+        assert_eq!(code_window_bits(usize::MAX), 24);
+
+        // The streams state it: at each edge that a test can afford, with
+        // both compressors, and the module comes back.
+        for (len, bits) in [
+            (0usize, 16u8),
+            (1, 16),
+            ((1 << 16) - 16, 16),
+            ((1 << 16) - 15, 18),
+            ((1 << 18) - 16, 18),
+            ((1 << 18) - 15, 19),
+        ] {
+            let module = module_of(len);
+            for code in [compress_code(&module), compress_code_quick(&module)] {
+                assert_eq!(stated_window(&code), Some(bits), "{len} bytes");
+                assert_eq!(
+                    stored_module(&code, len as u32).as_ref(),
+                    Ok(&module),
+                    "{len}"
+                );
+            }
+        }
+        // (the wider edges with the quick compressor alone)
+        for (len, bits) in [((1usize << 20) - 16, 20u8), ((1 << 20) - 15, 21)] {
+            let module = module_of(len);
+            let code = compress_code_quick(&module);
+            assert_eq!(stated_window(&code), Some(bits), "{len} bytes");
+            assert_eq!(
+                stored_module(&code, len as u32).as_ref(),
+                Ok(&module),
+                "{len}"
+            );
+        }
     }
 
     /// Every stored module: it comes back as it was, its stream states the
