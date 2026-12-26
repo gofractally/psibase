@@ -131,7 +131,7 @@ fn deliver(
     cx.host_mut().in_alloc = false;
     let ptr = match made.map_err(Error::from)? {
         Some(ptr) => ptr,
-        None => return Err(Error::caused(Cause::Stack, "stack overflow")),
+        None => return Err(Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW)),
     };
     // The memory is looked up again: the export may have grown it
     let mut memory = cx.memory();
@@ -1671,7 +1671,7 @@ fn call_impl(
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
         Cause::Stack,
-        "stack overflow",
+        psizam::engine::STACK_OVERFLOW,
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
