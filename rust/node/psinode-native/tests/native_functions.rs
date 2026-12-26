@@ -1767,14 +1767,21 @@ fn a_node_that_applies_a_block_drops_a_callbacks_failure_that_began_in_its_calle
 
     // A NODE WHOSE OWN `cb` ABORTS. The failure is dropped: the
     // transaction is answered what the block recorded, and the node
-    // agrees with the block.
+    // agrees with the block. THAT THE NODE RAN ITS OWN CODE FOR THE CALL,
+    // AND THAT THE RUN FAILED, is in the node's own trace: the error at
+    // the call is that code's abort, beside the recorded answer. (A node
+    // that did not run the call at all would agree with the block too.)
     assert_eq!(direct.apply(&block), Ok(id_here));
     assert_eq!(direct.answer(), told_ok());
+    assert_eq!(direct.error_at_the_call().as_deref(), Some("mine"));
 
     // A NODE WHOSE OWN `cb` IS TOLD OF AN ABORT AND ABORTS IN ITS TURN.
-    // The same: the failure of the call is this node's own business.
+    // The same: the failure of the call is this node's own business. The
+    // error at the call is "no": the node's code aborted with the bytes
+    // it was told, which are those of the abort of the chain's `aborts`.
     assert_eq!(nested.apply(&block), Ok(id_here));
     assert_eq!(nested.answer(), told_ok());
+    assert_eq!(nested.error_at_the_call().as_deref(), Some("no"));
 }
 
 /// THE SAME WHERE THE SERVICE CALLED IS TOLD OF AN ABORT AND RETURNS. A
