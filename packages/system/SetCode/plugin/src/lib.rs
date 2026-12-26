@@ -77,3 +77,159 @@ impl Authorized for SetcodePlugin {
 }
 
 bindings::export!(SetcodePlugin with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bindings::host::types::types::PluginId;
+    use std::cell::RefCell;
+
+    /// WHAT AN APP THAT IS NOT A CALLER IS ANSWERED: these words and no
+    /// others. They are written out here, not taken from what is tested.
+    const NOT_A_CALLER: &str =
+        "authorized.graphql is for the Workshop and Explorer apps (the code an account holds): \
+         no other app is answered";
+
+    /// The kind of that refusal: its number among this plugin's errors.
+    fn not_a_caller() -> u32 {
+        Error::from(ErrorType::NotAQueryCaller).code
+    }
+
+    /// The apps the query is for, as the host names the app that calls:
+    /// Workshop's page asks directly; Explorer's plugin asks for Explorer's
+    /// own page.
+    const CALLERS: [&str; 2] = ["workshop", "explorer"];
+
+    /// Callers the query is not for, as the host names the app that calls:
+    /// another app, the app this plugin lets in elsewhere (`packages`, for
+    /// staging code), this plugin's own app (it has no page), the account
+    /// page and the dock's, the sign-in page, the host's own plugins,
+    /// transact, nobody, and names that only look like a caller's.
+    const OTHER_APPS: [&str; 13] = [
+        "shop",
+        "packages",
+        "setcode",
+        "accounts",
+        "home",
+        "supervisor",
+        "host",
+        "transact",
+        "",
+        "workshop2",
+        "Workshop",
+        "explorer/view",
+        " explorer",
+    ];
+
+    /// What is asked: the query Workshop's page sends, no text at all, and
+    /// text that is no query. None of it is this plugin's to read.
+    const QUERIES: [&str; 3] = [
+        r#"{ code(account: "alice") { codeHash } }"#,
+        "",
+        "{ not a query",
+    ];
+
+    /// What the played service answers.
+    const ANSWER: &str = r#"{"data":{"code":{"codeHash":"c0de"}}}"#;
+
+    /// The query `query` asked by the app `sender`, the host answering the
+    /// service's part as `service` says. With it, every text the host was
+    /// given to post.
+    fn asked(
+        sender: &str,
+        query: &str,
+        service: Result<&str, &str>,
+    ) -> (Result<String, Error>, Vec<String>) {
+        let posted = RefCell::new(Vec::new());
+        let answer = graphql_through(sender, query, |text| {
+            posted.borrow_mut().push(text.to_string());
+            match service {
+                Ok(answer) => Ok(answer.to_string()),
+                Err(message) => Err(Error {
+                    code: 7,
+                    producer: PluginId {
+                        service: "host".to_string(),
+                        plugin: "http".to_string(),
+                    },
+                    message: message.to_string(),
+                }),
+            }
+        });
+        (answer, posted.into_inner())
+    }
+
+    /// THE FAULT THIS CATCHES: the query answered to any app (it was: the
+    /// call had no check of who asks), so that an app the person only has
+    /// open has its own text posted to this service as that person and is
+    /// handed the answer. And the other way: a rule that refuses the two
+    /// apps the call is for, or that changes what they ask.
+    #[test]
+    fn the_query_is_answered_to_workshop_and_explorer_and_to_no_other_app() {
+        // All that was wrong, and not the first: an app that was answered,
+        // one refused under another kind, by another plugin's name or in
+        // other words, one for whom the service was asked anything.
+        let mut wrong = Vec::new();
+        for app in OTHER_APPS {
+            for query in QUERIES {
+                let (answer, posted) = asked(app, query, Ok(ANSWER));
+                match answer {
+                    Ok(_) => wrong.push(format!("{query:?} was ANSWERED to {app:?}")),
+                    Err(why) => {
+                        let said = (
+                            why.code,
+                            why.producer.service.as_str(),
+                            why.producer.plugin.as_str(),
+                            why.message.as_str(),
+                        );
+                        if said != (not_a_caller(), "setcode", "plugin", NOT_A_CALLER) {
+                            wrong.push(format!("{query:?}, to {app:?}, was refused as {said:?}"));
+                        }
+                    }
+                }
+                if !posted.is_empty() {
+                    wrong.push(format!(
+                        "{query:?}, for {app:?}, was posted to the service {} time(s)",
+                        posted.len()
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        for app in CALLERS {
+            for query in QUERIES {
+                let (answer, posted) = asked(app, query, Ok(ANSWER));
+                assert_eq!(
+                    answer.map_err(|why| why.message),
+                    Ok(ANSWER.to_string()),
+                    "{query:?}, to {app:?}"
+                );
+                // Once, and as it was given: the text is the service's to
+                // read, whatever it is.
+                assert_eq!(posted, [query], "{query:?}, for {app:?}");
+            }
+        }
+    }
+
+    /// THE FAULT THIS CATCHES: a failure of the service, or of the host on
+    /// the way to it, said to a caller as anything but itself (as the
+    /// refusal of a caller, or as an answer).
+    #[test]
+    fn what_the_service_refuses_a_caller_is_handed_on_as_it_was_said() {
+        for app in CALLERS {
+            let (answer, posted) = asked(app, QUERIES[0], Err("the node did not answer"));
+            let why = answer.expect_err("the service failed");
+            assert_eq!(
+                (
+                    why.code,
+                    why.producer.service.as_str(),
+                    why.producer.plugin.as_str(),
+                    why.message.as_str()
+                ),
+                (7, "host", "http", "the node did not answer"),
+                "{app:?}"
+            );
+            assert_eq!(posted, [QUERIES[0]], "{app:?}");
+        }
+    }
+}
