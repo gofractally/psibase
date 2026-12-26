@@ -834,8 +834,11 @@ each point with its exact refusal texts and says what of it is built):
   the pages it grows by, each once. It is accepted only where its budget covers the
   whole. The page is 64 KiB whatever the host's own pages are. A run that cannot pay for
   a page is over its limit like one that runs out of count. A table's elements are
-  bounded by the limits for proofs and are not charged. (`page` of the vector file; the
-  measurement behind the quarter, and what it is not, in `claims-build.md`, 4.1.)
+  not charged, and what a run is granted of them is bounded on every chain: code has
+  one table at the most, and the limits for proofs allow it 8,192 elements at the
+  most, a ceiling of their own (`claims-build.md`, 4.1, "Tables", with what such a
+  table costs a node). (`page` of the vector file; the measurement behind the
+  quarter, and what it is not, in `claims-build.md`, 4.1.)
 - One rule wherever a checker's code runs. The code a service asks to check a claim
   (`call` with the flag value 3) is counted in the same way and may use what one claim of
   a transaction can be given at most: `L - setup`. Over that the node refuses, which ends

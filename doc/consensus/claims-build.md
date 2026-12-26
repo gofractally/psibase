@@ -3348,7 +3348,8 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     ceilings every table has and before the floor of the stack. The limits for
     transactions keep the ceiling of 65,536
     (`a_chain_holds_its_limits_for_proofs_to_512_pages`; the row of a state delta, the
-    header and the file each in the test of its own door).
+    header and the file each in the test of its own door). (The limits for proofs
+    have a second ceiling of their own, for the elements of a table: "Tables", below.)
   - A MISSING ROW HAS ONE MEANING WHEREVER THE NODE READS IT: the default of ITS TABLE
     (`WasmConfigRow::default_for(table)`, read by `native_functions::wasm_config_of` and
     by nothing else). For the limits for proofs that is what a claim's code is admitted
@@ -3401,12 +3402,67 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     pages a counted unit of such code buys more of a node's time than the weight was
     set for. OWED: the table of that figure at each size up to 512 pages on both
     hosts, written with the numbers as they are measured again.
-- **Tables.** A verify module's tables are bounded by the limits for proofs
-  (`max_table_elements`, 8,192 by default, for each table at its making and through every
-  `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
-  allow, filled by a segment, added about 1 µs to an instance of 512 pages (28.8 µs for
-  27.6 µs, below), which is within `setup`. Filling a table by the code's own operators
-  is counted by the element (above).
+- **Tables.** NO CHARGE IS MADE FOR A TABLE'S ELEMENTS, AND WHAT A RUN CAN BE GRANTED OF
+  THEM IS BOUNDED: 8,192 ELEMENTS AN INSTANCE, ON EVERY CHAIN. A `table.grow` costs the
+  operator's weight whatever it asks ("A grow", above), and filling a table by the
+  code's own operators is counted by the element (above). What bounds the elements:
+  - CODE HAS ONE TABLE AT THE MOST. It is admission's own rule and no member of the
+    limits: a second table and a table that is imported are refused for every code,
+    whatever the limits say (`native WASM permits one table and one memory`, `native
+    WASM permits function imports only`; the member that counts a module's tables has
+    a ceiling of 1 besides). An instance is of one module, so it has one table.
+  - THE TABLE HOLDS `max_table_elements` OF THE LIMITS FOR PROOFS AT THE MOST, where
+    it is made (a module whose table declares more as its least size is not admitted:
+    `native WASM exceeds max_table_elements: 8193 is more than 8192`) and through
+    every grow (a grow past it is answered -1 and changes nothing). A table never
+    shrinks, so that is the most one instance is ever granted.
+  - THE LIMITS FOR PROOFS ALLOW A TABLE 8,192 ELEMENTS AT THE MOST: A CEILING OF THEIR
+    OWN, like that of their pages, and it is the default of the member. DECIDED 26
+    December by the conductor, an engineering settlement: a limit, not a price (BUILT
+    in the Rust node program: `PROOF_TABLE_ELEMENTS_CEILING` and `check_limits` of
+    `native_functions`). Limits for proofs that allow more are refused wherever a node
+    takes limits from (4.3, "Where limits are held"), in words of their own: `wasm
+    configuration for proofs: max_table_elements is 8193, above its ceiling of 8192`.
+    It is asked after the ceilings every table has and after the proofs' ceiling of
+    the pages, and before the floor of the stack. The limits for transactions keep
+    the ceiling of every table of limits, 65,536 (4.3).
+
+  So the bound is no figure of one chain: under no limits a state can hold is an
+  instance of a claim's code granted more than 8,192 elements, 64 KiB of table. A code
+  that code calls by its id is another instance, with a table of its own, and draws a
+  `setup` of its own the first time the check enters it.
+
+  WHY 8,192 AND NO MORE: WHAT AN UNCHARGED TABLE COSTS A NODE, MEASURED. One host
+  (x86-64 Linux), a release build, before the ceilings and under limits built by hand
+  (`measure_a_table_grown_by_one_grow` of `rust/node/psizam/tests/engine.rs`): an
+  instance whose start function grows its table of one element to the number by one
+  `table.grow`, made, started and ended, beside the same instance with a grow of
+  nothing, on the engine of a claim's run without a pool and from the pool; the
+  medians of 201.
+
+  | Elements | Engine | The whole, µs | With a grow of nothing, µs | More, µs | ns an element |
+  |---|---|---|---|---|---|
+  | 8,192 | without a pool | 5.8 | 3.1 | 2.7 | 0.33 |
+  | 8,192 | from the pool | 3.9 | 1.8 | 2.1 | 0.26 |
+  | 65,536 | without a pool | 21.1 | 3.0 | 18.1 | 0.28 |
+  | 65,536 | from the pool | 78.2 | 1.7 | 76.5 | 1.17 |
+  | 1,048,576 | without a pool | 370.2 | 3.1 | 367.1 | 0.35 |
+
+  On that host and build a unit of the four stored checkers takes 0.022 ns (BLS) to
+  0.077 ns (P-384), by `what_the_stored_checkers_use` run the same way, so `setup`,
+  1,000,000 units, is worth 22 to 77 µs there. A table of 8,192 elements is then
+  worth 27,000 to 123,000 units, 3% to 12% of `setup`: the kind of cost the `setup`
+  pays for, like making the instance. One of 65,536, which the ceiling of every table
+  allows, is worth 235,000 to 3,480,000 units, from a quarter of `setup` to three and
+  a half times it; one of 1,048,576, which that ceiling was before, 5 to 17 times.
+  Neither is within `setup`, and the same bytes as memory are charged by the page.
+  THE FIGURES ARE OF ONE HOST AND ONE BUILD; no second host was measured for this.
+  (Filled by a segment where it is made, a table of 8,192 added about 1 µs to an
+  instance of 512 pages on the host of "The numbers", below: 28.8 µs for 27.6 µs.)
+  The tests: `the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further`
+  of the engine's tests for the first two, and for the ceiling
+  `a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements` and the test of
+  each other place limits enter a state (4.8, 37).
 - **What this does not cover.** It is the budget of verify code only. The run of a
   transaction's actions, of a query or of any other service is billed by time, elsewhere,
   and holds its memory by its own limits; a producer's claim (a listed verify service) is
@@ -4406,7 +4462,8 @@ node asks them is below ("What a check costs a node").
     of the three the native node program written in C++ has the first, and the other
     two follow). The check is `native_functions::check_limits`: the count of execution
     memories, every member's ceiling, for the limits for proofs the ceiling of their
-    pages (512: 4.1, "Memory", "The limits for proofs"), the floor of the stack, in
+    pages (512: 4.1, "Memory", "The limits for proofs") and then that of their table's
+    elements (8,192: 4.1, "Tables"), the floor of the stack, in
     that order, in the same words wherever it is asked. (The function ends with two
     questions more, those of admission's first stage, in its words: at most 65,536
     pages, and a stack that fits a signed 32-bit number. NEITHER CAN FAIL WHERE IT
@@ -4415,11 +4472,14 @@ node asks them is below ("What a check costs a node").
     every node has to give the same words: limits with two faults are refused in the
     words of the one asked first. So no stack with 65,537 pages is refused for its
     pages, no stack with no execution memory for its memories, and for proofs no
-    stack with 513 pages for the pages
-    (`limits_are_not_written_with_less_stack_than_an_entry_costs`). The lines of the
-    native node program written in C++ ask in the same order and the same words, as
-    they are written; of the four questions it lacks the ceiling of the pages for
-    proofs. Limits come into a state a
+    stack with 513 pages for the pages and no stack with a table of 8,193 elements
+    for the table
+    (`limits_are_not_written_with_less_stack_than_an_entry_costs`); and for proofs 513
+    pages with a table of 8,193 elements are refused for the pages
+    (`a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements`). The lines of
+    the native node program written in C++ ask in the same order and the same words,
+    as they are written; of the five questions it lacks the two ceilings of the
+    limits for proofs, of their pages and of their table. Limits come into a state a
     node runs code under by three ways, and each asks it:
     1. A SERVICE'S WRITE of the row, of either table, and a row of a state delta
        (above).
@@ -6062,6 +6122,33 @@ BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase
     file) holds the list of those six lines to the recorded files: every line it
     names is in the file it names. (Seen failing with one line of the list changed.)
 
+BUILT, the bound on the elements of a claim's table (4.1, "Tables"):
+
+37. `the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further`
+    (`rust/node/psizam/tests/engine.rs`): two tables, a table that is imported, and
+    both, are refused for a claim under the default limits, under every member at its
+    ceiling, and under limits whose own member would allow two tables; a table made
+    with 8,193 elements is no code under the default; and on the engine of a claim's
+    run without a pool and from the pool a table of one element is granted 8,191
+    more, refused one more (and a grow of 2^32 - 1), granted a grow of nothing, and a
+    grow of 8,192 in one step is refused whole. (Seen failing with the engine's limit
+    one element too high: the grow of one more is granted, `left: 8192, right: -1`;
+    and with the first pass letting two tables by: such a module gets as far as the
+    question of its entry point.)
+38. The ceiling of the limits for proofs:
+    `a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements` (a service's
+    write: 8,192 and 8,191 taken, 8,193 and 65,536 refused in the proofs' words,
+    65,537 in the words of every table's ceiling, 513 pages with 8,193 elements in
+    the words of the pages; the limits for transactions take 8,193 and 65,536; and
+    the default of the member is 8,192 in both tables); a stack of nothing with a
+    table of 8,193 in `limits_are_not_written_with_less_stack_than_an_entry_costs`;
+    the row of a state delta in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`; two lines of
+    the header's list in `tests/replaced_change.rs` (8,193, and 65,536), which three
+    tests read; and the state of a snapshot file in the node program's
+    `tests/light_records.rs`. (Seen failing with the ceiling not built, each of them:
+    8,193 was taken.)
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
@@ -6120,7 +6207,10 @@ step, from this text and the vector files:
   THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
   NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers
   48 and 24), in the order and the words of the Rust check, of whose questions it lacks
-  the ceiling of the pages for proofs. B2a TO B2d ARE NOT IN IT, nor is the check of the
+  the two ceilings of the limits for proofs: that of their pages (512) and that of their
+  table's elements (8,192: 4.1, "Tables"), NEITHER BUILT there. Until they are, that
+  program takes limits for proofs with more of either, which the Rust node program
+  refuses. B2a TO B2d ARE NOT IN IT, nor is the check of the
   limits a header announces, of a snapshot's, or of the node's own state. Until it is
   built, that program takes a put of limits with a stack under the floor, which the
   Rust node program refuses: a block with such a put is refused by the one program and

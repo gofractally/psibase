@@ -2042,6 +2042,20 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
         "513 pages for transactions"
     );
+    // And to a table of 8,192 elements (4.1, "Tables"); the limits for
+    // transactions with more are taken.
+    let mut wasm = nt::WasmConfigRow::default();
+    let proofs_key = psio::to_key(&nt::WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE));
+    wasm.vmOptions.max_table_elements = 8_193;
+    assert_eq!(
+        refused(proofs_key, psio::to_pssz(&wasm)),
+        "state delta: native table 6: wasm configuration for proofs: max_table_elements is \
+         8193, above its ceiling of 8192"
+    );
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "a table of 8,193 elements for transactions"
+    );
     // A status row whose head's header has three more places, each
     // holding nothing: a reader that skips reads it as a status row whose
     // head has the id of its header packed again. The strict reader of

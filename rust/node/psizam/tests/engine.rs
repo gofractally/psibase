@@ -1318,6 +1318,124 @@ fn claim_engines() -> [(&'static str, Runtime<()>); 2] {
     ]
 }
 
+/// THE ELEMENTS A CLAIM'S RUN CAN BE GRANTED ARE BOUNDED BY THE LIMITS FOR
+/// PROOFS (doc/consensus/claims-build.md, 4.1, "Tables"). A table's
+/// elements are not charged: a `table.grow` costs the operator's weight
+/// whatever it asks. What bounds them is that code has ONE TABLE AT THE
+/// MOST, which is admission's own rule and no member of the limits (a
+/// second table, and a table that is imported, are refused whatever the
+/// limits say), and that the one table holds `max_table_elements` of the
+/// limits at the most, where it is made and through every grow. A table
+/// never shrinks, so that is the most one instance is ever granted. And
+/// the limits for proofs allow no more than the default of the member,
+/// 8,192, on any chain: a ceiling of their own, which the node holds
+/// wherever it takes limits from (its `check_limits`, and the test
+/// `a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements`).
+///
+/// Under the default limits, on the engine of a claim's run without a
+/// pool and with one: a table made with one element is granted the 8,191
+/// more that the limit allows and holds 8,192; the next grow, of one, is
+/// refused (-1) and the table is as it was; a grow of nothing is granted.
+/// A grow that would pass the limit in one step is refused whole. And a
+/// module whose table is MADE larger than the limit is no code.
+#[test]
+fn the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further() {
+    use psizam::admission::{admit_for_a_claim, Stage};
+    // One table at the most, under any limits: the default ones, every
+    // member at its ceiling, and limits no state can hold (two tables
+    // allowed by the member, which is above its ceiling of 1).
+    let mut two_allowed = VmOptions::at_ceiling();
+    two_allowed.max_table_section_elements = 2;
+    for (options, two_tables) in [
+        (
+            VmOptions::default(),
+            "native WASM exceeds max_table_section_elements: 2 is more than 1",
+        ),
+        (
+            VmOptions::at_ceiling(),
+            "native WASM exceeds max_table_section_elements: 2 is more than 1",
+        ),
+        (two_allowed, "native WASM permits one table and one memory"),
+    ] {
+        for (text, words) in [
+            ("(module (table 1 funcref) (table 1 funcref))", two_tables),
+            (
+                r#"(module (import "env" "table" (table 1 funcref)))"#,
+                "native WASM permits function imports only",
+            ),
+            (
+                r#"(module (import "env" "table" (table 1 funcref)) (table 1 funcref))"#,
+                "native WASM permits function imports only",
+            ),
+        ] {
+            let wasm = wat::parse_str(text).unwrap();
+            let refusal = admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap_err();
+            assert_eq!(
+                (refusal.stage, &*refusal.reason),
+                (Stage::Declarations, words),
+                "{text}"
+            );
+        }
+    }
+
+    let options = VmOptions::default();
+    let most = options.max_table_elements;
+    assert_eq!(most, 8192);
+    // Made larger than the limit: no code.
+    let larger = wat::parse_str(format!("(module (table {} funcref))", most + 1)).unwrap();
+    let refusal = admit_for_a_claim(&larger, &options, 0, Scope::Local).unwrap_err();
+    assert_eq!(
+        (refusal.stage, &*refusal.reason),
+        (
+            Stage::Declarations,
+            "native WASM exceeds max_table_elements: 8193 is more than 8192"
+        )
+    );
+
+    let wasm = growing_table();
+    let admitted = admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap();
+    let most = most as i32;
+    for (which, runtime) in claim_engines() {
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &admitted.costs, None)
+            .unwrap();
+        let instance = || {
+            let mut instance = runtime
+                .instantiate(&module, (), InstanceLimits::of(&options))
+                .unwrap();
+            instance.set_fuel(1 << 30);
+            instance.init_without_start(1 << 20).unwrap();
+            instance
+        };
+        let mut one = instance();
+        let mut ask = |name: &str, by: &[Value]| match one.call_dynamic(name, by).unwrap()[..] {
+            [Value::I32(answer)] => answer,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(ask("size", &[]), 1, "{which}");
+        // To the limit: granted (the answer is the size before).
+        assert_eq!(ask("grow", &[Value::I32(most - 1)]), 1, "{which}");
+        assert_eq!(ask("size", &[]), most, "{which}");
+        // One more: refused, and nothing is changed.
+        assert_eq!(ask("grow", &[Value::I32(1)]), -1, "{which}");
+        assert_eq!(ask("size", &[]), most, "{which}");
+        assert_eq!(ask("grow", &[Value::I32(0)]), most, "{which}");
+        assert_eq!(ask("grow", &[Value::I32(-1)]), -1, "{which}");
+        assert_eq!(ask("size", &[]), most, "{which}");
+
+        // Past the limit in one step: refused whole.
+        let mut another = instance();
+        let mut ask = |name: &str, by: &[Value]| match another.call_dynamic(name, by).unwrap()[..] {
+            [Value::I32(answer)] => answer,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(ask("grow", &[Value::I32(most)]), -1, "{which}");
+        assert_eq!(ask("size", &[]), 1, "{which}");
+        assert_eq!(ask("grow", &[Value::I32(most - 1)]), 1, "{which}");
+    }
+}
+
 /// A GROW IS ANSWERED BY THE CHAIN'S LIMITS AND BY NOTHING OF THE NODE
 /// (gofractally/psibase#3399): an instance comes from the pool or, where
 /// no slot is free, from the engine without one, and which of the two a

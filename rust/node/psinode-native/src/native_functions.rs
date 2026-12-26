@@ -696,6 +696,18 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
 /// transactions keep the ceiling of the engine, 65,536.
 pub const PROOF_PAGES_CEILING: u32 = 512;
 
+/// THE MOST ELEMENTS A CHAIN'S LIMITS FOR PROOFS MAY ALLOW A TABLE
+/// (doc/consensus/claims-build.md, 4.1, "Tables"): the default of the
+/// member. A table's elements are not charged to a claim's budget, so
+/// what a run can be granted of them has to be bounded on every chain,
+/// and by a figure the `setup` of a check pays for: code has one table
+/// at the most, the table holds no more than the limits allow, and the
+/// limits allow no more than this. Limits for proofs with more are
+/// refused wherever a node takes limits from ([`check_limits`]). The
+/// limits for transactions keep the ceiling of every table, what a slot
+/// of the engine's instance pool holds, 65,536.
+pub const PROOF_TABLE_ELEMENTS_CEILING: u32 = 8192;
+
 /// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
 /// holds none `WasmConfigRow::default_for(table)`. The one reader of a
 /// missing row: what code is admitted and run under, and what a block's
@@ -709,9 +721,10 @@ pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfi
 /// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
 /// (doc/consensus/claims-build.md, 4.3): at least one execution memory
 /// and no more than every node has room for, no member above its
-/// ceiling, for proofs no more pages than their own ceiling, the stack
-/// that an entry of a run under the table costs at the least, and no
-/// more than the engine's own types hold.
+/// ceiling, for proofs no more pages and no more elements of a table
+/// than their own ceilings, the stack that an entry of a run under the
+/// table costs at the least, and no more than the engine's own types
+/// hold.
 ///
 /// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
 /// service's write of a row ([`verify_wasm_config_row`]); a header that
@@ -742,6 +755,16 @@ pub fn check_limits(
         return Err(format!(
             "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
             row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
+    // And one for the elements of a table, asked after that of the
+    // pages: what a claim's run is granted of them is paid by no count.
+    if table == nt::PROOF_WASM_CONFIG_TABLE
+        && row.vmOptions.max_table_elements > PROOF_TABLE_ELEMENTS_CEILING
+    {
+        return Err(format!(
+            "wasm configuration for proofs: max_table_elements is {}, above its ceiling of {}",
+            row.vmOptions.max_table_elements, PROOF_TABLE_ELEMENTS_CEILING
         ));
     }
     // The floor of the stack: what an entry of a run under this table

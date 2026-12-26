@@ -9771,10 +9771,11 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
 /// A ROW WITH TWO FAULTS IS REFUSED IN THE WORDS OF THE ONE ASKED FIRST,
 /// and the order is the rule's, since every node has to give the same
 /// words: the count of execution memories, then each member's ceiling,
-/// then for proofs the ceiling of their pages, then the floor of the
-/// stack. So no stack with 65,537 pages is refused for its pages, no
-/// stack with no execution memory for its memories, and for proofs no
-/// stack with 513 pages for the pages.
+/// then for proofs the ceiling of their pages and that of their table,
+/// then the floor of the stack. So no stack with 65,537 pages is refused
+/// for its pages, no stack with no execution memory for its memories,
+/// and for proofs no stack with 513 pages for the pages and no stack
+/// with a table of 8,193 elements for the table.
 #[test]
 fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
     let mut chain = Chain::new("limits-stack-floor");
@@ -9835,6 +9836,11 @@ fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
             two_faults.push((
                 no_stack_and(&|limits| limits.vmOptions.max_pages = 513),
                 "wasm configuration for proofs: max_pages is 513, above its ceiling of 512",
+            ));
+            two_faults.push((
+                no_stack_and(&|limits| limits.vmOptions.max_table_elements = 8_193),
+                "wasm configuration for proofs: max_table_elements is 8193, above its ceiling \
+                 of 8192",
             ));
         }
         for (limits, words) in two_faults {
@@ -11235,6 +11241,69 @@ fn a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds() 
         );
     }
     assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 65_536), None);
+}
+
+/// THE LIMITS FOR PROOFS ALLOW A TABLE 8,192 ELEMENTS AT THE MOST, WHEREVER
+/// A BLOCK WRITES THEM (4.1, "Tables"). A table's elements are not charged
+/// to a claim's budget, so what a run can be granted of them is bounded by
+/// a ceiling of the limits for proofs, like their pages: the default of
+/// the member. A put of the proofs' row with more is refused in words of
+/// its own, by a privileged service here (the row of a state delta, a
+/// header and the state of a snapshot file are held to the same function,
+/// each in the test of its own door). It is asked after the ceilings every
+/// table has and after the proofs' ceiling of the pages. The limits for
+/// transactions keep the ceiling of every table, 65,536.
+#[test]
+fn a_chain_holds_its_limits_for_proofs_to_a_table_of_8192_elements() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    // The ceiling is the default of the member, in both tables.
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        assert_eq!(
+            WasmConfigRow::default_for(table)
+                .vmOptions
+                .max_table_elements,
+            8_192
+        );
+    }
+    let mut chain = Chain::new("proof-limits-table");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, pages: u32, elements: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_pages = pages;
+        row.vmOptions.max_table_elements = elements;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8, 8_192), None);
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8, 8_191), None);
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 8_193).as_deref(),
+        Some(
+            "wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"
+        )
+    );
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 65_536).as_deref(),
+        Some(
+            "wasm configuration for proofs: max_table_elements is 65536, above its ceiling of 8192"
+        )
+    );
+    // The ceilings every table has are asked first,
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 8, 65_537).as_deref(),
+        Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536")
+    );
+    // and of the two of the limits for proofs, the pages.
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 513, 8_193).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512")
+    );
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 512, 8_193), None);
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 512, 65_536), None);
 }
 
 /// A BOOTED CHAIN HOLDS THE DEFAULT LIMITS OF EACH TABLE (4.1, "Memory":

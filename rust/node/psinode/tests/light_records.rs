@@ -2984,7 +2984,17 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
             row(&|r| r.vmOptions.max_table_elements = 65_537)
         )]),
         refused("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
-        "a table over its ceiling, for proofs"
+        "a table over the ceiling of every table of limits, for proofs"
+    );
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_table_elements = 8_193)
+        )]),
+        refused(
+            "wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"
+        ),
+        "an element more than the limits for proofs may allow a table"
     );
     assert_eq!(
         load(&[(

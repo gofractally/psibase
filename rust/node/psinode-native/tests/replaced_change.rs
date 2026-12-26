@@ -928,12 +928,25 @@ fn announced_limits() -> Vec<(
             None,
         ),
         (
-            "the stack at its floor, a table at its ceiling",
+            "the stack at its floor, a table of fewer elements",
             |c| {
                 c.vmOptions.max_stack_bytes = 48;
-                c.vmOptions.max_table_elements = 65_536;
+                c.vmOptions.max_table_elements = 4_096;
             },
             None,
+        ),
+        // (the elements of a table: the limits for proofs have a ceiling
+        // of their own, 8,192, which is the default; every table of
+        // limits has one of 65,536)
+        (
+            "one element more than the limits for proofs may allow a table",
+            |c| c.vmOptions.max_table_elements = 8_193,
+            Some("wasm configuration for proofs: max_table_elements is 8193, above its ceiling of 8192"),
+        ),
+        (
+            "a table of as many elements as the limits for transactions may allow",
+            |c| c.vmOptions.max_table_elements = 65_536,
+            Some("wasm configuration for proofs: max_table_elements is 65536, above its ceiling of 8192"),
         ),
         // (the pages of memory: the limits for proofs have a ceiling of
         // their own, 512, where a memory has room for 65,536)
@@ -958,8 +971,9 @@ fn announced_limits() -> Vec<(
             Some("wasm configuration: max_stack_bytes is 47, under its floor of 48"),
         ),
         (
-            // (a table's ceiling is what a slot of the engine's instance
-            // pool holds: gofractally/psibase#3399)
+            // (the ceiling of every table of limits is what a slot of the
+            // engine's instance pool holds, gofractally/psibase#3399, and
+            // is asked before the proofs' own)
             "a table over its ceiling",
             |c| c.vmOptions.max_table_elements = 65_537,
             Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
