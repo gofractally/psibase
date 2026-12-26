@@ -67,6 +67,23 @@ if(APPLE AND NOT ICU_LIBRARY_DIR)
     endforeach()
 endif()
 
+# The native Cargo workspace and the web build share the standalone sources.
+# Fill in missing checkouts only. Never move a developer's app branch.
+option(PSIBASE_FETCH_APPS "Initialize missing app submodules during configure" ON)
+foreach(app IN ITEMS Chat Forum Mail)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${app}/app/pside.json")
+        if(PSIBASE_FETCH_APPS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-apps.py" "${app}"
+                COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${app}/app/pside.json")
+            message(FATAL_ERROR "Missing ${app} sources. Run tools/fetch-apps.py from the Psibase checkout.")
+        endif()
+    endif()
+endforeach()
+
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 

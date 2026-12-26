@@ -3,7 +3,8 @@
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
-        "baseUrl": "./"
+        "baseUrl": "./",
+        "rootDirs": [".", ".."]
     },
-    "include": ["src"]
+    "include": ["src", "tests", "vite-env.d.ts"]
 }

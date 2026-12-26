@@ -7,3 +7,12 @@
 [submodule "eos-vm"]
 	path = external/eos-vm
 	url = https://github.com/gofractally/eos-vm.git
+[submodule "packages/user/Chat/app"]
+	path = packages/user/Chat/app
+	url = https://github.com/gofractally/chat.git
+[submodule "packages/user/Forum/app"]
+	path = packages/user/Forum/app
+	url = https://github.com/gofractally/forum.git
+[submodule "packages/user/Mail/app"]
+	path = packages/user/Mail/app
+	url = https://github.com/gofractally/mail.git

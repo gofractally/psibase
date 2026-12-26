@@ -74,6 +74,13 @@ Other notes:
 
 > 🔍 You can reference the [Ubuntu 22.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2204-builder.Dockerfile), [Ubuntu 24.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2404-builder.Dockerfile), or [Ubuntu 26.04 dockerfile](https://github.com/gofractally/image-builders/blob/main/docker/ubuntu-2604-builder.Dockerfile) for an example on how an environment could be set up.
 
+### Standalone apps
+
+[Chat](https://github.com/gofractally/chat), [Forum](https://github.com/gofractally/forum)
+and [Mail](https://github.com/gofractally/mail) live in their own repositories.
+The platform pins a Git commit for each. The recursive checkout below includes them.
+For app-only work see [fetching, editing and updating app pins](doc/standalone-apps.md).
+
 ### Build
 
 After your environment is set up, then you should be able to use the following build instructions:

@@ -22,6 +22,7 @@ fi
 
 cd ${WORKSPACE_ROOT}
 git submodule update --init --recursive
+python3 tools/fetch-apps.py --check
 export CCACHE_DIR=${WORKSPACE_ROOT}/.caches/ccache
 export SCCACHE_DIR=${WORKSPACE_ROOT}/.caches/sccache
 export CCACHE_CONFIGPATH=${WORKSPACE_ROOT}/ccache.conf

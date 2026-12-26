@@ -4,9 +4,13 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent))
+from app_sources import linked_rust_sources
+
 OLD = "b0a71d5720d237c716dea799577439aadfef5e45"
 DATA = HERE / "data"
 DOC = ROOT / "doc/method-names"
@@ -26,6 +30,7 @@ def declarations():
     ]
     found = set()
     paths = subprocess.check_output(["git", "ls-files", "packages"], cwd=ROOT).decode().splitlines()
+    paths.extend(linked_rust_sources(ROOT))
     for pattern, regex in patterns:
         for path in paths:
             if re.search(pattern, path):

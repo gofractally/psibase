@@ -3,7 +3,8 @@
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "allowJs": false,
         "baseUrl": "./"
     },
-    "include": ["src"]
+    "include": ["src", "vendor/*.d.ts", "vite-env.d.ts"]
 }

@@ -45,10 +45,7 @@ ALLOWED = {
 EXCLUDED = [
     # Other projects' trees, kept as they are upstream.
     'external',
-    # gofractally/psibase#3122: these two are cleaned by the session that
-    # owns them, in a pull request of its own. Remove both lines when that
-    # cleanup has landed; the check then covers them like everything else.
-    'packages/user/Chat',
+    # gofractally/psibase#3122: remove once the CLI cleanup lands.
     'packages/user/Cli',
 ]
 
@@ -96,7 +93,7 @@ def main(argv):
     source = argv[1]
     # -I: a file git judges binary is not searched. -z: file, line and text
     # are divided by NUL, so a file name may hold any other character.
-    command = ['git', '-C', source, 'grep', '-n', '-I', '-z', '-E', PATTERN, '--', '.']
+    command = ['git', '-C', source, 'grep', '--recurse-submodules', '-n', '-I', '-z', '-E', PATTERN, '--', '.']
     command += [':(exclude,top)' + folder for folder in EXCLUDED]
     try:
         inside = subprocess.run(['git', '-C', source, 'rev-parse', '--is-inside-work-tree'],

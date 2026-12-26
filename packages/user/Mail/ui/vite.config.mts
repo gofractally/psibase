@@ -14,7 +14,15 @@ verifyViteCache(appDirectory);
 // The Mail page: a view of the mail app's client plugin
 // (/client/client-plugin.wasm).
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
+        {
+            name: "mail-pside-entry",
+            transformIndexHtml: {
+                order: "pre",
+                handler: (html) => html.replace('src="/ui/src/main.tsx"', 'src="/src/main.tsx"'),
+            },
+        },
         createSharedViteConfig({
             manualChunks: {
                 vendor: ["react", "react-dom"],

@@ -1,8 +1,1 @@
-{
-    "name": "Forum",
-    "summary": "Communities: topics, replies, likes, and the people who keep them.",
-    "category": "social",
-    "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Forum"
-    }
-}
+../app/profile.json

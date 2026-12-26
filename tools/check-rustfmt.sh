@@ -5,8 +5,8 @@
 #   tools/check-rustfmt.sh --write    formats them
 #   tools/check-rustfmt.sh --list     names every file it looks at, with its edition
 #
-# The ctest entry rs-test-fmt runs the first form. It needs no build and no
-# fetched dependency: only rustfmt, git and python3.
+# The ctest entry rs-test-fmt runs the first form. It needs the app checkouts,
+# rustfmt, git and python3. Run tools/fetch-apps.py before using it.
 #
 # What is formatted: every .rs file that git tracks, or would add, under
 # INCLUDED below. What is left exactly as it is, and why: EXCLUDED below
@@ -63,6 +63,9 @@ NOT_INCLUDED = [
 EXCLUDED_COMPONENTS = ('target', 'node_modules', 'build')
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1])))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+from app_sources import linked_rust_sources
+
 mode = 'check'
 for a in sys.argv[2:]:
     if a == '--write':
@@ -86,7 +89,9 @@ def included(rel):
 def files():
     out = subprocess.run(['git', '-C', ROOT, 'ls-files', '-co', '--exclude-standard', '-z', '--', '*.rs'],
                          check=True, capture_output=True).stdout.decode('utf-8')
-    return sorted(f for f in out.split('\0')
+    paths = set(out.split('\0'))
+    paths.update(linked_rust_sources(ROOT, include_untracked=True))
+    return sorted(f for f in paths
                   if f and included(f) and os.path.isfile(os.path.join(ROOT, f)))
 
 

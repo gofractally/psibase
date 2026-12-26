@@ -1,25 +1,20 @@
 import path from "path";
 import { defineConfig } from "vitest/config";
 
-// The tests draw the page over the plugin mocked at its API
-// (src/test/fake-plugin.ts): without a browser, a node or a chain.
+// The standalone tests import their PsiDE runner and ../ui from tests/.
+// The workspace exposes the same sources under this Vite project.
 export default defineConfig({
+    esbuild: { jsx: "automatic" },
     resolve: {
+        preserveSymlinks: true,
         alias: [
-            { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
-            // The supervisor's library loads only in a browser: main.tsx alone reaches it, and no test loads that.
-            {
-                find: /^@psibase\/common-lib$/,
-                replacement: path.resolve(__dirname, "src/test/common-lib.ts"),
-            },
-            {
-                find: /^@shared\//,
-                replacement: `${path.resolve(__dirname, "../../../shared-ui")}/`,
-            },
+            { find: /^\.\/spec$/, replacement: path.resolve(__dirname, "vitest-adapter.mts") },
+            { find: /^\.\.\/ui\//, replacement: __dirname + "/" },
         ],
     },
     test: {
-        environment: "node",
-        include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+        css: true,
+        environment: "happy-dom",
+        include: ["tests/*.test.ts", "tests/*.test.tsx"],
     },
 });
