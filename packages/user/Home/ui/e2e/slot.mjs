@@ -218,30 +218,64 @@ const ready = (mode) => (f) => f.evaluate((m) => window.slot?.mode === m && wind
 /**
  * A PRESS AS A PERSON MAKES IT: the control is drawn, it is in the window (scrolled to, as a person scrolls), it is
  * the thing drawn at the point pressed, and the pointer goes down and up there.
+ *
+ * "DRAWN", "IN THE WINDOW" AND "AT THE POINT" ARE SAID OF ONE ELEMENT, the one found at the look and held from then
+ * on. A pane of the dock's is drawn anew by replacing its elements when what it says changed (a panel opened just
+ * after a load is, as its lists arrive: Home main.ts `fillPanel`), and the element the walk held is then no longer in
+ * the page. A person sees the new one where the old one was, and presses that: THE WALK TAKES ITS CONTROL AGAIN, and
+ * everything above is looked at anew for the element that is there now. Nothing is counted in time for it; it ends
+ * with the step's own limit (`T`). A control that is replaced until then is not pressed, and the failure names it and
+ * says how often it was replaced.
  */
 const pressSeen = async (selector, what) => {
     const control = page.locator(selector).first();
-    await control.waitFor({ state: "visible", timeout: T });
-    await control.scrollIntoViewIfNeeded();
-    // (A panel slides in: the control is looked at where it comes to rest, as a person waits for it.)
-    let box = await control.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await control.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
+    const end = Date.now() + T;
+    const left = () => Math.max(1, end - Date.now());
+    let replaced = 0;
+    const neverStayed = () => new Error(`${what} (${selector}) was replaced ${replaced} times between the look and the press and never stayed in the page: it was not pressed (${T} ms)`);
+    for (;;) {
+        if (replaced > 0 && Date.now() >= end) throw neverStayed();
+        // (Never drawn at all is the failure it was; after a replacing, the time that is left is the same step's.)
+        await control.waitFor({ state: "visible", timeout: left() }).catch((e) => {
+            throw replaced > 0 ? neverStayed() : e;
+        });
+        const held = await control.elementHandle({ timeout: left() }).catch(() => null);
+        const inPage = () => (held ? held.evaluate((e) => e.isConnected).catch(() => false) : false);
+        try {
+            check(held, `${what} went from the page`);
+            await held.waitForElementState("visible", { timeout: left() });
+            await held.scrollIntoViewIfNeeded({ timeout: left() });
+            // (A panel slides in: the control is looked at where it comes to rest, as a person waits for it.)
+            let box = await held.boundingBox();
+            for (const rest = Date.now() + 3000; Date.now() < rest; ) {
+                await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                const next = await held.boundingBox();
+                const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+                box = next;
+                if (still) break;
+            }
+            const view = page.viewportSize();
+            check(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `${what} is not in the window: ${JSON.stringify(box)} of ${JSON.stringify(view)}`);
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            // (In the page still, and the thing drawn at the point: asked in one turn of the page, so nothing comes between the two.)
+            const there = await held.evaluate((e, [x, y]) => {
+                const at = document.elementFromPoint(x, y);
+                return e.isConnected && !!at && (e === at || e.contains(at));
+            }, [x, y]);
+            check(there, `${what}: something else is drawn over it`);
+            await page.mouse.click(x, y);
+            // (Said, so that a run tells whether a press was taken again: nothing is hidden by it.)
+            if (replaced > 0) console.log(`     taken again: ${what} was replaced ${replaced} time(s) between the look and the press; pressed where it is now`);
+            return;
+        } catch (e) {
+            // (Whatever was said of an element that is no longer in the page is said of nothing: looked at anew.)
+            if (await inPage()) throw e;
+            replaced++;
+        } finally {
+            await held?.dispose().catch(() => undefined);
+        }
     }
-    const view = page.viewportSize();
-    check(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `${what} is not in the window: ${JSON.stringify(box)} of ${JSON.stringify(view)}`);
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    const there = await control.evaluate((e, [x, y]) => {
-        const at = document.elementFromPoint(x, y);
-        return !!at && (e === at || e.contains(at));
-    }, [x, y]);
-    check(there, `${what}: something else is drawn over it`);
-    await page.mouse.click(x, y);
 };
 
 await step(p, `${A} signs up; the test app's page (${APP}${at("plain")}) is opened in the dock and comes up in its slot, greeted: no note of the dock's over it`, async () => {
