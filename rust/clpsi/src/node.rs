@@ -897,14 +897,11 @@ impl Node {
     /// says the key is not the account's ([`KEY_REFUSED`] begins that
     /// error and no other); any other refusal is the reply's own text.
     ///
-    /// A login names no block, and its budget is counted in the chain's
-    /// current pair: the head is asked for ONCE, before anything is
-    /// signed, and only the pair is taken of it
-    /// ([`crate::vaultd::SignFor::sign_in`]). Then the account's stored
-    /// keys are asked for, ONCE ([`Node::stored_keys`]): the key's claim
-    /// names the checker stored beside it. `sign` is handed each login
-    /// with what it is signed for and those keys; where either could not
-    /// be read, nothing is handed to be signed.
+    /// A login names no block. Before each signature, read the current
+    /// budget pair from the head ([`crate::vaultd::SignFor::sign_in`])
+    /// and the checkers paired with the account's keys ([`Node::stored_keys`]).
+    /// A retry creates a new login and needs a fresh record, too.
+    /// If either read fails, nothing is handed to the signer.
     pub async fn login(
         &self,
         user: AccountNumber,
@@ -914,10 +911,10 @@ impl Node {
             &crate::checker::StoredKeys,
         ) -> Result<Vec<u8>>,
     ) -> Result<String> {
-        let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
-        let stored = self.stored_keys(user).await?;
         let mut again = true;
         loop {
+            let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
+            let stored = self.stored_keys(user).await?;
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
             let reply = self
                 .client
@@ -2293,18 +2290,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        // (The head and the account's keys are asked for once, before the
-        // first; not again for the second.)
-        const LOGIN_LINE: &str = "POST /login HTTP/1.1";
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                HEAD_LINE,
-                crate::checker::tests::RECORD_LINE,
-                LOGIN_LINE,
-                LOGIN_LINE
-            ]
-        );
+        // Each nonce is signed with a fresh head and account record.
+        let attempt = [
+            HEAD_LINE,
+            crate::checker::tests::RECORD_LINE,
+            "POST /login HTTP/1.1",
+        ];
+        assert_eq!(*seen.lock().unwrap(), attempt.repeat(2));
         // The service's own answer under its own status is passed as it is.
         let (node, _) = node_with_a_head_answering("401 Unauthorized", "sign-in required").await;
         assert_eq!(
@@ -2314,6 +2306,61 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 .to_string(),
             "the network did not sign in (401 Unauthorized): sign-in required"
         );
+    }
+
+    /// A retry signs new bytes. A checker replaced or removed after the
+    /// first login must never be taken from that earlier response.
+    #[tokio::test]
+    async fn a_login_retry_reads_the_key_and_its_checker_again() {
+        use crate::checker::tests::{is_record_asked, pem, r1, record_answer, record_holding};
+        const LOGIN: &str = "POST /login HTTP/1.1";
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let key = r1(0x11);
+        for next in ["verify-br1", ""] {
+            let public = pem(&key);
+            let retry = std::cell::Cell::new(false);
+            let (node, seen, _) = node_playing(move |line, request| match line {
+                HEAD_LINE => head_answer(&a_signing_head()),
+                _ if is_record_asked(line, request) => record_answer(record_holding(
+                    &public,
+                    if retry.get() { next } else { "verify-r1" },
+                )),
+                LOGIN if !retry.replace(true) => (
+                    "500 Internal Server Error",
+                    String::new(),
+                    b"Login already used".to_vec(),
+                ),
+                LOGIN => (
+                    "200 OK",
+                    String::new(),
+                    br#"{"access_token":"ok"}"#.to_vec(),
+                ),
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            })
+            .await;
+            let mut signed = Vec::new();
+            let result = node
+                .login(user, |_, _, stored| {
+                    signed.push(stored.claim_checker(&key)?.claim(key.clone()).service);
+                    Ok(vec![1])
+                })
+                .await;
+            if next.is_empty() {
+                assert!(result.unwrap_err().to_string().contains("no checker"));
+                assert_eq!(signed, [psibase::VERIFY_R1]);
+            } else {
+                assert_eq!(result.unwrap(), "ok");
+                assert_eq!(signed, [psibase::VERIFY_R1, psibase::VERIFY_BR1]);
+            }
+            assert_eq!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|line| *line == LOGIN)
+                    .count(),
+                signed.len()
+            );
+        }
     }
 
     /// A sign-in in the new form (`doc/consensus/claims.md`, sections 3

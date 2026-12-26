@@ -201,8 +201,11 @@ export async function deploy(
   const args = ["--api", endpoint(node)];
   if (proxy) args.push("--proxy", proxyUrl(proxy));
   if (ca) args.push("--ca", resolve(ca));
-  for (const key of [sign].flat()) {
-    if (key === undefined) continue;
+  const keys = [sign].flat().filter((key) => key !== undefined);
+  // Both CLI commands must resolve each key's checker from the account
+  // record at signing time, including each transaction of a large upload.
+  if (keys.length) args.push("--sign-account", account);
+  for (const key of keys) {
     check(
       typeof key === "string" &&
         key.trim() &&

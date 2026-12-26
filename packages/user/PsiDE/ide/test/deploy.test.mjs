@@ -18,6 +18,12 @@ import { deploy } from "../deploy.mjs";
 const base = dirname(fileURLToPath(import.meta.url));
 const cid = "bafybeihmj5hb5uuyiwdtxhamrotazxcwcbkfyxvb62xzmo5jar4ox6vb4u";
 const folder = "/headcount-stage-v1";
+async function recordedCalls(history) {
+  return (await readFile(history, "utf8"))
+    .trim()
+    .split("\n")
+    .map((x) => JSON.parse(x));
+}
 async function setup(t, variant) {
   const tmp = await mkdtemp(join(base, "test-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
@@ -98,10 +104,7 @@ for (const variant of ["staged", "again"])
       const { dir, tmp, input, history, opts } = await setup(t, variant);
       const ca = join(tmp, "certificate.pem");
       const result = await deploy(dir, { ...opts, dryRun: false, ca });
-      const calls = (await readFile(history, "utf8"))
-        .trim()
-        .split("\n")
-        .map((x) => JSON.parse(x));
+      const calls = await recordedCalls(history);
       const common = [
         "--api",
         opts.node,
@@ -109,6 +112,8 @@ for (const variant of ["staged", "again"])
         opts.proxy,
         "--ca",
         ca,
+        "--sign-account",
+        opts.account,
         "--sign",
         opts.sign,
       ];
@@ -137,6 +142,37 @@ for (const variant of ["staged", "again"])
       assert.ok(!JSON.stringify(result).includes("private"));
     },
   );
+test("upload and release pass one account for multiple signing keys", async (t) => {
+  const { dir, tmp, opts, history } = await setup(t);
+  const second = join(tmp, "second.pem");
+  await writeFile(second, "another-mock-secret");
+  await deploy(dir, { ...opts, dryRun: false, sign: [opts.sign, second] });
+  const calls = await recordedCalls(history);
+  assert.equal(calls.length, 2);
+  for (const args of calls) {
+    const signing = args.flatMap((arg, i) =>
+      arg === "--sign-account" || arg === "--sign" ? [arg, args[i + 1]] : [],
+    );
+    assert.deepEqual(signing, [
+      "--sign-account",
+      opts.account,
+      "--sign",
+      opts.sign,
+      "--sign",
+      second,
+    ]);
+  }
+});
+test("unsigned deployment never requests key lookup", async (t) => {
+  const { dir, opts, history } = await setup(t);
+  await deploy(dir, { ...opts, dryRun: false, sign: undefined });
+  const calls = await recordedCalls(history);
+  assert.equal(calls.length, 2);
+  for (const args of calls) {
+    assert.ok(!args.includes("--sign-account"));
+    assert.ok(!args.includes("--sign"));
+  }
+});
 test("invalid accounts, folders, credentials, sockets and endpoints fail locally", async (t) => {
   const { dir, opts, history } = await setup(t);
   for (const bad of [
@@ -189,10 +225,7 @@ for (const variant of [
         !e.message.includes("secret") &&
         (variant !== "denied" || e.message.includes("appstore.release")),
     );
-    const calls = (await readFile(history, "utf8"))
-      .trim()
-      .split("\n")
-      .map((x) => JSON.parse(x));
+    const calls = await recordedCalls(history);
     assert.deepEqual(
       calls.map((c) => c.slice(0, 2)),
       variant === "denied"

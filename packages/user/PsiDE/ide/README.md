@@ -210,6 +210,8 @@ node examples.mjs
 
 The harness also supports `node pside.mjs web` for a loopback server and `node pside.mjs --help` for local operations. Deployment is a dry run unless explicitly enabled. Use a dedicated release directory with no keys or private information. The optional loopback signing bridge is disabled by default.
 
+For `pside deploy --sign KEYFILE` or `pside web --allow-deploy --sign KEYFILE`, use a `psibase` CLI that supports `--sign-account` on both `files upload` and `push`. PsiDE passes the publishing account to both commands. Before signing each transaction, the CLI reads that account’s record to find the checker stored with the key. If the key or checker is missing, signing stops. PsiDE never retries with a default checker.
+
 The platform checkout contains the account modules, Files and App Store changes alongside the IDE source in `packages/user/PsiDE/ide`. SDK maintenance scripts expect a matching prepared Psibase checkout, the pinned Yarn cache and a prepared Psiserve build. pack-browser.mjs emits the offline document from these prepared assets. assemble.mjs with a new folder name and --with-tools creates the hosted app folder.
 
 ## Source and tests for the application chain

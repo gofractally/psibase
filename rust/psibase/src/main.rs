@@ -28,7 +28,6 @@ use psibase::{
 use regex::Regex;
 use reqwest::Url;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
@@ -139,6 +138,17 @@ struct SigArgs {
     sequenced: bool,
 }
 
+#[derive(Args, Debug)]
+struct AppSigArgs {
+    #[command(flatten)]
+    keys: SigArgs,
+
+    /// Look up the verifier paired with every --sign key in ACCOUNT's
+    /// auth-sig record before each signature. Refuse keys absent there.
+    #[clap(long, value_name = "ACCOUNT", requires = "sign")]
+    sign_account: Option<AccountName>,
+}
+
 /// account-related Args
 #[derive(Args, Debug)]
 #[clap(long_about = None)]
@@ -222,7 +232,7 @@ struct PushArgs {
     node_args: NodeArgs,
 
     #[command(flatten)]
-    sig_args: SigArgs,
+    signing: AppSigArgs,
 
     #[command(flatten)]
     tx_args: TxArgs,
@@ -373,7 +383,7 @@ struct FilesArgs {
     node_args: NodeArgs,
 
     #[command(flatten)]
-    sig_args: SigArgs,
+    signing: AppSigArgs,
 
     #[command(flatten)]
     tx_args: TxArgs,
@@ -839,6 +849,101 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
     .await
 }
 
+#[derive(Deserialize)]
+struct StoredSigningKey {
+    key: psibase::services::auth_sig::SubjectPublicKeyInfo,
+    verifier: AccountNumber,
+}
+
+#[derive(Deserialize)]
+struct SigningRecord {
+    owner: StoredSigningKey,
+    active: StoredSigningKey,
+    #[serde(rename = "priorOwners")]
+    prior_owners: Vec<StoredSigningKey>,
+}
+
+impl SigningRecord {
+    fn bind(
+        &self,
+        account: AccountName,
+        keys: &[AnyPrivateKey],
+    ) -> Result<Vec<AnyPrivateKey>, anyhow::Error> {
+        keys.iter()
+            .map(|key| {
+                let der = key.claim().rawData;
+                let pair = [&self.owner, &self.active]
+                    .into_iter()
+                    .chain(&self.prior_owners)
+                    .find(|pair| pair.key.0[..] == der[..])
+                    .ok_or_else(|| {
+                        anyhow!("A signing key is not in {account}'s auth-sig record")
+                    })?;
+                key.with_verifier(pair.verifier)
+                    .with_context(|| format!("Invalid verifier for a signing key of {account}"))
+            })
+            .collect()
+    }
+}
+
+async fn sign_app_actions<'a, F: SchemaFetcher + 'a>(
+    base_url: &Url,
+    client: &reqwest::Client,
+    signing: &AppSigArgs,
+    actions: Vec<Action>,
+    tx: &TxArgs,
+    progress: Option<&ProgressBar>,
+    afmt: &ActionFormatter<'a, F>,
+) -> Result<(), anyhow::Error> {
+    let keys = &signing.keys;
+    let Some(account) = signing.sign_account else {
+        return sign_and_push(
+            base_url, client, keys, actions, tx.trace, tx.console, progress, afmt,
+        )
+        .await;
+    };
+    #[derive(Deserialize)]
+    struct Response {
+        account: Option<SigningRecord>,
+    }
+    let mode = ReplayMode::for_keys(keys.sequenced, &keys.sign);
+    let _turn = match mode {
+        ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
+        ReplayMode::Hash => None,
+    };
+    // A retry is a new signature. The key or its checker can have changed
+    // between upload batches, or even between attempts at a single batch.
+    psibase::with_one_resign(|| async {
+        let response: Response = psibase::gql_query(
+            base_url,
+            &mut client.clone(),
+            account!("auth-sig"),
+            format!(
+                r#"{{ account(name: "{account}") {{ owner {{ key verifier }} active {{ key verifier }} priorOwners {{ key verifier }} }} }}"#
+            ),
+        )
+        .await
+        .with_context(|| format!("Cannot read {account}'s auth-sig record"))?;
+        let record = response
+            .account
+            .ok_or_else(|| anyhow!("{account} has no auth-sig record"))?;
+        let bound = record.bind(account, &keys.sign)?;
+        let head = psibase::get_signing_head(base_url, client.clone()).await?;
+        let signed = sign_transaction(head.transaction(mode, actions.clone()), &head, &bound)?;
+        psibase::push_transaction(
+            base_url,
+            client.clone(),
+            psio::to_pssz(&signed),
+            tx.trace,
+            tx.console,
+            progress,
+            afmt,
+        )
+        .await
+    })
+    .await
+}
+
 /// Pushes groups of transactions (a `TransactionBuilder`'s) in order,
 /// each signed when its turn comes.
 async fn push_action_groups<'a, F: SchemaFetcher + 'a>(
@@ -979,7 +1084,7 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
         .map(|act| act.into_action(&schemas))
         .collect::<Result<_, _>>()?;
 
-    let actions = proposed(actions, &args.sig_args.proposer, true);
+    let actions = proposed(actions, &args.signing.keys.proposer, true);
 
     progress.set_message("Pushing transaction");
 
@@ -991,19 +1096,18 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
         },
     );
 
-    sign_and_push(
+    sign_app_actions(
         &args.node_args.api,
         &client,
-        &args.sig_args,
+        &args.signing,
         actions,
-        args.tx_args.trace,
-        args.tx_args.console,
+        &args.tx_args,
         Some(&progress),
         &afmt,
     )
     .await?;
 
-    finish_progress(&args.sig_args, progress, 1);
+    finish_progress(&args.signing.keys, progress, 1);
     Ok(())
 }
 
@@ -1889,14 +1993,13 @@ async fn send_actions(
         client,
         base_url: &args.node_args.api,
     });
-    let actions = proposed(actions, &args.sig_args.proposer, true);
-    sign_and_push(
+    let actions = proposed(actions, &args.signing.keys.proposer, true);
+    sign_app_actions(
         &args.node_args.api,
         client,
-        &args.sig_args,
+        &args.signing,
         actions,
-        args.tx_args.trace,
-        args.tx_args.console,
+        &args.tx_args,
         None,
         &afmt,
     )
@@ -2165,8 +2268,10 @@ async fn stored_app_folder(
         {
             return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
         }
-        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
-        let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
+        // Files stores a raw module but frames it as a Brotli stream for setCode.
+        // Match a local deploy, including its change detection and authCode consent.
+        let module = stored_bytes(api, client, &handle).await?;
+        let hash = psibase::app_deploy::deployed_code_hash(&module);
         code.push((sub, name, hash));
     }
     let node_local = stored_entry(
@@ -4015,6 +4120,74 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
         .gzip(true)
         .dns_resolver(Arc::new(LocalhostResolver::new()))
         .build()?)
+}
+
+#[cfg(test)]
+mod app_signing_tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[test]
+    fn deploy_uses_the_recorded_verifier_even_when_it_changes_for_the_same_key() {
+        let (public, private) = psibase::generate_keypair().unwrap();
+        let path = std::env::temp_dir().join(format!("psibase-sign-{}.pem", std::process::id()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(private.as_bytes())
+            .unwrap();
+        let key: AnyPrivateKey = path.to_str().unwrap().parse().unwrap();
+        std::fs::remove_file(path).unwrap();
+        let account = "app".parse().unwrap();
+        let other = psibase::generate_keypair().unwrap().0;
+        let pair = |key: &str, verifier: &str| json!({"key": key, "verifier": verifier});
+        let record = |owner, active, prior| {
+            serde_json::from_value::<SigningRecord>(json!({
+                "owner": owner, "active": active, "priorOwners": [prior]
+            }))
+            .unwrap()
+        };
+        let bound = |r: SigningRecord| r.bind(account, std::slice::from_ref(&key));
+        let br1 = || pair(&public, "verify-br1");
+        let r1 = || pair(&public, "verify-r1");
+        let unrelated = || pair(&other, "verify-r1");
+        for r in [
+            record(br1(), r1(), unrelated()),
+            record(unrelated(), br1(), unrelated()),
+            record(unrelated(), unrelated(), br1()),
+        ] {
+            assert_eq!(bound(r).unwrap()[0].claim().service, account!("verify-br1"));
+        }
+        assert_eq!(
+            bound(record(r1(), br1(), unrelated())).unwrap()[0]
+                .claim()
+                .service,
+            account!("verify-r1")
+        );
+        assert!(bound(record(unrelated(), unrelated(), unrelated())).is_err());
+        assert!(bound(record(pair(&public, "verify-k1"), r1(), br1())).is_err());
+    }
+
+    #[test]
+    fn sign_account_requires_keys_and_is_scoped_to_files_and_push() {
+        let parse = |cmd: &[&str]| BasicArgs::try_parse_from(cmd);
+        assert!(parse(&["psibase", "push"]).is_ok());
+        assert!(parse(&["psibase", "push", "--sign-account", "app"]).is_err());
+        let key = psibase::wif_encode(&[1; 32], true, psibase::WifNetwork::Testnet).unwrap();
+        for cmd in ["push", "files", "boot"] {
+            let mut args = vec!["psibase", cmd];
+            if cmd == "files" {
+                args.extend(["upload", "--sender", "app", "."]);
+            }
+            args.extend(["--sign-account", "app", "--sign", &key]);
+            assert_eq!(parse(&args).is_ok(), cmd != "boot", "{cmd}");
+        }
+    }
 }
 
 #[cfg(test)]

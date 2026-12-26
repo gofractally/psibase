@@ -143,7 +143,7 @@ pub struct AppFolder {
     /// The folder's content id, as text.
     pub id: String,
     pub manifest: AppManifest,
-    /// (sub, path in the folder, the sha-256 of the file's bytes)
+    /// (sub, path in the folder, [deployed_code_hash] of the module)
     pub code: Vec<(u8, String, Digest)>,
     /// The folder carries `server/nodelocal.wasm`.
     pub node_local: bool,
