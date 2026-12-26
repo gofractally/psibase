@@ -29,6 +29,32 @@ Example:
 }
 ```
 
+## A sign-in token that was passed over
+
+A request may carry a sign-in token that is no session: one that has ended, or one that another
+node's key signed. The token is passed over and the request is answered as one that came without
+it. `x-http` says so on that answer with one response header:
+
+```
+WWW-Authenticate: Bearer error="invalid_token"
+```
+
+`x-http` asks the transaction service once, when the request comes (`r-transact`:
+`lookupSession`), keeps what it said with the request's socket, and adds the header last, where
+the reply is sent (`sendReply`, `accept`, the reply of a node-local service, its own redirect
+and `404`). The fact goes with the request while its reply is kept back.
+
+- A service cannot set the header and is not shown that it will be added.
+- A `Bearer` challenge with an `error` parameter that a reply already carries is taken off first,
+  whoever wrote it: a node-local service, or a server behind `x-proxy`.
+- The header is on no answer a cache may keep: not on a `304`, not with `ETag`, `Last-Modified`
+  or `Expires`, not where `Cache-Control` lacks `no-store`. Where an answer has no
+  `Cache-Control`, the header comes with `Cache-Control: no-store`.
+- Where the header is added, its name is added to `Access-Control-Expose-Headers`.
+
+What counts as a token that was passed over, and what does not, is in
+[transact](transact.md#how-the-holder-of-a-token-is-told-that-it-was-passed-over).
+
 ## Actions
 
 {{#cpp-doc ::LocalService::XHttp}}

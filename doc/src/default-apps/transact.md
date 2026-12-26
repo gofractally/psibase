@@ -63,9 +63,9 @@ A token that names an account is good for 30 days at most. It is a sign-in no lo
   (https://github.com/gofractally/psibase/issues/2817).
 
 The second is one comparison, made each time a token is looked up (`r-transact`: `getSession`,
-`getUser`). A token carries the `authSequence` of its account's row in the accounts service, as
-the row had it when the token was made. The token is the account only while the row has that
-same number. It is not a test of "behind": any other number ends it.
+`lookupSession`, `getUser`). A token carries the `authSequence` of its account's row in the
+accounts service, as the row had it when the token was made. The token is the account only while
+the row has that same number. It is not a test of "behind": any other number ends it.
 
 | The account's row | The token's number | The token is |
 | ----------------- | ------------------ | ------------ |
@@ -84,6 +84,94 @@ A token made before this rule carries no number, so it is nobody: the person sig
 
 A request that needs no sign-in and comes with a token that has ended is answered as it is with
 no token. A request that needs a sign-in is answered `401`, as it is with no token.
+
+#### How the holder of a token is told that it was passed over
+
+The status and the body of such an answer are those of a request that came with no token. What
+tells the two apart is one response header, on whatever answer the request gets:
+
+```
+WWW-Authenticate: Bearer error="invalid_token"
+```
+
+To its holder it means one thing: sign in again. The node's own HTTP service (`x-http`) adds it,
+last, from what the lookup said of the request (`r-transact`: `lookupSession`). No service is
+shown it and none can set it: the HTTP server service refuses a service's reply that carries
+`WWW-Authenticate`.
+
+**What is said.** A value that the request carried as its bearer (`Authorization: Bearer ...`)
+or in the cookie `__Host-SESSION`, that has the form of this service's token, and that was not
+taken as a session:
+
+- a token of this node that has ended: its time has run out, it was given up, its account's
+  authority has changed, or it was made for another host name than the one asked;
+- a token of this form that another key signed. Each node signs with a key of its own, so where
+  several nodes answer for one network name, a token that one of them made is no session at the
+  next (https://github.com/gofractally/psibase/issues/3382), and its holder signs in again too;
+- a guest's token, by the same rule. (A change of an account's keys never ends a guest's token:
+  it names no account.)
+
+**What is not said.**
+
+- Nothing, for a request that carries no token or a good one.
+- A value that has not the form: anything at all, the bearer of another service of the node (the
+  file store's is hex, the admin's begins `padm.`), and a value of three parts whose middle part
+  is not this service's token data.
+- The cookies that are no sign-in: `__Secure-VISITOR` (whom to bill) and `__Secure-ANON` (a
+  browser nobody is signed in on), ended or not.
+- An ended cookie on a request that names another origin (an `Origin` header that is not the
+  host's own). A browser sends a host's cookie with what a page of another origin asks of that
+  host; such a cookie is not the visitor speaking, a good one names nobody there, and the answer
+  would tell the asking page that this browser was signed in here. A bearer was attached by the
+  caller itself and is said wherever the request comes from.
+- A cookie behind a good bearer: the bearer answers and the cookie is not looked at.
+
+An ended bearer beside a good cookie is served as the cookie's account, and the answer says that
+the bearer was passed over.
+
+**Never where a cache may keep the answer.** The header is this request's alone, so it is
+
+- never on a `304`;
+- never on an answer that carries `ETag`, `Last-Modified` or `Expires`;
+- never on an answer whose `Cache-Control` does not say `no-store`;
+- and where an answer has no `Cache-Control`, the header comes with `Cache-Control: no-store`.
+
+So a file of a site asked for with an ended token is answered header for header as it is with no
+token.
+
+**Across origins.** A page of another origin reads only the response headers an answer names in
+`Access-Control-Expose-Headers`. `x-http` adds `WWW-Authenticate` to that list where it adds the
+header and nowhere else, joining what the answer already names. Nobody can read an answer for
+that who could not read it before.
+
+**Which answers.** Every answer that leaves the node after the lookup: a chain service's, at once
+or kept back (a pushed transaction that waits for its block is answered by another run than the
+one that read the token, and says it all the same); a node-local service's, on the `x-` hosts;
+the answer that opens a socket; `x-http`'s own redirect to the network's name and its own `404`.
+Not the two answers `x-http` gives before it asks whose the request is (a host name that is none
+of this node's; the redirect of a plain connection to `https`), and nothing on a node that is
+not yet part of a network, where no token is looked up.
+
+A reply that already carries a `Bearer` challenge with an `error` parameter in
+`WWW-Authenticate` has that header taken off before the answer is sent, whoever wrote it: a
+node-local service, or a server behind the node's proxy (`x-proxy`). On an answer of this node
+the header means what is written here. A `Bearer` challenge without `error` (the admin's
+`Bearer realm="psibase"`) is left as it is.
+
+**Beside `/common/whoami`.** For an account's token carried to its own host, the header says
+nothing that `GET /common/whoami` does not (`{"account":null}`): it only comes unasked. But:
+
+- whoami says null for a good guest token and an ended one alike;
+- whoami does not exist on `x-` hosts;
+- on a node where visitors must sign in, whoami is still answered (`/common/` is let through
+  that gate), and says null for an ended token and for no token alike.
+
+In each of these the header is what tells an ended sign-in from none. On a node where visitors
+must sign in, any other request with an ended token is refused as one with no token is (`401`,
+"sign-in required"), and that refusal carries the header.
+
+**Not on a socket.** A query sent over the open socket of `x-events` is answered on the socket,
+where there is no response header: see the socket, below.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
