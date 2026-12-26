@@ -48,6 +48,17 @@ def raw_request(socketpath, request):
         return None
     return int(data[9:12])
 
+class ChallengingHandler(BaseHTTPRequestHandler):
+    """Answers with the one authentication challenge its server was told to give."""
+    def do_GET(self):
+        body = expected.encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('WWW-Authenticate', self.server.challenge)
+        self.end_headers()
+        self.wfile.write(body)
+
 class RecordingHandler(BaseHTTPRequestHandler):
     """Keeps the headers of each request it is sent, and answers with cookies of its own."""
     def do_GET(self):
@@ -143,6 +154,50 @@ class TestFetch(unittest.TestCase):
                 result = reply.text
 
             self.assertEqual(result, expected)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # On an answer of this node, `WWW-Authenticate: Bearer` with an `error`
+    # means one thing: the node passed over the sign-in token the request
+    # carried (gofractally/psibase#2817). A server behind the proxy is sent
+    # no token of this network, so a challenge of that form from it says
+    # nothing true of the request's token, and the node takes the header
+    # off. Every other challenge of the server's is passed on as it came.
+    #
+    # Before this: the headers of the second list below reached the client
+    # too.
+    @testutil.psinode_test
+    def test_proxy_upstream_bearer_error_challenge_is_taken_off(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+
+        a.install_local(['XProxy'])
+
+        server = HTTPServer(('', 0), ChallengingHandler)
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"localhost:%d" % server.server_address[1]}) as reply:
+                reply.raise_for_status()
+
+            def through_the_proxy(challenge):
+                server.challenge = challenge
+                with a.get('/', service='x-proxy') as reply:
+                    reply.raise_for_status()
+                    self.assertEqual(reply.text, expected, challenge)
+                    return reply.headers.get('WWW-Authenticate')
+
+            # Passed on: another scheme; Bearer with no `error`; the word
+            # inside a quoted value, which is no parameter
+            for kept in ['Basic realm="up"', 'Bearer realm="up"', 'Bearer realm="error=x"']:
+                self.assertEqual(through_the_proxy(kept), kept)
+            # Taken off: the form of the node's own sign, however it is
+            # spelled; and with it the whole header it stands in
+            for taken in ['Bearer error="invalid_token"',
+                          'bearer realm="up", ERROR = "insufficient_scope"',
+                          'Basic realm="up", Bearer error="invalid_token"']:
+                self.assertIsNone(through_the_proxy(taken), taken)
         finally:
             server.shutdown()
             t.join()
