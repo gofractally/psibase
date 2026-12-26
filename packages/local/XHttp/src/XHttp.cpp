@@ -204,6 +204,16 @@ namespace
    // answer names in Access-Control-Expose-Headers, so the header's name
    // is added there, where the sign is added and nowhere else. That lets
    // nobody read an answer who could not read it before.
+   //
+   // BESIDE WHAT THE ANSWER CARRIES ALREADY. A challenge of another form
+   // stays on the reply (a server behind the proxy that asks for a
+   // password; the admin's `Bearer realm="psibase"`). A client is sent
+   // ONE value of a header's name: both node programs write a reply's
+   // headers one name at a time and keep the last (all but Set-Cookie).
+   // So the sign is not one more header of the name, which would take the
+   // other challenge's place: it joins the value the client is sent, the
+   // last, as one more challenge of its list. The header's name joins the
+   // last Access-Control-Expose-Headers in the same way.
    constexpr std::string_view passedOverHeader = "WWW-Authenticate";
    constexpr std::string_view passedOverValue  = "Bearer error=\"invalid_token\"";
 
@@ -318,6 +328,17 @@ namespace
       return !cacheControl || noStore;
    }
 
+   // The last header of a reply that has this name: the one whose value
+   // a client is sent. Null where the reply has none.
+   HttpHeader* lastNamed(HttpReply& reply, std::string_view name)
+   {
+      HttpHeader* result = nullptr;
+      for (HttpHeader& header : reply.headers)
+         if (header.matches(name))
+            result = &header;
+      return result;
+   }
+
    // Takes off a reply whatever has the sign's form, and puts the sign on
    // it if the request's token was passed over and the answer is one no
    // cache keeps.
@@ -330,11 +351,12 @@ namespace
       if (!std::ranges::any_of(reply.headers, [](const HttpHeader& header)
                                { return header.matches("cache-control"); }))
          reply.headers.push_back({"Cache-Control", "no-store"});
-      reply.headers.push_back({std::string{passedOverHeader}, std::string{passedOverValue}});
-      auto exposed =
-          std::ranges::find_if(reply.headers, [](const HttpHeader& header)
-                               { return header.matches("access-control-expose-headers"); });
-      if (exposed == reply.headers.end())
+      // Beside a challenge that is left on the reply, in the one value
+      if (auto* challenge = lastNamed(reply, passedOverHeader))
+         challenge->value += ", " + std::string{passedOverValue};
+      else
+         reply.headers.push_back({std::string{passedOverHeader}, std::string{passedOverValue}});
+      if (auto* exposed = lastNamed(reply, "access-control-expose-headers"); !exposed)
          reply.headers.push_back({"Access-Control-Expose-Headers", std::string{passedOverHeader}});
       else if (!listHolds(exposed->value, passedOverHeader))
          exposed->value += ", " + std::string{passedOverHeader};

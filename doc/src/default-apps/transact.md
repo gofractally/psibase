@@ -156,7 +156,10 @@ A reply that already carries a `Bearer` challenge with an `error` parameter in
 `WWW-Authenticate` has that header taken off before the answer is sent, whoever wrote it: a
 node-local service, or a server behind the node's proxy (`x-proxy`). On an answer of this node
 the header means what is written here. A `Bearer` challenge without `error` (the admin's
-`Bearer realm="psibase"`) is left as it is.
+`Bearer realm="psibase"`) is left as it is, and so is a challenge of another scheme (a server
+behind the proxy that asks for a password). A client is sent one `WWW-Authenticate` header, so
+where the sign is due on an answer that carries such a challenge the sign joins it in that one
+header, as one more challenge of its list: `Basic realm="up", Bearer error="invalid_token"`.
 
 **Beside `/common/whoami`.** For an account's token carried to its own host, the header says
 nothing that `GET /common/whoami` does not (`{"account":null}`): it only comes unasked. But:
