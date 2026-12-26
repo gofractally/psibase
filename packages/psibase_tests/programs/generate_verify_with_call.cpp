@@ -20,7 +20,10 @@ int main(int argc, const char* const* argv)
    int       numMemories = argc < 4 ? 32 : std::atoi(argv[3]);
    chain.boot({"Minimal", "Explorer"}, true);
 
-   auto nopCode = readWholeFile("Nop.wasm");
+   // (each module goes into a stream as it is, with its length stated)
+   const auto nop            = notCompressed(readWholeFile("Nop.wasm"));
+   const auto wasmConfigCode = notCompressed(readWholeFile("SetWasmConfig.wasm"));
+   const auto verifyCode     = notCompressed(readWholeFile("VerifyWithCall.wasm"));
 
    transactor<Accounts> accounts;
    transactor<SetCode>  setCode;
@@ -31,13 +34,13 @@ int main(int argc, const char* const* argv)
    expect(chain.pushTransaction(chain.makeTransaction(
        {accounts.newAccount(SetWasmConfig::service, AuthAny::service, NewAccountMode::requireNew),
         setCode.from(SetWasmConfig::service)
-            .setCode(SetWasmConfig::service, 0, 0, readWholeFile("SetWasmConfig.wasm")),
+            .setCode(SetWasmConfig::service, 0, 0, wasmConfigCode.inflatedSize, wasmConfigCode.code),
         setCode.setFlags(SetWasmConfig::service, SetWasmConfig::flags)})));
 
    expect(chain.pushTransaction(chain.makeTransaction(
        {accounts.newAccount(VerifyWithCall::service, AuthAny::service, NewAccountMode::requireNew),
         setCode.from(VerifyWithCall::service)
-            .setCode(VerifyWithCall::service, 0, 0, readWholeFile("VerifyWithCall.wasm")),
+            .setCode(VerifyWithCall::service, 0, 0, verifyCode.inflatedSize, verifyCode.code),
         setCode.setFlags(VerifyWithCall::service, VerifyWithCall::flags)})));
 
    std::vector<Action> sigdata;
@@ -49,7 +52,7 @@ int main(int argc, const char* const* argv)
 
       expect(chain.pushTransaction(chain.makeTransaction(
           {accounts.newAccount(account, AuthAny::service, NewAccountMode::requireNew),
-           setCode.from(account).setCode(account, 0, 0, nopCode),
+           setCode.from(account).setCode(account, 0, 0, nop.inflatedSize, nop.code),
            setCode.setFlags(account, VerifyWithCall::flags)})));
       sigdata.push_back({.sender = VerifyWithCall::service, .service = account});
    }

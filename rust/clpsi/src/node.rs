@@ -823,6 +823,71 @@ impl Node {
         Ok(reply.json::<LoginReply>().await?.access_token)
     }
 
+    /// The keys `account`'s auth-sig record holds, with what the record
+    /// says beside each ([`crate::checker::StoredKeys`]): what a signer
+    /// reads just before it signs for the account, so that its key's claim
+    /// names the checker the account stored with that key. Read NOW, with
+    /// one request, and kept nowhere: the next signing asks again.
+    ///
+    /// Asked as whoever this client is to the node (its token, or nobody).
+    /// A node that tells its callers apart answers nobody 401, and a
+    /// sign-in is made by nobody: such a node is then asked ONCE more, with
+    /// a guest's token ([`Node::guest_login`]; a guest may ask auth-sig
+    /// this). Never a third time: whatever is refused after that is the
+    /// record that could not be read.
+    ///
+    /// An account with no record is an answer (it holds no key). No answer,
+    /// a refusal, or an answer that is not a record is an error
+    /// ([`crate::checker::StoredKeys::unread`]): nothing is signed on it.
+    pub async fn stored_keys(&self, account: AccountNumber) -> Result<crate::checker::StoredKeys> {
+        use crate::checker::StoredKeys;
+        let unread = |why: String| StoredKeys::unread(account, why);
+        let query = StoredKeys::query(account);
+        let (mut status, mut body) = self
+            .record_asked(&query, self.token.as_deref())
+            .await
+            .map_err(|error| unread(format!("{error:#}")))?;
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            match self.guest_login().await {
+                Ok(guest) => {
+                    (status, body) = self
+                        .record_asked(&query, Some(&guest))
+                        .await
+                        .map_err(|error| unread(format!("{error:#}")))?;
+                }
+                Err(error) => crate::dev_log(&format!("no guest token: {error:#}")),
+            }
+        }
+        if !status.is_success() {
+            let (code, words) = (
+                status.as_u16(),
+                query_refused_words(status.as_u16(), &body),
+            );
+            return Err(unread(format!("{code}: {words}")));
+        }
+        StoredKeys::read(account, &body)
+    }
+
+    /// One asking of auth-sig for a record, as `token`'s or as nobody: the
+    /// status and the body of its answer.
+    async fn record_asked(
+        &self,
+        query: &str,
+        token: Option<&str>,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+        let mut request = self
+            .client
+            .post(self.url("auth-sig", "/graphql")?)
+            .header("Content-Type", psibase_client_plugin::host::GRAPHQL)
+            .body(query.to_string());
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let reply = request.send().await?;
+        let status = reply.status();
+        Ok((status, reply.bytes().await?.to_vec()))
+    }
+
     /// Signs in: the node checks a signed `loginSys` that is never
     /// broadcast, and answers with a bearer token.
     ///
@@ -835,14 +900,22 @@ impl Node {
     /// A login names no block, and its budget is counted in the chain's
     /// current pair: the head is asked for ONCE, before anything is
     /// signed, and only the pair is taken of it
-    /// ([`crate::vaultd::SignFor::sign_in`]). `sign` is handed each login
-    /// with what it is signed for.
+    /// ([`crate::vaultd::SignFor::sign_in`]). Then the account's stored
+    /// keys are asked for, ONCE ([`Node::stored_keys`]): the key's claim
+    /// names the checker stored beside it. `sign` is handed each login
+    /// with what it is signed for and those keys; where either could not
+    /// be read, nothing is handed to be signed.
     pub async fn login(
         &self,
         user: AccountNumber,
-        mut sign: impl FnMut(Transaction, &crate::vaultd::SignFor) -> Result<Vec<u8>>,
+        mut sign: impl FnMut(
+            Transaction,
+            &crate::vaultd::SignFor,
+            &crate::checker::StoredKeys,
+        ) -> Result<Vec<u8>>,
     ) -> Result<String> {
         let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
+        let stored = self.stored_keys(user).await?;
         let mut again = true;
         loop {
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
@@ -851,7 +924,7 @@ impl Node {
                 .post(self.url("transact", "/login")?)
                 .header("Content-Type", "application/octet-stream")
                 .header("Accept", "application/json")
-                .body(sign(transaction, &sign_for)?)
+                .body(sign(transaction, &sign_for, &stored)?)
                 .send()
                 .await?;
             let status = reply.status();
@@ -1639,15 +1712,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         )
     }
 
-    /// A node that gives a signer its head ([`a_signing_head`]) and
-    /// answers every other request with `status` and `body`; it keeps the
-    /// request line of each.
+    /// A node that gives a signer its head ([`a_signing_head`]), says of
+    /// every account that it has no auth-sig record, and answers every
+    /// other request with `status` and `body`; it keeps the request line
+    /// of each.
     async fn node_with_a_head_answering(
         status: &'static str,
         body: &'static str,
     ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        let (node, seen, _) = node_playing(move |line, _| match line {
+        use crate::checker::tests::{is_record_asked, record_answer, NO_RECORD};
+        let (node, seen, _) = node_playing(move |line, request| match line {
             HEAD_LINE => head_answer(&a_signing_head()),
+            _ if is_record_asked(line, request) => record_answer(NO_RECORD.to_vec()),
             _ => (status, String::new(), body.as_bytes().to_vec()),
         })
         .await;
@@ -2198,7 +2274,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         // The key is not the account's: the object, and an older node's words.
         for body in [LOGIN_FAILED, "Login failed"] {
             let (node, _) = node_with_a_head_answering("500 Internal Server Error", body).await;
-            let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
+            let error = node.login(user, |_, _, _| Ok(vec![1])).await.unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("{KEY_REFUSED} (500 Internal Server Error): Login failed")
@@ -2212,18 +2288,27 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 .into_boxed_str(),
         );
         let (node, seen) = node_with_a_head_answering("500 Internal Server Error", used).await;
-        let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
+        let error = node.login(user, |_, _, _| Ok(vec![1])).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        // (The head is asked for once, before the first; not again for the second.)
+        // (The head and the account's keys are asked for once, before the
+        // first; not again for the second.)
         const LOGIN_LINE: &str = "POST /login HTTP/1.1";
-        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, LOGIN_LINE, LOGIN_LINE]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                HEAD_LINE,
+                crate::checker::tests::RECORD_LINE,
+                LOGIN_LINE,
+                LOGIN_LINE
+            ]
+        );
         // The service's own answer under its own status is passed as it is.
         let (node, _) = node_with_a_head_answering("401 Unauthorized", "sign-in required").await;
         assert_eq!(
-            node.login(user, |_, _| Ok(vec![1]))
+            node.login(user, |_, _, _| Ok(vec![1]))
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -2236,47 +2321,226 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// signed; what is handed to be signed is signed for no block (index
     /// 0, the 32 zero bytes) under the pair that head gave; what the
     /// signer returns is what is posted.
+    ///
+    /// And, after the head and before anything is signed, the node is
+    /// asked for the keys the account's record holds, once: the signer is
+    /// handed them as the node gave them, so that its key's claim names
+    /// the checker the record holds beside that key (here: not the default
+    /// one of the key's type).
     #[tokio::test]
     async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
+        use crate::checker::tests::{
+            is_record_asked, pem, r1, record_answer, record_holding, RECORD_LINE,
+        };
         let user = AccountNumber::from_exact("alice").unwrap();
         let head = psibase::SigningHead {
             claimGasLimit: 9_000_000_000,
             claimGasSetup: 70_000,
             ..a_signing_head()
         };
-        let (node, seen, whole) = node_playing(move |line, _| match line {
+        let key = r1(0x11);
+        let record = record_holding(&pem(&key), "verify-br1");
+        let (node, seen, whole) = node_playing(move |line, request| match line {
             HEAD_LINE => head_answer(&head),
             "POST /login HTTP/1.1" => (
                 "200 OK",
                 "Content-Type: application/json\r\n".to_string(),
                 br#"{"access_token":"t0ken","token_type":"bearer"}"#.to_vec(),
             ),
+            _ if is_record_asked(line, request) => record_answer(record.clone()),
             _ => ("404 Not Found", String::new(), Vec::new()),
         })
         .await;
         let mut handed = Vec::new();
-        node.login(user, |_, sign_for| {
-            handed.push(*sign_for);
+        node.login(user, |_, sign_for, stored| {
+            let names = stored
+                .claim_checker(&key)
+                .map(|checker| checker.claim(key.clone()).service)
+                .map_err(|error| format!("{error:#}"));
+            handed.push((*sign_for, names));
             Ok(b"what the signer made".to_vec())
         })
         .await
         .unwrap();
-        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, "POST /login HTTP/1.1"]);
-        // What each login (here: the one) was handed to be signed for.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [HEAD_LINE, RECORD_LINE, "POST /login HTTP/1.1"]
+        );
+        // What each login (here: the one) was handed to be signed for, and
+        // the checker its key's claim names by the record it was handed.
         assert_eq!(
             handed,
-            [crate::vaultd::SignFor {
-                ref_block_index: 0,
-                block_id: [0; 32],
-                pair: psibase::claim_gas::Pair {
-                    limit: 9_000_000_000,
-                    setup: 70_000
+            [(
+                crate::vaultd::SignFor {
+                    ref_block_index: 0,
+                    block_id: [0; 32],
+                    pair: psibase::claim_gas::Pair {
+                        limit: 9_000_000_000,
+                        setup: 70_000
+                    },
                 },
-            }]
+                Ok(psibase::VERIFY_BR1)
+            )]
         );
         assert_eq!(
-            body_of(&whole.lock().unwrap()[1]),
+            body_of(&whole.lock().unwrap()[2]),
             b"what the signer made".to_vec()
+        );
+    }
+
+    /// WHERE THE ACCOUNT'S KEYS CANNOT BE READ, NOBODY IS SIGNED IN AND
+    /// NOTHING IS SIGNED: a record that was not read is not "no record",
+    /// and no checker is named on a guess. The node is asked nothing after.
+    #[tokio::test]
+    async fn where_the_accounts_keys_cannot_be_read_nobody_is_signed_in_and_nothing_is_signed() {
+        use crate::checker::tests::{is_record_asked, RECORD_LINE};
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let (node, seen, _) = node_playing(|line, request| match line {
+            HEAD_LINE => head_answer(&a_signing_head()),
+            _ if is_record_asked(line, request) => (
+                "500 Internal Server Error",
+                String::new(),
+                b"service unavailable".to_vec(),
+            ),
+            _ => (
+                "200 OK",
+                String::new(),
+                br#"{"access_token":"t0ken"}"#.to_vec(),
+            ),
+        })
+        .await;
+        let mut signed = 0;
+        let attempt = node
+            .login(user, |_, _, _| {
+                signed += 1;
+                Ok(vec![1])
+            })
+            .await;
+        let said = match &attempt {
+            Ok(token) => format!("signed in, with the token {token}"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (said.as_str(), signed, seen.lock().unwrap().clone()),
+            (
+                "alice's keys could not be read from the network (500: service unavailable): nothing was signed",
+                0,
+                vec![HEAD_LINE.to_string(), RECORD_LINE.to_string()]
+            )
+        );
+    }
+
+    /// THE KEYS AN ACCOUNT'S RECORD HOLDS ARE ASKED OF AUTH-SIG, with one
+    /// request, as whoever this client is to the node: every key of the
+    /// record with what stands beside it (the owner key's, the active
+    /// key's and the prior owner keys': the key that signs may be any of
+    /// them).
+    #[tokio::test]
+    async fn the_stored_keys_are_asked_of_auth_sig_in_one_request_with_this_clients_token() {
+        use crate::checker::tests::{pem, r1, record_answer, record_holding, RECORD_LINE};
+        let record = record_holding(&pem(&r1(0x11)), "verify-br1");
+        let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
+        node.token = Some("alices-session".into());
+        node.stored_keys(AccountNumber::from_exact("alice").unwrap())
+            .await
+            .unwrap();
+        let whole = whole.lock().unwrap().clone();
+        let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
+        assert_eq!(
+            (
+                seen.lock().unwrap().clone(),
+                head.contains("\r\nhost: auth-sig.psibase.localhost"),
+                head.contains("content-type: application/graphql\r\n"),
+                head.contains("authorization: bearer alices-session\r\n"),
+                String::from_utf8_lossy(&body_of(&whole[0])).to_string(),
+            ),
+            (
+                vec![RECORD_LINE.to_string()],
+                true,
+                true,
+                true,
+                r#"{ account(name: "alice") { owner { key verifier } active { key verifier } priorOwners { key verifier } } }"#.to_string(),
+            )
+        );
+    }
+
+    /// A NODE THAT TELLS ITS CALLERS APART answers nobody 401, and a
+    /// sign-in is made by nobody: it is asked ONCE more, with a guest's
+    /// token, and what it answers the guest is the record. A node that
+    /// answers the guest 401 too is not asked a third time: the record
+    /// could not be read.
+    #[tokio::test]
+    async fn a_node_that_answers_nobody_401_is_asked_once_more_as_a_guest_and_never_again() {
+        use crate::checker::tests::{
+            is_record_asked, pem, r1, record_answer, record_holding, RECORD_LINE,
+        };
+        const GUEST_LINE: &str = "POST /guest-login HTTP/1.1";
+        fn guests_token() -> (&'static str, String, Vec<u8>) {
+            (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                br#"{"access_token":"a-guests-token","token_type":"bearer"}"#.to_vec(),
+            )
+        }
+        fn required() -> (&'static str, String, Vec<u8>) {
+            (
+                "401 Unauthorized",
+                String::new(),
+                b"sign-in required".to_vec(),
+            )
+        }
+        let alice = AccountNumber::from_exact("alice").unwrap();
+        let key = r1(0x11);
+        let record = record_holding(&pem(&key), "verify-br1");
+        let (node, seen, _) = node_playing(move |line, request| {
+            let as_guest = String::from_utf8_lossy(request)
+                .to_ascii_lowercase()
+                .contains("authorization: bearer a-guests-token\r\n");
+            match line {
+                GUEST_LINE => guests_token(),
+                _ if is_record_asked(line, request) && as_guest => record_answer(record.clone()),
+                _ => required(),
+            }
+        })
+        .await;
+        let names = node
+            .stored_keys(alice)
+            .await
+            .and_then(|stored| stored.claim_checker(&key))
+            .map(|checker| checker.claim(key.clone()).service)
+            .map_err(|error| format!("{error:#}"));
+        assert_eq!(
+            (names, seen.lock().unwrap().clone()),
+            (
+                Ok(psibase::VERIFY_BR1),
+                vec![
+                    RECORD_LINE.to_string(),
+                    GUEST_LINE.to_string(),
+                    RECORD_LINE.to_string()
+                ]
+            )
+        );
+        // The guest is refused as nobody was.
+        let (node, seen, _) = node_playing(|line, _| match line {
+            GUEST_LINE => guests_token(),
+            _ => required(),
+        })
+        .await;
+        let refused = node
+            .stored_keys(alice)
+            .await
+            .map(|_| "read")
+            .map_err(|error| format!("{error:#}"));
+        assert_eq!(
+            (refused, seen.lock().unwrap().clone()),
+            (
+                Err("alice's keys could not be read from the network (401: sign-in required): nothing was signed".to_string()),
+                vec![
+                    RECORD_LINE.to_string(),
+                    GUEST_LINE.to_string(),
+                    RECORD_LINE.to_string()
+                ]
+            )
         );
     }
 
@@ -2297,7 +2561,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .await;
         let mut signed = 0;
         let attempt = node
-            .login(user, |_, _| {
+            .login(user, |_, _, _| {
                 signed += 1;
                 Ok(vec![1])
             })

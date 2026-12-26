@@ -2,7 +2,22 @@
 // storage (enter/transport.ts): the request, and who can open what.
 import { describe, expect, it } from "vitest";
 
-import { MAX_HELD, REQUEST, decodeRequest, encodeRequest, fromB64Url, heldTag, newRequestKey, openWith, sealFor, saysHeld, toB64Url } from "./transport";
+import {
+    CARRIED_KEY,
+    MAX_HELD,
+    REQUEST,
+    decodeCarriedKey,
+    decodeRequest,
+    encodeCarriedKey,
+    encodeRequest,
+    fromB64Url,
+    heldTag,
+    newRequestKey,
+    openWith,
+    sealFor,
+    saysHeld,
+    toB64Url,
+} from "./transport";
 
 const text = (s: string) => new TextEncoder().encode(s);
 const read = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -130,5 +145,55 @@ describe("what is sealed for a frame", () => {
         const b = await sealFor(request, "grant", "tokens", text("x"));
         expect(a.message).not.toBe(b.message);
         expect(a.key).not.toBe(b.key);
+    });
+});
+
+describe("the carried key: an account's signing key for the vault's frame under the sign-in pages (gofractally/psibase#3252)", () => {
+    const chainId = new Uint8Array(32).fill(7);
+    const secret = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const carried = { chainId, account: "4you-2", epoch: 3, curve: "k1" as const, secret };
+
+    it("reads back as it was written, on either curve: the chain's id, the account's name, its epoch and the one key", () => {
+        expect(decodeCarriedKey(encodeCarriedKey(carried))).toEqual(carried);
+        expect(decodeCarriedKey(encodeCarriedKey({ ...carried, account: "alice", epoch: 0xffffffff, curve: "r1" }))).toEqual({ ...carried, account: "alice", epoch: 0xffffffff, curve: "r1" });
+        expect(encodeCarriedKey(carried).length).toBe(1 + 32 + 1 + "4you-2".length + 4 + 1 + 32);
+    });
+
+    it("IS CLOSED: another version, a curve this code does not know, a name that is no account's, a field cut short at any length, and ANYTHING AFTER THE KEY are each refused", () => {
+        const good = encodeCarriedKey(carried);
+        const with_ = (at: number, v: number) => {
+            const b = good.slice();
+            b[at] = v;
+            return b;
+        };
+        const curveAt = 1 + 32 + 1 + "4you-2".length + 4;
+        expect(() => decodeCarriedKey(with_(0, 2))).toThrow("version");
+        expect(() => decodeCarriedKey(with_(curveAt, 0))).toThrow("curve");
+        expect(() => decodeCarriedKey(with_(curveAt, 3))).toThrow("curve");
+        expect(() => decodeCarriedKey(with_(34, "A".charCodeAt(0)))).toThrow("no account");
+        for (let length = 0; length < good.length; ++length) expect(() => decodeCarriedKey(good.slice(0, length)), String(length)).toThrow();
+        expect(() => decodeCarriedKey(Uint8Array.of(...good, 0))).toThrow("more in it");
+        // (What a passkey unlocked is 64 bytes and more: nothing of that length rides behind the key.)
+        expect(() => decodeCarriedKey(Uint8Array.of(...good, ...new Uint8Array(64)))).toThrow("more in it");
+    });
+
+    it("is not written for what is no account, no 32-byte chain id, no 32-byte key, or an epoch that is no 32-bit number", () => {
+        expect(() => encodeCarriedKey({ ...carried, account: "alice-" })).toThrow();
+        expect(() => encodeCarriedKey({ ...carried, account: "" })).toThrow();
+        expect(() => encodeCarriedKey({ ...carried, chainId: new Uint8Array(31) })).toThrow();
+        expect(() => encodeCarriedKey({ ...carried, secret: new Uint8Array(64) })).toThrow();
+        for (const epoch of [-1, 1.5, 0x100000000, Number.NaN]) expect(() => encodeCarriedKey({ ...carried, epoch }), String(epoch)).toThrow();
+    });
+
+    it("IS SEALED UNDER A PURPOSE OF ITS OWN: what was sealed as a carried key does not open as a grant, nor a grant as a carried key, nor either for another account", async () => {
+        const made = await newRequestKey();
+        const request = { publicHalf: made.publicHalf, nonce: made.nonce, shared: false };
+        const sealed = await sealFor(request, CARRIED_KEY, "alice", encodeCarriedKey({ ...carried, account: "alice" }));
+        expect(decodeCarriedKey(await openWith(made.privateKey, request, CARRIED_KEY, "alice", sealed)).account).toBe("alice");
+        await expect(openWith(made.privateKey, request, "grant", "alice", sealed)).rejects.toThrow();
+        await expect(openWith(made.privateKey, request, "passkey", "alice", sealed)).rejects.toThrow();
+        await expect(openWith(made.privateKey, request, CARRIED_KEY, "bob", sealed)).rejects.toThrow();
+        const grant = await sealFor(request, "grant", "alice", encodeCarriedKey({ ...carried, account: "alice" }));
+        await expect(openWith(made.privateKey, request, CARRIED_KEY, "alice", grant)).rejects.toThrow();
     });
 });

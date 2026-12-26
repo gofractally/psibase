@@ -25,6 +25,7 @@ import {
     S,
     SIGN_IN,
     T,
+    accounts,
     app,
     buttonSays,
     carryOn,
@@ -34,7 +35,7 @@ import {
     newAccount,
     person,
     prompts,
-    rand,
+    readableName,
     record,
     root,
     sessionSub,
@@ -51,8 +52,9 @@ import {
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 
-const A = `ma${rand()}1`;
-const B = `mb${rand()}1`;
+const A = readableName("ma1");
+const B = readableName("mb1");
+accounts({ A, B });
 const a = await newAccount("A", A);
 
 const manage = async (page, name) => {
@@ -378,7 +380,8 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
 // derives, so the account here has a passkey that works with a password
 // (the password is the part that travels).
 
-const C = `mc${rand()}1`;
+const C = readableName("mc1");
+accounts({ C });
 const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];

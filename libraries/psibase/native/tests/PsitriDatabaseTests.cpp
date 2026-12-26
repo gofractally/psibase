@@ -3157,6 +3157,26 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
          result.row = sd::Bytes(row->begin(), row->end());
       return result;
    };
+   // Two deltas in order: the second is applied to the state the first
+   // left (one delta holds one record of a key). The first is taken.
+   auto afterBoth = [&](const sd::Bytes& first, const sd::Bytes& second, const sd::Bytes& key)
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      After    result;
+      sd::apply(db, first);
+      try
+      {
+         sd::apply(db, second);
+      }
+      catch (sd::Fault& e)
+      {
+         result.refusal = e.what();
+      }
+      if (auto row = db.kvGetRaw(DbId::native, chars(key)))
+         result.row = sd::Bytes(row->begin(), row->end());
+      return result;
+   };
    auto putOf = [](std::uint32_t database, const sd::Bytes& key, const sd::Bytes& value)
    {
       sd::Writer out{7, 7};
@@ -3170,10 +3190,11 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       return out.finish();
    };
 
-   // A row of every table a delta may write. The code is no module: it is
+   // A row of every table a delta may write. The code is a stream of
+   // bytes that are no module: it is held to the rule for stored code, and
    // neither admitted nor compiled when a delta brings it.
    const std::vector<std::uint8_t> code{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
-   const CodeByHashRow codeByHash{.codeHash = sha256(code.data(), code.size()), .code = code};
+   const CodeByHashRow             codeByHash = codeRowOfModule(code, 0, 0);
    const CodeRow        codeRow{.codeNum = AccountNumber{"alice"}, .codeHash = codeByHash.codeHash};
    const ScheduledSnapshotRow snapshot{.blockNum = 9};
    const DeltaCommitRow       commit{.producer = AccountNumber{"prod"},
@@ -3354,10 +3375,9 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       // Its removal is refused, of a row that is there and of one that is
       // not: the row stays
       {
-         sd::Writer out{7, 7};
-         out.put(sd::dbNative, key, packed(row));
-         out.remove(sd::dbNative, key);
-         const auto got = after(out.finish(), key);
+         // (there: an earlier delta put it)
+         const auto got = afterBoth(putOf(sd::dbNative, key, packed(row)),
+                                    removeOf(sd::dbNative, key), key);
          CHECK(got.refusal == text(30, "Unrecognized key in nativeConstrained"));
          CHECK(got.row == std::optional{packed(row)});
       }

@@ -281,9 +281,10 @@ TEST_CASE("run mode: the flags are set by the setcode service acting for itself 
       }
    }
    // Setting the code again does not either
+   const auto stated = notCompressed(readWholeFile("HandleUser.wasm"));
    CHECK(t.from(HandleUser::service)
              .to<SetCode>()
-             .setCode(HandleUser::service, 0, 0, readWholeFile("HandleUser.wasm"))
+             .setCode(HandleUser::service, 0, 0, stated.inflatedSize, stated.code)
              .succeeded());
    CHECK(flagsOf(t, HandleUser::service) == 0);
    CHECK(drive.controlFresh().failed(noSubjective));

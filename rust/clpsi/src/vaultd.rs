@@ -1867,22 +1867,23 @@ impl VaultClient {
     /// ([`to_sign`]): what the vault is asked to sign is its `signed_hash`.
     /// The key's claim is the FIRST; claims the transaction came with
     /// (evidence) follow it in their order, and are part of what is signed.
+    ///
+    /// THE CHECKER THE CLAIM NAMES is taken HERE, out of `stored` (the
+    /// account's record as the node gave it just now), by the key the
+    /// vault holds: the one the record holds beside that key
+    /// ([`crate::checker::StoredKeys::claim_checker`]). No caller names a
+    /// checker; where the record gives none for a key it holds, nothing is
+    /// made to sign.
     pub fn prepare(
         &self,
         name: &str,
         mut transaction: psibase::Transaction,
         sign_for: &SignFor,
+        stored: &crate::checker::StoredKeys,
     ) -> Result<ToSign> {
         let spki = self.spki(name)?;
-        let service =
-            psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
-        transaction.claims.insert(
-            0,
-            psibase::Claim {
-                service,
-                rawData: spki.into(),
-            },
-        );
+        let checker = stored.claim_checker(&spki)?;
+        transaction.claims.insert(0, checker.claim(spki));
         to_sign(transaction, sign_for)
     }
 

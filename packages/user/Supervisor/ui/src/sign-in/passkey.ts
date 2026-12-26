@@ -40,6 +40,7 @@ import {
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { leave, topAddress } from "./in-dock";
+import { noteMark } from "./quiet-entry";
 
 export {
     type PasskeyLabel,
@@ -149,6 +150,22 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
     );
 
 /**
+ * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
+ * has the app entered as that account (quiet-entry.ts `tellsVault`). Never
+ * called for a press: that is `tellVaultChosen`. The vault's own page gives
+ * the app's pages again what they were given before, where its own records
+ * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
+ * vault could not be told, its page asks as ever. Answers the mark of the
+ * vault's note, for the address of that one visit (quiet-entry.ts
+ * `noteMark`); nothing where it was not told.
+ */
+export const tellVaultEntered = (app: string, account: string): Promise<string | undefined> =>
+    ask<unknown>({ op: "pk/entered", app, account }).then(noteMark, (e) => {
+        console.warn("The vault was not told that the app is entered as the account:", e);
+        return undefined;
+    });
+
+/**
  * On the way into `app` as `account`, where the vault's frame under the
  * app's pages says (in `request`, which this page hands on unread) that it
  * already holds the account's keys: the vault's frame here signs, with the
@@ -160,6 +177,47 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
 export const vaultEnterAs = (app: string, account: string, request: string): Promise<string | undefined> =>
     ask<{ statement?: unknown }>({ op: "pk/enter-as", app, account, request }).then(
         (answer) => (typeof answer.statement === "string" ? answer.statement : undefined),
+        () => undefined,
+    );
+
+/**
+ * On the way to the vault's own page, into an app as `account`
+ * (gofractally/psibase#3252): where the vault's frame in this page is kept
+ * apart and keeps no signing key for the account (the account was made on
+ * the vault's own page, which this page is not on the way to), a request of
+ * that frame's for the key to be carried to it. This page hands it on
+ * unread, in the address of the vault's page (enter.ts `signer`). Nothing
+ * where the frame shares the vault's storage, keeps a key, or could not be
+ * asked: the visit is then as it always was.
+ */
+export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+        (answer) => (typeof answer.request === "string" ? answer.request : undefined),
+        () => undefined,
+    );
+
+/**
+ * Back from the vault's own page with what it sealed for the vault's frame
+ * in this page (`sealed`: the fragment's `vk`, enter.ts `carriedKeyText`):
+ * handed to the frame, which alone can open it, and nowhere else. Whether
+ * the frame now keeps the account's signing key from it. False where it
+ * does not, whatever the reason: the passkey is then the way, as before.
+ */
+export const vaultKeyFinish = (account: string, sealed: string): Promise<boolean> =>
+    ask<{ kept?: unknown }>({ op: "pk/key-finish", account, sealed }).then(
+        (answer) => answer.kept === true,
+        () => false,
+    );
+
+/**
+ * Back from the vault's own page with nothing for the vault's frame in this page to open, or back in a tab that has
+ * no record of the round: the request that frame keeps waiting (`vaultKeyRequest`) is dropped. It does not outlive
+ * the round it was made for. (Where the frame cannot be asked, nothing is done: what waits there opens nothing
+ * without what a vault's page seals to it.)
+ */
+export const vaultKeyDrop = (): Promise<void> =>
+    ask<unknown>({ op: "pk/key-drop" }).then(
+        () => undefined,
         () => undefined,
     );
 
