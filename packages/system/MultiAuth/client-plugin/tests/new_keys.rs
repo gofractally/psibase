@@ -573,6 +573,37 @@ fn a_record_that_could_not_be_read_goes_with_the_wrapped_send_in_the_reads_words
     assert_eq!(wrapped.reason, unread);
 }
 
+/// THE FAULT: TWO STATES IN ONE SENTENCE. A record that WAS ANSWERED and
+/// cannot be read (here: a member that is a key without its checker) went
+/// with the send as "acme-llc's record could not be read: ...", the
+/// sentence of a read that FAILED. Whoever is told that asks again; this
+/// record comes again as it is. Each has a sentence of its own, also where
+/// what follows the colon is the same words.
+#[test]
+fn a_record_that_was_answered_and_cannot_be_read_is_not_said_as_a_read_that_failed() {
+    const HALF_A_KEY: &str = r#"{"data":{"record":{"account":"acme-llc","status":"ok","members":[{"account":"","checker":null,"key":"02ab","level":"approve","label":""}],"membersHidden":false,"invited":[],"definedBy":null,"approvalsNeeded":2,"approvers":3,"public":false,"controlNeeded":3,"lifetime":604800,"changes":1,"changed":"2026-12-14T02:15:00Z","yourLevel":"approve"}}}"#;
+    let why = "the shared-account service's answer: a key without its checker, or a checker \
+               without a key";
+
+    // The record came, and the standing is not asked: nothing failed.
+    let (ask, wrapped) = wrap_and_say(Ok(HALF_A_KEY), None);
+    let broken = format!("acme-llc's record was answered and cannot be read: {why}");
+    assert_eq!(ask.unread, broken);
+    assert_eq!(wrapped.reason, broken);
+    // No number of half a record is shown as the rule, and the route is kept.
+    assert_eq!(
+        (ask.approvals_needed, ask.approvers, ask.lifetime),
+        (0, 0, 0)
+    );
+    assert_eq!(wrapped.kind, "parent-actions");
+
+    // A read that FAILED with the same words.
+    let (ask, wrapped) = wrap_and_say(Err(why), Some(Err(why)));
+    let failed = format!("acme-llc's record could not be read: {why}");
+    assert_eq!(ask.unread, failed);
+    assert_eq!(wrapped.reason, failed);
+}
+
 /// What the service answers to `standing(account)`.
 const NOT_MEMBER: &str = r#"{"data":{"standing":"not-member"}}"#;
 const NO_SESSION: &str = r#"{"data":{"standing":"no-session"}}"#;

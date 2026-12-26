@@ -319,8 +319,11 @@ pub struct WrapAsk {
     pub lifetime: u32,
     /// Empty: the three numbers above are the record's, or the record is
     /// not shown to this person (then they are 0). Otherwise the record
-    /// COULD NOT BE READ, and this says why in the words that read failed
-    /// with: the numbers are then no rule and are not shown as one.
+    /// WAS NOT READ, and this says why, each case in a sentence of its
+    /// own: the read failed (the words it failed with), the record was
+    /// answered and cannot be read (what of it), the service has no
+    /// record of the account. The numbers are then no rule and are not
+    /// shown as one.
     pub unread: String,
 }
 

@@ -990,6 +990,15 @@ pub fn record_unread(account_name: &str, why: &str) -> String {
     format!("{account_name}'s record could not be read: {why}")
 }
 
+/// What is said there where the record WAS ANSWERED and cannot be read (a
+/// member that is half a key, a checker that is no id): `why` is what of
+/// it. NOT THE SENTENCE OF A READ THAT FAILED, whatever `why` says: a read
+/// that failed may go well the next time, and this record comes again as
+/// it is.
+pub fn record_broken(account_name: &str, why: &str) -> String {
+    format!("{account_name}'s record was answered and cannot be read: {why}")
+}
+
 /// What is said there where the service has no record of the account.
 pub fn no_record(account_name: &str) -> String {
     format!("The shared-account service has no record of {account_name}.")
@@ -1068,23 +1077,33 @@ async fn may_act_of(role: &str, person: &str) -> Result<String> {
     Ok(text(&d, "mayAct"))
 }
 
-/// The record of `account`, or why the service does not answer it to
+/// The record of `account` AS THE SERVICE ANSWERED IT (not read yet:
+/// [`read_record`] does that), or why the service does not answer it to
 /// whoever is signed in ([`not_answered`]: by its own word, asked where
-/// the record did not come).
-async fn record_of(account: &str) -> Result<std::result::Result<Record, NotAnswered>> {
+/// the record did not come). A read that failed is the error.
+async fn record_asked(account: &str) -> Result<std::result::Result<Value, NotAnswered>> {
     let name = quoted(account)?;
     match ask(format!(
         "query {{ record(account: {name}) {{ {RECORD_FIELDS} }} }}"
     ))
     .await
     {
-        Ok(d) => Ok(Ok(read_record(&d["record"])?)),
+        Ok(d) => Ok(Ok(d["record"].clone())),
         Err(failed) => {
             let standing = ask(format!("query {{ standing(account: {name}) }}"))
                 .await
                 .map(|d| standing_said(&d, "standing"));
             not_answered(failed, standing).map(Err)
         }
+    }
+}
+
+/// The record of `account`, read; or why the service does not answer it
+/// ([`record_asked`]).
+async fn record_of(account: &str) -> Result<std::result::Result<Record, NotAnswered>> {
+    match record_asked(account).await? {
+        Ok(answered) => Ok(Ok(read_record(&answered)?)),
+        Err(none) => Ok(Err(none)),
     }
 }
 
@@ -1546,9 +1565,14 @@ impl ApiHandler for AuthMulti {
         // still goes by proposal, and the words of the failed read go with
         // it: to the page (`WrapAsk::unread`), which then shows no number
         // as if it were the rule, and to the host (`Wrapped::reason`). So
-        // do the words for a record the service has none of.
-        let (record, unread) = match record_of(&account).await {
-            Ok(Ok(record)) => (Some(record), String::new()),
+        // do the words for a record the service has none of, and for one
+        // that WAS ANSWERED and cannot be read: each in a sentence of its
+        // own.
+        let (record, unread) = match record_asked(&account).await {
+            Ok(Ok(answered)) => match read_record(&answered) {
+                Ok(record) => (Some(record), String::new()),
+                Err(e) => (None, record_broken(&account, e.text())),
+            },
             Ok(Err(NotAnswered::NotMember)) => (None, String::new()),
             Ok(Err(NotAnswered::NoRecord)) => (None, no_record(&account)),
             Err(e) => (None, record_unread(&account, e.text())),
