@@ -23,7 +23,7 @@ use psibase::{
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
     build_state_checksum, check_producer_change_shape, consensus_state_hash, light_header_bytes,
-    read_light_header, BlockConfirmBytes, ForkDb, TestExecutor,
+    read_light_header, BlockConfirmBytes, ForkDb, ForkError, SnapshotLoader, TestExecutor,
 };
 use psinode_native::system_context::SystemContext;
 use psinode_net::{BlockConfirm, BlockMessage, Message, ProducerConfirm};
@@ -722,6 +722,17 @@ fn join(
 /// bounds, and its rows.
 type Part = (u32, Vec<u8>, Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>);
 
+/// What a new node holds when the headers and the parts of a snapshot
+/// have come and nothing is applied yet: the loader, and the checksum and
+/// the signatures the sender's last message would carry.
+struct Received {
+    loader: SnapshotLoader,
+    hash: StateChecksum,
+    signatures: Vec<StateSignature>,
+    /// The block the snapshot is of.
+    info: BlockInfo,
+}
+
 /// `join`, with `parts` after the parts of `service` and `native`, and
 /// with `claimed` as the state checksum the producers signed (`None`: the
 /// checksum of what was loaded). Returns the checksum that was given to
@@ -733,10 +744,29 @@ fn join_with(
     parts: &[Part],
     claimed: Option<&StateChecksum>,
 ) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
+    let (dir, mut chain, received) = receive_with(source, headers, head, parts, claimed);
+    let result = received.and_then(|received| {
+        let applied = chain
+            .apply_snapshot(received.loader, &received.hash, &received.signatures)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(applied, Some(received.info.blockId));
+        Ok(received.hash)
+    });
+    (dir, chain, result)
+}
+
+/// `join_with` up to where the snapshot is applied, and not that.
+fn receive_with(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<Received, String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-    let mut chain = ForkDb::new(system_context.clone()).unwrap();
-    let result = (|| -> Result<StateChecksum, String> {
+    let chain = ForkDb::new(system_context.clone()).unwrap();
+    let result = (|| -> Result<Received, String> {
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
@@ -814,11 +844,12 @@ fn join_with(
                 rawData: Vec::new(),
             })
             .collect();
-        let applied = chain
-            .apply_snapshot(loader, &hash, &signatures)
-            .map_err(|e| e.to_string())?;
-        assert_eq!(applied, Some(info.blockId));
-        Ok(hash)
+        Ok(Received {
+            loader,
+            hash,
+            signatures,
+            info,
+        })
     })();
     (dir, chain, result)
 }
@@ -1194,6 +1225,49 @@ fn a_snapshot_cannot_invent_a_deployment_root_or_come_without_one() {
         assert!(error.contains(why), "{error}");
         nothing_recorded(&chain);
     }
+}
+
+/// A SNAPSHOT WHOSE STATE IS NOT THE STATE OF ITS HEAD IS REFUSED FOR
+/// THAT, FIRST, AND AS ANOTHER'S BYTES. The head of the state that came
+/// names a root the state's tree does not have, and the one signature
+/// that came with it is of an account that is no producer.
+///
+/// - The time of the head is what the rows say, whatever else is wrong
+///   with them: a snapshot dated ahead is refused as dated ahead.
+/// - The snapshot is refused for its head, not for its signature: the
+///   node checks no signature and hashes no state for a snapshot that one
+///   row refuses.
+/// - It is a refusal of what a peer sent: not the store's failure, and
+///   nothing a node stops on.
+#[test]
+fn a_snapshot_whose_state_fails_the_head_check_is_refused_for_that_first() {
+    let mut source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let time = source.header(10).time;
+    source.blocks[10 - 2].block.header.deploymentRoot = Some([8; 32]);
+    let (_dir, mut chain, received) = receive_with(&source, &headers, 10, &[], None);
+    let received = received.unwrap();
+    assert_eq!(chain.snapshot_head_time(&received.loader), Some(time));
+
+    let no_producer = [StateSignature {
+        account: account("x"),
+        claim: Claim::default(),
+        rawData: Vec::new(),
+    }];
+    let result = chain.apply_snapshot(received.loader, &received.hash, &no_producer);
+    let Err(ForkError::Other(error)) = result else {
+        panic!("the snapshot was taken: {result:?}");
+    };
+    assert!(
+        error.to_string().contains("deployment directory disagrees"),
+        "{error}"
+    );
+    assert!(
+        matches!(error, psinode_native::Error::Other(_)),
+        "{error:?}"
+    );
+    assert_eq!(chain.store_failed(), None);
+    nothing_recorded(&chain);
 }
 
 /// The `finality` part of a producer change record: the first confirm the
