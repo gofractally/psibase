@@ -222,13 +222,16 @@ pub const MAX_CLAIM: usize = 64;
 
 /// The chain's key verifiers: what checks the signatures of accounts. No
 /// evidence names one, whatever a package lists.
-pub const KEY_VERIFIERS: &[&str] = &[
-    "verify-sig",
-    "verify-k1",
-    "verify-r1",
-    "verify-br1",
-    "verify-384",
-];
+///
+/// EXACTLY the accounts of the library's table of verifiers that take a
+/// key by its type (`psibase::verifier`: the allowed verifiers of every
+/// key type), and no other name. The four are written out here because
+/// this crate links no chain crate (a client plugin's module carries
+/// none); a test holds the list equal to the table
+/// (packages/system/MultiAuth/client-plugin/tests/key_verifiers.rs, in a
+/// crate that links both). `verify-bls` is not one of them: its keys are
+/// not account keys.
+pub const KEY_VERIFIERS: &[&str] = &["verify-k1", "verify-r1", "verify-br1", "verify-384"];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
