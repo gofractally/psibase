@@ -9353,10 +9353,9 @@ fn auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom() {
         ("one member rejects for the team that needs two of three", says(false)),
         ("one member rejects for the team that needs two of two", says(true)),
     ];
-    assert_eq!(seen, meant);
     // THE STEPS THAT RAN BEFORE THIS RULE (gofractally/psibase#3339), and the
-    // one beside them that nobody stands behind, each by its own name: what
-    // the list above says of them is not dropped with the list.
+    // one beside them that nobody stands behind, each by its own name and
+    // BEFORE the list: each fails by itself, whatever the list below holds.
     let said = |step: &str| {
         let found = seen.iter().find(|(name, _)| *name == step);
         found.map(|(_, ran)| ran.1.clone())
@@ -9383,6 +9382,8 @@ fn auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom() {
         said("a member with no key asks transact to change the record of a team that needs one"),
         Some(Err("changing who controls the account needs its control rule".to_string()))
     );
+    // Every step and every answer, in their order
+    assert_eq!(seen, meant);
     // Both teams are under the service still, each with the record it had
     assert_eq!(team_is_under, taken_as_multi());
     assert_eq!(of_one_is_under, taken_as_multi());
@@ -10140,4 +10141,149 @@ fn auth_multi_reads_the_approvals_of_one_proposal_for_no_other() {
     ];
     assert_eq!(seen, meant);
     assert_eq!(seats_of(&the_second), Some(vec![account(ONE)]));
+}
+
+/// The accounts `names` become members of `team` BESIDE THE KEY IT STARTED
+/// WITH (`first`, which stays a member): `needed` of them all for a send and
+/// for a change of control. Answers what the record then holds: each member
+/// as an account or as a key.
+fn accounts_join_the_first_key(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    team: &str,
+    first: &Key,
+    names: &[&str],
+    needed: u8,
+) -> Option<(Vec<(Option<AccountNumber>, bool)>, u8, u8)> {
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let invites: Vec<MultiInvite> = names
+        .iter()
+        .map(|name| MultiInvite {
+            person: account(name),
+            level: 3,
+            label: String::new(),
+        })
+        .collect();
+    let invited = action(
+        team,
+        "auth-multi",
+        "inviteMembers",
+        psio::to_pssz(&(account(team), invites)),
+    );
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    for name in names {
+        let accepted = by_itself(
+            chain,
+            now,
+            action(name, "auth-multi", "acceptInvite", psio::to_pssz(&(account(team),))),
+        );
+        assert_eq!(accepted, Ok(Vec::new()));
+    }
+    let mut members: Vec<MultiMember> = names.iter().map(|name| account_member(name)).collect();
+    members.push(key_member(k1, &first.spki));
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), set_record(team, &members, needed), &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    multi_record(chain, team).map(|record| {
+        let seats = record.members.iter().map(|m| (m.account, m.key.is_some())).collect();
+        (seats, record.needed, record.control)
+    })
+}
+
+// A REJECTION A WALK FOUND IS FINAL ONLY WHERE A MEMBER REJECTED, AND ONE
+// SEAT TAKEN AWAY LEAVES FEWER APPROVING SEATS THAN THE NUMBER ASKED: every
+// approving seat of the record, ITS KEYS INCLUDED
+// (doc/consensus/claims-build.md, 3.3).
+// FAULT (before this change): `isRejectSys` weighed the rejecters against
+// the approvers that are ACCOUNTS, and a record's keys count toward the
+// number it needs. An account of one account and one key that needs two
+// "rejected" with NOBODY rejecting, so the staged-transaction service
+// staged nothing for it (its `propose` ends with "sender ... rejects the
+// action"); and one account's rejection closed what another account and a
+// key could still approve.
+#[test]
+fn auth_multi_takes_nobodys_rejection_for_none_and_counts_a_key_as_a_seat() {
+    let first = k1_key(137);
+    let (mut chain, mut now) = multi_chain("auth-multi-rejection-by-seat", Vec::new());
+    let mut nonce = 0u32;
+    // needs two: one account and one key
+    const TEAM: &str = "team";
+    // needs two: two accounts and one key
+    const OF_KEYS: &str = "teamofkeys";
+    // needs two of its three accounts
+    const OF_THREE: &str = "teamofthree";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    const ANYBODY: &str = "anybody";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    for name in [ONE, TWO, THREE, ANYBODY] {
+        plain_account(&mut chain, &mut now, name);
+    }
+    let starts = [key_member(k1, &first.spki)];
+    let (an_account, a_key) = (|name: &str| (Some(account(name)), false), (None, true));
+    multi_team(&mut chain, &mut now, TEAM, &starts, 1);
+    assert_eq!(
+        accounts_join_the_first_key(&mut chain, &mut now, &mut nonce, TEAM, &first, &[ONE], 2),
+        Some((vec![an_account(ONE), a_key], 2, 2))
+    );
+    multi_team(&mut chain, &mut now, OF_KEYS, &starts, 1);
+    let two = [ONE, TWO];
+    assert_eq!(
+        accounts_join_the_first_key(&mut chain, &mut now, &mut nonce, OF_KEYS, &first, &two, 2),
+        Some((vec![an_account(ONE), an_account(TWO), a_key], 2, 2))
+    );
+    multi_team(&mut chain, &mut now, OF_THREE, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, OF_THREE, &first, &[ONE, TWO, THREE], 2);
+
+    // What the service answers when it is asked outright, as a walk asks it
+    let mut seen = Vec::new();
+    macro_rules! rejected {
+        ($name:expr, $team:expr, $who:expr) => {
+            let names: &[&str] = &$who;
+            let who: Vec<AccountNumber> = names.iter().map(|name| account(name)).collect();
+            let about = Some(psibase::ServiceMethod {
+                service: account("accounts"),
+                method: MethodNumber::from("getAuthOf"),
+            });
+            let asks = psio::to_pssz(&(account($team), who, about));
+            let answer = by_itself(
+                &mut chain,
+                &mut now,
+                action(ANYBODY, "auth-multi", "isRejectSys", asks),
+            );
+            eprintln!("{}: {:?}", $name, answer);
+            seen.push(($name, answer));
+        };
+    }
+    // NOBODY REJECTING CLOSES NOTHING, and neither does somebody who is no
+    // member,
+    rejected!("nobody rejects for the team of one account and one key", TEAM, []);
+    rejected!("somebody who is no member rejects for it", TEAM, [ANYBODY]);
+    // its one account does: both seats are needed.
+    rejected!("its account rejects for it", TEAM, [ONE]);
+    // A KEY IS A SEAT: with one account gone, another account and the key
+    // are the two that are needed.
+    rejected!(
+        "one account rejects for the team of two accounts and one key",
+        OF_KEYS,
+        [ONE]
+    );
+    // (and where the seats are all accounts, as it was)
+    rejected!("one member rejects for the team that needs two of three", OF_THREE, [ONE]);
+
+    let says = |yes: bool| -> Result<Vec<u8>, String> { Ok(psio::to_pssz(&yes)) };
+    let meant = vec![
+        ("nobody rejects for the team of one account and one key", says(false)),
+        ("somebody who is no member rejects for it", says(false)),
+        ("its account rejects for it", says(true)),
+        ("one account rejects for the team of two accounts and one key", says(false)),
+        ("one member rejects for the team that needs two of three", says(false)),
+    ];
+    assert_eq!(seen, meant);
 }
