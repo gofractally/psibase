@@ -1360,14 +1360,18 @@ mod service {
             .map(|(_, size)| size)
     }
 
-    /// `request` answered from `folder` of `account`'s files, as that
-    /// account's website: for the http service (`<account>.<host>` of an
-    /// account with no server of its own: the folder `site`) and, through
-    /// the SDK's `serve_site`, for an app's query service with a folder it
-    /// names. The reply is for the account's own origin: not sandboxed,
-    /// with the policy `sites` gives a site. None: no such folder, or
-    /// nothing at that path in a folder that has no `index.html`. See
-    /// `site.rs` and SITES.md.
+    /// `request` answered as `account`'s website from the folder `folder`
+    /// names. The name `site` is no path: it is the folder the account's
+    /// code entry names, served only while the store holds it as the
+    /// account's published one, and a 404 that says nothing is published
+    /// where the two differ. Any other name is a path of the account's
+    /// files. For the http service (`<account>.<host>` of an account with
+    /// no server of its own: `site`) and, through the SDK's `serve_site`,
+    /// for an app's query service with the name it gives. The reply is for
+    /// the account's own origin: not sandboxed, with the policy `sites`
+    /// gives a site. None: no such folder (for `site`: no entry and
+    /// nothing held as published), or nothing at that path in a folder
+    /// that has no `index.html`. See `site.rs` and SITES.md.
     #[action]
     fn serveSite(
         account: AccountNumber,

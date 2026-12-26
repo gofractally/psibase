@@ -12,11 +12,20 @@ folder kept at `/site` of your files is not yet published: next.
 (gofractally/psibase#3374.) An account's pages are the folder its CODE
 ENTRY of the kind `SITE_KIND` (1) names. An entry is in a row the node
 keeps beside the account's code, written by `setcode.setEntry(account,
-kind, hash)` from the account itself, and every block header commits to
-the entries of all accounts. The hash of this entry is the digest of the
-folder's content id. So what an account's address serves is named by a
-row that a reader of a block header can be shown, and not by a path of
-files that only the file store knows.
+kind, hash)`: by the account itself, or by a sender the account gave its
+consent for exactly that entry (`authEntry`). The hash of this entry is
+the digest of the folder's content id.
+
+Every block header carries a root (`deploymentRoot`) that commits to the
+entries and the code of every account that has either, as they are at the
+END of that block. A reader who holds a header is shown an account's entry
+by a proof under that root: a node started with
+`PSIBASE_DEPLOYMENT_PROOFS=1` answers `/native/deployments/<account>` with
+its head's header and the account's proof. So the folder an account's
+address serves is named by a row that can be checked against a block
+header, and not by a path of files that only the file store knows. The
+root says which folder the entry names. It says nothing of whether the
+file store serves that folder: that is the rule below.
 
 Three actions take part. A tool that publishes sends all three in ONE
 transaction, in this order:
@@ -71,6 +80,13 @@ Never the folder the store followed last, and never the folder at a path.
   were Branding, Host, HostLoginPrompt, Profiles, Sites and TestIssuers
   (the node's own packages, XAdmin and the like, keep theirs in the
   node's `x-sites` and are in no chain's header either way).
+- **Not yet: the node program written in C++.** It has no table of code
+  entries (native table 34): it refuses the put `setEntry` makes
+  (`Unrecognized key in nativeConstrained`, `verifyWriteConstrained` in
+  `libraries/psibase/native/src/NativeFunctions.cpp`). So a boot of this
+  tree fails where the build's tester is that program
+  (`PSIBASE_TESTER=cpp`), and that program cannot follow a chain that
+  publishes a site, until it has the table.
 
 ## Who answers `<account>.<network>/<path>`
 
@@ -185,11 +201,12 @@ Rows an account already has in `sites` from elsewhere are the installer's
 other check (it refuses the move where it cannot ask).
 
 A package's service says `site-store = "files"` in its
-`[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the
-folder `site` of the service account's files, and its server ends with
-`serve_site(&request, "site")` (gofractally/psibase#2443; the wallet,
-`tokens`, does). `psibase install`, an upgrade and
-`--reinstall`:
+`[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then kept
+at `/site` of the service account's files and published as the account's
+site by the install (step 3), and its server ends with
+`serve_site(&request, "site")`, which answers from the published folder
+(gofractally/psibase#2443; the wallet, `tokens`, does). `psibase install`,
+an upgrade and `--reinstall`:
 
 0. (where the package is BUILT: `cargo psibase package` compresses each
    file of the site with Brotli at quality 11 and carries it as
@@ -311,8 +328,8 @@ Rows read from the database by `serveSite`, the site one name deep:
 
 | | rows |
 |---|---|
-| the account's top row | 1 |
-| the top folder (to find `site`) | 1 |
+| the account's code entries (the node's row), to find the folder its entry names | 1 |
+| the store's row of the folder it holds as the account's published one | 1 |
 | the site folder (the path's first name, `index.html`, `_spa`, `_csp`: one row, searched) | 1 |
 | each further folder of the path | 1 each |
 | the file: its chunk row (which says where its bytes are), its bytes | 2 |
@@ -531,5 +548,6 @@ registers `sites` as that account's server (`reg_server(…,
 sites::SERVICE)` in `rust/psibase/src/package.rs`).
 
 Moved in the same change that wrote this list, and no longer in it: the
-file store's own page (`ipfs`: the folder `site` of its own account, served
-by its query service) and the web terminal (`cli`).
+file store's own page (`ipfs`: its own account's published folder, kept at
+`/site` of its files, served by its query service) and the web terminal
+(`cli`).
