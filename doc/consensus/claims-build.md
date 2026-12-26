@@ -71,7 +71,7 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
 ### 2.3 The proof check in both nodes
 
 Wherever a transaction's claim is checked (`BlockContext::verifyProof` and
-`TransactionContext::execVerifyProof`; in the Rust node `verify_proof_of`), the 32
+`TransactionContext::execVerifyProof`; in the Rust node `verify_proofs`, 4.3), the 32
 bytes handed to the verify code are no longer the transaction's id but
 
 ```
@@ -1357,7 +1357,11 @@ flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
   calls verify code with no flag) and on an index thread (`an index service cannot call
   another service`).
 - **What it costs.** The time is the caller's, as for any call: a transaction is billed for
-  it, a node's own run is held to its own limit. The codes are counted with the services
+  it, a node's own run is held to its own limit. THE CODE'S RUN IS COUNTED BESIDES, as the
+  run of a transaction's claim is, and held to the most one claim can be given, `limit -
+  setup` of the chain's claim gas pair (4.3, "A service's question": one rule for what a
+  checker's run costs, whoever asked). Over that, the node refuses and the asker's run
+  ends. The codes are counted with the services
   of the caller's run ("The count", below). The call depth goes on from the caller's.
 - **Nothing is recorded.** Unlike the two other values, the answer is the same on every
   node, so a block carries nothing for it.
@@ -1551,9 +1555,12 @@ and a call of any kind already do.
   thread keeps 128 compiled modules and the process's map starts over at 4,096, so
   executions that between them ask for more codes than that make a node compile the same
   code again and again; the limits for proofs are one more set a code is compiled for.
-  Metering the time of compiling is not built here. Step 4's `setup` is written for a
-  claim; it has to cover this way in too. Until then this is one more reason the branch
-  does not go on a chain that takes strangers' transactions.
+  Metering the time of compiling is not built here. Step 4 counts the run of the code
+  that is asked and draws `setup` from it for each code it calls (4.3, "A service's
+  question"), and nothing more: the asked code's own `setup` is taken from what the call
+  may use and billed to nobody, and the asker's time does not see a compile. That stands
+  open, and is one more reason the branch does not go on a chain that takes strangers'
+  transactions.
 - **The second half of test 6 passes without this part**: an index service was refused
   every call but its one already. The test holds the text and the place of the check.
 
@@ -1744,33 +1751,42 @@ exactly, the one byte that is read is one the node wrote. So it is faulted toget
 a reading that takes a value of no bytes.)
 
 Not tested: the call depth going on from the caller's (the same counter as for any call);
-the time being the caller's, and a run that times out inside such a call; gas, which only
-an index thread counts and where the call is refused; a producer that defers (point 14);
+the time being the caller's, and a run that times out inside such a call; the gas of an
+index thread, where the call is refused (the gas of the asked code's own run is step 4's,
+and tested there: 4.8, 29); a producer that defers (point 14);
 the pool's check of 128 by itself (no run reaches it while the count is in place: the
 table has it with the count taken out).
 
 ## Step 4: the budget, metered and billed
 
-WRITTEN OUT, AND BUILT IN PART, in the Rust node only: the engine's setting of 4.1 with its
-vectors (the engine crate), the measurement of the standard checkers under it (4.1,
-"Measured"), the order in which a counted run enters code and the gas that goes with a call
-(4.4, "The order of calls"), and the record of the pair, native table 32 (4.2). NO
-TRANSACTION IS HELD TO A BUDGET YET: nothing runs a claim under the count, and nothing reads
-the record. Each part below says BUILT or NOT BUILT.
+WRITTEN OUT, AND BUILT IN THE RUST NODE BUT FOR BILLING (4.7): the engine's setting of 4.1
+with its vectors (the engine crate); what the node draws from a check for its calls to the
+node, for the codes it calls and for the memory its instances hold (4.1); the measurement
+of the standard checkers under all of it (4.1, "Measured"); the order in which a counted
+run enters code and the gas that goes with a call (4.4); the record of the pair, native
+table 32, with the six checks of a put (4.2); the one check of all the proofs of a
+transaction under its budget, at every place a node checks proofs (4.3); the same count for
+the code a service asks (4.3, "A service's question"); and a node's own shortcut under the
+budget (4.5). EVERY TRANSACTION THE RUST NODE CHECKS THE PROOFS OF IS HELD TO THE BUDGET IT
+STATES. Each part below says BUILT or NOT BUILT. NOTHING OF THIS STEP IS IN THE NATIVE NODE
+PROGRAM WRITTEN IN C++, which accepts any `claimBudget` (4.9): the two do not agree on a
+block until it follows.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
-texts, and where the stated gas goes. Until it is built a node accepts any `claimBudget`,
-and what bounds a claim's run is what 3.2 says under that heading.
+texts, and where the stated gas goes.
 
 THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (4.1), and
 `claims.md`, section 7, says what that count is. A grow costs the operator's 1 and nothing
 by its size (4.1, "A grow").
 
-DECIDED, WRITTEN AND NOT BUILT: a transaction that changes the pair is held to the pair it
-writes as well as to the pair in force (4.2, G6). The library has the rule and the vector
-file its cases; no node asks it, because it is asked where the budget of the whole
-transaction is judged (4.3).
+MEMORY IS PAID BY THE 64 KiB PAGE (4.1, "Memory"; DECIDED 26 December by the conductor, an
+engineering settlement): a check costs `setup`, a quarter of `setup` for each page its
+instances hold, and the count.
+
+A transaction that changes the pair is held to the pair it writes as well as to the pair in
+force (4.2, G6): the node asks it at the put, with what the check of the transaction's
+proofs left.
 
 THE NUMBERS ARE PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (4.1, "The numbers"):
 a `limit` of 4,294,967,296 and a `setup` of 1,000,000 for a chain that has written no pair
@@ -1780,14 +1796,33 @@ a signer's statement and no rule between nodes.
 
 ### 4.1 The unit: what is counted in verify mode
 
-Gas is counted for the run of a claim's code named by id (3.2), and for nothing else of
-the node: not for a transaction's actions, not for a producer's claim (a listed verify
-service), not for a query. EVERYTHING THE CODE ITSELF EXECUTES FOR A CLAIM IS COUNTED, from
-the first operator it runs (the function its start section names, if it has one; then its
-`start` export) to the end of the check, across every code the check enters. Making an
-instance (its memory, its data segments, its tables, its globals) is not counted: that is
-what `setup` is charged for, and it is bounded by the module's size and the limits for
-proofs. The order that holds the two apart is 4.4's, "The order of calls".
+Gas is counted for EVERY RUN OF VERIFY CODE NAMED BY ITS ID, whoever asked for it: the
+check of a transaction's claim (3.2, 4.3), a node's own pre-check of one (4.5), and the
+code a service asks by `call` with the flag value 3 (3.5). One rule for what a checker's
+run costs. It is counted for nothing else of the node: not for a transaction's actions,
+not for a producer's claim (a listed verify service, run by its account), not for a query;
+those are billed by time or not at all, elsewhere, and this section says nothing of them.
+
+A CHECK COSTS, AS ONE TOTAL,
+
+```
+setup  +  PAGE * (the pages its memory was made with + the pages it grew by)  +  the count
+```
+
+for the code that is asked, and the same three for each code it calls. It is accepted
+only where its budget covers the whole. Where in a run the node takes each part is the
+node's own matter and no rule: the total and the answer are the same wherever it is drawn.
+
+- THE COUNT is everything the code itself executes, from the first operator it runs (the
+  function its start section names, if it has one; then its `start` export) to the end of
+  the check, across every code the check enters ("What the engine counts"), and what the
+  node takes for each call the code makes to it ("The node's calls").
+- `setup` is the flat charge for making a code ready ("`setup`").
+- `PAGE` is the charge for each 64 KiB page of memory an instance holds ("Memory").
+
+Making an instance (its data segments, its tables, its globals) is in no count: `setup`
+and the pages stand for it, and it is bounded by the module's size and the limits for
+proofs. The order that holds the count and the rest apart is 4.4's, "The order of calls".
 
 **What the engine counts** (the engine is the one both native node programs link; gas is
 its fuel, with the cost of each operator set by the node; BUILT as the engine setting
@@ -1861,10 +1896,12 @@ kept the old code out (found by the second reading). BUILT: `artifact_key` of
 grow at the operator's 1: granted and refused, the amount read, a constant, and a constant
 read from a local in straight code and in a loop, for memory and for a table).
 
-`memory.grow` and `table.grow` cost the operator's 1, whatever is asked and whatever is
-granted. What an instance may grow to is bounded by the limits the code of a proof is held
-to (`max_pages`, `max_table_elements`), once for each instance, and that bounded work
-belongs to `setup`. The pages cost nothing more until they are written, which is counted.
+`memory.grow` and `table.grow` cost the operator's 1 IN THE ENGINE'S COUNT, whatever is
+asked and whatever is granted. What an instance may grow to is bounded by the limits the
+code of a proof is held to (`max_pages`, `max_table_elements`), once for each instance.
+The pages a memory grew by are paid all the same, by the node and not by the operator: at
+the page's charge, read from the size of the memory when the entry that grew it ends
+("Memory", below). A refused grow leaves the memory as it was and costs the 1 alone.
 
 Why not a unit for each page and element, which is the engine's own setting: the count
 would hang on the engine's compiler. It counts the units of a bulk operator after the
@@ -1890,9 +1927,12 @@ constant grow from being counted before its outcome, for as long as the engine k
 128: not taken.) Nor does the engine look at the gas left after a grow any more (4.4): it
 has nothing to charge there.
 
-**The node's calls** (NOT BUILT). On top of the 1 the engine counts for the `call` operator
-that makes it, a call to the node costs 500, taken before the call is looked at, and then
-1 for each byte the node copies out of or into the caller's memory:
+**The node's calls** (BUILT in the Rust node: `claim_charge` and `charge_copied` of
+`native_functions.rs`; the three numbers are the engine crate's `claim_draws`, written out
+in `vectors/claim-gas-costs.json` as its member `node`;
+`a_claims_code_pays_for_its_calls_to_the_node`). On top of the 1 the engine counts for the
+`call` operator that makes it, a call to the node costs 500, taken before the call is
+looked at, and then 1 for each byte the node copies out of or into the caller's memory:
 
 | Call | Besides the 500 |
 |---|---|
@@ -1917,48 +1957,113 @@ the bytes its caller paid for in `call`.
 A call the run cannot pay for is refused with `a run is over the budget` (4.4), before the
 call is looked at where it is the 500, and before the bytes are copied where it is they.
 
-**`setup`** (NOT BUILT) is the flat charge for making one code ready in one check:
-finding it, loading it (compiling it, on a node that does not hold it compiled) and making
-its one instance. It is the same whatever a node had to do: a node that holds the module
-compiled and one that compiles it charge the same. One check makes each code ready once
-(3.2, "The count"), so:
+**`setup`** (BUILT in the Rust node: `ExecutionContext::new`;
+`a_code_a_claims_code_calls_draws_its_setup_once`) is the flat charge for making one code
+ready in one check: finding it, loading it (compiling it, on a node that does not hold it
+compiled) and making its one instance. It is the same whatever a node had to do: a node
+that holds the module compiled and one that compiles it charge the same. One check makes
+each code ready once (3.2, "The count"), so:
 
 - the `setup` of the claim's own code is not drawn from the run: the transaction's budget
   holds one `setup` for each of its claims before anything runs (4.3, B2);
 - a code the run calls draws `setup` from the run the first time the check enters it:
   after the callee is found (V2, V3 of 3.2; code the chain does not hold draws nothing
   and refuses as 3.2 says) and before it is loaded. A second call to it, and a call of a
-  code to its own id, draw nothing.
+  code to its own id, draw nothing. A run that has less than `setup` left is over its
+  budget, and nothing is loaded for it.
+
+**Memory: paid by the 64 KiB page. DECIDED 26 December by the conductor, an engineering
+settlement** (BUILT in the Rust node: `ExecutionContext::new` and `pay_grown`; the
+library's `claim_gas::page`; `the_memory_of_a_claims_code_is_paid_by_the_page`). THE
+MEMORY A CHECK HOLDS IS PAID BY THE PAGE:
+
+```
+PAGE = setup / 4, rounded down          250,000 under the default pair
+```
+
+for each 64 KiB page of the memory of each instance the check makes (a module has one
+memory at most: the engine admits no more): the pages the memory is made with (what the
+module's memory declares as its least size) and the pages it grows by. The unit is the 64
+KiB page of a module's memory whatever the size of the host's own pages. `PAGE` is made
+from the row's `setup` and is no third number of table 32. A `setup` that 4 does not
+divide gives the quotient rounded down (`setup` 1,000,003: 250,000), and a `setup` under 4
+a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choice of
+`setup` and is not refused.
+
+- **Where the node draws it** (the node's own matter; the total is the rule). The pages an
+  instance is made with are drawn before the instance is made, so before a byte of a data
+  segment is copied and before anything of it runs: for a called code together with its
+  `setup`; for the claim's own code, whose `setup` the budget already holds (B2), as the
+  first draw from its run. The pages a memory grew by are drawn when the entry that grew
+  it ends, however it ends: the node reads the size of the instance's memory, which does
+  not shrink, and draws for what is beyond the pages already paid. A RUN THAT CANNOT PAY
+  IS OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
+  the budget`), whatever else the entry did.
+- **Why not at the grow itself.** The engine has two places a host could act at a
+  `memory.grow`, and neither holds one answer on every host. Its own charge for a page is
+  taken before or after the grow by what its compiler sees of the operand ("A grow costs
+  1", above: the reason the two entries are 0). Its limiter, which is asked at every
+  grow, cannot reach the gas of the run. So the node reads the size where an entry ends,
+  which hangs on no host and no compiler. What a run is held to is the same: the total
+  above; only a run that is over learns it a little later, and what it wrote in between is
+  thrown away with it.
+- **Every instance pays for its own memory.** A checker that calls other verify code pays
+  for the memory of each instance the check makes, the callee's beside its own. A second
+  entry of an instance the check already has (a second call to a code, a code that calls
+  its own id or is called back) pays NOTHING FOR THE PAGES ALREADY PAID: only for what
+  the memory has grown by since.
+- **One rule wherever verify code runs:** a transaction's claim, the code a service asks
+  with the flag value 3, each under the pair it is held to (4.3). A node's own pre-check
+  has no pair in hand: it draws nothing for a page and keeps how many its run held, and
+  the claim is held to its budget by them where its transaction is checked (4.5).
+- **Tables.** A verify module's tables are bounded by the limits for proofs
+  (`max_table_elements`, 8,192 by default, for each table at its making and through every
+  `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
+  allow, filled by a segment, added about 1 µs to an instance of 512 pages (28.8 µs for
+  27.6 µs, below), which is within `setup`. Filling a table by the code's own operators
+  is counted by the element (above).
+- **What this does not cover.** It is the budget of verify code only. The run of a
+  transaction's actions, of a query or of any other service is billed by time, elsewhere,
+  and holds its memory by its own limits; a producer's claim (a listed verify service) is
+  not counted at all.
+
+Why a page is charged, and why this much: "The numbers", 2, below, has the measurement
+(memory a run WRITES was paid by neither `setup` nor the count, 50 to 100 times under what
+it took) and says what the figure is and is not.
 
 **Measured: what the standard checkers use** (BUILT: `what_the_stored_checkers_use` of the
 Rust node's `tests/claim_gas_checkers.rs`, which pins the counts and prints the times;
 `cargo test -p psinode-native --test claim_gas_checkers -- --nocapture`). The Rust builds
 of the four verify services, as the Rust node's tests store them, each run as the node
-runs verify code: a context of its own, the instance made for the run, ample gas. One
-check that is accepted and one that is refused (a signature over another hash; for
-`verifyPop`, of another account). The count is the engine's, by the table above. It holds
-nothing for the node's calls, which are not built: an accepted check makes one
-(`setRetval` with one byte: 501), a refused one aborts (nothing). The P-384 signatures are
+runs verify code: a context of its own, the instance made for the run, ample gas, the
+node drawing as it does under the default pair. One check that is accepted and one that
+is refused (a signature over another hash; for `verifyPop`, of another account). The
+count is the engine's, by the table above, WITH THE NODE'S CALLS: an accepted check makes
+one (`setRetval` with one byte: 501), a refused one aborts (nothing). Beside the count the
+node draws a page for each 64 KiB the checker's instance holds ("Memory"): the last
+column. The P-384 signatures are
 the eight of the verifier's own vector file (`packages/system/VerifyP384/listing/
 signer-vectors.json`: a key, the 32 bytes signed and the proof of each), so the node's
 tests depend on nothing more for them.
 
-| Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` |
-|---|---|---|---|---|---|
-| K1 `verifySys` | 108,902 | 4,993,608 | 4,992,021 | 4,992,408 | 1,587 |
-| R1 `verifySys` | 97,955 | 9,449,153 | 9,447,566 | 9,447,956 | 1,587 |
-| BLS `verifySys` | 137,711 | 299,540,318 | 299,538,731 | 299,539,091 | 1,587 |
-| BLS `verifyPop` (called by a service, by its account) | the same module | 299,539,544 | 299,537,957 | 299,538,193 | 1,587 |
-| P-384 `verifySys` | 207,176 | 96,332,783 | 96,331,196 | 96,331,607 | 1,587 |
+| Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` | Pages of its instance |
+|---|---|---|---|---|---|---|
+| K1 `verifySys` | 108,902 | 4,994,109 | 4,992,522 | 4,992,408 | 1,587 | 1 |
+| R1 `verifySys` | 97,955 | 9,449,654 | 9,448,067 | 9,447,956 | 1,587 | 1 |
+| BLS `verifySys` | 137,711 | 299,540,819 | 299,539,232 | 299,539,091 | 1,587 | 1 |
+| BLS `verifyPop` (called by a service, by its account) | the same module | 299,540,045 | 299,538,458 | 299,538,193 | 1,587 | 1 (no claim: none is drawn) |
+| P-384 `verifySys` | 207,176 | 96,333,284 | 96,331,697 | 96,331,607 | 1,587 | 17 |
 
 - The count is the same on every run of one check, whether or not the module was
   compiled for that run.
 - It is the same with a grow at the operator's 1 as it was with a unit for each page and
   element (measured under both, before `verify-384` was among them): none of the three
-  is granted a `memory.grow` or a `table.grow` in what is counted.
+  is granted a `memory.grow` or a `table.grow` in what is counted. So the pages of each
+  instance are those its module's memory declares, for every input: 1, 1, 1 and 17, which
+  the test holds.
 - It moves with the key and with what is signed for K1 and R1. Over 32 other keys and
-  hashes: K1 4,958,923 to 5,051,021 (0.9% either side of the middle), R1 9,407,844 to
-  9,488,019 (0.4%). BLS used the same for each of 8, and P-384 the same for each of the
+  hashes: K1 4,959,424 to 5,051,522 (0.9% either side of the middle), R1 9,408,345 to
+  9,488,520 (0.4%). BLS used the same for each of 8, and P-384 the same for each of the
   8 signatures of its vector file, each by its own key over its own 32 bytes. THE LARGEST
   OF 32 IS NO BOUND: nothing here says what the most costly key and hash use.
 - OVER ACCEPTED AND REFUSED INPUTS (the same test, pinned as `SEEN`). For each checker:
@@ -1968,8 +2073,8 @@ tests depend on nothing more for them.
 
   | Input | K1 (32 keys) | R1 (32 keys) | P-384 (8 keys) |
   |---|---|---|---|
-  | accepted, the key compressed | 4,958,923 to 5,051,021 | 9,407,844 to 9,488,019 | 96,332,783 |
-  | accepted, the key uncompressed | 4,801,515 to 4,893,613 | 9,297,611 to 9,377,786 | 94,069,293 |
+  | accepted, the key compressed | 4,959,424 to 5,051,522 | 9,408,345 to 9,488,520 | 96,333,284 |
+  | accepted, the key uncompressed | 4,802,016 to 4,894,114 | 9,298,112 to 9,378,287 | 94,069,794 |
   | refused: another hash, the key compressed | 4,957,723 to 5,049,821 | 9,406,647 to 9,486,822 | 96,331,607 |
   | refused: another hash, the key uncompressed | 4,800,315 to 4,892,413 | 9,296,414 to 9,376,589 | 94,068,066 |
   | refused: another key, compressed | 4,957,723 to 5,049,821 | 9,406,647 to 9,486,822 | 96,331,607 |
@@ -1981,7 +2086,7 @@ tests depend on nothing more for them.
 
   | Input | BLS `verifySys` (8 keys) |
   |---|---|
-  | accepted | 299,540,318 |
+  | accepted | 299,540,819 |
   | refused: another hash | 299,539,091 |
   | refused: another key | 299,539,091 |
   | refused: the key in the uncompressed form (a key has one form, 48 bytes) | 14,164 |
@@ -1992,9 +2097,10 @@ tests depend on nothing more for them.
   What it shows: THE MOST A CHECK USED IS AN ACCEPTED CHECK WITH THE KEY COMPRESSED, for
   every checker. A key in the uncompressed form uses less (the checker does not have to
   find `y`: 157,408 fewer for K1, 110,233 for R1, 2,263,490 for P-384). A signature
-  refused by the whole arithmetic uses what an accepted one does, less the call that
-  answers (about 1,200 fewer): it is checked to the end. What is refused before the
-  arithmetic uses a small part. It is still a measurement of the inputs tried and NO
+  refused by the whole arithmetic uses what an accepted one does, less the answer (about
+  1,700 fewer, 501 of them the call to the node): it is checked to the end. What is
+  refused before the arithmetic uses a small part. It is still a measurement of the
+  inputs tried and NO
   BOUND: a checker's arithmetic takes more or fewer steps with the numbers it is given
   (K1 and R1 move by 2% over 32 keys), and nothing here finds the input that takes most.
 - THE COUNT IS OF THIS CODE, AND EVERY NUMBER HERE IS OF ONE BUILD: the Rust build of
@@ -2021,11 +2127,22 @@ tests depend on nothing more for them.
   ```
   for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
   ```
-- THE LARGEST COUNT MEASURED for each checker, over all of the above, with the one call
-  to the node an accepted check makes (501): K1 5,051,522, R1 9,488,520, BLS
-  299,540,819, P-384 96,333,284. These four figures are what the needs are made from,
-  and the library records each beside its need (`VERIFY_K1_MEASURED` and the like); the
-  test fails where a stored module no longer measures its figure, to the unit.
+- THE MOST THE NODE DREW FOR ONE CHECK of each checker, over all of the above: the
+  largest count (with the one call to the node an accepted check makes, 501) and the
+  pages of the instance, at 250,000 a page under the default pair:
+
+  | Checker | The largest count | Pages | The most drawn for one check |
+  |---|---|---|---|
+  | K1 | 5,051,522 | 1 | 5,301,522 |
+  | R1 | 9,488,520 | 1 | 9,738,520 |
+  | BLS `verifySys` | 299,540,819 | 1 | 299,790,819 |
+  | P-384 | 96,333,284 | 17 | 100,583,284 |
+
+  The last column is everything the node takes from a claim's run, and so everything a
+  signer has to state for it beyond `setup`. These four figures are what the needs are
+  made from, and the library records each beside its need (`VERIFY_K1_MEASURED` and the
+  like); the test fails where a stored module no longer measures its figure, to the
+  unit.
 
 MAKING AN INSTANCE IS IN NO COUNT, AND IT IS THE NODE'S ORDER OF CALLS THAT KEEPS IT OUT,
 NOT THE ENGINE. The engine does count while it makes an instance: the code by which it
@@ -2076,35 +2193,53 @@ before: 4.9). Each can change as is said with it.
    allowed for a type of key already are) has what a signer states for one check by a
    verifier, beyond `setup`:
 
-   | Verifier | The largest count measured, with its call | A signer states |
+   | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 5,051,522 | 7,000,000 |
-   | `verify-r1` | 9,488,520 | 12,500,000 |
-   | `verify-bls` (`verifySys`, one key) | 299,540,819 | 389,500,000 |
-   | `verify-384` | 96,333,284 | 125,500,000 |
+   | `verify-k1` | 5,301,522 | 7,000,000 |
+   | `verify-r1` | 9,738,520 | 13,000,000 |
+   | `verify-bls` (`verifySys`, one key) | 299,790,819 | 390,000,000 |
+   | `verify-384` | 100,583,284 | 131,000,000 |
 
-   **ONE RULE MAKES ALL FOUR. DECIDED.** A need is the largest count measured for that
-   checker, over accepted and refused inputs and with its call ("Measured", above), and
-   30% more, up to a multiple of 500,000: the least multiple of 500,000 that is not under
-   13/10 of the figure (`need_by_the_rule`). Why a rule and not a number set by eye, which
-   three of these were: a number set by eye cannot be made again when a checker is built
-   again, nor by another implementation; and the 10% that `verify-bls` had is thin against
-   a compiler that builds the same source otherwise. THE 30% IS A JUDGEMENT, NOT A BOUND:
-   it is room for the keys and hashes not tried and for a build that counts a little
-   otherwise, and nothing shows that no input uses more. The library has each need as the
-   rule of the figure recorded beside it, so a need cannot drift from the rule
-   (`every_need_is_made_by_the_one_rule_from_its_measured_figure`), and the Rust node's
-   measurement holds each figure to what the stored module uses. A verifier that is not
-   measured gets its number by the same rule when it is.
+   **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
+   ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
+   its call and the pages of its instance ("Measured", above), and 30% more, up to a
+   multiple of 500,000: the least multiple of 500,000 that is not under 13/10 of the
+   figure (`need_by_the_rule`). One rule and no second term: the page charge is in the
+   figure, not added to the need. `setup` is NOT in it: a signer's budget adds one `setup`
+   for each claim from the pair it read (`claim_gas::budget`). Why a rule and not a number
+   set by eye, which three of these were: a number set by eye cannot be made again when a
+   checker is built again, nor by another implementation; and the 10% that `verify-bls`
+   had is thin against a compiler that builds the same source otherwise. THE 30% IS A
+   JUDGEMENT, NOT A BOUND: it is room for the keys and hashes not tried and for a build
+   that counts a little otherwise, and nothing shows that no input uses more. The library
+   has each need as the rule of the figure recorded beside it, so a need cannot drift from
+   the rule (`every_need_is_made_by_the_one_rule_from_its_measured_figure`), and the Rust
+   node's measurement holds each figure to what the node draws for the stored module, to
+   the unit. A verifier that is not measured gets its number by the same rule when it is.
+
+   THE FOUR FIGURES WERE MEASURED ON ONE HOST, AN arm64 MAC, AND ON NO OTHER. A count is
+   meant to be the same on every host (4.1: it hangs on no machine), and a page is 64 KiB
+   on every host, so the figures should be the same to the unit on x86-64; that has not
+   been run. THE MEASUREMENT ON x86-64 IS OWED: the same test
+   (`what_the_stored_checkers_use`) on the Linux build machine, which fails to the unit
+   where a figure differs.
+
+   THE FIGURES HOLD THE PAGES AT THE DEFAULT `setup` (250,000 a page). On a chain that
+   has written a larger `setup` a page costs more, and a check by `verify-384`, which
+   holds 17, draws more than was measured: at a `setup` of 8,000,000 its pages alone are
+   34,000,000 and its check 130,333,284, which 131,000,000 just covers, and beyond that it
+   does not. The library's table has one number for a verifier, not one for each pair; a
+   signer on such a chain states its needs itself (`sign_transaction_stating`). OPEN with
+   the point "how a wallet learns what a proof needs", below.
 
    `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
    verifier of a key's type, which is what the library's signer states for each key it
    signs with; `check_needs`, those of several verifiers in their order;
    `signature_budget(pair, verifiers)`, the budget that covers them. One
-   figure for every check (50,000,000, as it was) covers K1 ten times over and R1 five
-   times AND DOES NOT COVER BLS, which uses six times it; one figure that covered BLS
-   would have every K1 signer state, and be billed for, more than fifty times what its
-   check uses.
+   figure for every check (50,000,000, as it was) covers K1 nine times over and R1 five
+   times AND DOES NOT COVER BLS, which draws six times it, nor P-384, which draws twice
+   it; one figure that covered BLS would have every K1 signer state, and be billed for,
+   more than fifty times what its check uses.
 
    - **A signer's statement, not consensus.** A node holds a transaction to the budget
      its header states, whatever its signer went by. These numbers change with the
@@ -2182,7 +2317,11 @@ before: 4.9). Each can change as is said with it.
        signers: each has a copy of the figure.
 
      What they state covers a check by `verify-k1` or `verify-r1` several times over, so
-     their senders are billed for more than their checks use; it covers no BLS claim.
+     their senders are billed for more than their checks use. IT COVERS NO BLS CLAIM AND
+     NO P-384 CLAIM, and whether it covers a check by `verify-br1` is not known, since
+     that is not measured. This counts from now on: a node that holds transactions to
+     their budgets (4.3) refuses a transaction of these signers whose check does not fit
+     the figure, with `a run is over the budget`.
 2. **`setup`: 1,000,000** (`DEFAULT_SETUP`; it was 100,000). 100,000 units run in 2 to 4
    µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
    (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
@@ -2193,8 +2332,8 @@ before: 4.9). Each can change as is said with it.
    (23 to 39 ms here, what a billion units take): that is once for each code a chain
    stores, and storing code is paid for by its size (`claims.md`, section 5).
 
-   **What the largest instance the limits for proofs allow takes. MEASURED; WHAT FOLLOWS
-   FROM IT IS PROPOSED AND NOT DECIDED.** The three instances `setup` was taken from are
+   **What the largest instance the limits for proofs allow takes. MEASURED, and from it
+   the charge for a page (4.1, "Memory").** The three instances `setup` was taken from are
    small: their modules ask for 1 page of memory (K1, R1, BLS; 17 for P-384), 21 KB of
    data and a table of about 130. The default limits a claim's code is held to allow 512
    pages, a table of 8,192, and a module and a data segment of 8 MiB. On an engine that
@@ -2219,41 +2358,52 @@ before: 4.9). Each can change as is said with it.
    - A data segment as large as a module can hold takes 0.6 ms, 14 to 31 times `setup`.
      (This host copies a segment into the memory; one that maps it pays when its pages
      are written.)
-   - MEMORY THAT IS WRITTEN IS PAID BY NEITHER `setup` NOR THE COUNT. A byte written in
-     each page of 32 MiB is 22,530 to 90,118 units, which run in 1 to 4 µs at the rates
-     measured, and it takes 2 to 3 ms: the host gives a page when it is first written and
-     takes it back when the instance ends. That is 45 to 153 million units' worth for a
-     claim that states `setup` and a tenth of it. At the default pair one transaction can
-     hold some 3,900 such claims: about 10 seconds of one core, under a limit that is
-     worth a tenth to a fifth of a second in counted work.
+   - THE HOLE AS IT STOOD: MEMORY THAT IS WRITTEN WAS PAID BY NEITHER `setup` NOR THE
+     COUNT. A byte written in each page of 32 MiB is 22,530 to 90,118 units, which run in
+     1 to 4 µs at the rates measured, and it takes 2 to 3 ms: the host gives a page when
+     it is first written and takes it back when the instance ends. That is 45 to 153
+     million units' worth for a claim that stated `setup` and a tenth of it: paid 50 to
+     100 times under what it took. At the default pair one transaction could hold some
+     3,900 such claims: about 10 seconds of one core, under a limit that is worth a
+     tenth to a fifth of a second in counted work.
 
-   PROPOSED, to be decided (nothing of it is built or written anywhere else):
+   WHAT CLOSES IT. DECIDED 26 December by the conductor, an engineering settlement:
+   memory a check holds is paid by the 64 KiB page (4.1, "Memory", which is the rule;
+   BUILT in the Rust node).
    1. `setup` stays what it is, the flat charge of an instance: it covers the largest one
       that is not written.
-   2. MEMORY IS CHARGED BY THE PAGE, by the node, the same on every host: for each
-      instance of a check (the claim's own and each code it calls) a charge for each
-      64 KiB page its memory holds. The pages it is made with are drawn with `setup`,
-      before anything of it runs; the pages it grew by are drawn when an entry of it
-      ends (a memory does not shrink, so its size then is the most it had); a run that
-      cannot pay is over the budget. Both numbers are read from the instance, and hang on
-      no host. Measured here: 3 ms for 512 pages, 6 µs a page, 130,000 to 300,000 units.
-      At 250,000 a page (a quarter of `setup`, which needs no new number in table 32): a
-      check by K1, R1 or BLS states 250,000 more, one by P-384 4,250,000 more (3.4% of
-      its need), and an instance of 512 pages 128,000,000, so that the default limit
-      holds 33 of them and the worst transaction is back at a tenth of a second.
-   3. Or, with it or in its place: the default limits for proofs come down to what
-      checkers use (a memory of 32 pages, a module of 1 MiB), which bounds the same work
-      at a sixteenth without charging for it.
+   2. A PAGE IS A QUARTER OF `setup`: 250,000 under the default pair, and no new number
+      in table 32. Measured here: 3 ms for 512 pages written and given back, 6 µs a page,
+      which is what 130,000 to 300,000 units take to run. With it a check by K1, R1 or
+      BLS draws 250,000 more than it counts and one by P-384 4,250,000 more (3.2% of what
+      its signer states); an instance of 512 pages draws 128,000,000, so that the default
+      limit holds 33 of them and the worst transaction is back at a tenth of a second.
+   3. NOT TAKEN in this step: bringing the default limits for proofs down to what
+      checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
+      are not this step's.
+
+   WHAT THE FIGURE IS AND IS NOT. The three measurements behind it (512 pages never
+   written; a byte written in every 16 KiB and in every 4 KiB; 1 page grown to 512 and
+   written) are of ONE HOST: an arm64 Mac, whose own pages are 16 KiB, with other work
+   going on. IT HAS NOT BEEN MEASURED ON x86_64 WITH PAGES OF 4 KiB, where a 64 KiB page
+   written whole is 16 of the host's pages in place of 4. 250,000 IS A SETTLEMENT, NOT A
+   MEASUREMENT OF EVERY HOST: it is the round share of `setup` that covers what was seen
+   here. The line to run on another host, in `rust/node`, prints the table above:
+
+   ```
+   cargo test --locked --release -p psizam --features engine --test engine measure_the_largest_instance_the_proof_limits_allow -- --ignored --nocapture
+   ```
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
-   numbers above one BLS claim is 390,500,000, 9.1% of the limit, and one transaction's
-   limit holds 10 BLS claims, 33 P-384, 318 R1 or 536 K1. (It held 12 BLS claims while a
-   signer stated 330,000,000; the limit is a default a chain can set.) The least limit
-   that holds one BLS claim at all is 390,500,000. The whole limit runs in a tenth to a
-   fifth of a second of one core here. The smallest step a budget can state is
+   numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
+   9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
+   536 K1 (`the_default_limit_holds_this_many_claims_of_each_verifier`). (It held 12 BLS
+   claims while a signer stated 330,000,000; the limit is a default a chain can set.) The
+   least limit that holds one BLS claim at all is 391,000,000. The whole limit runs in a
+   tenth to a fifth of a second of one core here. The smallest step a budget can state is
    `limit / 1,048,512`, 4,096 units: under a thousandth of a K1 check. Nothing measured
    asks for another number; what would is a wish that no one transaction's proofs take
-   more than some time on the slowest
-   producer. A quarter of it (2^30) still holds 2 BLS claims or 134 K1.
+   more than some time on the slowest producer. A quarter of it (2^30) still holds 2 BLS
+   claims or 134 K1.
 
 The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one, and a
 chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
@@ -2264,7 +2414,7 @@ everywhere; the times, and so `setup` and what the limit is worth in time, are t
 measured again on the slowest machine a producer is expected to run before the numbers
 are final.
 
-### 4.2 The pair `L` and `setup`: native table 32 (BUILT in the Rust node, but for G6; what reads it is not)
+### 4.2 The pair `L` and `setup`: native table 32 (BUILT in the Rust node)
 
 ```
 claimGasTable = 32           database `native`, objective
@@ -2299,12 +2449,11 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   | G3 | where the row's pair is `before`'s pair: its previous pair and `changeBlock` are `before`'s (the same record put again: nothing changes) | `ClaimGasRow changes its record without its pair` |
   | G4 | where the pair differs: `before`'s two pairs are equal, or `block - before.changeBlock` is at least 1,048,576 (`may_change`) | `the claim gas pair changed less than 1,048,576 blocks ago` |
   | G5 | and the row is `before` changed in this block: its previous pair is `before`'s pair, and `changeBlock` is `block` (`changed`) | `ClaimGasRow does not record its change` |
-  | G6 | WRITTEN, NOT BUILT. And the transaction that makes the put has a claim | `a transaction with no claim does not change the claim gas pair` |
+  | G6 | and the transaction that makes the put has a claim | `a transaction with no claim does not change the claim gas pair` |
   | | and its own proofs are accepted under the row's pair, as they were under the pair in force (below) | `this transaction's proofs are not accepted under the claim gas pair it writes: ` and then `the budget is under the setup of its claims`, `a run is over the budget` or `the runs together are over the budget` |
 
-  No value of `limit` or `setup` is refused for itself. G6, WHICH NO NODE ASKS YET, is to
-  refuse a pair by what it would do to the transaction that writes it; until it is built
-  a node takes any pair G1 to G5 pass, one that no transaction can meet among them.
+  No value of `limit` or `setup` is refused for itself: G6 refuses a pair by what it does
+  to the transaction that writes it.
   - Why G3: a row that keeps the pair and makes the previous pair equal to it would read
     as a record that never changed, and could then change again at once (G4's first
     half); one that moves `changeBlock` moves which pair a transaction is held to.
@@ -2316,10 +2465,12 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     fails with everything it did.
   - G3 to G5 are one function of the library (`claim_gas::written`, with the texts as
     `claim_gas::NotWritten`), which both libraries are to have. The node's part is G1, G2
-    and the row there (`verify_claim_gas_put` of the Rust node's `native_functions.rs`).
+    and the row there (`verify_claim_gas_put` of the Rust node's `native_functions.rs`),
+    and for G6 what it knows of the proofs of the transaction it runs
+    (`claim_gas_changed_by`, the same file).
     A row there that does not unpack is the node's own failure, not a rule: no put and no
     delta leaves one.
-- **G6: a change is held to the pair it writes. WRITTEN, NOT BUILT.** A transaction that
+- **G6: a change is held to the pair it writes. BUILT in the Rust node.** A transaction that
   changes the pair is held to the pair in force AND to the pair it writes: its own claims
   must be accepted under both, or it fails and the write with it. So whoever changes the
   pair has shown, in the same transaction, that the same signers can change it again. A
@@ -2327,11 +2478,21 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   check uses) would refuse every transaction that has a claim, the one that could set it
   right among them; G6 refuses the transaction that would write it.
   - **Where.** It is asked of a put that CHANGES the pair, after G5. The same record put
-    again (G3) changes nothing and is not held to it. A node asks it where it judges the
-    budget of the whole transaction (4.3), which is not built: until it is, no node asks
-    G6, and the Rust node takes a change by G1 to G5 alone. The rule is one function of
-    the library (`claim_gas::changed_by`, its texts in `claim_gas::NotWritten`), held to
-    `table.changedBy` of the vector file; nothing calls it.
+    again (G3) changes nothing and is not held to it. The node asks it at the put, of the
+    transaction it is running, with what the check of that transaction's proofs left
+    (4.3). The rule is one function of the library (`claim_gas::changed_by`, its texts in
+    `claim_gas::NotWritten`), held to `table.changedBy` of the vector file, which the
+    node's function is run against too.
+  - **Whose put it is.** Every place that checks the proofs of a transaction before it
+    runs it hands what the check left to the block that runs it (4.3): a block that is
+    applied, a producer's queue, the tester, the replay tool. A put made by anything else
+    is the put of no transaction whose proofs were checked, and changes no pair (the
+    first text of G6): the block's start, a callback, a transaction run with nothing said
+    of its proofs. TWO RUNS ARE NOT ASKED G6 AT ALL, and take a change by G1 to G5: a
+    node's trial run of a transaction, which decides no block and has no check of its
+    proofs in hand (the transaction is asked where it is applied); and a block applied by
+    a node that was told not to check the proofs of the transactions in the blocks it
+    receives, which takes the producers' word for the proofs and so for this.
   - **A put that writes nothing. DECIDED.** G6 is asked of EVERY put of the row whose pair
     differs from the record there, in the same place and order as G4 and G5: before the
     put's condition is looked at, and so also of a put whose condition does not hold and
@@ -2339,28 +2500,32 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     a row in a state delta, which has no transaction and no record before it. One place
     and one order for all six, so that no two nodes can differ on whether the condition
     was looked at first. The cost: a transaction can fail for a change it asked for and
-    could not have made. (To be tested with G6 in the node, 4.8: each of the two
-    conditions failing, with a transaction that passes G6 and one that does not.)
+    could not have made. (Tested, 4.8, 27: each of the two conditions failing, with a
+    transaction that passes G6 and one that does not.)
   - **A claim.** The transaction that makes the put has at least one claim. A transaction
     with no claim shows nothing of what the new pair lets through, and changes no pair.
     Neither does a put that no transaction makes (code the node runs for a block and not
     for a transaction: the block's start). Both are refused with the first text of G6.
   - **Accepted under the pair it writes.** The runs are not made again. From the check of
     4.3 the node keeps, for each claim of the transaction it is running, what the claim's
-    run `counted`: what it used (4.4) but for the `setup` of the codes it called; and how
-    many codes it `called` (each drew one `setup`: 4.1). With `P'` the row's pair:
+    run `counted`: what it used (4.4) but for the `setup` of the codes it called and the
+    pages of its instances; how many codes it `called` (each drew one `setup`: 4.1); and
+    how many `pages` its instances held, its own and those of the codes it called (each
+    drew one page: 4.1, "Memory"). With `P'` the row's pair:
 
     ```
     gas'   = P'.limit * value(claimBudget) / TOP          the same budget, under P'
-    used'  = counted + called * P'.setup                  for each claim
+    used'  = counted + called * P'.setup
+                     + pages * (P'.setup / 4)             for each claim; the quotient
+                                                          rounded down
     R'     = gas' - n * P'.setup                          n: the number of claims
     ```
 
     and B2 to B4 of 4.3 are asked again with these: `n * P'.setup` is at most `gas'`; no
     `used'` is over `R'`; the `used'` added up are at most `R'` (products and sums in more
     than 64 bits). The first that fails refuses the put, with the second text of G6 and
-    its own. A claim that a token stood for (4.5) called nothing: its `counted` is the
-    `used` of its token.
+    its own. A claim that a node's own shortcut stood for (4.5) called nothing: its
+    `counted` and its `pages` are those of the run the node remembers.
   - **Under the pair in force** the transaction was accepted before any of it ran, or it
     did not run. Which pair that is, is not in doubt here: where G4 lets the pair change,
     every block a transaction can name is held to `before`'s pair.
@@ -2381,12 +2546,13 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     accounts can sign is accepted) has no way out by these rules, and none is provided:
     no transaction with a claim is accepted, and one with no claim changes no pair.
     NOTHING IS DONE FOR IT. G6 is what keeps a chain from getting there.
-  - **What follows for what is there, when G6 is built.** A chain does not boot with a
-    pair of its own: the transactions of a boot have no claim. It starts on the default
-    record and changes it by a transaction that is signed. A chain none of whose accounts
-    sign (a test chain on `auth-any`) keeps the default pair. The Rust node's tests of
-    this table that change the pair (4.8: 8 and 11 to 14) do it in transactions with no
-    claim, and are to do it in signed ones.
+  - **What follows for what is there.** A chain does not boot with a pair of its own: the
+    transactions of a boot have no claim. It starts on the default record and changes it
+    by a transaction that has a claim. A chain none of whose accounts sign (a test chain
+    on `auth-any`) keeps the default pair. The Rust node's tests of G1 to G5 (4.8: 8 and
+    11 to 14) make their puts in a run of which G6 is not asked (the tests' own context,
+    set as a trial run is), so that each shows its own check alone; G6 has its own tests
+    (4.8: 27, 28), whose puts are made by transactions whose proofs were checked.
 - **A removal is refused:** `the claim gas record is not removed`, by its key or in a
   range. A chain that has set a pair does not fall back to the default record. (The
   removal of a key that has no row is nothing, as everywhere in `native`.)
@@ -2399,14 +2565,18 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
 - **The vectors** are the member `table` of `vectors/claim-gas.json`: the number, the key,
   the default record, a row with its bytes, 36 puts (`puts`: the row there or none, the
   block, the key, the value, and what the put ends with: each of G1 to G5 and what is
-  accepted, with the cases at the reach, which no test chain gets to), 13 transactions
+  accepted, with the cases at the reach, which no test chain gets to), 16 transactions
   that change the pair (`changedBy`, G6: the pair in force and the pair written, the
-  budget, what each claim's run counted and how many codes it called, what the runs used
-  under either pair, and what the put ends with: accepted under both, the three refusals
-  of a budget, no claim) and 10 rows of a delta (`rows`).
+  budget, what each claim's run counted, how many codes it called and how many pages its
+  instances held, what the runs used under either pair, and what the put ends with:
+  accepted under both, the three refusals of a budget, the pages alone, a `setup` that 4
+  does not divide and one under 4, no claim) and 10 rows of a delta (`rows`). Beside
+  `table` the file has `page`: 12 values of `setup` with the page each gives.
 - **Reading it.** `claim_gas_record` of the Rust node's `native_functions.rs` gives the
-  record of a state: the row, or the default record. NOTHING CALLS IT YET.
-- **Which pair a transaction is held to** (NOT BUILT: it is the function of 4.3). The
+  record of a state: the row, or the default record. The check of a transaction's proofs
+  reads it (4.3), a service's question does (4.3), and a node's pre-check (4.5).
+- **Which pair a transaction is held to** (BUILT: `verify_proofs`, 4.3;
+  `a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names`). The
   block a transaction names is the one whose
   id is in the record of recent blocks at its `refBlockIndex` (2.2); its number is the
   first 4 bytes of that id, most significant first. With the row read from the state the
@@ -2424,29 +2594,52 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   block it runs in. A transaction cannot say which block it will be in, so a row whose
   `changeBlock` came from its sender is refused by G5 in every block but one.
 
-### 4.3 The budget of a transaction: the checks, in their order (NOT BUILT)
+### 4.3 The budget of a transaction: the checks, in their order (BUILT in the Rust node)
 
-One function of the node checks ALL the proofs of one transaction (it replaces the check
-of one claim at a time, which every caller made in a loop: a block that is applied, a
-producer taking a transaction from its queue, the tester, the replay tool). It is made on
-the state at the start of the block, and for EVERY transaction, also one with no claim.
-In this order, the first that fails refusing the transaction:
+One function of the node checks ALL the proofs of one transaction
+(`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which every
+caller made in a loop, and which is gone: a block that is applied, a producer taking a
+transaction from its queue, the tester, the replay tool). It is made on the state at the
+start of the block, and for EVERY transaction, also one with no claim. In this order, the
+first that fails refusing the transaction:
 
 | # | Check | Refused with |
 |---|---|---|
-| B0 | the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
+| B1 | a transaction with NO CLAIM AND NO PROOF: `claimBudget` is 0 (and the check ends here, accepted, with 0 gas; nothing else is asked of it) | `a transaction with no claim states the budget 0` |
+| B0 | every other: the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
 | B0a | it has as many proofs as claims | `proofs and claims must have same size` |
-| B1 | no claim: `claimBudget` is 0 (and the check ends here, accepted, with 0 gas) | `a transaction with no claim states the budget 0` |
 | B2 | `n * setup` is at most `gas`, with `n` the number of claims and `gas` the stated gas under the pair of 4.2 (`run_limit`; the product is taken in more than 64 bits) | `the budget is under the setup of its claims` |
 | B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
 | B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
 
 Accepted, the function answers `gas`, the whole stated amount: what the sender is billed
 (4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`).
-It also leaves, for as long as the transaction runs, what each claim's run counted and how
-many codes it called: a put of the transaction that changes the pair is held to them (4.2,
-G6).
+It also answers, for each claim, what its run counted, how many codes it called and how
+many pages its instances held (`ProofsChecked`). The caller hands that to the block that
+runs the transaction (`proofs_checked`), where it is the transaction's for as long as it
+runs: a put of the transaction that changes the pair is held to it (4.2, G6).
 
+In B3 each run is given `R + 1` on the engines that count a claim's gas, and the node
+draws from the same gas what the run's calls cost, the `setup` of each code it calls and
+the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all of it
+(4.4).
+
+- **What a transaction with no claim gets, in the node's words.** With no claim and no
+  proof and a `claimBudget` that is not 0, whatever block it names: `a transaction with no
+  claim states the budget 0`. With proofs and no claim (or claims and no proof, or any
+  other two numbers): `the transaction names a block this chain does not hold` where the
+  block it names is not held, and otherwise `proofs and claims must have same size`,
+  whatever budget it states. With no claim, no proof and the budget 0 it is accepted,
+  with 0 gas and nothing run.
+- **A transaction with no claim is not asked which block it names** (B1 comes first, and
+  ends the check). No key signed it for a block, and no run of it is held to a pair, so
+  the node has nothing to look the block up for. Whether it names one is the rule of the
+  service that runs it (2.4, `checkTapos`), as it was before this step: 2.3's check was
+  made "wherever a transaction's claim is checked". THIS SECTION HAD B0 FIRST FOR EVERY
+  TRANSACTION, WHICH WAS WRONG: the transactions of a chain's first block name no block
+  that is held, and a node that asked B0 of them could not boot a chain (found in the
+  building, by the tests of the tester and of the state deltas, which failed on it). A
+  transaction with a proof and no claim is asked B0 and then refused by B0a.
 - A claim whose run is over `R` is refused in B3, as that claim's refusal: so a
   transaction with a run over `R` and a sum over `R` is refused for the run
   (`claim_gas::settle` has the same order).
@@ -2461,11 +2654,45 @@ G6).
   before B4 refuses it, and a refused transaction is billed nothing. `n` is at most
   `gas / setup`. That is the price of "side by side" in section 7; a node's own
   pre-check (4.6) is where such a transaction is turned away early.
+- The Rust node checks in turn and stops at the first claim that is refused. Its traces
+  are of the claims whose code it ran, in their order; a refusal that is no run's (B0 to
+  B2, B4, a claim a remembered run is over for) is a trace of its own with the text and
+  no action.
 
-### 4.4 The limit of one run, held exactly (the engine's part and the order of calls BUILT; no transaction is held to it yet)
+**A service's question: the same count, the budget of one claim** (BUILT in the Rust
+node: `exec_verify_call`; `the_code_a_service_asks_is_held_to_the_budget_of_one_claim`).
+The code a service asks by `call` with the flag value 3 (3.5) is verify code named by its
+id, and ITS RUN COSTS WHAT THE RUN OF A CLAIM COSTS: the same engines and table, the
+node's calls, `setup` for each code it calls, the page for each instance of the check
+(the asked code's among them), in the order of calls of 4.4. One rule for what a
+checker's run costs, whoever asked.
 
-`used` is what a run counted by 4.1, from its entry to its end, the `setup` of each code
-it called included and its own `setup` not. A run is over where `used > R`.
+What it is held to. A service's question has no budget of its own: the transaction that
+asks stated a budget for its claims, and a node's own run states none. So the asked code
+is given THE MOST THAT ONE CLAIM OF ANY TRANSACTION CAN BE GIVEN: `limit - setup` under
+the pair in force (`in_force` with no block, for the call names none), which is `R` of a
+transaction of one claim that states the whole limit. Code that answers a claim within a
+budget answers a service too, and no question runs longer than a claim can.
+
+- The pair is read from the state as it is at the call, as the limits for proofs are
+  (3.5), not from the start of the block.
+- Each such call has that much, whatever the calls before it used. What bounds how many
+  a run makes is what bounded it before: the asker's time (3.5, "What it costs").
+- OVER, the run ends with the node's refusal `a run is over the budget`, whatever else
+  the code did (returned `true`, aborted). It is one of the things the node refuses
+  inside the call (3.5): it ENDS THE RUN OF THE SERVICE THAT ASKED and is no answer to
+  it. Code that never ends therefore ends its asker's transaction, at a cost the chain's
+  `limit` bounds.
+- A `setup` above the `limit` (a pair under which nothing with a claim passes) refuses
+  every question with `the budget is under the setup of its claims`, the same way.
+- The stated gas of 4.7 is that of a transaction's claims. Nothing is added to it for a
+  question: the asker pays for it in time, as before.
+
+### 4.4 The limit of one run, held exactly (BUILT in the Rust node)
+
+`used` is what a run counted by 4.1, from its entry to its end, with the `setup` of each
+code it called (its own `setup` not) and the page of every 64 KiB of every instance the
+check made, its own among them. A run is over where `used > R`.
 
 The engine does not stop at the operator that passes a limit: it looks at the gas left
 where a function begins, at the head of each turn of a loop and after a bulk operator
@@ -2477,8 +2704,8 @@ with what a call does for each amount of gas around what it uses). The node ther
 gives each run `R + 1` (`R` where that does not fit 64 bits) and counts it over where
 
 - the engine stopped it for gas, or
-- a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`) was more than
-  it had left, or
+- a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`, the pages of
+  an instance) was more than it had left, or
 - it ended, in whatever way, with nothing left.
 
 Each of the three is so exactly when `used > R`, wherever the engine looks, and a run
@@ -2505,7 +2732,9 @@ BEFORE THE RUN HAS ITS GAS. For each code a check enters, the claim's own and ea
 calls, the first time the check enters it:
 
 1. The code is found and admitted (3.2: V1 to V4; for a called code V2 to V4). For a
-   called code `setup` is drawn from the run here (4.1; NOT BUILT).
+   called code `setup` is drawn from the run here, after it is found and before it is
+   loaded; then, for every code, the pages its memory is made with (4.1, "Memory"). A run
+   that cannot pay either is over, and no instance is made for it.
 2. THE INSTANCE IS MADE: its memory, its tables, its globals with their initialisers, its
    active data segments and its active table segments. NOTHING OF THE MODULE RUNS in this
    step: the function a start section names is held back. Nothing of this step is counted;
@@ -2523,15 +2752,16 @@ Steps 4 to 7 run on the one gas of step 3, each function the node enters at the 
 function that begins (4.1). A failure in any of them, for gas too, is the failure of the
 run. A later entry of an instance the check already has (a second call to a code, a code
 that calls its own id or is called back) is steps 6 and 7 alone, on what the run has left.
-When an entry of a called code ends, in whatever way, what is left goes back to its
-caller: one count for the whole check, and a callee that never ends stops the whole run
-with nothing left.
+When an entry of any code of the check ends, in whatever way, the pages its memory grew
+by in that entry are drawn from what is left (4.1, "Memory"), and what is then left goes
+back to its caller: one count for the whole check, and a callee that never ends stops the
+whole run with nothing left.
 
 Steps 1 and 2 are the node's and the engine's own work. A module cannot make them long:
 they are bounded by the module's size and by the limits for proofs, and they are what
 `setup` stands for (4.1, "The numbers", 2: the largest instance the limits allow is
 measured there. Made and never written it is within `setup`; memory that a run WRITES is
-not, and what to do about it is proposed there and not decided).
+not, and is paid by the page: 4.1, "Memory").
 
 **An instance has no gas until step 3** (BUILT). On the engines that count a claim's gas
 the instance step 2 makes HAS NONE: what the engine was given to make it is taken away
@@ -2570,41 +2800,64 @@ with what the caller has left, and the caller with what the callee left, whether
 callee is another instance or the caller's own (a code that calls its own id, or is
 called back).
 
-### 4.5 A node's own shortcut under the budget (NOT BUILT)
+### 4.5 A node's own shortcut under the budget (BUILT in the Rust node, in a simpler form than was written here)
 
 3.2's token stands for a run only where everything the outcome hangs on is the same.
 With a budget the outcome hangs on what the run USED. So:
 
-- a posted verify run (a node's pre-check) is metered like any run of a claim's code, and
-  its token is the 32 bytes of 3.2's hash followed by `used` as 8 bytes, least
-  significant first. The hash is over `used` too (a last member of the hashed record);
-- a check that is handed a token makes V1 to V3 as before, takes `used` from the token's
-  last 8 bytes, and takes the token where its first 32 bytes are the hash of what this
-  state gives with that `used`. The claim is then held to `R` by that `used` (over:
-  `a run is over the budget`) and `used` goes into the sum of B4, exactly as if the run
-  had been made here;
-- as before, a run that called other code leaves a token that stands for nothing: what
-  it used hangs on the pair too (a callee's `setup`).
+- A posted verify run (a node's pre-check) IS COUNTED like any run of a claim's code
+  (`count_pre_check`): the same engines, the same table, the node's calls. It has the
+  claim's action in hand and no transaction, so no budget and no pair. It is given the
+  larger `limit` of the record's two pairs, as a bound of its own: no transaction can
+  give one run more. The node draws nothing from it for a code it calls or for a page,
+  whose price hangs on the pair, and keeps how many pages its instance held. A pre-check
+  that ends with nothing left is refused with `a run is over the budget`, and its token
+  stands for a run that failed. Its time limit stays: it is the node's own and decides
+  no block.
+- THE TOKEN IS AS IT WAS: the 32 bytes of 3.2's hash. What the run left (what it counted
+  and the pages its instance held) THE NODE REMEMBERS BESIDE IT, in the process that made
+  the run and nowhere else, for a run that accepted and called no other code
+  (`remember_claim_run`: from the token to the run; it starts over when it holds 65,536).
+- A check that is handed a token makes V1 to V3 as before. It takes the token where the
+  token is the hash of what this state gives AND this process remembers the run. The
+  claim is then held to `R` by what the remembered run used under the pair the
+  transaction is held to (`counted + pages * PAGE`; over: `a run is over the budget`),
+  and the run goes into the sum of B4 and into what G6 is asked with, exactly as if it
+  had been made here. A token whose run the process does not remember (the node was
+  started again, the memory started over) stands for nothing, and the claim is run.
+- As before, a run that called other code leaves a token that stands for nothing.
 
-`used` of a run that called nothing hangs on the code, the arguments and the limits for
-proofs, which the hash already names: it is the same on every node. So a node with a
-token and a node without reach the same verdict, with the same text.
+Why the node remembers the run and the token does not carry it (this section had the
+token as the hash followed by `used` as 8 bytes, the hash made over that too): what a run
+used is no longer one number that is the same under every pair. It is a count and a
+number of pages, and the pages are priced by the pair the transaction is held to, which
+a pre-check does not know. A token never leaves the node that made it, so a form for it
+buys nothing; the memory has nothing to parse and nothing a service that hands tokens on
+could change.
 
-The pre-check has no transaction in hand, only the claim's action. It gives the run the
-larger `limit` of the record's two pairs, as a bound of its own: no transaction can give
-one run more. Its time limit stays: it is the node's own and decides no block.
+What a run that called nothing counted, and the pages it held, hang on the code, the
+arguments and the limits for proofs, which the hash already names: they are the same on
+every node. So a node with a token and a node without reach the same verdict, with the
+same text and the same runs
+(`a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used`).
 
 A token is the node's own matter (3.2): its form is no rule between nodes. `RTransact`
-hands tokens on as bytes and needs no change for the 8 more.
+hands tokens on as bytes, and they are the 32 bytes they were.
 
 ### 4.6 A sign-in, a block, a producer
 
 - **A node applying a block** sets no time limit on a claim's run and needs none: gas
   ends every run, the same on every node. No clock decides whether a block is taken.
-  NOT BUILT.
+  BUILT (`validate_transaction_signatures`;
+  `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets`: a block whose
+  transaction's claim never ends is refused, wherever in the code it loops). A node that
+  was told not to check the proofs of the transactions in the blocks it receives checks
+  no budget either: it takes the producers' word for both.
 - **A producer** taking a transaction from its queue makes the same check. Its own time
   limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
-  declines a transaction it could have taken, which is no rule of the chain. NOT BUILT.
+  declines a transaction it could have taken, which is no rule of the chain. BUILT
+  (`ForkDb::push_transaction`). A producer's OWN claim, a listed verify service run by
+  its account, is not counted (4.1).
 - **A sign-in** names no block and is held to the pair in force (`in_force` with no
   block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
   (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
@@ -2677,8 +2930,13 @@ changes in both or the tests fail.
     with four amounts: it fails and nothing is left.
 3d. `the_cost_of_every_operator_is_written_out`: the table the engine is given, whole,
     against `vectors/claim-gas-costs.json` byte for byte, and against the rule (every
-    operator 1, `else` and `end` 0; by size 1, the two grows 0). (Seen failing with one
-    entry of the file changed.)
+    operator 1, `else` and `end` 0; by size 1, the two grows 0); and the file's member
+    `node`, what the node draws besides (a call, a byte copied, a byte hashed, the pages
+    a `setup` buys, the bytes of a page). (Seen failing with one entry of the file
+    changed, and before the file had `node`.)
+3g. `a_module_says_how_many_pages_its_memory_is_made_with` (`tests/engine.rs`): the
+    number the node draws pages by before an instance is made is the module's own (the
+    least size its memory declares) and is what the instance then has; no memory: 0.
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
@@ -2708,13 +2966,16 @@ claim's code is run, on the engines that count a claim's gas, the counts by hand
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
 4. `what_the_stored_checkers_use`: one accepted and one refused check of each stored
-   checker under the count, pinned (4.1, "Measured"); then, for each checker, other keys
-   in both forms of a key and every kind of refusal (another hash, another key, the high
-   `s`, an `s` of zero, a proof one byte short, a key that is no point; for BLS the key
-   in the other form and points outside the group), each kind's least and most pinned;
-   and the largest of all, with its call, is to the unit the figure the library records
-   for that verifier, and what a signer states is the rule's from it. (Seen failing with
-   nothing pinned for the new inputs.)
+   checker, run as a claim's code is under the default pair, its count pinned (4.1,
+   "Measured") and the pages of its instance; then, for each checker, other keys in both
+   forms of a key and every kind of refusal (another hash, another key, the high `s`, an
+   `s` of zero, a proof one byte short, a key that is no point; for BLS the key in the
+   other form and points outside the group), each kind's least and most pinned; and the
+   most the node drew for one check, the count with its call and the pages, is to the
+   unit the figure the library records for that verifier, and what a signer states is
+   the rule's from it. (Seen failing with nothing pinned for the new inputs, with the
+   figures of before the pages, and with the pages an instance is made with not drawn
+   by the node: 0 pages for K1's 1.)
 
 BUILT, what a signer states (4.1, "The numbers"). The library:
 
@@ -2725,6 +2986,10 @@ BUILT, what a signer states (4.1, "The numbers"). The library:
     that are no key refused; the needs of several verifiers in their order; the budget,
     which is the smallest that covers them; 10 BLS claims within the default limit and
     11 not.
+4a''. `the_default_limit_holds_this_many_claims_of_each_verifier` (the same file): 536 by
+    `verify-k1`, 306 by `verify-r1`, 10 by `verify-bls`, 32 by `verify-384`, each with its
+    `setup`, and one more of each is beyond the whole limit. (Seen failing with the needs
+    of before the pages: 318 for R1.)
 4a'. `every_need_is_made_by_the_one_rule_from_its_measured_figure` (the same file): the
     rule on seven figures, at and beside a multiple of 500,000; each of the four needs is
     the rule's from the figure recorded beside it; a verifier that is not measured has no
@@ -2744,13 +3009,16 @@ BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 6. `a_put_of_the_claim_gas_record_is_as_the_vectors_say`: G3 to G5 by every case of
    `table.puts` whose form and key are right, and every `change` case as a put.
 
-WRITTEN AND NOT BUILT IN ANY NODE, G6 (4.2). The library, the same file:
+G6 (4.2) and the page, in the library, the same file:
 
-6a. `what_the_library_answers_for_a_change_of_the_claim_gas_pair`: the 13 cases of
+6a. `what_the_library_answers_for_a_change_of_the_claim_gas_pair`: the 16 cases of
     `table.changedBy` through `claim_gas::changed_by`, each a transaction the pair in
     force accepts; that "accepted" is exactly "it has a claim and the budget rules take
-    what its runs used under the pair written"; and the largest numbers. It shows the
-    function; no transaction is held to it until a node asks G6.
+    what its runs used under the pair written", the use made by hand from the count, the
+    codes called and the pages; the 12 values of `page`; and the largest numbers (a
+    `setup` of the whole 64 bits, a page of 2^61 - 1: nothing overflows, and a unit, a
+    page or a called code beyond what is left is over). (Seen failing with the pages
+    left out of what a run used.)
 
 The Rust node, `tests/native_functions.rs`, each on a chain whose privileged test service
 puts and removes the row, in blocks with their own numbers:
@@ -2778,31 +3046,122 @@ The Rust node, `tests/state_deltas.rs`:
     `table.rows`; a removal; what a delta brought is the record the node reads. (And the
     table's line in `a_native_row_no_block_could_have_written_is_refused_when_applied`.)
 
-NOT BUILT, each to be seen failing before its code (the node's `native_functions`
-tests unless said):
+BUILT, what the node draws and the budget (4.1, 4.3 to 4.6; the Rust node,
+`tests/native_functions.rs`; every count by hand, the numbers of the rule written in the
+tests and not read from the node). The code of these tests was written before the tests
+were run, against the rule: each test was then SEEN FAILING WITH A FAULT PUT INTO THE
+NODE, named with it (eleven faults of one line each, in four runs; a fault that several
+tests hold is named with each). Several stand on one checker of the tests' own that
+counts exactly what the last 8 bytes of its proof say
+(`the_checker_of_the_budget_tests_counts_what_its_proof_says`; seen failing with the
+pages of an instance not drawn, made with and grown by).
 
-18. The vector file through the node's own functions: `budget` (each case as a
-    transaction whose checkers use exactly the stated amounts) and `inForce` (the pair at
-    the named block, the pair in force after a change, read from table 32).
-19. Claims and budget 0; `n * setup` over the stated gas; no claim and a budget.
-20. A checker that uses `R - 1`, `R` and `R + 1`.
-21. Two claims whose runs are each within `R` and together over; a run over and a sum
-    over (refused for the run).
-22. A checker that calls a second code: the callee's `setup` drawn once, also when it is
-    called twice; a call to its own id draws nothing. (What the callee RUNS is counted in
-    its caller's run: built, test 3c.)
-23. The same verdict and `used` with a token and without; a token whose `used` is not the
-    run's is not taken; a run that called other code is run again.
-24. The same verdict and text with the claims in either order.
-25. The node's calls: each call of 4.1's table costs what the table says.
-26. That an accepted transaction's whole stated gas reaches `useCpuSys`: with 4.7.
-27. G6 in the node, on a chain whose accounts sign: a change by a transaction whose claims
-    fit both pairs; one that fits the pair in force and not the pair it writes (a `setup`
-    above the `limit`; a `limit` under what its own run used; two runs together over; a
-    run that called a code, under a larger `setup`), each failing with its write; a change
-    by a transaction with no claim, and by the block's start; the same record put again
-    by a transaction with no claim, accepted. With it, tests 8 and 11 to 14 above change
-    the pair in signed transactions.
+18. `a_transactions_proofs_are_held_to_its_budget_as_the_vectors_say`: the 15 cases of
+    `budget` of `vectors/claim-gas.json` through the node's check of a transaction, each
+    on a chain whose pair is the case's, as a transaction whose claims' code uses exactly
+    what the case says, with the file's outcome, text and billed gas. 12 can be made with
+    code; 3 (a run of nothing, a run of one unit) are of the library's arithmetic alone,
+    since a run uses at least its page and what it takes to accept. (Seen failing with
+    the pages an instance is made with not drawn: a run of 287,500 for 300,000; and with
+    the runs not added up, B4 left out: three claims that are together over, accepted.)
+19. `the_checks_of_a_transactions_budget_are_made_in_their_order`: B0 to B4 each refusing
+    before the next is looked at (a block that is not held before a missing proof, that
+    before the budget, the budget before a claim that names no code); a transaction with
+    no claim and no proof is held to the budget 0 and not asked which block it names
+    (seen failing: refused for the block); claims and budget
+    0, `n * setup` over the stated gas, no claim and a budget; a run of exactly `R`
+    accepted and of `R + 1` over, by its count and by the pages of an instance that
+    grows; a run that has used `R + 1` when it aborts is over, and within `R` is refused
+    by its abort; code that never ends, in each of the three places; two runs each
+    within `R` and together over, in either order of the claims; a run over and a sum
+    over (refused for the run, whichever claim it is); a claim its code refuses, with
+    the claims after it not run. (Seen failing also with the pages a memory grew by not
+    drawn: a run of 1 page for 3; and with B4 left out: two runs that are together over,
+    accepted.)
+20. `a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names`: after a change, a
+    transaction that names a block before it is held to the pair before, and one that
+    names a later block to the new pair, each way round. (Seen failing with the pair in
+    force at the head taken whatever block is named: `a run is over the budget` for a
+    transaction that is accepted.)
+21. `a_claims_code_pays_for_its_calls_to_the_node`: each line of 4.1's table: the 500 of
+    every call but an abort, before the call is looked at (a limit one under it refuses);
+    the bytes of `call`'s arguments and of the answer, a value and an abort's text; of
+    `getResult`, `setRetval`, `writeConsole`, `importHandles`, `exportHandles`; `sha256`
+    at 20 a byte and nothing for the 32 written; a call the node refuses costs the 500
+    and no byte. (Seen failing with the 500 of a call not taken: 5 counted for 505. The
+    same fault fails every test here that counts a run by hand, the three of the order
+    of calls and the measurement among them: 4,993,609 for K1's 4,994,109.)
+22. `a_code_a_claims_code_calls_draws_its_setup_once`: a callee's `setup` drawn once, also
+    when it is called twice; a call of a code to its own id draws nothing; the claim's
+    own code draws none; a code the chain does not hold draws nothing and is refused by
+    3.2's text; a run that cannot pay the `setup` is over; what the node keeps has the
+    setups apart from the count. (What the callee RUNS is counted in its caller's run:
+    test 3c. Seen failing with a called code drawing no `setup`: no code called for 1.)
+23. `the_memory_of_a_claims_code_is_paid_by_the_page`: the pages a memory is made with
+    (one, three), from the run's gas to the unit, and drawn before anything of the
+    module runs (a run that cannot pay them never reaches the abort its start section's
+    function makes); the pages grown by, in `called` and in the start section's
+    function; a grow the memory's limit refuses adds none; A RUN THAT GROWS AND CAN PAY
+    THE COUNT BUT NOT THE PAGES IS REFUSED, AND ONE UNIT MORE AND IT IS ACCEPTED; a
+    callee's instance pays for its own; a second entry of an instance, after the first
+    ended and while the first waits, pays only for what the memory grew by; under a
+    `setup` of 3 a page costs nothing and the pages are counted all the same. (Seen
+    failing with the pages an instance is made with not drawn: 0 pages for 1; with the
+    pages grown by not drawn: 1 page for 3; and, where a callee's instance pays, with a
+    called code drawing no `setup`.)
+24. `a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used` (4.5): the same
+    verdict, text and runs with a token and without; a run one unit over is refused by
+    its token as by its run; a claim by its token and one by its run are added up (B4);
+    a pre-check of code that never ends stops at the chain's limit. And in
+    `a_transactions_claim_is_checked_by_the_code_its_id_names`: a token whose run the
+    process has forgotten stands for nothing, and the claim is run. (Seen failing with a
+    run a token stands for not held to `R`: refused for the sum where the run is over;
+    and with B4 left out: a claim by its token and one by its run, together over,
+    accepted.)
+25. `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets` (4.6): two
+    chains built alike, one making a block and the other applying it; a block whose
+    transaction is over its budget, and one whose claim's code never ends in its start
+    section's function, in its export `start` or in `called`, is refused by the node that
+    checks, with the budget's text and without a clock; what the check left is the
+    transaction's when the block runs (G6); a node that takes the producers' word checks
+    neither. (Seen failing with a block's transaction that has no claim not checked: the
+    block of a transaction with no claim and a budget, applied; with G6 not asked at the
+    put: a block applied with nothing said of its proofs; and with the pages an instance
+    is made with not drawn: the block of a transaction over its budget, applied.)
+26. Not built: that an accepted transaction's whole stated gas reaches `useCpuSys` (4.7).
+
+BUILT, G6 in the node (4.2):
+
+27. `a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction`: on a chain
+    whose producer checks each transaction's proofs and then runs it. A change by a
+    transaction whose claims fit both pairs; one that fits the pair in force and not the
+    pair it writes (a `setup` the budget does not cover; a `limit` under what its own
+    run used, to the unit; two runs each within and together over; a run that called a
+    code, under a larger `setup`; a run whose instance grew to three pages, under a
+    larger `setup`), each failing with its write; a change by a transaction with no
+    claim, and by one of whose proofs nothing was said; the same record put again by a
+    transaction with no claim, accepted; EACH OF THE PUT'S TWO
+    CONDITIONS FAILING, with a transaction that passes G6 (the put writes nothing, the
+    transaction goes on) and one that does not (it fails for a change it could not have
+    made). (Seen failing with G6 not asked at the put: a `setup` the budget does not
+    cover, written; and, at the cases that stand on the pages, with the pages made with
+    and the pages grown by not drawn.)
+28. `a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say`: the 16 cases
+    of `table.changedBy` through the function the put asks (`claim_gas_changed_by`), with
+    the file's texts; a run that is no transaction's changes no pair; a run that is not
+    asked is not asked. (Seen failing with a run that is no transaction's answered as
+    one that is not asked.)
+
+BUILT, a service's question under the budget (3.5; 4.3):
+
+29. `the_code_a_service_asks_is_held_to_the_budget_of_one_claim`: on a chain whose pair
+    is small enough to reach; the asked code within `limit - setup`, to the unit, by its
+    count, by a code it calls and by its pages; one unit over, the asker's run ends with
+    the budget's text, whether the code returned `true` or aborted; code that never ends;
+    a `setup` above the `limit`. (Seen failing with the asked code given a thousand
+    times `limit - setup`: answered where it is one unit over; with a called code
+    drawing no `setup`: answered under a limit that does not hold it; and with the pages
+    an instance is made with not drawn.)
 
 ### 4.9 The other half
 
@@ -2827,12 +3186,17 @@ step, from this text and the vector files:
   record where there is no row and `block` the block the put is in; the removal refused;
   the delta's check of the row and of its removal; held to `table` of
   `vectors/claim-gas.json` (`puts`, `rows`, `removed`, `default`);
-- G6 (4.2), which no node has yet: with the one function of 4.3, held to `changedBy` of
-  the same file;
+- G6 (4.2): asked at the put, with what the one function of 4.3 left for the transaction
+  that is running; held to `changedBy` of the same file;
 - the library's `claim_gas` twin (step 2.1), with the default record, the rule of a put
   (`written`) and the rule of the transaction that changes the pair (`changed_by`);
-- the charges of the node's calls; `setup` for a called code; the one function of 4.3 in
-  place of the check of one claim; the token of 4.5 (its own form, the same rule);
+- every run of verify code named by its id on the engine that counts, whoever asked for
+  it (4.1); the charges of the node's calls and the page of each 64 KiB an instance
+  holds (4.1; the numbers are the member `node` of `vectors/claim-gas-costs.json`, the
+  page of a `setup` the member `page` of `vectors/claim-gas.json`); `setup` for a called
+  code; the one function of 4.3 in place of the check of one claim, held to `budget` and
+  `inForce` of `vectors/claim-gas.json`; the budget of a service's question (4.3); a
+  shortcut of its own under the budget (4.5: its own form, the same rule);
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told

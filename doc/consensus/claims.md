@@ -634,15 +634,17 @@ The count begins with the first operator the checker's code executes for the cla
 holds everything it executes: the function its start section names, its `start` export,
 the check itself, and the same of every code it calls. Nothing of a checker's code runs
 before the run has its gas, so code that never ends stops when the gas is used, wherever
-it loops. Making an instance of a code (its memory, its tables, its globals, its
-segments) is no part of the count: it is bounded by the code's size and by the limits the
-code of a proof is held to, and belongs to `setup`. So a node makes the instance first,
-then gives it the gas, then enters it (`claims-build.md`, 4.4, "The order of calls").
+it loops. Making an instance of a code (its tables, its globals, its segments) is no part
+of the count: it is bounded by the code's size and by the limits the code of a proof is
+held to, and belongs to `setup`; the memory an instance holds is paid by the page (below).
+So a node makes the instance first, then gives it the gas, then enters it
+(`claims-build.md`, 4.4, "The order of calls").
 
-Why a grow costs nothing by its size: what an instance may grow to is bounded by the
-limits the code of a proof is held to (its pages, its table elements), once for each
-instance, and that bounded work belongs to `setup`. The pages cost nothing more until they
-are written, which is counted. (The engine can count a page or an element, but whether it
+Why a grow costs nothing by its size IN THE COUNT: what an instance may grow to is bounded
+by the limits the code of a proof is held to (its pages, its table elements), once for
+each instance. The pages a memory grew by are paid all the same, by the node and not by
+the operator, from the size the memory has when the code that grew it returns (below).
+(The engine can count a page or an element, but whether it
 counts one that is REFUSED hangs on what its compiler sees as a constant, which is no rule
 a second implementation could follow: `claims-build.md`, 4.1. The node's cost table sets
 both to nothing, and nine of the vectors hold it there.)
@@ -667,9 +669,10 @@ instance of a checker ready:
 
 - A transaction with no claim states 0; anything else is refused.
 - `n * setup` over `gas`: refused before anything runs.
-- Each claim's run draws `setup`, then what it uses (a checker it calls draws `setup` too, the
-  first time). A run may use at most `gas - n * setup`, and so may all the runs together. Over
-  either: refused. So a node may check a transaction's proofs side by side and reach the same
+- Each claim's run draws `setup`, then what it uses: its count, `setup` for a checker it
+  calls (the first time), and a quarter of `setup` for each 64 KiB page of memory an
+  instance of the check holds. A run may use at most `gas - n * setup`, and so may all the
+  runs together. Over either: refused. So a node may check a transaction's proofs side by side and reach the same
   verdict as one that checks them in turn.
 - Accepted, the sender is billed `gas`, the whole stated amount, as a second processor
   resource. State what the proofs need, not more.
@@ -692,8 +695,23 @@ each point with its exact refusal texts and says what of it is built):
 - A checker that a run calls draws `setup` from that run once in one check: the first time
   it is entered, after it is found and before it is loaded. A call of a code to its own id
   draws nothing.
-- Before anything runs, in this order: the named block is held; there are as many proofs
-  as claims; no claim states 0; `n * setup` is at most `gas`.
+- MEMORY IS PAID BY THE PAGE (DECIDED 26 December, an engineering settlement). A check
+  costs, as one total, `setup`, the count, and `setup / 4` (rounded down) for each 64 KiB
+  page of the memory of each instance it makes: the pages the memory is made with, and
+  the pages it grows by, each once. It is accepted only where its budget covers the
+  whole. The page is 64 KiB whatever the host's own pages are. A run that cannot pay for
+  a page is over its limit like one that runs out of count. A table's elements are
+  bounded by the limits for proofs and are not charged. (`page` of the vector file; the
+  measurement behind the quarter, and what it is not, in `claims-build.md`, 4.1.)
+- One rule wherever a checker's code runs. The code a service asks to check a claim
+  (`call` with the flag value 3) is counted in the same way and may use what one claim of
+  a transaction can be given at most: `L - setup`. Over that the node refuses, which ends
+  the run of the service that asked. Nothing of this section is about any other run: a
+  transaction's actions and a query are billed by time, elsewhere.
+- A transaction with no claim and no proof states 0, and the node asks nothing more of
+  its proofs: whether it names a block is the rule of the service that runs it. Of every
+  other, before anything runs and in this order: the named block is held; there are as
+  many proofs as claims; `n * setup` is at most `gas`.
 - A run is over where it used more than `gas - n * setup`: exactly, although the engine does
   not stop a run at the operator that passes a limit. It looks at the gas left where a
   function begins, at the head of each turn of a loop and after a bulk operator (a fill, a
@@ -708,8 +726,9 @@ each point with its exact refusal texts and says what of it is built):
 - The verdict is that of checking the claims in their order: the first claim that is
   refused by itself refuses the transaction, with its own text. Only where none is are the
   runs added up. So a run over is said before a sum over.
-- A node's own earlier check of a claim may stand for a run only with what that run used,
-  which is held to the limit and added to the sum as if the run were made again.
+- A node's own earlier check of a claim may stand for a run only with what that run used
+  (its count and its pages), which is held to the limit and added to the sum as if the
+  run were made again.
 - The record of the pair is one row of the node (native table 32: `limit`, `setup`, the
   previous two, the block of the change; 36 bytes), written by a privileged service and
   held to this by the node when it is put: a put that keeps the pair keeps the whole
@@ -723,12 +742,12 @@ each point with its exact refusal texts and says what of it is built):
 - A transaction that changes the pair is held to the pair in force and to the pair it
   writes: it has a claim, and its own claims are accepted under both, or it fails and the
   write with it. Under the pair it writes its runs are not made again: each is counted as
-  what it used, with the new `setup` for each checker it called, against the same
-  `claimBudget` under the new `L`. So whoever changes the pair has shown, in the same
+  what it used, with the new `setup` for each checker it called and the new quarter of it
+  for each page its instances held, against the same `claimBudget` under the new `L`. So whoever changes the pair has shown, in the same
   transaction, that the same signers can change it again; a transaction with no claim
   shows nothing, and changes no pair. A chain whose pair none of its signers can meet has
   no way out and is given none: this rule is what keeps a chain from getting there.
-  (WRITTEN, NOT BUILT: no node asks it yet. `table.changedBy` of the same file.)
+  (BUILT in the Rust node, which asks it at the put. `table.changedBy` of the same file.)
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
@@ -836,9 +855,9 @@ ever carries. Checks of producers' signatures are not metered.
 | File | What it pins |
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
-| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
+| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 31 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
-| `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size |
+| `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 
