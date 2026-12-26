@@ -15,9 +15,15 @@ interface api {
     ///   is stored and nothing is deleted.
     set-session: func(user: string, app: string, token: string) -> result<bool, error>;
 
-    /// Gives up the token `app` held for `user`: the node is asked to retire
-    /// it, the app's auth cookie is cleared and the token is forgotten here.
-    clear-session: func(user: string, app: string);
+    /// Gives up the token `app` held for `user`: the app's auth cookie is
+    /// cleared, the node is asked to retire the token and it is forgotten
+    /// here. THE COOKIE GOES FIRST, and what the node answers at the app's
+    /// cookie door is read:
+    /// * ok: the cookie is cleared, the token is retired and forgotten.
+    /// * an error: the door did not answer 2xx or was not reached. NOTHING
+    ///   changed: the token is not retired and it is still stored, so the
+    ///   same call made again can still do all of it.
+    clear-session: func(user: string, app: string) -> result<_, error>;
 
     /// Gives up the token `app` held for `user` without touching the app's
     /// cookie: the node is asked to retire it and it is forgotten here.

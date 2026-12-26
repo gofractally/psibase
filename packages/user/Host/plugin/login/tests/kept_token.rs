@@ -15,6 +15,8 @@
 //! is the session cookie of thirty days, and nothing else. A request to any
 //! other address, and any other body, ends the test in words that name it.
 
+// (`clear-session` is under tests/sign_out.rs.)
+#[allow(dead_code)]
 #[path = "../../auth/src/cookie.rs"]
 mod cookie;
 #[path = "../src/kept_token.rs"]

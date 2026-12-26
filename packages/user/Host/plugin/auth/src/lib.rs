@@ -53,6 +53,7 @@ fn post_json(uri: &str, json: &str) -> Result<HttpResponse, BridgeError> {
 
 /// This plugin's own failures: the code is the place in this list.
 const COOKIE_NOT_SET: u32 = 0;
+const COOKIE_NOT_CLEARED: u32 = 1;
 
 /// A failure of this plugin's own, with its code and its words.
 fn own_error(code: u32, message: String) -> Error {
@@ -126,19 +127,14 @@ fn retire_token(token: &str) {
     let _ = Supervisor::send_request(&req, false);
 }
 
-fn remove_active_query_token(app: &str, user: &str) {
-    // The token this app held for the user is given up, not only dropped.
-    if let Some(token) = Bucket::new(DB, &bucket_id(user))
-        .get(&app)
-        .map(|t| psio::from_pssz::<String>(&t).unwrap())
-    {
-        retire_token(&token);
+impl cookie::Clearing for Bridge {
+    fn retire(&mut self, token: &str) {
+        retire_token(token);
     }
 
-    let (uri, body) = cookie::session_cookie(&CallContext::get_app_url(app), "", 0);
-    post_json(&uri, &body).unwrap();
-
-    Bucket::new(DB, &bucket_id(user)).delete(&&app);
+    fn not_cleared(&mut self, words: String) -> Error {
+        own_error(COOKIE_NOT_CLEARED, words)
+    }
 }
 
 impl Api for HostAuth {
@@ -147,9 +143,9 @@ impl Api for HostAuth {
         cookie::set_session(&mut Bridge, &user, &app, &token)
     }
 
-    fn clear_session(user: String, app: String) {
+    fn clear_session(user: String, app: String) -> Result<(), Error> {
         check_caller(&["host"], "clear-session@host:auth/api");
-        remove_active_query_token(&app, &user);
+        cookie::clear_session(&mut Bridge, &user, &app)
     }
 
     fn retire_user_token(user: String, app: String) {

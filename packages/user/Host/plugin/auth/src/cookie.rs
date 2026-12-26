@@ -1,4 +1,5 @@
-//! AN APP'S SESSION COOKIE, AND THE TOKEN KEPT FOR IT (`set-session`).
+//! AN APP'S SESSION COOKIE, AND THE TOKEN KEPT FOR IT (`set-session`,
+//! `clear-session`).
 //!
 //! `set-session` asks the app's host to make a token its session cookie
 //! (`/common/set-host-cookie`) and keeps the token for the app's later
@@ -24,11 +25,25 @@
 //! (The door has another 403, for a request that does not come from the
 //! supervisor's origin. This plugin's requests always do.)
 //!
+//! `clear-session` asks the app's host to take its session cookie away, at
+//! the same door. THE COOKIE GOES FIRST, and only a 2xx is a cookie that is
+//! gone: then the token kept for the user and the app is retired at the node
+//! and its row is deleted. Any other status, and a request that was not
+//! answered, is an error in words, and NOTHING is changed: the token is not
+//! retired and its row stays, so that the same call made again can still do
+//! all of it.
+//!
+//! (The token was retired first once, and the row deleted whatever the door
+//! had answered: a sign-out whose cookie was still at the app's host left
+//! nothing here to say so. A request that was not answered stopped the
+//! plugin, after the token had been retired.)
+//!
 //! This file names nothing else of the plugin: what it asks of the
-//! supervisor and of the plugin's store is the trait `Node`. So it is under
-//! a test on the build machine's own target (host:login's
-//! tests/kept_token.rs, with the log-in that calls it), where a played node
-//! answers; the rest of the plugin is built for wasm only.
+//! supervisor and of the plugin's store is the trait `Node`, and for
+//! `clear-session` the trait `Clearing` besides. So it is under tests on the
+//! build machine's own target (host:login's tests/kept_token.rs, with the
+//! log-in that calls it, and tests/sign_out.rs, with the sign-outs), where a
+//! played node answers; the rest of the plugin is built for wasm only.
 
 /// How long an app's session cookie is to last: thirty days, in seconds.
 pub const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
@@ -60,9 +75,25 @@ pub trait Node {
     fn not_set(&mut self, words: String) -> Self::Failed;
 }
 
+/// What `clear-session` asks beyond that.
+pub trait Clearing: Node {
+    /// The node is asked to retire `token`: from then on it is refused
+    /// wherever it is presented. Nothing is learned from the answer.
+    fn retire(&mut self, token: &str);
+    /// The error for: the cookie door answered with a status that did not
+    /// take the cookie away. `words`: `not_cleared_words`.
+    fn not_cleared(&mut self, words: String) -> Self::Failed;
+}
+
 /// What `set-session` says where the cookie door of `app` answered `status`.
 pub fn not_set_words(app: &str, status: u32) -> String {
     format!("The session of {app} was not set: its host answered {status}.")
+}
+
+/// What `clear-session` says where the cookie door of `app` answered
+/// `status`.
+pub fn not_cleared_words(app: &str, status: u32) -> String {
+    format!("The session of {app} was not ended: its host answered {status}. Nothing was changed.")
 }
 
 /// The request that makes `value` the session cookie of the host at
@@ -104,5 +135,24 @@ pub fn set_session<N: Node>(
             Ok(false)
         }
         status => Err(node.not_set(not_set_words(app, status))),
+    }
+}
+
+/// `clear-session`. `Ok`: the host of `app` has no session cookie any more,
+/// the token kept for `user` there was retired and its row is deleted. An
+/// error: the cookie may still be there, and nothing changed.
+pub fn clear_session<N: Clearing>(node: &mut N, user: &str, app: &str) -> Result<(), N::Failed> {
+    let (uri, body) = session_cookie(&node.app_url(app), "", 0);
+    match node.post(&uri, &body)? {
+        200..=299 => {
+            // The token this app held for the user is given up, not only
+            // dropped.
+            if let Some(token) = node.kept(user, app) {
+                node.retire(&token);
+                node.forget(user, app);
+            }
+            Ok(())
+        }
+        status => Err(node.not_cleared(not_cleared_words(app, status))),
     }
 }
