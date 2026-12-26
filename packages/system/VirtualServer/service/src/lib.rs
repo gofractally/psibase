@@ -229,18 +229,23 @@ mod tx_cache;
 ///   and removes at the end of a block
 ///   (rust/node/psinode-native/src/deployments.rs `finish`; the node program
 ///   written in C++ does not have it yet). No service can put or remove
-///   there. A LEAF EXISTS ONLY WHILE A COUNTED ROW DOES: an account has a
-///   leaf exactly while it has a code row with a hash (table 2) or a row of
-///   code entries (table 34), and a service's action writes both through
-///   the counted write. For each such account the tree holds at most two
-///   rows, each of a fixed largest size: the leaf's row (a key of 12 bytes;
-///   a value of 66 bytes and 33 more for each entry of a kind above 1, so
-///   at most 66 + 254 * 33 = 8,448) and a fork (a key of 12 bytes, a value
-///   of 82): N leaves have N - 1 forks. And the chain has one root row (a
-///   key of 3 bytes, a value of 41). So what the tree holds is bounded by
-///   the counted rows that give it its leaves, and a leaf goes at the end
-///   of the block in which the last of its account's two rows goes. The
-///   code rows and the rows of code entries themselves stay in "consumed".
+///   there. A LEAF EXISTS ONLY WHILE A ROW OF ITS ACCOUNT DOES: an account
+///   has a leaf exactly while it has a code row with a hash (table 2) or a
+///   row of code entries (table 34). (A number whose primary is 0 is no
+///   account and has neither row: the node refuses both where they are
+///   written.) A service's action writes both rows through the counted
+///   write; the code rows of the first block's own services are written by
+///   the node and are in the prealloc, as every row of genesis is. For each
+///   such account the tree holds at most two rows, each of a fixed largest
+///   size: the leaf's row (a key of 12 bytes; a value of 66 bytes and 33
+///   more for each entry of a kind above 1, so at most 66 + 254 * 33 =
+///   8,448) and a fork (a key of 12 bytes, a value of 82): N leaves have
+///   N - 1 forks. And the chain has one root row (a key of 3 bytes, a value
+///   of 41). So what the tree holds is bounded by the rows that give it its
+///   leaves, which are counted rows and the first block's, and a leaf goes
+///   at the end of the block in which the last of its account's two rows
+///   goes. The code rows and the rows of code entries themselves stay in
+///   "consumed".
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
@@ -1373,8 +1378,7 @@ mod service {
             "permission denied: serveSys only callable by http-server service",
         );
 
-        None.or_else(|| serve_graphql(&request, crate::rpc::Query { user }))
-            .or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_pql(&request, &crate::rpc::Query { user }))
             // The service's page, kept in Files (`site-store = "files"`):
             // asked of `r-ipfs` where that is installed.
             .or_else(|| {

@@ -18,9 +18,18 @@
 //                      for a walk that has a check by the command line; the rest of the environment is passed on as
 //                      it is (LAST_STEP, CHROME, SHOTS, ...).
 //     HAND_OVER=1, PACKAGE_SET   as part 1's own program takes them
+//     NODE_LOG_FILTER  the filter of the node's own log, set as an operator sets one: in the node's config file before
+//                      its first start (part 1's `logFilter`). "Severity >= debug" has the node write a line of every
+//                      request it answered: the host, the target, the status, the bytes and the time. Not set: the
+//                      node's log as it is, which says nothing of a request that was answered.
 //     KEEP=<dir>       where what a failure left is copied before the run folder goes: part 1's picture and text of
 //                      each failed step, and the node's log. Nothing is copied over a file that is there. What is
-//                      copied is for reading where the walk ran: none of it is printed.
+//                      copied is for reading where the walk ran: none of it is printed. (A log at "Severity >= debug"
+//                      holds the target of every request, as it came.)
+//     KEEP_HEALTH=1    KEEP takes the node's health record too (the chain folder's health.ring: a second-by-second
+//                      record of the node, which the node's own tools read). NOT BY DEFAULT: the record is a file of
+//                      its full length from the node's start, 232 MB as the node is set up here, and every failed run
+//                      would leave one.
 //
 // WHAT IT MAKES AND REMOVES: one folder, /tmp/next-walk-XXXXXX, with the chain's database in it. It is made here and
 // removed here, on any end this program can act at (its steps passed or failed, something thrown, a signal), once
@@ -69,7 +78,7 @@ const alive = (pid) => {
         return e.code === "EPERM";
     }
 };
-/** What a failure left, copied to KEEP: never over a file that is there. Once. */
+/** What a failure left, copied to KEEP: never over a file that is there. Once. The node's health record only where KEEP_HEALTH=1 asks for it. */
 const keep = () => {
     const to = process.env.KEEP;
     if (state.kept || !to) return;
@@ -77,10 +86,12 @@ const keep = () => {
     const said = [];
     try {
         fs.mkdirSync(to, { recursive: true });
-        const from = [...fs.readdirSync(run).filter((name) => name.startsWith("chain.failed-")).map((name) => path.join(run, name)), path.join(chainDir, "node.log")].filter((file) => fs.existsSync(file));
+        const health = process.env.KEEP_HEALTH === "1" ? [path.join(chainDir, "health.ring")] : [];
+        const from = [...fs.readdirSync(run).filter((name) => name.startsWith("chain.failed-")).map((name) => path.join(run, name)), path.join(chainDir, "node.log"), ...health].filter((file) => fs.existsSync(file));
         for (const file of from) {
             try {
-                fs.copyFileSync(file, path.join(to, path.basename(file)), fs.constants.COPYFILE_EXCL);
+                // (As a clone where the two folders are of one volume that has them: the health record is a file of its full length from the node's start.)
+                fs.copyFileSync(file, path.join(to, path.basename(file)), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
                 said.push(path.basename(file));
             } catch (e) {
                 said.push(`(${path.basename(file)} was not copied: ${e.code ?? e.message})`);
@@ -143,7 +154,7 @@ try {
     // (Part 1 imports what PLAYWRIGHT_CORE names; the walk after it is given the directory again.)
     if (core) process.env.PLAYWRIGHT_CORE = pathToFileURL(path.join(core, "node_modules/playwright-core/index.mjs")).href;
     state.one = await import(pathToFileURL(partOneFile).href);
-    const handOff = await state.one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: true, handOver: process.env.HAND_OVER === "1" });
+    const handOff = await state.one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: true, handOver: process.env.HAND_OVER === "1", ...(process.env.NODE_LOG_FILTER ? { logFilter: process.env.NODE_LOG_FILTER } : {}) });
     console.log(`\npart 1: ${handOff.walk.passed} passed, ${handOff.walk.failed.length} failed`);
     if (handOff.walk.failed.length) state.red.push(`part 1 failed (${handOff.walk.failed.join("; ")}): no walk was run on its chain`);
     else if (!walkFile) green = true;

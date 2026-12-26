@@ -89,6 +89,7 @@ namespace psibase::http
          UiStreamRun   uiRun;
          BlockNum      uiBlock   = 0;
          std::uint32_t uiSub     = 0;
+         std::uint32_t uiTime    = 0;
          std::uint64_t uiExpires = 0;
       };
 
@@ -196,6 +197,7 @@ namespace psibase::http
                                  .uiRun     = run,
                                  .uiBlock   = events.block,
                                  .uiSub     = events.sub,
+                                 .uiTime    = events.time,
                                  .uiExpires = events.expires});
          }
          if (first)
@@ -346,7 +348,8 @@ namespace psibase::http
             if (!stream ||
                 !copyRun(*stream, item.uiRun, item.uiExpires, uiScratch, uiSizes, uiBodies))
                return std::nullopt;
-         eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub, uiSizes);
+         eventsOfBlockHeader(uiPrefix, mine.front().uiBlock, mine.front().uiSub,
+                             mine.front().uiTime, uiSizes);
          return std::array<boost::asio::const_buffer, 2>{
              boost::asio::const_buffer{uiPrefix.data(), uiPrefix.size()},
              boost::asio::const_buffer{uiBodies.data(), uiBodies.size()}};

@@ -50,6 +50,9 @@ apps/btc-relay/
 apps/eth-relay/
 apps/bitcoin/
 apps/ethereum/
+# A check names a file of the bitcoin app as a made-up path in its own self-test and
+# opens nothing there.
+#~ tools/check-service-handles.py apps/bitcoin/
 
 ## own repository: app packages that nothing kept builds from, boots or tests
 # Workshop: the developers' dashboard (a page and a plugin).

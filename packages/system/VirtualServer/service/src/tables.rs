@@ -1,6 +1,5 @@
 #[psibase::service_tables]
 pub mod tables {
-    use async_graphql::SimpleObject;
     use psibase::services::token_types::TID;
     use psibase::*;
 
@@ -63,7 +62,7 @@ pub mod tables {
     #[table(name = "BillingConfigTable", index = 1)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -110,7 +109,7 @@ pub mod tables {
     #[table(name = "ServerSpecsTable", index = 2)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -142,7 +141,7 @@ pub mod tables {
     #[table(name = "NetworkVariablesTable", index = 3)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -184,7 +183,7 @@ pub mod tables {
     #[table(name = "NetworkSpecsTable", index = 4)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         Default,
         psio::PsszPack,
@@ -215,7 +214,6 @@ pub mod tables {
     #[table(name = "UserSettingsTable", index = 5)]
     #[derive(
         Debug,
-        SimpleObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -265,7 +263,7 @@ pub mod tables {
     #[table(name = "RateLimitPricingTable", index = 6)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -317,7 +315,7 @@ pub mod tables {
     #[table(name = "CapacityPricingTable", index = 7)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         Default,
         psio::PsszPack,
@@ -370,7 +368,7 @@ pub mod tables {
     #[table(name = "ResourceProviderTable", index = 8)]
     #[derive(
         Debug,
-        SimpleObject,
+        psio::GraphqlObject,
         Clone,
         psio::PsszPack,
         psio::PsszUnpack,

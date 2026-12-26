@@ -127,11 +127,15 @@ fn a_marker_where_the_method_takes_nothing_of_that_name_is_refused() {
 }
 
 #[test]
-fn a_marker_where_the_method_takes_a_number_or_bytes_of_a_fixed_count_is_refused() {
+fn a_value_beside_of_another_count_than_its_fixed_place_takes_is_refused() {
     let json = format!("{{\"h\":{}}}", mark(0));
-    // (20 bytes: as many as a marker is; the value beside is not.)
+    // (20 bytes: as many as a marker is; the value beside is not. More of this: beside_counts.rs.)
     let why = refused(reflect().request_body_beside("hash", &json, MARK, vec![vec![1, 2]]));
-    assert!(why.contains("the arguments of hash"), "{why}");
+    assert!(
+        why.contains("the arguments of hash")
+            && why.contains("`h` takes exactly 20 bytes, and 2 bytes came"),
+        "{why}"
+    );
     // (And 20 bytes beside are those 20 bytes.)
     let body = reflect()
         .request_body_beside("hash", &json, MARK, vec![vec![5; 20]])

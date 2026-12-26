@@ -2111,19 +2111,27 @@ async fn upload_steps(
         send_actions(args, client, batch).await?;
         *structure_done += n;
     }
-    // The folder gets its name in the account's files: one write.
-    match upload.name {
-        None => println!(
+    // The folder gets its name in the account's files and, where that
+    // name is /site, is published as the account's pages: one transaction.
+    let (names, publishes) = (upload.names, upload.publishes);
+    if !upload.last.is_empty() {
+        send_actions(args, client, upload.last).await?;
+    }
+    if names {
+        println!(
+            "Uploaded. {account}{} is now folder {}",
+            folder.path, plan.id
+        );
+    } else if publishes {
+        println!("{account}{} is this folder already", folder.path);
+    } else {
+        println!(
             "{account}{} is this folder already: nothing to do",
             folder.path
-        ),
-        Some(action) => {
-            send_actions(args, client, vec![action]).await?;
-            println!(
-                "Uploaded. {account}{} is now folder {}",
-                folder.path, plan.id
-            );
-        }
+        );
+    }
+    if publishes {
+        println!("Published. The code entry of {account}'s pages names this folder and the file store holds it: it is what the address of {account} serves");
     }
     Ok(())
 }
@@ -2391,7 +2399,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         &code,
         site_before.as_deref(),
         listed.as_deref(),
-    );
+    )?;
     let actions = deploy.actions.clone();
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
@@ -2421,6 +2429,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     } else {
         println!("  site   {app_name}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
+    println!("  pages  published: the code entry of {app_name}'s pages names this folder and the file store holds it");
     {
         use psibase::app_deploy::StoreOutcome;
         // What the store shows is asked again after the deploy (a

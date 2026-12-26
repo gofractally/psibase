@@ -1,7 +1,6 @@
 use crate::fuel;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
-use async_graphql::ComplexObject;
 use psibase::*;
 
 pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;
@@ -134,13 +133,5 @@ impl UserSettings {
         // of the minimum buffer capacity
         const FACTOR: u64 = 5;
         Self::get_min_buffer_capacity() * FACTOR
-    }
-}
-
-#[ComplexObject]
-impl UserSettings {
-    /// The minimum capacity of the resource buffer
-    pub async fn min_buffer_capacity(&self) -> u64 {
-        Self::get_min_buffer_capacity()
     }
 }

@@ -791,8 +791,10 @@ impl BlockContext {
         // head's header names, and for a chain's first block the tree with
         // no leaf. Every chain has the tree from its first block; nothing
         // of this node's settings is asked. A head without a root is in no
-        // state this node made or took (`fork_db::check_deployment_head`):
-        // it is this node's state that is wrong, and no block's.
+        // state this node made or took: a store that is opened is asked
+        // (`ForkDb::new`, `fork_db::check_own_deployment_head`) and so is
+        // a snapshot (`fork_db::check_deployment_head`). So it is this
+        // node's state that is wrong, and no block's.
         self.deployment_previous.set(match &status.head {
             Some(head) => head.header.deploymentRoot.ok_or_else(|| {
                 Error::Storage(
@@ -2643,10 +2645,13 @@ impl BlockContext {
         let Some(hub) = hub.as_ref() else {
             return;
         };
-        let block_num = self.current.borrow().header.blockNum;
+        let (block_num, block_time) = {
+            let current = self.current.borrow();
+            (current.header.blockNum, current.header.time.ticks())
+        };
         // With nobody subscribed this is one check and nothing more (no
         // copy, no allocation); the events stay for the next call.
-        if !hub.publish_transaction(block_num, index, *id, &events[from..]) {
+        if !hub.publish_transaction(block_num, block_time, index, *id, &events[from..]) {
             return;
         }
         self.events_streamed.set(events.len());

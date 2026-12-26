@@ -230,6 +230,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * last page (the account in front changed, or the page closed) is ended here and let go.
      */
     const hosts = hostSet<HostLike, Page>((host) => host.end());
+    /**
+     * THIS DOCUMENT WAS LEFT ONCE (its own `pagehide`): the page it is in was left for another, and the browser may
+     * KEEP it and show it again (Safari does: gofractally/psibase#3205). From then on this frame says no `bye` to a
+     * host it lets go (`shared`): the page's library closes its channels as the page is left, and a kept document
+     * runs that only when it is shown again, long after its locks were freed. Never unset: a `bye` not said costs
+     * nothing but a worker the browser ends later; one said for a document that is kept ends a worker under it.
+     */
+    let leftOnce = false;
+    window.addEventListener("pagehide", () => void (leftOnce = true));
     /** THE ROLE IN USE, as the dock said it on its own channel (`roles-use`); none: undefined. (./acting.ts) */
     let acting: Acting | undefined;
 
@@ -431,8 +440,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
         // (its pages would be told their state and then nothing more).
-        // It is GIVEN UP when this frame lets the host go (./host-set.ts: no page of it is on that account any more):
-        // to the host that is this frame gone, and a host no frame is on ends itself (remote.ts, worker.ts).
+        // It is GIVEN UP when this frame lets the host go (./host-set.ts: no page of it is on that account any more),
+        // AFTER THE FRAME SAID SO ITSELF (`bye`): to the host that is this frame gone by its own word, and a host
+        // every frame left so ends itself (remote.ts `lastGone`, worker.ts). A lock freed with no word (this document
+        // unloaded, or kept by the browser) only makes the host forget the frame.
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
         let giveUp: () => void = () => undefined;
         await new Promise<void>((held) => {
@@ -458,6 +469,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             ...host,
             end() {
                 host.end();
+                if (!leftOnce) worker.port.postMessage({ t: "bye" } satisfies ToHost);
                 giveUp();
                 worker.port.close();
             },
@@ -1112,11 +1124,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const now = await who(page);
         if (page.closed || page.host !== host) return;
         const told = toldAs(acting, now, page.channel);
-        if (!host || hosts.keyOf(page) === hostKey(now, told)) {
+        // (WHERE IT BELONGS ALREADY: only a page that IS on a host, and on the one of the account now in front. A page
+        // on no host is one whose host could not be made (`couldNotStart`): it is entered again here, as any page that
+        // follows another account, so that a host that can be made by now is made and the page is put on it.)
+        if (host && hosts.keyOf(page) === hostKey(now, told)) {
             if (page.seen !== before) page.channel.send({ kind: "session-changed" });
             return;
         }
-        host.detach(page.channel);
+        // (Only a host the page is on is told that the page left it.)
+        host?.detach(page.channel);
         // (The account in front changed: the page is on no host until it is entered as the new one, and the host of
         // the account before ends if this was its last page.)
         hosts.leave(page);

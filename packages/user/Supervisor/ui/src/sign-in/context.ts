@@ -73,6 +73,12 @@ export interface PageContext {
     logIn: (account: string, other?: boolean) => Promise<void>;
     /** Opens another step of this page, keeping the destination. */
     go: (step: "account" | "manage", extra?: Record<string, string>) => void;
+    /**
+     * The accounts' list is drawn (manage.ts), and this is how the page has it drawn again with `say` above it: for
+     * "Sign out of this browser", which is the page's own press under every step, where it stopped with accounts
+     * still on this browser (remove-here.ts).
+     */
+    listed: (redraw: (say: string) => Promise<void>) => void;
 }
 
 /** A small element builder for the views that are made in code. */
