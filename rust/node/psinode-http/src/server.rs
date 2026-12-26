@@ -710,6 +710,42 @@ pub(crate) struct Shared {
     sessions: Arc<parking::Sessions>,
 }
 
+#[cfg(test)]
+impl Shared {
+    /// What one connection needs when a test runs it by itself
+    /// ([`websocket_session`] on a stream the test made): no listener, no
+    /// service thread, no TLS. `executor` is given what the connection
+    /// tells the node thread. The second value is the node's stop signal
+    /// ([`Shared::close_listeners_for_test`]); the connection also closes
+    /// when it is dropped.
+    pub(crate) fn for_test(executor: Arc<dyn Executor>) -> (Arc<Shared>, watch::Sender<u8>) {
+        let (stop, stop_rx) = watch::channel(RUNNING);
+        let shared = Arc::new(Shared {
+            limits: Arc::new(Limits {
+                max_request_size: 0,
+                idle_timeout_us: std::sync::atomic::AtomicI64::new(-1),
+                shutdown: AtomicBool::new(false),
+            }),
+            tls: None,
+            executor,
+            clients_open: Arc::new(AtomicU64::new(0)),
+            stop: stop_rx,
+            stop_flag: AtomicU8::new(RUNNING),
+            threads: Vec::new(),
+            config: ThreadsConfig::default(),
+            accept_dropped: AtomicU64::new(0),
+            sessions: Arc::new(parking::Sessions::default()),
+        });
+        (shared, stop)
+    }
+
+    /// What `Server::close_listeners` tells every connection when the
+    /// node stops: finish and close.
+    pub(crate) fn close_listeners_for_test(stop: &watch::Sender<u8>) {
+        let _ = stop.send(CLOSING);
+    }
+}
+
 async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
     loop {
         if *stop.borrow() >= at_least {
@@ -2185,10 +2221,14 @@ pub(crate) async fn websocket_session(
     // so that what the peer was writing meanwhile is taken and its writes
     // do not fail. A peer that does not answer is dropped after a second.
     //
-    // `said`: the code and the reason of a socket the event hub closed
-    // (C++ `uiCloseCode`, `closeReason`). Such a peer may not be reading
-    // at all (which is why it is too slow), so the whole of the close has
-    // a deadline (C++ `uiCloseDeadline`).
+    // `said`: what the close frame carries when it is not 1000 and no
+    // reason (`CommandReceiver::close_frame` at every call). Either the
+    // node's own code and reason, of a socket the event hub closed (C++
+    // `uiCloseCode`, `closeReason`): such a peer may not be reading at all
+    // (which is why it is too slow), so the whole of that close has a
+    // deadline (C++ `uiCloseDeadline`). Or the code and the reason the
+    // socket's service kept for the frame, which give the close no
+    // deadline.
     async fn close(
         ws: &mut WebSocketStream<BoxStream>,
         said: Option<(u16, std::borrow::Cow<'static, str>)>,
@@ -2296,7 +2336,8 @@ pub(crate) async fn websocket_session(
                 }
                 writing = Some((written, event));
             } else if draining {
-                Box::pin(close(&mut ws, said.take())).await;
+                let said = link.commands.close_frame(said.take());
+                Box::pin(close(&mut ws, said)).await;
                 break;
             }
         }
@@ -2321,8 +2362,11 @@ pub(crate) async fn websocket_session(
                 }
                 Poll::Pending
             }) => step,
+            // The node stops. It gives the close no code of its own: the
+            // frame is what any close of this socket would carry.
             _ = stopped(&mut stop, CLOSING) => {
-                Box::pin(close(&mut ws, None)).await;
+                let said = link.commands.close_frame(said.take());
+                Box::pin(close(&mut ws, said)).await;
                 break;
             }
             // A socket the hub closed that does not take its last message
