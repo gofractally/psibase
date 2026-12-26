@@ -5077,7 +5077,7 @@ pub(crate) mod tests {
             // A package of the app's owner that does not list the app.
             package("bridgeco", &["btcbridge", "verify-btc"]),
             // A package that lists a key verifier with the app.
-            package("bridgeco", &["ethbridge", "verify-sig", "verify-k1"]),
+            package("bridgeco", &["ethbridge", "verify-r1", "verify-k1"]),
         ];
         let now = owned(&[
             ("ethbridge", "bridgeco"),
@@ -5086,7 +5086,7 @@ pub(crate) mod tests {
             ("verify-eth", "bridgeco"),
             ("verify-evil", "mallory"),
             ("verify-btc", "bridgeco"),
-            ("verify-sig", "bridgeco"),
+            ("verify-r1", "bridgeco"),
             ("verify-k1", "bridgeco"),
         ]);
         assert_eq!(
@@ -5110,7 +5110,7 @@ pub(crate) mod tests {
         );
         // An app that IS a key verifier does not get to name itself.
         assert_eq!(
-            allowed_verifiers("verify-sig", Some("root"), &[], &[]).len(),
+            allowed_verifiers("verify-r1", Some("root"), &[], &[]).len(),
             0
         );
 
@@ -5159,7 +5159,7 @@ pub(crate) mod tests {
             "tokens",
             "zz-last",
             "verify-zz",
-            "verify-sig",
+            "verify-r1",
         ]);
         let installed = [
             reserving("root", &reserved),
@@ -5208,7 +5208,7 @@ pub(crate) mod tests {
         // A key verifier is refused though a real package installs it beside the app.
         let with_key = [package(
             "root",
-            &["relay", "verify-rly", "verify-sig", "verify-k1"],
+            &["relay", "verify-rly", "verify-r1", "verify-k1"],
         )];
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &with_key, &now),
@@ -5670,10 +5670,10 @@ pub(crate) mod tests {
                 Some("bridgeco"),
                 &[package(
                     "bridgeco",
-                    &["ethrelay", "verify-sig", "verify-rly"]
+                    &["ethrelay", "verify-r1", "verify-rly"]
                 )],
                 &[
-                    (number("verify-sig"), number("bridgeco")),
+                    (number("verify-r1"), number("bridgeco")),
                     (number("verify-rly"), number("bridgeco"))
                 ],
                 all
@@ -5819,8 +5819,16 @@ pub(crate) mod tests {
                 );
             }
         }
-        // (`verify-sig` stays in the list though no such service is installed on head today.)
-        assert!(psibase_client_plugin::host::KEY_VERIFIERS.contains(&"verify-sig"));
+        // And the list has no other name: each one in it verifies some type of key.
+        for name in psibase_client_plugin::host::KEY_VERIFIERS {
+            assert!(
+                every.iter().any(|key_type| key_type
+                    .allowed_verifiers()
+                    .iter()
+                    .any(|verifier| verifier.to_string() == *name)),
+                "{name} is in KEY_VERIFIERS and verifies no type of key"
+            );
+        }
     }
 
     // -----------------------------------------------------------------
@@ -9777,7 +9785,7 @@ pub(crate) mod tests {
             Some(at_shop),
             23,
             "tx_prove",
-            &(handle, piece("verify-sig")),
+            &(handle, piece("verify-r1")),
         );
         assert!(
             refusal(&shop, 23).contains("checks the signatures of accounts"),
