@@ -425,8 +425,8 @@ fn a_key_one_record_holds_under_two_ids_takes_the_id_its_transaction_can_use() {
     // replaced owner key sends none of those.
     assert_eq!(both.checker_of(&key, RoleOrder::ActiveFirst), Some(K1_CODE));
     // `pause`, `freeze`, `proposeRecovery`: the id of the replaced owner's
-    // role, as the service looks at the roles. The active key sends none
-    // of the three.
+    // role. The active key sends none of the three, and a claim holds
+    // only the roles stored under the id it names.
     assert_eq!(both.checker_of(&key, RoleOrder::ReplacedFirst), Some(OLDER));
     // The owner key's id first, whatever the transaction does
     for order in [RoleOrder::ActiveFirst, RoleOrder::ReplacedFirst] {
@@ -672,7 +672,7 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_option() {
     let alice = record("alice", stored_key.clone(), stored_key, vec![]);
     let ids = ClaimIds::new(now, vec![alice]);
 
-    // The ending is the end of what `psibase key public` prints
+    // The ending is the end of what `psibase key show KEY` prints
     let ending = key_ending(&prods.public_key());
     assert_eq!(ending.chars().count(), 8);
     assert!(

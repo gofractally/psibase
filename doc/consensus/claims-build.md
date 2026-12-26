@@ -622,6 +622,29 @@ key, and its owner key with `requestOwnerChange` of the same keys, each signed w
 owner key as it is stored (checked by the code that is held for it). `getRecord` answers
 the id. The service's queries are C++ (`RAuthSig`) and have not moved.
 
+**A claim holds every role stored for it** (the Rust service; gofractally/psibase#3322).
+One pair (id, key) can be in a record more than once: as the active key and as a replaced
+owner key still in `priorOwners` (an account made with one key for both changes its owner
+key and keeps the old one as its active key). The claims of a transaction hold EVERY role
+the record stores for them, and `checkAuthSys` takes an action that any of those roles may
+send. The service has no order of roles. Before, the claims held one role, the first of
+owner key, replaced owner key, active key. What changed is in an account that is neither
+paused nor frozen, where no claim is the owner key's. Three shapes of it:
+
+- one key that is the active key and a replaced owner key: its ordinary actions are taken
+  (before, they were refused until the replaced key left the record);
+- a transaction that carries two claims, the active key's and a DIFFERENT replaced owner
+  key's: its ordinary actions are taken (before, the replaced owner's role won and they
+  were refused);
+- likewise one transaction that holds an ordinary action and, after it, `freeze`.
+
+None is a new power: each key could do its part in a transaction of its own. The rest is
+as it was. The owner key does everything. A key that is only a replaced owner key freezes,
+pauses once and proposes a recovery in a frozen account, and no more. A paused account
+takes `freeze` and a frozen one `proposeRecovery`, from the owner key or a replaced owner
+key; that the key is the active key too adds nothing there. The service written in C++
+keeps the order and follows.
+
 **The key service keeps the code.** A stored key can be used only while the code of its
 id is stored, and `setcode` removes a code's row when its last holder lets go. A
 checker's account lets go whenever it is given other code: a new version, or the same
@@ -872,8 +895,19 @@ BUILT IN PART. Built: the Rust library's readers of the two readings below and i
 seam (a signer is given each key's id; `rust/psibase/src/checkers.rs`, `rpc.rs`,
 `crypto.rs`), and the Rust tools that sign through it: `psibase`, `cargo-psibase`,
 `burst-transfer`, `psibase-load`, `psibase-bank`, the mining proxy, the relay's carrier and
-the Ethereum relayer. They are held by tests against bytes and against a played node. NOT
-done: no tool has been run against a node. NOT built: the pages' side (the browser's hosts,
+the Ethereum relayer. What holds them is not the same for all:
+
+- held by tests: the library (its readers against bytes; reading, signing and sending
+  together against a played node), the parsing of `psibase`'s signing options, and
+  `cargo-psibase`'s handing of them on to `psibase`;
+- compiled, and held by no test of signing: `burst-transfer` (it has no test),
+  `psibase-load` and `psibase-bank` (one test each, of another thing);
+- compiled only (`cargo check`), no test run: the mining proxy, the relay's carrier, the
+  Ethereum relayer;
+- not compiled: the deprecated bridge's relayer, changed alike (its manifest names a
+  folder this tree does not have).
+
+NOT done: no tool has been run against a node. NOT built: the pages' side (the browser's hosts,
 the plugins, the vault's pages, the terminal's vault daemon), which this section was read
 twice against by the session that builds them. What the tools do beyond the table is under
 "The terminal's tools, as built" below.
@@ -996,11 +1030,25 @@ The readers of the two are held to one vector file.
   (`--key-of ACCOUNT`), then the senders of the transaction's actions. For a key a named
   account holds, that record decides and the senders' are not looked at. Two accounts of one
   group that hold one key under different ids stop the signing: one claim names one id.
-- A key one record holds twice under two ids (as the active key and as a replaced owner
-  key): for a transaction whose actions are only `auth-sig`'s `pause`, `freeze` and
-  `proposeRecovery`, the id is taken in the service's order (owner, replaced owners,
-  active); for any other, owner, active, replaced owners. A claim counts only for the roles
-  stored under the id it names, and the active key may send none of the three.
+- What follows from "the named account decides". Where a named account holds a key under
+  one id and a sender holds it under another, the tool signs with the named account's id
+  and the node refuses that sender's own actions: no id passes both, and the tool does not
+  stop. `burst-transfer` signs `root`'s setup and the funder's transfers with one set of
+  keys, so there the setup is taken and the transfers are refused. So an account named
+  without need can fail a transaction that passes without the option.
+- A key one record holds twice under two DIFFERENT ids (as the active key and as a replaced
+  owner key): for a transaction whose actions are only `auth-sig`'s `pause`, `freeze` and
+  `proposeRecovery`, the id of the replaced owner's role is taken (the roles are looked at
+  as owner, replaced owners, active); for any other, the id of the active role (owner,
+  active, replaced owners). The order is the tool's, not the service's: `auth-sig` has none,
+  a claim holds every role the record stores under the id it names (3.3) and no role
+  stored under another id, and one claim names one id. The active key may send none of the
+  three, and a replaced owner key nothing else.
+- What that choice cannot do. A transaction that mixes an ordinary action with one of the
+  three has, for such a key, no single id that passes both: the tool signs with the active
+  role's id and the node refuses the transaction; the two go in transactions of their own.
+  A key that is in the replaced owner keys twice under two ids is taken at its first
+  entry, also where that entry has used its one `pause` and the second has not.
 - A key in no record that was read takes the list's id. If the push is then refused, the
   tool names the key and the option `--key-of` in one more line.
 - Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming

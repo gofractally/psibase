@@ -134,6 +134,12 @@ struct SigArgs {
     /// different checkers cannot be signed for in one transaction; without
     /// this option the same holds among the senders.
     ///
+    /// Name an account only where it is needed. If it holds the key under
+    /// one checker and a sender holds the same key under another, the
+    /// transaction is signed for the named account and the node refuses
+    /// that sender's own actions: a transaction that passes without this
+    /// option can fail with it.
+    ///
     /// A record auth-sig still holds for an account that has since chosen
     /// another auth service is read like any other. The records of
     /// auth-multi (the member keys of a shared account) are not read by

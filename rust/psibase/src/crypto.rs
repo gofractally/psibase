@@ -952,7 +952,7 @@ impl CheckedKey {
 
 /// The ending of a public key (the DER bytes of its SubjectPublicKeyInfo)
 /// as a person sees the key: the last 8 characters of its PEM text, which
-/// is what `psibase key public` prints and a public key file holds.
+/// is what `psibase key show KEY` prints and a public key file holds.
 #[cfg(not(target_family = "wasm"))]
 pub fn key_ending(spki: &[u8]) -> String {
     let pem = public_key_pem(spki);
