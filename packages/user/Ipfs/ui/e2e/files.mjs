@@ -377,7 +377,7 @@ await step("a site folder, uploaded whole into `site`: one switch", async () => 
     await row("site").locator("button", { hasText: "site" }).click();
     await page.waitForSelector('[data-testid="site-banner"]', { timeout: T });
     const banner = await words('[data-testid="site-banner"]');
-    check(/This folder is your website\./.test(banner), banner);
+    check(/This folder keeps the files of your website\./.test(banner) && /once it is published/.test(banner), banner);
     const href = await page.getAttribute('[data-testid="open-site"]', "href");
     check(href === `https://${A}.${root}/`, `Open site leads to ${href}`);
     await page.setInputFiles('[data-testid="folder-input"]', `${work}/mysite`);
@@ -391,7 +391,7 @@ await step("a site folder, uploaded whole into `site`: one switch", async () => 
     check((await rows()).join(",") === "css,index.html", `site holds: ${await rows()}`);
     await row("css").locator("button", { hasText: "css" }).click();
     await listed("main.css");
-    check(/live/.test(await words('[data-testid="tree-folder"][data-path="/site"]')), "the tree does not mark site live");
+    check(/website/.test(await words('[data-testid="tree-folder"][data-path="/site"]')), "the tree does not mark the folder the website is kept in");
     await shot("4-site");
     const index = await context.request.get(`${FILES}/@${A}/site/index.html`);
     check(index.status() === 200 && (await index.body()).equals(INDEX), `the site's index answers ${index.status()}`);
@@ -463,7 +463,7 @@ await step("and can download them", async () => {
     check(got.equals(NOTES), "the bytes are not the file's");
     await row("site").locator("button", { hasText: "site" }).click();
     await page.waitForSelector('[data-testid="site-banner"]', { timeout: T });
-    check(new RegExp(`This folder is ${A}'s website`).test(await words('[data-testid="site-banner"]')), await words('[data-testid="site-banner"]'));
+    check(new RegExp(`This folder keeps the files of ${A}'s website`).test(await words('[data-testid="site-banner"]')), await words('[data-testid="site-banner"]'));
     await listed("index.html");
 });
 

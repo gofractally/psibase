@@ -85,7 +85,9 @@ pub struct Opened {
     pub found: bool,
     /// The signed-in user's own files: they can be changed here.
     pub mine: bool,
-    /// The folder is (or is inside) `site`: what the account's website serves.
+    /// The folder is (or is inside) `site`: where the files of the account's
+    /// website are kept. Not whether they are shown: that is what the
+    /// account has published, which this does not read.
     pub site: bool,
     /// The folder's content id: the hash of everything in it.
     pub id: String,

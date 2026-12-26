@@ -428,7 +428,9 @@ psibase files upload ./todo-1 -S todo -a <node> [-s <key>]
 psibase files deploy ./todo-1 -S todo -a <node> [-s <key>]
 
 
-# The releases in the account's files; which one's site is live
+# The releases in the account's files. The one whose site is the folder
+# kept at /site is marked "live": the note reads the path, not what is
+# published.
 psibase files ls -S todo -a <node>
 
 # Roll back: deploy a folder that is ALREADY in the account's files, by its

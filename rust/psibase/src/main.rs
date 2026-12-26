@@ -2095,6 +2095,9 @@ async fn upload_steps(
 ) -> Result<(), anyhow::Error> {
     let account = args.sender;
     let plan = &folder.plan;
+    // (Said last: an upload below /site changes the folder kept there and
+    // publishes nothing.)
+    let not_published = upload.not_published(account.number());
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
     for group in upload.chunks.chunks(4) {
         try_join_all(
@@ -2132,6 +2135,9 @@ async fn upload_steps(
     }
     if publishes {
         println!("Published. The code entry of {account}'s pages names this folder and the file store holds it: it is what the address of {account} serves");
+    }
+    if let Some(line) = not_published {
+        println!("{line}");
     }
     Ok(())
 }

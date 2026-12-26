@@ -620,9 +620,12 @@ namespace SystemService
       //   2. the `sites` service: where there is no registered server, or
       //      the registered server has no answer. (Deprecated: it leaves
       //      this list when the last package's site has left it.)
-      //   3. the folder `site` of the account's files in the `ipfs`
-      //      service (gofractally/psibase#2431), where `sites` has nothing
-      //      at that path for the account (no answer, or its 404):
+      //   3. the account's PUBLISHED folder in the `ipfs` service
+      //      (gofractally/psibase#2431, #3374: the folder the account's
+      //      code entry names, while the file store holds it as published;
+      //      its name in `serveSite` is `site`, which is no path of the
+      //      account's files), where `sites` has nothing at that path for
+      //      the account (no answer, or its 404):
       //        - an account with NO registered server: the folder as a
       //          site (`serveSite`: its files, its index pages, and with
       //          `_spa` its `index.html` for a path that names no file);

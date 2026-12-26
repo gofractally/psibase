@@ -3,8 +3,11 @@
 
 /// On every reply from a site folder: the folder's id.
 pub const SITE_VERSION_HEADER: &str = "Psibase-Site-Version";
-/// The folder of an account's files that is its site when it has no query
-/// service to say otherwise.
+/// The name, given to `serveSite`, of an account's site when it has no
+/// query service to say otherwise. It is no path of the account's files:
+/// it names the folder the account's code entry of the kind `SITE_KIND`
+/// names, which the file store serves only while it holds that folder as
+/// the account's published one.
 pub const SITE_FOLDER: &str = "site";
 
 #[crate::service(name = "ipfs+1", dispatch = false, psibase_mod = "crate")]
@@ -20,8 +23,11 @@ pub mod service {
         unimplemented!()
     }
 
-    /// `request` answered from `folder` of `account`'s files, as that
-    /// account's website. None: nothing there.
+    /// `request` answered as `account`'s website from the folder `folder`
+    /// names: `site` is the folder the account's code entry names (served
+    /// only while the file store holds it as published: a 404 that says so
+    /// where it does not), any other name a path of the account's files.
+    /// None: nothing there.
     #[action]
     fn serveSite(
         account: AccountNumber,
