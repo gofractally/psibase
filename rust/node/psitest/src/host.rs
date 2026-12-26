@@ -288,10 +288,20 @@ fn push_transaction(
         // timing/limits.
         // All its proofs, under its budget, as a node checks them (also
         // where it has no claim: it then states the budget 0).
+        // A transaction this check refuses is told to the chain's
+        // `rejectTransaction` callbacks through the block being built,
+        // the one it would have run in, as a node's producer tells it
+        // (`ForkDb::push_transaction_deferring`): what waits to hear of
+        // the transaction hears of it (gofractally/psibase#3275).
         {
             let _transaction = TransactionScope::new(id);
-            let (proof_traces, result) =
-                proof_bc.verify_proofs(signed.transaction.bytes(), &signed.proofs, None, None, &[]);
+            let (proof_traces, result) = proof_bc.verify_proofs(
+                signed.transaction.bytes(),
+                &signed.proofs,
+                None,
+                Some(&bc),
+                &[],
+            );
             for proof_trace in proof_traces {
                 // Who failed it is the run's to say (`fail_trace` reads the mark)
                 trace.cause = proof_trace.cause;
