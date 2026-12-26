@@ -63,6 +63,14 @@ pub fn set_code(
     Ok(())
 }
 
+/// WHAT A NODE FAILS WITH THAT CANNOT MAKE ITS ENGINES: `why` is what
+/// making them said. One place for the three sets of engines below, and
+/// for a cache made to fail so by a test
+/// ([`WasmCache::new_without_claim_engines_for_test`]).
+fn engines_unmade(why: &str) -> Error {
+    Error::msg(why)
+}
+
 /// The engines of this process (C++ `runtimes(debug)`, a function-local
 /// static): six, for the three code versions (strict floats, performance
 /// floats, and performance floats with tail calls), each with and without
@@ -78,7 +86,7 @@ fn runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::with_defaults(false, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// The engines of the index threads: the same, with fuel counted
@@ -94,7 +102,7 @@ fn metered_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::metered(false, 64, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// The engines of a claim's metered run: fuel counted, one for every
@@ -111,7 +119,7 @@ fn claim_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
             Runtimes::metered_every_operator(false, 64, &imports)
         })
         .as_ref()
-        .map_err(|e| Error::msg(e.clone()))
+        .map_err(|e| engines_unmade(e))
 }
 
 /// One tick of every engine of this process: every running instance looks
@@ -161,6 +169,11 @@ pub struct WasmCache {
     /// made when the first such run is. A cache of those engines has none:
     /// it is that cache.
     claims: std::rc::Rc<std::cell::OnceCell<WasmCache>>,
+    /// Set by a test only
+    /// ([`WasmCache::new_without_claim_engines_for_test`]): the engines
+    /// for claims cannot be made for this cache, and this is what making
+    /// them said.
+    claim_engines_unmade: Option<&'static str>,
 }
 
 /// How many modules a thread's cache of the claim engines keeps in memory:
@@ -214,7 +227,20 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::Nothing,
             claims: Default::default(),
+            claim_engines_unmade: None,
         })
+    }
+    /// FOR TESTS: a cache as [`WasmCache::new`] makes it, of a node that
+    /// cannot make its engines for claims. Asked for the cache of those
+    /// engines ([`WasmCache::claims`]) it fails as a node does whose
+    /// system gave it no room for them ([`engines_unmade`]), every time,
+    /// with `why` for what making them said. The engines of a process
+    /// are made once for all its caches, so a test cannot fail them for
+    /// one node of several without this.
+    pub fn new_without_claim_engines_for_test(size: usize, why: &'static str) -> Result<WasmCache> {
+        let mut cache = WasmCache::new(size, None)?;
+        cache.claim_engines_unmade = Some(why);
+        Ok(cache)
     }
     /// The cache of an index thread: what it compiles counts fuel, and an
     /// instance stops when the fuel it was given is used up
@@ -226,6 +252,7 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::IndexGas,
             claims: Default::default(),
+            claim_engines_unmade: None,
         })
     }
     /// The cache of a claim's metered run: what it compiles counts one
@@ -241,6 +268,7 @@ impl WasmCache {
             deferred: Default::default(),
             counts: Counts::ClaimGas,
             claims: Default::default(),
+            claim_engines_unmade: None,
         })
     }
     /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS ID IS COMPILED AND RUN
@@ -261,6 +289,9 @@ impl WasmCache {
         }
         if let Some(cache) = self.claims.get() {
             return Ok(cache.clone());
+        }
+        if let Some(why) = self.claim_engines_unmade {
+            return Err(engines_unmade(why));
         }
         let mut cache = WasmCache::for_claims(CLAIM_MODULES, None)?;
         cache.defer = self.defer.clone();

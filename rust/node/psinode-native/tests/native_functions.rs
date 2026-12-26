@@ -9634,6 +9634,11 @@ impl Node {
     /// A node with nothing: it makes the chain's first block
     /// ([`produce`](Self::produce)) or is given it.
     fn new(name: &str) -> Node {
+        Node::with_cache(name, WasmCache::new(16, None).unwrap())
+    }
+
+    /// The same, with this cache of modules.
+    fn with_cache(name: &str, wasm_cache: WasmCache) -> Node {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -9641,10 +9646,7 @@ impl Node {
             OpenMode::CreateNew,
         )
         .unwrap();
-        let system_context = Rc::new(SystemContext::new(
-            shared,
-            WasmCache::new(16, None).unwrap(),
-        ));
+        let system_context = Rc::new(SystemContext::new(shared, wasm_cache));
         let mut db = psinode_native::fork_db::ForkDb::new(system_context.clone()).unwrap();
         db.set_term(1);
         Node {
@@ -9788,6 +9790,108 @@ impl Node {
         .expect("a block that did not become the head is refused");
         (Some(failure.error.to_string()), runs)
     }
+}
+
+/// A NODE THAT CANNOT MAKE ITS ENGINES FOR CLAIMS LEAVES A BLOCK WITH A
+/// CLAIM UNTAKEN: IT DOES NOT CALL THE BLOCK INVALID (4.3, line 14 of
+/// "What a node that checks can refuse before a claim's code runs"). The
+/// failure is the node's own and says nothing of the block. A node that
+/// marked such a block invalid would refuse a good block with everything
+/// built on it, and every block with a claim after it the same way, since
+/// the failure is kept for the process: it would leave its chain for a
+/// fault of its own.
+///
+/// One good block with a claim, made by a producer that checked it, is
+/// given on the path a node takes every block by (`ForkDb`) to three
+/// nodes that hold the chain before it:
+///
+/// * a node that checks, with its engines: the block is its head;
+/// * a node that takes the producers' word, without the engines for
+///   claims: its head too (it loads no code of a claim and asks for no
+///   engine for one);
+/// * a node that checks, without them: the block is not its head, IS NOT
+///   MARKED INVALID, and is the block the node holds as one it could not
+///   take (`ForkDb::untaken`, to be tried again), with what making the
+///   engines said.
+#[test]
+fn a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    const WHY: &str = "the system has no room for the engines for claims";
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let burner_row = psibase::CodeByHashRow::of_module(&burner(), 0, 0);
+    let stores = claims_trx(
+        0,
+        0,
+        &[],
+        Some(native_put(
+            &psio::to_key(&burner_row.key()),
+            &psio::to_pssz(&burner_row),
+        )),
+    );
+    let mut producer = Node::new("claim-engines-unmade-made");
+    let first = producer.produce(Vec::new(), Vec::new());
+    let second = producer.produce(vec![stores], Vec::new());
+    // (taken from the producer's queue: checked, its claim's code run)
+    let with_a_claim = claims_trx(
+        producer.head_slot(),
+        one,
+        &[burns(id_number(&burner_row), BURNER_FIXED)],
+        None,
+    );
+    let third = producer.produce(vec![with_a_claim], Vec::new());
+    assert_eq!(third.block.transactions.len(), 1 + 1);
+    let id = psibase::block_id(&third.block.header);
+    // A node that holds the chain before the block, and is given it
+    let given = |name: &str, engines: bool, trusts: bool| -> Node {
+        let cache = if engines {
+            WasmCache::new(16, None)
+        } else {
+            WasmCache::new_without_claim_engines_for_test(16, WHY)
+        };
+        let mut node = Node::with_cache(name, cache.unwrap());
+        if trusts {
+            node.system_context.trust_producers_for_transaction_proofs();
+        }
+        for block in [&first, &second] {
+            assert_eq!(node.given(block), (None, 0), "{name}");
+        }
+        assert_eq!(
+            node.db
+                .insert_block(third.clone())
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Ok(()),
+            "{name}"
+        );
+        assert_eq!(
+            node.db
+                .async_switch_fork(&mut |_, _| Ok(()))
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Ok(()),
+            "{name}"
+        );
+        node
+    };
+    let node = given("claim-engines-unmade-whole", true, false);
+    assert_eq!(*node.db.get_head_state().block_id(), id);
+    assert!(node.db.untaken().is_none());
+    let node = given("claim-engines-unmade-trusts", false, true);
+    assert_eq!(*node.db.get_head_state().block_id(), id);
+    assert!(node.db.untaken().is_none());
+    let node = given("claim-engines-unmade-checks", false, false);
+    assert_eq!(
+        *node.db.get_head_state().block_id(),
+        psibase::block_id(&second.block.header),
+        "a block the node could not check is not its head"
+    );
+    assert!(
+        !node.db.get_state(&id).expect("the block is held").invalid,
+        "a block the node could not check is not an invalid block"
+    );
+    let untaken = node.db.untaken().expect("the block is one to try again");
+    assert_eq!(untaken.id, id);
+    assert!(untaken.error.contains(WHY), "{}", untaken.error);
 }
 
 /// THE RULES THAT NEED NO RUN, ON THE PATH A NODE TAKES EVERY BLOCK BY
