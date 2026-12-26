@@ -868,19 +868,23 @@ impl Node {
         StoredKeys::read(account, &body)
     }
 
-    /// THE NETWORK'S KEY CHECKERS and the code each holds NOW
-    /// ([`crate::checkers::Checkers`]), as this node answers them: what the
-    /// claim of a key no record holds names its checker by. ONE request, to
-    /// where the head is asked for, as nobody (a node answers it to anybody:
-    /// no token is sent, whoever this client is), made just before every
-    /// signing and kept nowhere: the next signing asks again.
+    /// THE ONE REQUEST FOR THE NETWORK'S KEY CHECKERS
+    /// (`GET /common/checkers`), and the one place its reply is tested:
+    /// ONE request, to where the head is asked for (transact's host), with
+    /// `Accept: application/octet-stream`, AS NOBODY (a node answers the
+    /// list to anybody: no token is sent, whoever this client is), made
+    /// when it is asked for and kept nowhere: who asks again is asked for
+    /// again.
     ///
-    /// No answer, or one that is not the table, is WHY THERE IS NONE, in
-    /// words ([`crate::checkers::NO_CHECKERS`] begins them). That is no
-    /// error of a signing by itself: it is said where a claim needs the
-    /// table ([`crate::checker::ForClaim`]) and nowhere else.
-    pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
-        use crate::checkers::{Checkers, NO_CHECKERS};
+    /// What it hands on is THE BODY AS THE NODE GAVE IT, UNREAD, where the
+    /// reply is the list ([`crate::checkers::list_of_reply`]: status 200,
+    /// said to be bytes), or which way there is none
+    /// ([`crate::checkers::NoList`]). Two read it: a signing
+    /// ([`Node::checkers`], which unpacks the body), and a client plugin
+    /// that asks the host for the list (the host service `key_checkers`),
+    /// which is handed the bytes as they are.
+    pub async fn checkers_asked(&self) -> Result<Vec<u8>, crate::checkers::NoList> {
+        use crate::checkers::{list_of_reply, NoList};
         let asked = async {
             let reply = self
                 .client
@@ -898,11 +902,26 @@ impl Node {
         };
         match asked.await {
             Ok((status, content_type, body)) => {
-                Checkers::of_reply(status, content_type.as_deref(), &body)
-                    .map_err(|why| format!("{why:#}"))
+                list_of_reply(status, content_type.as_deref(), &body).map(<[u8]>::to_vec)
             }
-            Err(error) => Err(format!("{NO_CHECKERS} (it was not reached: {error:#})")),
+            Err(error) => Err(NoList::NotReached(format!("{error:#}"))),
         }
+    }
+
+    /// THE NETWORK'S KEY CHECKERS and the code each holds NOW
+    /// ([`crate::checkers::Checkers`]), as this node answers them: what the
+    /// claim of a key no record holds names its checker by. The one
+    /// request ([`Node::checkers_asked`]), made just before every signing,
+    /// and its body unpacked; nothing is kept: the next signing asks again.
+    ///
+    /// No answer, or one that is not the table, is WHY THERE IS NONE, in
+    /// words ([`crate::checkers::NO_CHECKERS`] begins them). That is no
+    /// error of a signing by itself: it is said where a claim needs the
+    /// table ([`crate::checker::ForClaim`]) and nowhere else.
+    pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
+        let reply = self.checkers_asked().await;
+        crate::checkers::Checkers::of_reply(reply.as_deref())
+            .map_err(|why| format!("{why:#}"))
     }
 
     /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM just before it signs for

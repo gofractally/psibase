@@ -20,6 +20,13 @@
 //! the next signing asks again. An account with no entry means this network
 //! cannot check keys of that type: that is said where a claim needs the
 //! entry ([`crate::checker`]), and no other id stands in.
+//!
+//! ONE REQUEST PATH AND ONE TEST OF ITS REPLY
+//! ([`crate::node::Node::checkers_asked`], [`list_of_reply`]), for the two
+//! that read it: a signing, which unpacks the body ([`Checkers::of_reply`]);
+//! and a client plugin that asks the host for the list (the host service
+//! `key_checkers`), which is handed the body as the node gave it, unread.
+//! Why there is no list ([`NoList`]) is said to each in its own words.
 
 use anyhow::{anyhow, bail, Result};
 use psibase::AccountNumber;
@@ -42,6 +49,81 @@ pub struct Checkers(Vec<Checker>);
 
 /// How it is said that a node gave no table of checkers, before why.
 pub const NO_CHECKERS: &str = "the node's /common/checkers does not give the network's key checkers";
+
+/// How a client plugin that asked the host for the list (`key_checkers`) is
+/// told that there is none, before which of the three ways it is. Every
+/// host says these words
+/// (`doc/src/specifications/app-architecture/client-plugins/hosts.md`,
+/// "Which code checks a key").
+pub const NOT_SAID: &str = "the node did not say which code checks a key";
+
+/// WHY A NODE GAVE NO LIST of its key checkers: the three ways there are.
+/// Nothing ever stands in for a list that could not be had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoList {
+    /// Another status than 200, and the node's own plain words: at most
+    /// 200 characters of them, as a refused query's are cut
+    /// ([`crate::node::query_refused_words`]); none where it gave none.
+    Status(u16, String),
+    /// Status 200 and a body that is not said to be bytes: the content
+    /// type as it came; none where the node named none.
+    NotBytes(Option<String>),
+    /// The node was not reached, and why.
+    NotReached(String),
+}
+
+impl NoList {
+    /// As a signing is told, where a key's claim needs the table.
+    pub fn for_a_claim(&self) -> String {
+        match self {
+            NoList::Status(status, words) => format!("{NO_CHECKERS} (HTTP {status}: {words})"),
+            NoList::NotBytes(content_type) => format!(
+                "{NO_CHECKERS} (its reply is {}, not application/octet-stream)",
+                content_type.as_deref().unwrap_or("of no stated type")
+            ),
+            NoList::NotReached(why) => format!("{NO_CHECKERS} (it was not reached: {why})"),
+        }
+    }
+
+    /// As a client plugin is told that asked the host for the list: three
+    /// sentences, which the words tell apart. Where the node gave no words
+    /// with its status, nothing follows the status.
+    pub fn to_a_plugin(&self) -> String {
+        match self {
+            NoList::Status(status, words) if words.is_empty() => format!("{NOT_SAID} ({status})"),
+            NoList::Status(status, words) => format!("{NOT_SAID} ({status}): {words}"),
+            NoList::NotBytes(content_type) => format!(
+                "{NOT_SAID}: its answer is not bytes ({})",
+                content_type.as_deref().unwrap_or("no content type")
+            ),
+            NoList::NotReached(why) => format!("{NOT_SAID}: it was not reached ({why})"),
+        }
+    }
+}
+
+/// THE ONE TEST OF A NODE'S REPLY to `GET /common/checkers`: its status,
+/// what it says its body is, and the body. ONLY THE LIST IS AN ANSWER:
+/// status 200 with the content type `application/octet-stream`. The body is
+/// then handed on AS IT CAME, unread: whether it is a list is its reader's
+/// to say ([`Checkers::of_packed`]; a client plugin reads it itself), and no
+/// bytes are an answer, the empty list. Anything else is which way there is
+/// none.
+pub fn list_of_reply<'a>(
+    status: u16,
+    content_type: Option<&str>,
+    body: &'a [u8],
+) -> Result<&'a [u8], NoList> {
+    if status != 200 {
+        return Err(NoList::Status(
+            status,
+            crate::node::query_refused_words(status, body),
+        ));
+    }
+    if content_type != Some("application/octet-stream") {
+        return Err(NoList::NotBytes(content_type.map(str::to_owned)));
+    }
+    Ok(body)
+}
 
 impl Checkers {
     /// The table the body of a node's answer to `GET /common/checkers`
@@ -70,22 +152,13 @@ impl Checkers {
         Ok(Checkers(entries))
     }
 
-    /// The table a node's reply gives: its status, what it says its body
-    /// is, and the body. A reply that is not the packed table is an error
-    /// in its own words, never a reason to name a checker on a guess.
-    pub fn of_reply(status: u16, content_type: Option<&str>, body: &[u8]) -> Result<Checkers> {
-        if status != 200 {
-            bail!(
-                "{NO_CHECKERS} (HTTP {status}: {})",
-                crate::node::query_refused_words(status, body)
-            );
-        }
-        if content_type != Some("application/octet-stream") {
-            bail!(
-                "{NO_CHECKERS} (its reply is {}, not application/octet-stream)",
-                content_type.unwrap_or("of no stated type")
-            );
-        }
+    /// The table a node's reply gives, of what the one request path hands
+    /// ([`crate::node::Node::checkers_asked`], [`list_of_reply`]): the body
+    /// of a reply that is the list, or why there is none. A reply that is
+    /// not the packed table is an error in its own words, never a reason
+    /// to name a checker on a guess.
+    pub fn of_reply(reply: Result<&[u8], &NoList>) -> Result<Checkers> {
+        let body = reply.map_err(|none| anyhow!("{}", none.for_a_claim()))?;
         Self::of_packed(body).map_err(|why| anyhow!("{NO_CHECKERS} ({why})"))
     }
 
@@ -490,12 +563,133 @@ pub(crate) mod tests {
 
     /// Each way of getting no table has its own sentence.
     fn said(status: u16, content_type: Option<&str>, body: &[u8]) -> String {
-        match Checkers::of_reply(status, content_type, body) {
+        let reply = list_of_reply(status, content_type, body);
+        match Checkers::of_reply(reply.as_ref().copied()) {
             Ok(checkers) => format!("{} checkers", checkers.entries().len()),
             Err(error) => format!("{error:#}"),
         }
     }
     const BYTES: Option<&str> = Some("application/octet-stream");
+
+    // -----------------------------------------------------------------
+    // The list for a client plugin (the host service `key_checkers`)
+
+    /// What a client plugin is handed of a node's reply: the body as it
+    /// came, or the sentence that says why there is none.
+    fn handed(status: u16, content_type: Option<&str>, body: &[u8]) -> Result<Vec<u8>, String> {
+        list_of_reply(status, content_type, body)
+            .map(<[u8]>::to_vec)
+            .map_err(|none| none.to_a_plugin())
+    }
+
+    /// The sentence with which a plugin is told `why` there is no list.
+    fn not_said(why: &str) -> Result<Vec<u8>, String> {
+        Err(format!(
+            "the node did not say which code checks a key{why}"
+        ))
+    }
+
+    /// ONLY THE LIST IS AN ANSWER, AND IT IS HANDED ON AS IT CAME: for
+    /// status 200 said to be bytes, the body, whatever it is: a list, bytes
+    /// that are no list, and no bytes at all (the empty list is the node's
+    /// to say). THE FAULT: the body unpacked before it is handed on (bytes
+    /// that are no list would then be nobody's to read), or no bytes taken
+    /// for no answer.
+    #[test]
+    fn a_reply_that_is_the_list_hands_its_body_on_unread() {
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        assert_eq!(
+            [
+                handed(200, BYTES, &list),
+                handed(200, BYTES, &list[..15]),
+                handed(200, BYTES, b"<html>sign in</html>"),
+                handed(200, BYTES, b""),
+            ],
+            [
+                Ok(list.clone()),
+                Ok(list[..15].to_vec()),
+                Ok(b"<html>sign in</html>".to_vec()),
+                Ok(Vec::new()),
+            ]
+        );
+    }
+
+    /// ANOTHER STATUS THAN 200 IS NO LIST, though its body is said to be
+    /// bytes, and the plugin is told the status and the node's own words.
+    /// THE FAULT: every status of success taken (a 204 "is" the empty
+    /// list); the status left out.
+    #[test]
+    fn a_plugin_is_told_the_status_and_the_nodes_words_where_it_is_not_200() {
+        assert_eq!(
+            [
+                handed(404, Some("text/plain"), b"The resource '/common/checkers' was not found"),
+                handed(204, BYTES, b""),
+                handed(201, BYTES, b"made"),
+                handed(503, Some("text/html"), b" try later \n"),
+            ],
+            [
+                not_said(" (404): The resource '/common/checkers' was not found"),
+                not_said(" (204)"),
+                not_said(" (201): made"),
+                not_said(" (503): try later"),
+            ]
+        );
+    }
+
+    /// WHERE THE NODE GAVE NO WORDS with its status, nothing follows the
+    /// status: no colon with nothing after it. THE FAULT: the colon written
+    /// all the same.
+    #[test]
+    fn where_the_node_gave_no_words_nothing_follows_the_status() {
+        assert_eq!(
+            [handed(404, None, b""), handed(500, Some("text/plain"), b" \r\n ")],
+            [not_said(" (404)"), not_said(" (500)")]
+        );
+    }
+
+    /// THE NODE'S WORDS ARE CUT as a refused query's are: at most 200
+    /// characters. THE FAULT: a page of any length passed on to the plugin.
+    #[test]
+    fn the_nodes_words_are_at_most_200_characters() {
+        let long = "x".repeat(300);
+        assert_eq!(
+            handed(502, Some("text/html"), long.as_bytes()),
+            not_said(&format!(" (502): {}", "x".repeat(200)))
+        );
+    }
+
+    /// A 200 THAT IS NOT SAID TO BE BYTES is no list, and the plugin is
+    /// told the content type as it came; `no content type` where the node
+    /// named none. THE FAULT: a body taken for the list whatever it is said
+    /// to be; the words of a signing said to a plugin ("of no stated type").
+    #[test]
+    fn a_plugin_is_told_the_content_type_of_a_200_that_is_not_bytes() {
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        assert_eq!(
+            [
+                handed(200, Some("text/html"), b"<html>sign in</html>"),
+                handed(200, Some("application/json"), &list),
+                handed(200, Some("application/octet-stream; charset=binary"), &list),
+                handed(200, None, &list),
+            ],
+            [
+                not_said(": its answer is not bytes (text/html)"),
+                not_said(": its answer is not bytes (application/json)"),
+                not_said(": its answer is not bytes (application/octet-stream; charset=binary)"),
+                not_said(": its answer is not bytes (no content type)"),
+            ]
+        );
+    }
+
+    /// A NODE THAT WAS NOT REACHED: the plugin is told why. THE FAULT: said
+    /// in a signing's words.
+    #[test]
+    fn a_plugin_is_told_why_the_node_was_not_reached() {
+        assert_eq!(
+            Err::<Vec<u8>, String>(NoList::NotReached("connection refused".to_string()).to_a_plugin()),
+            not_said(": it was not reached (connection refused)")
+        );
+    }
 
     /// THE FAULT: a node that does not know the path (a node of before the
     /// change answers 404 there) read as a chain with no key checker.

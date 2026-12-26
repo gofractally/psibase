@@ -327,6 +327,23 @@ fn names_said(body: &[u8]) -> Result<Vec<Option<String>>> {
     }
 }
 
+/// WHAT A CLIENT PLUGIN'S `key_checkers` IS ANSWERED, of what the one
+/// request for the node's list handed ([`Node::checkers_asked`]): THE BYTES
+/// AS THE NODE GAVE THEM, packed as `read_file`'s are and not read here (a
+/// body that is no list goes to the plugin unchanged, and no bytes are an
+/// answer: the empty list is the node's to say); or, where there is no
+/// list, the failure of the call, of the kind `host` (the host could not
+/// get what was asked), in the words every host says
+/// ([`crate::checkers::NoList::to_a_plugin`]). Nothing ever stands in for a
+/// list that could not be had.
+fn key_checkers_answer(
+    reply: std::result::Result<Vec<u8>, crate::checkers::NoList>,
+) -> Result<Vec<u8>> {
+    reply
+        .map(|list| psio::to_pssz(&list))
+        .map_err(|none| anyhow!("{}", failure(kind::HOST, none.to_a_plugin())))
+}
+
 /// An installed package, as the chain's `packages` service records it
 /// (`InstalledPackage`): who installed it (the sender of `postinstall`,
 /// which lists only accounts that sender controls), every account it
@@ -3702,6 +3719,37 @@ impl Driver {
                         self.read_names(id, naming);
                     }
                 }
+            }
+            // WHICH CODE CHECKS A KEY (gofractally/psibase#3275;
+            // `doc/src/specifications/app-architecture/client-plugins/hosts.md`,
+            // "Which code checks a key"): the body of the node's
+            // `GET /common/checkers`, as bytes, for a client plugin, which
+            // reads only its own service's doors and cannot ask for it.
+            //   - NOTHING OF THE CALL IS READ: its body is not parsed, so
+            //     one that says anything, or that cannot be read at all,
+            //     changes neither what is asked nor what is answered.
+            //   - ONE REQUEST FOR EACH CALL, to transact's host, as nobody,
+            //     and NOTHING IS KEPT: the code an account holds may be
+            //     replaced at any block, so the next call asks again
+            //     ([`Node::checkers_asked`], the request a signing makes).
+            //   - ONLY THE LIST IS AN ANSWER, given as it came and not read
+            //     here; anything else fails the call ([`key_checkers_answer`]).
+            //   - Any client plugin may call it. It is a read of its app's,
+            //     and this host makes no app wait for its failed reads
+            //     (only for subscriptions that came to nothing): there is
+            //     no count for it to be in. A view does not have it.
+            //   - It gives nothing to write with: what a claim names is
+            //     decided where a transaction leaves (`push`), as before.
+            //   - Said with nobody to answer, nothing is read.
+            "key_checkers" => {
+                if call.notification {
+                    return Ok(());
+                }
+                let (node, tx) = (self.node.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = key_checkers_answer(node.checkers_asked().await);
+                    let _ = tx.send(Msg::Done { id, result });
+                });
             }
             "sleep" => {
                 let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
@@ -11925,5 +11973,314 @@ pub(crate) mod tests {
             );
             assert!(why.contains(says), "{answer}: {why}");
         }
+    }
+
+    // -----------------------------------------------------------------
+    // Which code checks a key: the host service `key_checkers`
+    // (gofractally/psibase#3275). The method is named by its text and the
+    // call's body is made by hand: this host reads nothing of it.
+
+    /// Every request line a test's node got, and every request whole.
+    type Lines = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+    /// A driver on a test's node (`play`: what it answers each request
+    /// with), where alice is signed in AND THE NODE'S CLIENT HOLDS HER
+    /// SESSION'S TOKEN, with shop's plugin.
+    async fn a_driver_on(
+        name: &str,
+        play: impl Fn(&str, &[u8]) -> NodeSays + Send + 'static,
+    ) -> (Driver, Fake, OwnHome, Lines, Requests) {
+        let (mut driver, plugin, home) = a_driver(name, false);
+        let (mut node, lines, requests) = crate::node::tests::node_playing(play).await;
+        node.token = Some("alices-session".into());
+        driver.node = node;
+        (driver, plugin, home, lines, requests)
+    }
+
+    /// A node's reply that is the list: status 200, said to be bytes, with
+    /// `body` whatever it is.
+    fn as_bytes(body: &[u8]) -> NodeSays {
+        (
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n".to_string(),
+            body.to_vec(),
+        )
+    }
+
+    /// Shop's plugin asks the host for the key checkers, as its request
+    /// `number` (0: said with nobody to answer), AS THE RUNTIME'S BINDING
+    /// ASKS: the call's body is the packed empty record. What the plugin
+    /// was answered ([`key_checkers_asked_with`]).
+    async fn key_checkers_asked(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+    ) -> std::result::Result<Vec<u8>, String> {
+        key_checkers_asked_with(driver, plugin, number, &psio::to_pssz(&())).await
+    }
+
+    /// The same with `body` as the call's body, whatever it is. The driver
+    /// runs until the plugin is answered, where there is somebody to
+    /// answer. What the plugin was answered: the bytes; or the failure
+    /// whole, its kind and its words.
+    async fn key_checkers_asked_with(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        body: &[u8],
+    ) -> std::result::Result<Vec<u8>, String> {
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            request: number,
+            to: HOST.to_string(),
+            method: "key_checkers".to_string(),
+            body: body.to_vec(),
+            on_behalf_of: None,
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let end = Instant::now() + Duration::from_secs(60);
+        while number != 0 && plugin.replies(number).is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        match plugin.replies(number).pop() {
+            Some((how, said)) if how == OK => psio::from_pssz::<Vec<u8>>(&said)
+                .map_err(|_| "answered bytes that are not packed as bytes".to_string()),
+            Some((_, said)) => Err(psio::from_pssz::<String>(&said).unwrap_or_default()),
+            None => Err("no answer".to_string()),
+        }
+    }
+
+    /// How a plugin is told that the host got no list, before which way.
+    const NOT_SAID: &str = "host: the node did not say which code checks a key";
+
+    /// A CLIENT PLUGIN IS GIVEN THE NODE'S LIST OF KEY CHECKERS BY ONE
+    /// REQUEST: `GET /common/checkers` at transact's host, asking for
+    /// bytes, AS NOBODY, though alice is signed in and this client holds
+    /// her token (the list is the same for everybody, and an answer that
+    /// refuses it says nothing of her sign-in). The plugin is answered the
+    /// body. THE FAULT: the session's token sent with it.
+    #[tokio::test]
+    async fn a_plugin_is_given_the_key_checkers_by_one_request_to_transacts_host_as_nobody() {
+        use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        let (mut driver, plugin, _home, lines, requests) =
+            a_driver_on("checkers-asked", |_, _| {
+                checkers_answer(&the_standard_checkers())
+            })
+            .await;
+        let answered = key_checkers_asked(&mut driver, &plugin, 1).await;
+        let head = requests
+            .lock()
+            .unwrap()
+            .first()
+            .map(|request| String::from_utf8_lossy(request).to_ascii_lowercase())
+            .unwrap_or_default();
+        assert_eq!(
+            (
+                answered,
+                lines.lock().unwrap().clone(),
+                head.contains("\r\nhost: transact.psibase.localhost"),
+                head.contains("\r\naccept: application/octet-stream\r\n"),
+                head.contains("authorization:"),
+            ),
+            (Ok(list), vec![CHECKERS_LINE.to_string()], true, true, false)
+        );
+    }
+
+    /// THE BYTES ARE GIVEN AS THEY CAME: the host does not read the list,
+    /// so a body that is no list (bytes that end within an entry; a page of
+    /// text said to be bytes; an entry whose id is 8 zero bytes, which this
+    /// terminal's own reader refuses whole) goes to the plugin unchanged.
+    /// THE FAULT: the list unpacked by the host and packed again for the
+    /// plugin (the plugin is then told what this host makes of the bytes,
+    /// and of bytes it cannot read, nothing).
+    #[tokio::test]
+    async fn bytes_that_are_no_list_reach_the_plugin_as_the_node_gave_them() {
+        use crate::checkers::tests::the_standard_checkers;
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        let mut zero_id = list[..16].to_vec();
+        zero_id[8..].fill(0);
+        let bodies = [
+            list[..15].to_vec(),
+            b"<html>sign in</html>".to_vec(),
+            zero_id,
+        ];
+        let (says, asked) = (bodies.clone(), std::sync::atomic::AtomicUsize::new(0));
+        let (mut driver, plugin, _home, _, _) = a_driver_on("checkers-as-came", move |_, _| {
+            let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            as_bytes(&says[at.min(says.len() - 1)])
+        })
+        .await;
+        let mut answered = Vec::new();
+        for number in 1..=3 {
+            answered.push(key_checkers_asked(&mut driver, &plugin, number).await);
+        }
+        assert_eq!(answered, bodies.map(Ok));
+    }
+
+    /// NO BYTES, ANSWERED AS THE LIST, ARE AN ANSWER: the empty list, which
+    /// is the node's to say (a network with no key checker). THE FAULT: no
+    /// bytes made a failure of the call.
+    #[tokio::test]
+    async fn no_bytes_are_an_answer_the_empty_list() {
+        let (mut driver, plugin, _home, _, _) =
+            a_driver_on("checkers-none", |_, _| as_bytes(b"")).await;
+        assert_eq!(
+            key_checkers_asked(&mut driver, &plugin, 1).await,
+            Ok(Vec::new())
+        );
+    }
+
+    /// WHERE THE NODE GIVES NO LIST THE CALL FAILS, with the kind `host`,
+    /// in the words every host says, and the words tell which way it is:
+    /// another status with the node's own words (a node of before the
+    /// change knows no such path); a status with no words; a 200 that is
+    /// not said to be bytes, though its body is the list. THE FAULT: a
+    /// failure answered as no bytes (the plugin would take a node that does
+    /// not answer for a network with no key checker); the failure given
+    /// the kind of a refused query of the plugin's own service.
+    #[tokio::test]
+    async fn where_the_node_gives_no_list_the_call_fails_with_the_kind_host_and_says_which_way() {
+        use crate::checkers::tests::{no_such_path, the_standard_checkers};
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        let says: [NodeSays; 3] = [
+            no_such_path(),
+            ("503 Service Unavailable", String::new(), Vec::new()),
+            ("200 OK", "Content-Type: text/html\r\n".to_string(), list),
+        ];
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (mut driver, plugin, _home, _, _) = a_driver_on("checkers-not-said", move |_, _| {
+            let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            says[at.min(says.len() - 1)].clone()
+        })
+        .await;
+        let mut answered = Vec::new();
+        for number in 1..=3 {
+            answered.push(key_checkers_asked(&mut driver, &plugin, number).await);
+        }
+        assert_eq!(
+            answered,
+            [
+                Err(format!("{NOT_SAID} (404): The resource '/common/checkers' was not found")),
+                Err(format!("{NOT_SAID} (503)")),
+                Err(format!("{NOT_SAID}: its answer is not bytes (text/html)")),
+            ]
+        );
+    }
+
+    /// A NODE THAT IS NOT REACHED: the call fails with the kind `host` and
+    /// says that, with why. (Nothing listens where this driver's node is.)
+    /// THE FAULT: told in the words a signing is told in.
+    #[tokio::test]
+    async fn where_the_node_is_not_reached_the_call_fails_and_says_so() {
+        let (mut driver, plugin, _home) = a_driver("checkers-gone", false);
+        let why = key_checkers_asked(&mut driver, &plugin, 1)
+            .await
+            .err()
+            .unwrap_or_else(|| "it was answered bytes".to_string());
+        assert!(
+            why.starts_with(&format!("{NOT_SAID}: it was not reached (")) && why.ends_with(')'),
+            "{why}"
+        );
+    }
+
+    /// NOTHING IS KEPT: THE NODE IS ASKED AGAIN AT EVERY CALL. Between two
+    /// calls the code of a checker account is replaced, as the node tells
+    /// it: the second call is answered the new list, by a request of its
+    /// own. THE FAULT: what one call was answered kept for the next.
+    #[tokio::test]
+    async fn the_key_checkers_are_asked_of_the_node_again_at_every_call() {
+        use crate::checkers::tests::{checkers_answer, holds, P384_HOLDS, R1_HOLDS};
+        let lists = [
+            vec![holds(psibase::VERIFY_R1, R1_HOLDS)],
+            vec![holds(psibase::VERIFY_R1, P384_HOLDS)],
+        ];
+        let (says, asked) = (lists.clone(), std::sync::atomic::AtomicUsize::new(0));
+        let (mut driver, plugin, _home, lines, _) = a_driver_on("checkers-anew", move |_, _| {
+            let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            checkers_answer(&says[at.min(1)])
+        })
+        .await;
+        let first = key_checkers_asked(&mut driver, &plugin, 1).await;
+        let second = key_checkers_asked(&mut driver, &plugin, 2).await;
+        assert_eq!(
+            (first, second, lines.lock().unwrap().len()),
+            (
+                Ok(psio::to_pssz(&lists[0])),
+                Ok(psio::to_pssz(&lists[1])),
+                2
+            )
+        );
+    }
+
+    /// NOTHING OF THE CALL IS READ. Its body the packed empty record (what
+    /// the runtime's binding sends), zero bytes, bytes that are no record
+    /// at all, a packed host and path, a packed token: each call is
+    /// answered the same list, by the same request to the same host. THE
+    /// FAULT: the call's body read before it is answered (a body that is
+    /// not the binding's then fails a call that has no arguments).
+    #[tokio::test]
+    async fn nothing_of_the_calls_body_is_read() {
+        use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        let (mut driver, plugin, _home, lines, requests) =
+            a_driver_on("checkers-body", |_, _| {
+                checkers_answer(&the_standard_checkers())
+            })
+            .await;
+        let bodies = [
+            psio::to_pssz(&()),
+            Vec::new(),
+            vec![0xff; 7],
+            psio::to_pssz(&("evil.example".to_string(), "/common/tapos/head".to_string())),
+            psio::to_pssz(&("alices-session".to_string(),)),
+        ];
+        let mut answered = Vec::new();
+        for (at, body) in bodies.iter().enumerate() {
+            let number = 1 + at as u64;
+            answered.push(key_checkers_asked_with(&mut driver, &plugin, number, body).await);
+        }
+        let at_transact = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| {
+                String::from_utf8_lossy(request)
+                    .to_ascii_lowercase()
+                    .contains("\r\nhost: transact.psibase.localhost")
+            })
+            .count();
+        assert_eq!(
+            (answered, lines.lock().unwrap().clone(), at_transact),
+            (
+                vec![Ok(list); 5],
+                vec![CHECKERS_LINE.to_string(); 5],
+                5
+            )
+        );
+    }
+
+    /// SAID WITH NOBODY TO ANSWER, NOTHING IS READ. (A call with somebody
+    /// to answer is made after it and waited for: the node answers what it
+    /// is asked in the order it is asked, so a request of the first would
+    /// be there with the second's.) THE FAULT: the node asked for a
+    /// notification, whose answer is nobody's.
+    #[tokio::test]
+    async fn said_with_nobody_to_answer_the_key_checkers_are_not_asked_for() {
+        use crate::checkers::tests::{checkers_answer, the_standard_checkers};
+        let (mut driver, plugin, _home, lines, _) =
+            a_driver_on("checkers-nobody", |_, _| {
+                checkers_answer(&the_standard_checkers())
+            })
+            .await;
+        let nobody = key_checkers_asked(&mut driver, &plugin, 0).await;
+        let somebody = key_checkers_asked(&mut driver, &plugin, 5).await;
+        assert_eq!(
+            (nobody, somebody.is_ok(), lines.lock().unwrap().len()),
+            (Err("no answer".to_string()), true, 1)
+        );
     }
 }
