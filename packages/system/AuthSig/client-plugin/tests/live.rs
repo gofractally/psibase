@@ -71,11 +71,15 @@ const FRANK: &str = r#"{"account": "frank"}"#;
 
 // ------------------------------------------- what the file says is stored
 
-/// The id of the code that checks every key of the file's records.
+/// The id of the code that checks the keys of the file's records, and of
+/// the first of `frank`'s two sets of new keys.
 const CHECKER: &str = "98a79e4eef215b72";
+/// The id of OTHER code, which checks the keys of `frank`'s second set of
+/// new keys. No account of a list these tests give the node holds it.
+const OTHER_CHECKER: &str = "191c49b64864b6ba";
 
 /// The node's list of checkers in these tests: `verify-r1` holds the code
-/// that checks the file's keys, and `verify-k1` other code.
+/// of [`CHECKER`], and `verify-k1` code that checks no key of the file.
 fn checkers() -> Vec<u8> {
     checker_list(&[("verify-k1", "93a44bbb96c75121"), ("verify-r1", CHECKER)])
 }
@@ -139,14 +143,23 @@ fn ending(key: &str) -> String {
 }
 
 /// A key the file has (`checker`, `key`, `seq`) as the live schema says
-/// one, its checker shown under `checker`. Null: the file has none there.
+/// one. Null: the file has none there.
+///
+/// `checker`: what the code of [`CHECKER`] is shown under. A key that the
+/// file's other code checks ([`OTHER_CHECKER`]) has no name, whatever
+/// `checker` is: no account of the tests' lists holds that code.
 fn key(of: &Value, checker: &Value) -> Value {
     if of.is_null() {
         return Value::Null;
     }
+    let shown = match text(of, "checker") {
+        CHECKER => checker.clone(),
+        OTHER_CHECKER => Value::Null,
+        other => panic!("a key of the file is checked by code these tests do not know: {other}"),
+    };
     json!({
         "checker": of["checker"],
-        "checkerAccount": checker,
+        "checkerAccount": shown,
         "sequence": of["seq"],
         "ending": ending(text(of, "key")),
     })
@@ -162,7 +175,7 @@ enum Sets {
 }
 
 /// What the live schema says of `account`, from what the file says is
-/// stored of it; every key's checker shown under `checker`.
+/// stored of it; the code of [`CHECKER`] shown under `checker` ([`key`]).
 fn status(account: &str, sets: Sets, checker: &Value) -> Value {
     let stored = stored(account);
     let record = &stored["record"];
@@ -519,6 +532,18 @@ fn a_list_is_read_when_a_query_first_selects_it_and_again_when_an_event_names_an
             &json!("SkpKSkpA"),
             &json!("S0tLS0tA"),
         )
+    );
+    // The second set's keys are checked by other code than every other key
+    // of the file, and no account of the node's list holds that code: the
+    // checker is told, its 8 bytes, and it has no name.
+    assert_eq!(
+        (
+            &frank["recoveryRequests"][0]["owner"]["checkerAccount"],
+            &frank["recoveryRequests"][1]["owner"]["checkerAccount"],
+            &frank["recoveryRequests"][1]["signIn"]["checkerAccount"],
+            &told(frank)["recoveryRequests"][1]["owner"]["checker"],
+        ),
+        (&r1(), &Value::Null, &Value::Null, &json!(OTHER_CHECKER))
     );
     // (Another list than what was held: the node's list is read with it.)
     assert_eq!(host.checkers, 2);
