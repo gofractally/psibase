@@ -9,12 +9,21 @@
 #                   `clpsi checkers` (it prints what a key's claim names its
 #                   checker by)
 #   <chain-dir>     the chain's directory (its socket is asked)
-#   [packages-dir]  where Roles.psi and MultiAuth.psi are (default: this
-#                   tree's build/packages/system/target/wasm32-wasip1/release/packages,
-#                   which `cargo-psibase package` or the packages' tests fill)
+#   [packages-dir]  NOT GIVEN: nothing is installed and no file is looked for.
+#                   The chain's own Roles and MultiAuth are used, as it was
+#                   booted (both are in the default package sets, so a chain
+#                   booted from a build of the tree that has them needs no
+#                   more).
+#                   GIVEN: the folder that holds Roles.psi, MultiAuth.psi,
+#                   roles-index.json and auth-multi-index.json. The two
+#                   packages are installed from it over the chain's own: for
+#                   a chain booted without them, or to try packages built
+#                   since the boot.
 #
-# Building the two packages without a full build of the tree (from
-# packages/system, with a finished build's cargo-psibase):
+# Building the two packages for the second way without a full build of the
+# tree (from packages/system, with a finished build's cargo-psibase; the
+# folder to give is then <target-dir>/wasm32-wasip1/release/packages, which
+# the packages' tests fill too):
 #
 #   cargo-psibase package --manifest-path MultiAuth/Cargo.toml \
 #       --target-dir ../../build/packages/system/target
@@ -56,15 +65,18 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 USAGE="usage: roles-demo.sh <build-dir> <chain-dir> [packages-dir]"
 BUILD=$(cd "${1:?$USAGE}" && pwd -P)
 DIR=$(cd "${2:?$USAGE}" && pwd -P)
-PKGS=${3:-$HERE/../../build/packages/system/target/wasm32-wasip1/release/packages}
+# (Empty where no third argument is given: then nothing is installed, and no file is looked for.)
+PKGS=${3:-}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 CLI=$BUILD/rust/release/psibase
 CLPSI=$BUILD/rust/release/clpsi
 [ -S "$DIR/socket" ] || { echo "no node socket at $DIR/socket" >&2; exit 1; }
 [ -x "$CLPSI" ] || { echo "no clpsi at $CLPSI: build it (the acme step asks it which code checks a key)" >&2; exit 1; }
-for p in Roles MultiAuth; do
-    [ -f "$PKGS/$p.psi" ] || { echo "no $p.psi in $PKGS: build it (see the head of this script)" >&2; exit 1; }
-done
+if [ -n "$PKGS" ]; then
+    for p in Roles MultiAuth; do
+        [ -f "$PKGS/$p.psi" ] || { echo "no $p.psi in $PKGS: build it (see the head of this script)" >&2; exit 1; }
+    done
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/roles-demo.XXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT
@@ -94,11 +106,12 @@ PY
 }
 hex() { python3 -c "import json,sys;print(json.load(open('$HERE/actions.json'))[sys.argv[1]])" "$1"; }
 
-step "installing Roles and MultiAuth"
-SRC=$WORK/packages
-mkdir "$SRC"
-cp "$PKGS/Roles.psi" "$PKGS/MultiAuth.psi" "$SRC/"
-python3 - "$PKGS" "$SRC" <<'PY'
+if [ -n "$PKGS" ]; then
+    step "installing Roles and MultiAuth"
+    SRC=$WORK/packages
+    mkdir "$SRC"
+    cp "$PKGS/Roles.psi" "$PKGS/MultiAuth.psi" "$SRC/"
+    python3 - "$PKGS" "$SRC" <<'PY'
 import json, sys
 src, dst = sys.argv[1], sys.argv[2]
 index = [p for name in ("roles-index.json", "auth-multi-index.json")
@@ -109,8 +122,11 @@ for p in index:
         seen.add(p["name"]); out.append(p)
 json.dump(out, open(f"{dst}/index.json", "w"))
 PY
-P install --package-source "$BUILD/share/psibase/packages" --package-source "$SRC" -y Roles MultiAuth > "$WORK/install.log" 2>&1 \
-    || { echo "install failed:" >&2; tail -20 "$WORK/install.log" >&2; exit 1; }
+    P install --package-source "$BUILD/share/psibase/packages" --package-source "$SRC" -y Roles MultiAuth > "$WORK/install.log" 2>&1 \
+        || { echo "install failed:" >&2; tail -20 "$WORK/install.log" >&2; exit 1; }
+else
+    step "Roles and MultiAuth: the chain's own, as it was booted (no packages folder was given: nothing is installed)"
+fi
 
 step "accounts"
 for a in alice bob carol dave acme; do
