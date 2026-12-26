@@ -855,7 +855,7 @@ TEST_CASE("Producers, the C++ build: a key is proven only where its checker answ
    const Claim claim{CheckerStub::service, {'a', ' ', 'k', 'e', 'y'}};
    auto        reg = [&](Answer answer)
    { return to().regCandidate(std::string{"https://alice"}, claim, proof(answer)); };
-   const std::string_view noBool = "value returned from verifySys was not serialized as expected";
+   const std::string_view noBool = "value returned from verifysys was not serialized as expected";
 
    CHECK(reg(CheckerStub::answersFalse).failed("the claim's code did not accept the proof"));
    CHECK(reg(CheckerStub::answersNothing).failed(noBool));
@@ -877,7 +877,7 @@ TEST_CASE("Producers, the C++ build: a key is proven only where its checker answ
    auto        regFinality = [&](Answer answer)
    { return to().regFinality(std::optional{finality}, proof(answer)); };
    const std::string_view noBoolPop =
-       "value returned from verifyPop was not serialized as expected";
+       "value returned from verifypop was not serialized as expected";
 
    CHECK(regFinality(CheckerStub::answersFalse)
              .failed("the claim's code did not accept the proof"));

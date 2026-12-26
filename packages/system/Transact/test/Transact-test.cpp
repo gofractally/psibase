@@ -395,7 +395,7 @@ namespace
 
    // What a caller says of an answer it cannot read as a `bool`
    constexpr std::string_view noBool =
-       "value returned from verifySys was not serialized as expected";
+       "value returned from verifysys was not serialized as expected";
    // and of the answer `false`
    constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
 }  // namespace
