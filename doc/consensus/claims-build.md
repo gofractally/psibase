@@ -1087,7 +1087,7 @@ flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
   node, so a block carries nothing for it.
 
 **The count.** (`service-count.md` has it among the other counts.) Every code such a call
-runs, the code that is asked and each code that calls by id, is counted in two places
+runs, the code that is asked and each code it calls by id, is counted in two places
 before it is looked for:
 
 1. In the call's own count. It starts at nothing with each such call and is held to
@@ -1173,8 +1173,11 @@ come back as `false`.
 No other way of the library reaches the value 3: `call` and `call_into`, and with them
 every typed wrapper of a service's actions (whose reading of a returned `bool` is the
 ordinary one), abort where they are handed it (`the run mode verify is asked through
-checker_accepts`). A service that asks another action of a checker than `verifySys`
-(`verifyPop`) has to wait for a function of its own for that action; none is built.
+checker_accepts`). (The raw import `native_raw::call` is the node's call itself, `unsafe`,
+and takes any value: it is not a way of the library's, and a service that uses it reads
+the answer on its own account.) A service that asks another action of a checker than
+`verifySys` (`verifyPop`) has to wait for a function of its own for that action; none is
+built.
 
 **Settled in the building.** The text above left these open. Each is decided by what 3.2
 and a call of any kind already do.
