@@ -3174,43 +3174,21 @@ fn a_stop_written_before_the_counts_were_kept_still_reads() {
 // where the word names another account. These tests say what is still done after such a word, with a view's
 // live query open over it all and with none.
 
-/// What reaches the plugin between the promise and its moment.
+/// What reaches the plugin between the promise and its moment. (The word is the host's own and nobody
+/// else's: the host library hands a message named `login` to a module only when the host sent it, and
+/// answers anybody else itself, issue 3385. What another app's `login` does is that library's to test.)
 #[derive(Clone, Copy, Debug)]
 enum Word {
     /// Nothing.
     None,
-    /// ANOTHER APP'S PLUGIN sends a `login` request that names another account. Not the host's word: who is
-    /// signed in did not change.
-    Others,
-    /// The same, and then one that names the person again.
-    OthersAndBack,
-    /// Another app's `login` request that names NOBODY, while the person is signed in.
-    OthersNobody,
     /// THE HOST'S OWN WORD: another person signs in on the app as it runs, and then the first one again. (The
     /// played device keeps each person's records apart: the other person has none here.)
     HostsAndBack,
 }
 
-/// A `login` request from another app's plugin, naming `user`: whether it was answered (not failed).
-fn login_from_another_app(host: &mut Host, user: &str) -> bool {
-    let named = (user.to_string(), "ex".to_string(), "c0ffee".to_string());
-    host.call_on("other", "other/plugin", "login", psio::to_pssz(&named))
-        .is_ok()
-}
-
 fn arrives(host: &mut Host, word: Word) {
     match word {
         Word::None => {}
-        Word::Others => {
-            login_from_another_app(host, "bob");
-        }
-        Word::OthersAndBack => {
-            login_from_another_app(host, "bob");
-            login_from_another_app(host, "alice");
-        }
-        Word::OthersNobody => {
-            login_from_another_app(host, "");
-        }
         Word::HostsAndBack => {
             host.becomes("bob");
             host.becomes("alice");
@@ -3266,85 +3244,17 @@ fn with_no_view_open_an_order_is_cancelled_at_its_time_and_an_armed_stop_sold_at
     );
 }
 
-// T1, a view open.
-#[test]
-fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_while_a_view_shows_it(
-) {
-    let (cancelled, id) = cancelled_at_its_time(true, Word::Others);
-    assert_eq!(cancelled, vec![id]);
-}
-
-// T1, no view open.
-#[test]
-fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_with_no_view_open(
-) {
-    let (cancelled, id) = cancelled_at_its_time(false, Word::Others);
-    assert_eq!(cancelled, vec![id]);
-}
-
-// T2, a view open.
-#[test]
-fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_while_a_view_lists_it(
-) {
-    assert_eq!(sold_at_its_price(true, Word::Others), vec![recorded()]);
-}
-
-// T2, no view open.
-#[test]
-fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_with_no_view_open(
-) {
-    assert_eq!(sold_at_its_price(false, Word::Others), vec![recorded()]);
-}
-
-// T3, a view open.
-#[test]
-fn both_are_still_acted_on_after_another_apps_login_named_another_account_and_then_the_person_again_while_a_view_is_open(
-) {
-    let (cancelled, id) = cancelled_at_its_time(true, Word::OthersAndBack);
-    assert_eq!(
-        (cancelled, sold_at_its_price(true, Word::OthersAndBack)),
-        (vec![id], vec![recorded()])
-    );
-}
-
-// T3, no view open: the order.
-#[test]
-fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_and_then_the_person_again_with_no_view_open(
-) {
-    let (cancelled, id) = cancelled_at_its_time(false, Word::OthersAndBack);
-    assert_eq!(cancelled, vec![id]);
-}
-
-// T3, no view open: the stop.
-#[test]
-fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_and_then_the_person_again_with_no_view_open(
-) {
-    assert_eq!(
-        sold_at_its_price(false, Word::OthersAndBack),
-        vec![recorded()]
-    );
-}
-
-// A word that names NOBODY, from another app, while the person is signed in: THEIR records are read back
-// all the same (who is signed in is the host's to say, and that word did not say it). No view open.
-#[test]
-fn both_are_still_acted_on_after_another_apps_login_named_nobody_with_no_view_open() {
-    let (cancelled, id) = cancelled_at_its_time(false, Word::OthersNobody);
-    assert_eq!(
-        (cancelled, sold_at_its_price(false, Word::OthersNobody)),
-        (vec![id], vec![recorded()])
-    );
-}
-
 // A READ OF THE DEVICE THAT FAILS DOES NOT FAIL THE WORD: it is answered, the records stay unread, and the
-// next query reads them.
+// next query reads them. (Another person signed in on the app as it runs; the first one signs in again,
+// and at that word the device's records cannot be read.)
 #[test]
 fn a_login_whose_read_of_the_device_fails_is_answered_and_the_next_query_reads_the_records() {
     let mut host = Host::with_market();
     let (orders, id, _) = placed(&mut host, true);
     host.close(orders);
+    host.becomes("bob");
     host.fail_tables = true;
-    let answered = login_from_another_app(&mut host, "bob");
+    let answered = host.becomes_asked("alice");
     host.fail_tables = false;
     let orders = host.open(ORDERS);
     let shown = first(&host.latest(&orders));
@@ -3380,60 +3290,5 @@ fn an_armed_stop_is_sold_at_its_price_after_another_person_signed_in_and_the_fir
     assert_eq!(
         sold_at_its_price(false, Word::HostsAndBack),
         vec![recorded()]
-    );
-}
-
-// T4: WHAT A VIEW'S OPEN LIVE QUERIES ARE TOLD at another app's `login` that names another account. Every
-// answer since that word: of the orders, [pending, the order's `auto`, the switch]; of the stops, [pending,
-// the stop's state, `here`, `watching`, the switch].
-#[test]
-fn what_a_views_open_queries_are_told_at_another_apps_login_that_names_another_account() {
-    let mut host = Host::with_market();
-    let (orders, _, _) = placed(&mut host, true);
-    let stops = host.open(SWITCH);
-    host.intent("place_stop", stop_input(true));
-    // (The order's row was told as ARMED where it was placed. Whatever else the views were told so far is
-    // taken off: what follows is what they are told from that word on.)
-    assert_eq!(
-        said(&mut host, &stops),
-        (json!("ARMED"), json!(true)),
-        "the view shows the stop as going by itself"
-    );
-    host.answers(&orders);
-    login_from_another_app(&mut host, "bob");
-    let told_orders: Vec<Value> = host
-        .answers(&orders)
-        .into_iter()
-        .map(|(_, pending, answer)| {
-            let data = &answer["data"];
-            json!([pending, data["orders"][0]["auto"], data["autoPermission"]])
-        })
-        .collect();
-    let told_stops: Vec<Value> = host
-        .answers(&stops)
-        .into_iter()
-        .map(|(_, pending, answer)| {
-            let (data, stop) = (&answer["data"], &answer["data"]["stops"][0]);
-            json!([
-                pending,
-                stop["state"],
-                stop["here"],
-                stop["watching"],
-                data["autoPermission"]
-            ])
-        })
-        .collect();
-    // THE ORDERS' VIEW IS TOLD NOTHING: what it said last stands, and is true again by the time anything
-    // could be asked of it. THE STOPS' VIEW IS TOLD THE TRUTH TWICE: the stop is this device's and armed,
-    // and for that moment NOT WATCHED (its market's picture was let go with the memory); then watched again.
-    assert_eq!(
-        (told_orders, told_stops),
-        (
-            Vec::new(),
-            vec![
-                json!([false, "ARMED", true, false, true]),
-                json!([false, "ARMED", true, true, true])
-            ]
-        )
     );
 }

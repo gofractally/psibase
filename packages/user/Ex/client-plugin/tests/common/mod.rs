@@ -1138,6 +1138,15 @@ impl Host {
         self.serve(None);
     }
 
+    /// THE SAME WORD OF THE HOST'S, SENT AS A REQUEST: whether the plugin answered it (did not fail it).
+    pub fn becomes_asked(&mut self, user: &str) -> bool {
+        self.tables_of(user);
+        self.user = user.to_string();
+        let named = (user.to_string(), "ex".to_string(), "c0ffee".to_string());
+        self.call_on("ex", HOST, "login", psio::to_pssz(&named))
+            .is_ok()
+    }
+
     fn reader(&self) -> Option<&str> {
         (!self.user.is_empty() && !self.no_session).then_some(self.user.as_str())
     }
