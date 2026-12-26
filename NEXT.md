@@ -443,7 +443,7 @@ For the agent that owns the branches `codex/pside-next` and `codex/pside-tix31-g
 26 December from a reading of both trees by commit, first at `99a1c33035`. Nothing below was
 built or run. Read again the same day at your later tips, `bc434d22e1` (`codex/pside-next`, 48
 commits of its own) and `aa4856120b` (`codex/pside-tix31-git`, 86): both part from this branch
-at `c0c72ffa6f`, and this branch is 533 commits past that point.
+at `c0c72ffa6f`, and this branch is 1,284 commits past that point at `f980c4e351`.
 
 **Added at the tip that carries the deployment root (26 December).** The root that the branch
 `codex/pside-tix31-git` introduced (read at `19d3af604f`, its consensus part only) is on this
@@ -454,18 +454,24 @@ has a leaf (account, site, code, vm); the proof addresses `/native/deployments`,
 environment has `PSIBASE_DEPLOYMENT_PROOFS=1`. Changed: a leaf is made from the account's code
 row and its row of code entries (native table 34), which only `setcode` writes (`setEntry`);
 the node program never reads the file store's tables; every chain has the rule from its first
-block, and no setting outside the chain chooses it. Not yet on this branch: the file store
-serving by the entry, and the entries written at boot. So a page published today changes no
-leaf, and the `site` of every leaf is 32 zero bytes. The rule text is
+block, and no setting outside the chain chooses it. Since `f980c4e351` the file store serves
+by the entry and boot writes the entries (the section on the deployment root above): a page
+is published by the path's change, `setcode.setEntry` for the account and
+`ipfs.followEntry(account)` in one transaction, the follow last, and the `site` of the
+account's leaf is then the digest of the folder's id. The rule text is
 `doc/consensus/deployment-directory.md`.
 
-**A merge of this tip into `bc434d22e1` has five files in conflict by text** (a trial merge,
-nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's `host/remote.ts`,
-`rust/clpsi/src/node.rs` and `rust/psibase/src/main.rs`. Into `aa4856120b` it has 28: four
-of those five (not `node.rs`), 19 files of the deployment rule (the rule is here in its
-changed form: take this branch's side for the rule, and carry over by hand whatever else
-your branch changed in the same files), two of the billing service and three more of the
-Supervisor's sign-in pages.
+**A merge of `f980c4e351` into `bc434d22e1` has six files in conflict by text** (a trial
+merge, nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's
+`host/remote.ts`, `rust/clpsi/src/node.rs`, `rust/psibase/src/main.rs`, and the file store's
+service, `packages/user/Ipfs/service/src/lib.rs`. Into `aa4856120b` it has 29: five of those
+six (not `node.rs`), 19 files of the deployment rule (the rule is here in its changed form:
+take this branch's side for the rule, and carry over by hand whatever else your branch
+changed in the same files), two of the billing service and three more of the Supervisor's
+sign-in pages. In the file store's service your branches' one change is the action
+`releaseSite` (49 lines added, 3 changed); this branch has rewritten that file around the
+published folder and has no such action: take this branch's side and bring `releaseSite`
+over by hand, to the rule under "Deploy" below.
 At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files had changed
 on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
 `desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
@@ -480,9 +486,18 @@ To follow now, for what is on this branch today:
   `rust/node/psibrowser/Cargo.lock` does not have it, and the Rust node program is built with
   `--locked` (top `CMakeLists.txt`), so that build is expected to refuse. Add it to
   both. Run `sh tools/check-workspace-hack.sh` too: you added 19 workspace members.
-- **Deploy: nothing to change.** Your path stores files and has the App Store release a folder;
-  it sends no code, so `inflatedSize` (code stored as one Brotli stream with a stated size)
-  does not reach it.
+- **Deploy: it changes.** Your path stores files and has the App Store release a folder
+  (`releaseSite`), which makes a folder of the owner's files the owner's site through the
+  store's own `deploy`. On this tip a folder put at the account's `/site` serves nothing
+  new by that alone: an address serves the folder the account's code entry of kind 1 names,
+  and only while the file store holds that folder as published. A deploy has to end, in the
+  same transaction, with `setcode.setEntry(account, 1, <digest of the folder's id>)` and then
+  `ipfs.followEntry(account)`; without them the address goes on serving what was published
+  before. `setEntry` is taken from the account itself, or from another sender when the
+  account has sent `setcode.authEntry` for exactly that account, kind and digest earlier in
+  the transaction (`packages/system/SetCode/service-rs/src/lib.rs`); `followEntry` anyone may
+  send. It still sends no code, so `inflatedSize` (code stored as one Brotli stream with a
+  stated size) does not reach it.
 - **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
   a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
   from the account's record.
