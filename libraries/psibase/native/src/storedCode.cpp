@@ -21,8 +21,10 @@ namespace psibase
       {
          if (const char* text = psibase_code_text(why))
             return text;
-         // (PSIBASE_CODE_FAULT: never expected)
-         return "the reading of stored code failed";
+         // PSIBASE_CODE_FAULT, never expected: a fault of the library is
+         // the node's and not the code's, so it is not told as a refusal
+         // of the code (the other node program has no such outcome).
+         fail(Cause::node, "the reading of stored code failed");
       }
    }  // namespace
 

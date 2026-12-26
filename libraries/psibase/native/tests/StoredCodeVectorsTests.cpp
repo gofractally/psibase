@@ -145,6 +145,13 @@ namespace
        "bytes follow the end of the code's Brotli stream",
        "the code states a size above the limit for a module",
    };
+   // What the reading of a header's code can say: no size is stated, so
+   // none can be wrong; the limit is met while the stream is read.
+   const std::set<std::string> headerTexts = {
+       "the code is not one complete Brotli stream",
+       "bytes follow the end of the code's Brotli stream",
+       "the code inflates to more than the limit",
+   };
 }  // namespace
 
 TEST_CASE("stored code: the limit for a module is the file's")
@@ -186,9 +193,9 @@ TEST_CASE("stored code: which bytes are one stream, and what comes out of it")
          ++refused;
          const auto no = refusalOf([&] { inflatedSizeOfHeaderCode(code); });
          REQUIRE(no.has_value());
-         // "Wrong code: " and one of the stream's texts
+         // "Wrong code: " and one of the texts of a header's code
          REQUIRE(no->text.starts_with("Wrong code: "));
-         CHECK(streamTexts.contains(no->text.substr(12)));
+         CHECK(headerTexts.contains(no->text.substr(12)));
          // and under no size at all is it a row's code
          for (std::uint32_t size : {std::uint32_t{0}, std::uint32_t{16}, std::uint32_t{41}})
             CHECK(refusalOf([&] { storedCodeModule(code, size); }).has_value());

@@ -4600,6 +4600,65 @@ TEST_CASE("storage billing vectors: the node counts a row of every size as the f
    CHECK(counted == 312);
 }
 
+// A row of code the chain runs (vmType 0), put by a service inside a
+// transaction on a chain that has its status row (any block after the
+// first). Admission reads that row between the reading of the row that
+// is replaced and the count, so the count has to hold what it read.
+//
+// The count is the rule's (doc/consensus/claims.md, section 5), worked
+// out here by hand: the key is 37 bytes, the module 438, so the row
+// counts as 37 + 4 * 438 = 1789 bytes, and past the curve a row of n
+// bytes costs n + 136 (vectors/stored-code.json, "a module of 1000
+// bytes": 37 + 4000 + 136 = 4173). 1789 + 136 = 1925.
+TEST_CASE("stored code: a row put through a transaction is counted once, and not when removed",
+          "[stored-code]")
+{
+   using psibase::DbId;
+   // (a module the chain admits that is not the fixture's own code)
+   auto module = psizam::read_wasm(PSIBASE_PSIZAM_SERVICE_WASM);
+   module.insert(module.end(), {0, 5, 4, 'c', 'o', 'd', 'e'});  // a custom section
+   REQUIRE(module.size() == 438);
+   const std::uint64_t counted = 1925;
+   const auto          row     = CodeWriter::row(module);
+   REQUIRE(row.vmType == 0);
+   REQUIRE(row.inflatedSize == 438);
+   const auto key   = psio::encode(psio::key{}, row.key());
+   const auto value = psio::to_pssz(row);
+   REQUIRE(key.size() == 37);
+   // (counted by the size it states: its own length would count less)
+   REQUIRE(4 * std::uint64_t{row.inflatedSize} > value.size());
+
+   NativeService fixture;
+   {
+      psibase::StatusRow status;
+      fixture.block.db.kvPut(status.db, status.key(), status);
+   }
+   CodeWriter writer{fixture};
+   auto&      host   = writer.host;
+   auto       handle = host.kvOpen(static_cast<uint32_t>(DbId::native), {},
+                                   static_cast<uint32_t>(psibase::KvMode::readWrite));
+   const auto before = storageUsage(host);
+   host.kvPut(handle, key, value);
+   const auto first = storageUsage(host);
+   CHECK(first.objectiveAdded - before.objectiveAdded == counted);
+   CHECK(first.objectiveRemoved == before.objectiveRemoved);
+   // the same row again: nothing more
+   host.kvPut(handle, key, value);
+   const auto again = storageUsage(host);
+   CHECK(again.objectiveAdded == first.objectiveAdded);
+   CHECK(again.objectiveRemoved == first.objectiveRemoved);
+   // removed: nothing is counted
+   host.kvRemove(handle, key);
+   const auto removed = storageUsage(host);
+   CHECK(removed.objectiveAdded == again.objectiveAdded);
+   CHECK(removed.objectiveRemoved == again.objectiveRemoved);
+   // and it is gone: written after that, it is counted again
+   host.kvPut(handle, key, value);
+   const auto after = storageUsage(host);
+   CHECK(after.objectiveAdded - removed.objectiveAdded == counted);
+   CHECK(after.objectiveRemoved == removed.objectiveRemoved);
+}
+
 namespace
 {
    // ConfigRow as it was under the rule before gofractally/psibase#2509:

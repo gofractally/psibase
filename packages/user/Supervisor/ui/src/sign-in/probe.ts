@@ -23,6 +23,7 @@
 import { loadGuestSession, rootHost } from "../guest-session";
 import { DOCK_APP } from "../host/origin";
 import { signedButApart } from "../signed-mark";
+import { answerFor } from "./probe-answer";
 import { askersToAnswer } from "./probe-askers";
 
 const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
@@ -30,32 +31,15 @@ const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
 /** The pages that are answered: the front page and the dock. */
 const ASKERS = [FRONT_PAGE, DOCK_APP];
 
+/** What this page sees from where it is framed; the answer is ./probe-answer.ts's. */
 const signedIn = (asker: string): boolean => {
-    // Framed here in a browser that keeps this page's storage apart under the
-    // front page (Safari, gofractally/psibase#2376), none of what is read
-    // below can be seen. The sign-in pages' mark can (signed-mark.ts): it
-    // says this browser knows an account. The sign-in page, which the front
-    // page then goes through quietly, reads the records themselves and
-    // sends a visitor it would have to ask straight back.
-    if (signedButApart()) return true;
-    if (!loadGuestSession()) return false;
+    let record: string | null = null;
     try {
-        const device = JSON.parse(
-            window.localStorage.getItem("psibase.accounts.v1") ?? "{}",
-        ) as {
-            current?: unknown;
-            accounts?: { name?: string; held?: boolean }[];
-            apps?: Record<string, string>;
-        };
-        // Someone who logged out of the front page (or the dock) is not brought back in to it.
-        if (device.apps?.[asker] === "") return false;
-        return (
-            typeof device.current === "string" &&
-            !!device.accounts?.some((a) => a.name === device.current && a.held !== false)
-        );
+        record = window.localStorage.getItem("psibase.accounts.v1");
     } catch {
-        return false;
+        // No storage here: nothing is kept.
     }
+    return answerFor(asker, { apart: signedButApart(), guest: !!loadGuestSession(), record });
 };
 
 const originOf = (asker: string) => `${window.location.protocol}//${asker}.${rootHost()}`;

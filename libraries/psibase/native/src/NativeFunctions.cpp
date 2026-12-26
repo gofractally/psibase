@@ -1996,8 +1996,19 @@ namespace psibase
                // nativeConstrained is both refundable and chargeable: its
                // rows are held to their rules before they are counted (a
                // row of stored code is counted by what it states).
+               //
+               // The row that is replaced lies in the database's one
+               // buffer, and the checks read other rows through it
+               // (admission reads the chain's status row): the checks
+               // and the count are given bytes of their own.
+               std::vector<char> held;
                if (bucketDb == DbId::native)
                {
+                  if (existing)
+                  {
+                     held.assign(existing->begin(), existing->end());
+                     existing = std::span<const char>{held};
+                  }
                   verifyWriteConstrained(transactionContext, fullKey,
                                          {value.data(), value.size()}, existing);
                   admitStoredCode(transactionContext, fullKey, {value.data(), value.size()},

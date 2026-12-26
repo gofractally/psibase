@@ -69,7 +69,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
-import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
+import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
@@ -1314,45 +1314,23 @@ export class Supervisor implements AppInterface {
         // (Not signed in: nothing is read and nobody is asked.)
         if (!apart && !signed()) return;
         this.seedTried.add(callerOrigin);
-        /** The page's app, and who the plugins here say it is entered as. */
-        const read = async (): Promise<{ app: string | undefined; user: string | undefined } | undefined> => {
-            try {
-                await networkNamePromise;
-                this.setParentOrigination(callerOrigin);
-                const app = this.parentOrigination?.app;
-                await this.preload([pluginId("host", "auth")]);
-                const user: string | undefined =
-                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
-                return { app, user };
-            } catch (e) {
-                console.debug(`Supervisor: who ${callerOrigin} is entered as could not be read (${(e as Error)?.message ?? e})`);
-                return undefined;
-            } finally {
-                this.plugins.disposeAll();
-                this.cleanupSessionState();
-            }
-        };
+        const read = () => this.enteredAt(callerOrigin);
         const before = await read();
         const app = before?.app;
         if (!before || !app) return;
         // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here do not say that account. signed-mark.ts `asksVault`.)
         if (!asksVault(apart, apart ? undefined : (await import("./sign-in/device")).accountFor(app) || undefined, before.user)) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
-        const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;
-        const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];
-        // The account whose keys were placed here last: who the app was last entered as.
-        const latest = accounts[0];
-        if (!latest) return;
-        const at = typeof held?.at === "number" ? held.at : 0;
+        const held = answer.ok ? answer.value : undefined;
+        // (Where the vault's frame says it is not kept apart, neither is this one: said once, by the mark. signed-mark.ts `vaultSaid`.)
+        vaultSaid(held);
+        // The account whose keys were placed here last: who the app was last entered as (signed-mark.ts `placedLast`).
+        const placed = placedLast(held);
+        if (!placed) return;
+        const { account: latest, at } = placed;
         // What this frame took up last for the app, in its own storage: the keys' account and when they were placed.
         const MARK = takenUpKey(app);
-        const note = () => {
-            try {
-                window.localStorage.setItem(MARK, JSON.stringify({ account: latest, at }));
-            } catch {
-                // No storage: it is asked again on the next load.
-            }
-        };
+        const note = () => this.noteTakenUp(app, placed);
         if (before.user === latest) return note();
         // The plugins say another account, or nobody. Keys placed SINCE the last take-up are a new
         // entry (the visitor switched accounts, or signed in again) and are followed. Keys that
@@ -1375,12 +1353,51 @@ export class Supervisor implements AppInterface {
         if ((await read())?.user === latest) note();
     }
 
+    /** The app of the page at `callerOrigin`, and who the plugins here say it is entered as; undefined where that cannot be read. Called inside a turn of `entryQueue`, with no call in progress. */
+    private async enteredAt(callerOrigin: string): Promise<{ app: string | undefined; user: string | undefined } | undefined> {
+        try {
+            await networkNamePromise;
+            this.setParentOrigination(callerOrigin);
+            const app = this.parentOrigination?.app;
+            await this.preload([pluginId("host", "auth")]);
+            const user: string | undefined =
+                this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+            return { app, user };
+        } catch (e) {
+            console.debug(`Supervisor: who ${callerOrigin} is entered as could not be read (${(e as Error)?.message ?? e})`);
+            return undefined;
+        } finally {
+            this.plugins.disposeAll();
+            this.cleanupSessionState();
+        }
+    }
+
+    /** What this frame took up last for `app`, noted in its own storage (signed-mark.ts `takenUpKey`): the keys' account and when they were placed. */
+    private noteTakenUp(app: string, placed: { account: string; at: number }): void {
+        try {
+            window.localStorage.setItem(takenUpKey(app), JSON.stringify({ account: placed.account, at: placed.at }));
+        } catch {
+            // No storage: it is asked again on the next load.
+        }
+    }
+
     /**
      * For the frame in an app's entering page (arrive.ts): a new account, made on the vault's own
      * page, has just been given the session of the app at `callerOrigin`. The plugins are told the
      * app is entered as it, as a sign-in page tells them, in this frame's turn.
+     *
+     * THAT TELLING IS A TAKING UP, AND IS NOTED AS ONE (`held`: what the vault's frame beside the arriving frame
+     * answered to `ks/held` for the app, as it came). Where that frame is kept apart (Safari), the app's own frame
+     * loads next in the same storage and asks whether anything is left to take up (host/entered-as.ts
+     * `nothingLeft`): with no note it found "something", and loaded this whole legacy path on the account's first
+     * page to learn that the app is entered as the account that had just arrived. So, exactly as `seedFromVault`
+     * notes what it took up: where the vault's frame names THE ARRIVING ACCOUNT as the one whose keys were placed
+     * last, and the plugins, read again, now say that account, the account and the moment those keys were placed
+     * are noted. Nothing else is: keys placed since (another account in another tab, this one again after it left)
+     * are at another moment than the note names and are taken up as ever; a telling the plugins did not take leaves
+     * no note, and the app's frame takes the sign-in up itself.
      */
-    arrivedAs(callerOrigin: string, account: string): Promise<void> {
+    arrivedAs(callerOrigin: string, account: string, held?: unknown): Promise<void> {
         const run = async () => {
             await networkNamePromise;
             // (The app as the plugins know it: `setParentOrigination`, which the call below sets for this origin itself.)
@@ -1393,6 +1410,10 @@ export class Supervisor implements AppInterface {
                 getCallArgs("host", "login", "admin", "adopt-vault-account-for", [app, account]),
                 performance.now(),
             );
+            const placed = placedLast(held);
+            if (placed?.account !== account) return;
+            const now = await this.enteredAt(callerOrigin);
+            if (now?.app && now.user === account) this.noteTakenUp(now.app, placed);
         };
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);

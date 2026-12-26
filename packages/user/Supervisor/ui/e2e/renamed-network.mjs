@@ -13,9 +13,10 @@
 import os from "node:os";
 import path from "node:path";
 
-import { S, app, browser, done, newAccount, port, rand, root, sessionSub, step } from "./signin-lib.mjs";
+import { S, accounts, app, browser, done, newAccount, port, readableName, root, sessionSub, step } from "./signin-lib.mjs";
 
-const A = `rn${rand()}1`;
+const A = readableName("rn1");
+accounts({ A });
 const host = root.replace(/:\d+$/, "");
 const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
 
