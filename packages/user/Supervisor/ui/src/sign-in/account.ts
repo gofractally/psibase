@@ -12,7 +12,7 @@
 //     in with its key file.
 //
 // A new account's active key then goes into the supervisor's key store.
-import { noteRelogin, noteTakeover } from "./switch-sent";
+import { noteTakeover, reloginParams } from "./switch-sent";
 import { chooserOther, chooserRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
@@ -254,9 +254,8 @@ export const runAccountStep = async (ctx: PageContext) => {
             // Paused or frozen, the account's settings say what can be done.
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token).catch(() => undefined);
             if (record?.state === "normal") {
-                noteRelogin(ctx.app, name);
                 window.location.replace(
-                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                 );
                 return;
             }
@@ -286,9 +285,8 @@ export const runAccountStep = async (ctx: PageContext) => {
             if (/No key for this account/.test(e instanceof Error ? e.message : String(e))) {
                 // The first screen's log-in does that and comes back here
                 // goes on into the app; if the passkey does not help, it says so.
-                noteRelogin(ctx.app, name);
                 window.location.replace(
-                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name })}`,
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name) })}`,
                 );
                 return;
             }

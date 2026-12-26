@@ -4,7 +4,7 @@
 // Every action here asks for the passkey, derives the account's owner key,
 // signs one transaction with it and wipes it (gofractally/psibase#2275,
 // sections 4 and 5).
-import { noteRelogin } from "./switch-sent";
+import { reloginParams } from "./switch-sent";
 import { PARTNER_WORDS, quietField } from "./name-fields";
 import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
@@ -340,9 +340,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
                     linkButton(`Log in to ${name} with its passkey`, () => {
-                        noteRelogin(ctx.app, name);
                         leave(
-                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
+                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );
                     }),
                 );

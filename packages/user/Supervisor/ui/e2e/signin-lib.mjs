@@ -5,12 +5,24 @@
 // A script that uses this is run from a directory that holds it, the script
 // and signup-steps.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
-import { chromium } from "playwright-core";
+//
+// THE BROWSER LIBRARY: PLAYWRIGHT_CORE names a directory that holds node_modules/playwright-core, as signed-log.mjs
+// takes it. Where it is not set the library is looked for from where THIS FILE stands (a directory that holds this
+// file and node_modules/playwright-core, or one above it), as an import by name finds it.
+//
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN: PSIBASE_CA names that CA's DIRECTORY (the one that
+// holds ca.pem), as signed-log.mjs takes it, and production-signed-log.mjs can then run a script that uses this as
+// its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+
+const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
 // (The kinds of an account's name: the tree's own file, which asks the tree's account coder. Run from a flat copy,
 // names.mjs is beside this AS A LINK to the tree's packages/user/Tokens/ui/e2e/names.mjs, not a copy.)
@@ -84,7 +96,8 @@ if (!/^\d+$/.test(port ?? "")) {
 export const app = process.env.APP ?? "profiles";
 export const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
-export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+export const root = `${host}:${port}`;
 export const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 export const shots = process.env.SHOTS ?? "/tmp/sign-in-flow-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -95,7 +108,31 @@ export const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-export const browser = await chromium.launch({ executablePath: exe, headless: true });
+// PSIBASE_CA, as signed-log.mjs does it: the node's own certificate is asked of the node and CHECKED AGAINST THAT CA
+// here (Node's TLS: a certificate the CA did not sign ends the run before a browser is started); the browser is then
+// told that certificate's public key, and that every name under the network's is this machine and no other name is
+// anywhere.
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir) return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `supervisor.${host}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for supervisor.${host}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const pins = await pinned().catch((e) => {
+    console.error(`signin-lib.mjs: ${String(e?.message ?? e).split("\n")[0].slice(0, 300)}. Nothing was started.`);
+    process.exit(2);
+});
+// (With a pinned certificate the browser is started as signed-log.mjs starts it; without one, as before.)
+export const browser = await chromium.launch({ executablePath: exe, headless: true, ...(pins.length ? { args: ["--disable-features=LocalNetworkAccessChecks", ...pins] } : {}) });
 
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
@@ -140,24 +177,42 @@ export const snap = async (p, name, { fullPage = true } = {}) => {
     await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
+// THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
+// browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
+// RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the
+// step was started with: a record of a window nothing was waited for in says nothing of the failure.
+let hand;
+/** The step goes on in `p`'s window from here. Gives `p`. */
+export const goesOnIn = (p) => (hand = p);
+/** What a window is called in a failure's lines. */
+const windowOf = (p) => (p.label ? `${p.label}'s window` : "the step's window");
 export const step = async (p, label, fn) => {
     p.log.length = 0;
     p.visited.length = 0;
+    hand = p;
     try {
         const out = await fn(p.page);
         results.push(true);
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        // First, before anything that waits on the page: what it had asked for and not been answered.
+        // (The window the step stood in when it failed.)
+        const w = hand;
+        // First, before anything that waits on a page: what EVERY window had asked for and not been answered, each
+        // line with its window and whether the step stood there (a request another window waits for is not what this
+        // step waited for).
         const now = Date.now();
-        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
-        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
-        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
-        console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
-        const text = await p.page.locator("body").innerText().catch(() => "");
+        for (const one of new Set([w, ...people])) {
+            const waited = [...(one.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
+            for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms in ${windowOf(one)}, ${one === w ? "where the step stood" : "NOT where the step stood"}: ${o.what}`);
+        }
+        for (const one of people) if (one !== w) console.log(`     ${windowOf(one)}, not recorded below, is at ${one.page.url().slice(0, 140)}`);
+        console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
+        for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
+        console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
+        const text = await w.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-25)) console.log("     " + l);
+        for (const l of w.log.slice(-25)) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);

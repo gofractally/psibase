@@ -184,6 +184,8 @@ const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views
 const BACK_TO_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-ask", "present"]);
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const APP = appNamePattern;
+/** A request of the vault's frame as the sign-in page takes one (`dock-key-needed`). What is not one is not passed on. */
+const ENTER_REQUEST = /^[A-Za-z0-9._~-]{1,512}$/;
 
 /** A page the dock made a frame for: which app's, and a number of the dock's own for that frame. */
 export type PageId = number;
@@ -487,6 +489,13 @@ export const carrier = (deps: {
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
      */
     unpublished(why: string): void;
+    /**
+     * The supervisor says that THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT in a call of `app`'s page (`why`: its vault
+     * is "locked", or keeps "no-key" the network takes), after it answered that call; or (`why` "") that it signed a
+     * transaction made in that page. `enter`: a request of the vault's frame, in the form of one. The dock leads the
+     * person to their passkey (key-round.ts). No page is told.
+     */
+    keyNeeded?(said: { why: "locked" | "no-key" | ""; app: string; enter?: string }): void;
     /** Something the supervisor's frame said was not taken, and why, in words: for the log. Nothing of it is shown. */
     dropped?(why: string): void;
 }): Carrier => {
@@ -1336,6 +1345,17 @@ export const carrier = (deps: {
             if (kind === "dock-unpublished") {
                 const why = (m.payload as { why?: unknown }).why;
                 if (!channel.terminal && typeof why === "string" && /^[a-z-]{0,48}$/.test(why)) deps.unpublished(why);
+                return;
+            }
+            // THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT in a call of this page, or (`why` "") signed a transaction made
+            // in it (gofractally/psibase#2905; Supervisor ui host/host.ts `dock-key-needed`). For the dock alone, as
+            // those: no page is told, whatever else the word holds. Which app's page: the channel's, the dock's own
+            // word. `why` is one of the supervisor's three words or the whole is dropped; the vault's request goes on
+            // only in the form of one, and only with a refusal.
+            if (kind === "dock-key-needed") {
+                const { why, enter } = m.payload as { why?: unknown; enter?: unknown };
+                if (!channel.terminal && (why === "locked" || why === "no-key" || why === ""))
+                    deps.keyNeeded?.({ why, app: channel.app, ...(why !== "" && typeof enter === "string" && ENTER_REQUEST.test(enter) ? { enter } : {}) });
                 return;
             }
             // (A send in a role the dock's window answered: the refusal that follows its `undecided` is said as that answer. `roleAnswer`.)

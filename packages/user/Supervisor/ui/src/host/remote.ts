@@ -4,8 +4,9 @@
 // PLAN A (built): the host runs in a SharedWorker of the supervisor's
 // origin, named for the user and the chain, so that every tab of that user
 // has one set of plugins and ONE event socket. PLAN B (the same messages
-// over a BroadcastChannel to an elected tab) is not built; a browser
-// without SharedWorker gets a host in each tab's frame.
+// over a BroadcastChannel to an elected tab) is not built; in a browser
+// without SharedWorker a GUEST gets a host in each tab's frame, and an
+// ACCOUNT gets none: it is told so (./one-host.ts; gofractally/psibase#3352).
 //
 // ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) a SharedWorker of one name
 // is ANOTHER worker under another app's page: there this is one host per
@@ -25,7 +26,7 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { type Beside, transferOfBeside } from "./beside";
-import { failure, markSent, wasSent } from "./failure";
+import { type KeyNeeded, asKeyNeeded, failure, keyNeededOf, markKeyNeeded, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -89,8 +90,11 @@ export type ToHost =
     | { t: "background-answer"; ch: string; ask: number; answer: string }
     /** `answers`: what every action of the pushed transaction answered, as the frame that signed read it from the node's reply (host.ts `Submitted.answers`); absent: not said. */
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number; answers?: Uint8Array[] }
-    /** `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known. */
-    | { t: "submitted"; n: number; ok: false; error: string; sent?: true }
+    /**
+     * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
+     * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.
+     */
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -524,7 +528,12 @@ export const serveHost = (
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
                 if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor, answers: message.answers });
-                else asked.reject(message.sent === true ? markSent(new Error(message.error)) : new Error(message.error));
+                else {
+                    // (The failure's marks, as they came over the port: its text says neither. A mark that is not one is none.)
+                    const failed = message.sent === true ? markSent(new Error(message.error)) : new Error(message.error);
+                    const key = asKeyNeeded(message.keyNeeded);
+                    asked.reject(key ? markKeyNeeded(failed, key.why, key.enter) : failed);
+                }
                 return;
             }
             if (message.t === "outside-answer") {
@@ -722,7 +731,10 @@ export const remoteHost = (
             const answer = (work: Promise<Submitted>) =>
                 work.then(
                     ({ id, block, floor, answers }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor, answers }),
-                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}) }),
+                    (e) => {
+                        const key = keyNeededOf(e);
+                        port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}), ...(key ? { keyNeeded: key } : {}) });
+                    },
                 );
             // Signed only for a page this frame still has.
             const channel = channels.get(message.ch);
