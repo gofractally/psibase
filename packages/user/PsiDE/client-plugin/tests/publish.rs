@@ -24,6 +24,7 @@ struct Host {
     quota: Vec<u64>,
     folder: Option<Folder>,
     approvals: Vec<(u64, String, String)>,
+    installations: Vec<appstore_client_api::Modules>,
     cards: Vec<(u64, String, String, appstore_client_api::Listing)>,
     profile: Option<Vec<u8>>,
     denied: bool,
@@ -126,8 +127,13 @@ impl Host {
                     }
                     ("ipfs", "app_read") => {
                         let (path,): (String,) = from_pssz(&e.body).unwrap();
-                        assert_eq!(path, format!("{NAME}/profile.json"));
-                        to_pssz(&self.profile)
+                        if path == format!("{NAME}/profile.json") {
+                            to_pssz(&self.profile)
+                        } else {
+                            assert!(!path.ends_with(".wasm"), "No module download on approval");
+                            let bytes = self.writes.iter().find(|(p, _)| p == &path);
+                            to_pssz(&bytes.map(|(_, bytes)| bytes.clone()))
+                        }
                     }
                     ("ipfs", "app_folder") => {
                         let (name,): (String,) = from_pssz(&e.body).unwrap();
@@ -137,6 +143,15 @@ impl Host {
                     (HOST, "tx_open") => {
                         self.opened += 1;
                         to_pssz(&44u64)
+                    }
+                    ("appstore", "request_install") => {
+                        let (tx, name, cid, card, modules): (u64, String, String,
+                            Option<appstore_client_api::Listing>, appstore_client_api::Modules)
+                            = from_pssz(&e.body).unwrap();
+                        assert_eq!((tx, name.as_str(), card), (44, NAME, None));
+                        self.approvals.push((tx, name, cid));
+                        self.installations.push(modules);
+                        vec![]
                     }
                     ("appstore", method @ ("request_release" | "request_listing")) => {
                         if method == "request_listing" {
@@ -157,6 +172,7 @@ impl Host {
                         self.submitted += 1;
                         to_pssz(&Applied {
                             id: "applied".into(),
+                            answers: None,
                             block: None,
                         })
                     }
@@ -228,6 +244,43 @@ fn stage(user: &str, name: &str, path: &str, bytes: &[u8], total: u64) -> Vec<u8
         bytes.to_vec(),
         total,
     ))
+}
+
+#[test]
+fn approve_stored_code_and_preserve_plain_folder_ids_after_reload() {
+    use psibase::ToServiceSchema;
+    let mut host = Host::new();
+    let schema = |account| {
+        let mut s = psibase::services::common_api::Wrapper::actions_schema();
+        s.service = psibase::AccountNumber::from_exact(account).unwrap();
+        serde_json::to_vec(&s).unwrap()
+    };
+    let service = b"\0asm\x01\0\0\0";
+    let mut query = service.to_vec();
+    query.extend([0, 0xff, 0xff, 3, 1, b'x']);
+    query.resize(query.len() + 65_535 - 2, 42);
+    let files = [
+        ("psibase.json", br#"{"account":"alice","code":{"server/service.wasm":"","server/query.wasm":"+1"}}"#.to_vec()),
+        ("site/index.html", INDEX.to_vec()),
+        ("server/service.wasm", service.to_vec()),
+        ("server/query.wasm", query.clone()),
+        ("server/service.schema.json", schema("alice")),
+        ("server/query.schema.json", schema("alice+1")),
+    ];
+    let total = files.iter().map(|(_, data)| data.len() as u64).sum();
+    let mut links = Vec::new();
+    for (path, bytes) in files {
+        host.call(VIEW, "pside", "stage", stage("alice", NAME, path, &bytes, total)).unwrap();
+        links.push((path.to_owned(), Cid::of_chunk(&bytes), bytes.len() as u64));
+    }
+    let cid = ipfs_core::build_folders(&links, &[]).unwrap().pop().unwrap().cid;
+    host.folder = Some(Folder { id: cid.to_bytes(), entries: vec![] });
+    Host::login("alice");
+    assert_eq!(from_pssz::<String>(&host.publish().unwrap()).unwrap(), cid.to_string());
+    assert_eq!(host.approvals, [(44, NAME.into(), cid.to_string())]);
+    assert_eq!(host.installations[0].hashes, [service.as_slice(), &query].map(|module| {
+        ipfs_core::sha256(&psibase::code_not_compressed(module))
+    }));
 }
 
 #[test]

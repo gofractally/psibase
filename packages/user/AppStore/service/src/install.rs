@@ -99,11 +99,13 @@ pub fn check_install(owner: AccountNumber, folder: &str, expected: &str, texts: 
         };
         let row = psibase::kv_get::<psibase::CodeRow, _>(&native, &psibase::code_key(account))
             .ok().flatten().ok_or("Service installation failed.")?;
-        let wasm = resolve("wasm")?;
-        // For larger files the exact ipfs.deploy below reads all chunks,
-        // checks the hash itself and consumes the matching authCode.
-        if wasm.single_chunk && wasm.handle != Cid::raw(row.codeHash).to_string() {
-            return Err("Installed code differs from the approved module.");
+        // The file CID names the plain Wasm, while row.codeHash names its
+        // deterministic Brotli stream. The exact ipfs.deploy required below
+        // reads every chunk, compares that stream's hash with the current
+        // code, and consumes the matching authCode for each change. Bind
+        // that same folder to the approved CID here for either file size.
+        if resolve("wasm")?.size == 0 {
+            return Err("The approved module is empty.");
         }
         let published = resolve("schema.json")?;
         if published.handle != Cid::raw(sha256(texts[index].as_bytes())).to_string()

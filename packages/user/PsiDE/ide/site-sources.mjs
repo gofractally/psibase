@@ -4,7 +4,7 @@ export const siteSources = [
   "mark.svg",
   // A verified release is also a CLI SDK. These modules are Node entry
   // points, never imported by the browser or by the candidate during Verify.
-  "pside.mjs", "host.mjs", "deploy.mjs", "dependencies-cli.mjs",
+  "pside.mjs", "host.mjs", "deploy.mjs", "code-hash.mjs", "dependencies-cli.mjs",
   "ai-cli.mjs", "ai-chain-node.mjs", "ai-git-cli.mjs", "ai-local.mjs", "ai-relay.mjs",
   "desk.css",
   "desk.mjs",

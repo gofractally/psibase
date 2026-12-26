@@ -167,7 +167,10 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
 struct File {
     path: String,
     size: u64,
+    // Files authenticates plain bytes. The chain runs the corresponding
+    // Brotli stream. Keep both to avoid downloading Wasm for every approval.
     digest: [u8; 32],
+    code_hash: Option<[u8; 32]>,
 }
 
 #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -182,18 +185,22 @@ table!(Build, persistent, String, |row| row.account.clone());
 impl Build {
     fn record(&mut self, path: String, bytes: &[u8]) -> Result<()> {
         let digest = ipfs_core::sha256(bytes);
-        if let Some(staged) = self.files.iter().find(|file| file.path == path) {
+        let code_hash = matches!(path.as_str(), "server/service.wasm" | "server/query.wasm")
+            .then(|| psibase::app_deploy::deployed_code_hash(bytes));
+        if let Some(staged) = self.files.iter_mut().find(|file| file.path == path) {
             if staged.digest != digest {
                 return Err(Error::new(
                     "Use a new release folder for a different build.",
                 ));
             }
+            staged.code_hash = code_hash;
             return Ok(());
         }
         self.files.push(File {
             path,
             size: bytes.len() as u64,
             digest,
+            code_hash,
         });
         if self.size() > self.total {
             return Err(Error::new("Files exceed the release size."));
@@ -458,13 +465,16 @@ async fn installation(build: &Build) -> Result<Option<appstore_client_api::Modul
             .find(|f| f.path == path)
             .ok_or_else(|| Error::new("Incomplete service deployment."))
     };
-    async fn read(build: &Build, f: &File) -> Result<String> {
-        let bytes = files()
+    async fn verified_bytes(build: &Build, f: &File) -> Result<Vec<u8>> {
+        files()
             .app_read(format!("{}/{}", build.name, f.path))
             .await?
             .filter(|bytes| ipfs_core::sha256(bytes) == f.digest)
-            .ok_or_else(|| Error::new("The staged release changed."))?;
-        String::from_utf8(bytes).map_err(|_| Error::new("Expected UTF-8 deployment metadata."))
+            .ok_or_else(|| Error::new("The staged release changed."))
+    }
+    async fn read(build: &Build, f: &File) -> Result<String> {
+        String::from_utf8(verified_bytes(build, f).await?)
+            .map_err(|_| Error::new("Expected UTF-8 deployment metadata."))
     }
     let manifest: serde_json::Value =
         serde_json::from_str(&read(build, file("psibase.json")?).await?)
@@ -478,7 +488,12 @@ async fn installation(build: &Build) -> Result<Option<appstore_client_api::Modul
         if manifest["code"][&path].as_str() != Some(if role == "service" { "" } else { "+1" }) {
             return Err(Error::new("Invalid service mapping."));
         }
-        modules.hashes.push(file(&path)?.digest);
+        let module = file(&path)?;
+        modules.hashes.push(match module.code_hash {
+            Some(hash) => hash,
+            // A browser may have staged the build before this field existed.
+            None => psibase::app_deploy::deployed_code_hash(&verified_bytes(build, module).await?),
+        });
         modules
             .schemas
             .push(read(build, file(&format!("server/{role}.schema.json"))?).await?);

@@ -224,6 +224,8 @@ pub struct Publication {
 /// primary service and index 1, if present, is its +1 query.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Modules {
+    /// SHA-256 of each stored code stream, as produced from the plain
+    /// Wasm file by `psibase::app_deploy::deployed_code_hash`.
     pub hashes: Vec<[u8; 32]>,
     pub schemas: Vec<String>,
 }

@@ -2709,9 +2709,17 @@ fn atomic_install_and_update_with_an_owned_query(chain: Chain) -> Result<(), psi
             3, 2, 1, 0, 7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0,
             10, 4, 1, 2, 0, 11, 0, 2, 1, n,
         ];
-        let service = wasm(b'a' + i as u8);
-        let query_code = wasm(b'd' + i as u8);
-        let hashes = [core::sha256(&service), core::sha256(&query_code)];
+        let mut service = wasm(b'a' + i as u8).to_vec();
+        let mut query_code = wasm(b'd' + i as u8).to_vec();
+        // Exercise both the single-chunk and multi-chunk install paths.
+        // Append a custom section with a 1 MiB payload (ULEB128 size).
+        if i > 0 {
+            let large = if i == 1 { &mut service } else { &mut query_code };
+            large.extend([0, 0x80, 0x80, 0x40, 1, b'x']);
+            large.resize(large.len() + CHUNK - 2, 42);
+        }
+        let hash = psibase::app_deploy::deployed_code_hash;
+        let hashes = [hash(&service), hash(&query_code)];
         let cid = upload(&chain, app, &folder, &[
             ("site/index.html", folder.as_bytes()),
             ("server/service.wasm", &service),
@@ -2719,14 +2727,23 @@ fn atomic_install_and_update_with_an_owned_query(chain: Chain) -> Result<(), psi
             ("server/service.schema.json", schemas[0].as_bytes()),
             ("server/query.schema.json", schemas[1].as_bytes()),
         ]);
-        for bytes in [service, query_code] {
-            ipfs::Wrapper::push_from(&chain, app).putChunks(
-                vec![ipfs::ChunkIn { hash: core::sha256(&bytes), data: bytes.to_vec() }],
-                core::OBJECTIVE,
-            ).get()?;
+        for bytes in [&service, &query_code] {
+            for chunk in bytes.chunks(CHUNK) {
+                ipfs::Wrapper::push_from(&chain, app).putChunks(
+                    vec![ipfs::ChunkIn { hash: core::sha256(chunk), data: chunk.to_vec() }],
+                    core::OBJECTIVE,
+                ).get()?;
+            }
         }
         let check_code = |target| chain.kv_get::<CodeRow, _>(CodeRow::DB, &code_key(target)).unwrap().map(|r| r.codeHash);
         let actions = crate::install::actions(app, &folder, &cid, &hashes, &schemas, delegated).unwrap();
+        for (index, module) in [&service, &query_code].into_iter().enumerate() {
+            let mut raw = hashes;
+            raw[index] = core::sha256(module);
+            let wrong = crate::install::actions(app, &folder, &cid, &raw, &schemas, delegated).unwrap();
+            assert!(submit(wrong).is_some());
+            assert_eq!(check_code(app), prev);
+        }
         let mut bad = actions.clone();
         let mut changed = schemas.clone();
         changed[1].push(' ');

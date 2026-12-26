@@ -15,16 +15,18 @@ server = "r-appstore"
 # lists has, and can list itself.
 site-store = "files"
 data = [
-    { src = "../ui/dist", dst = "/" },
+    # The listing supplies psibase.json. Files serves an app folder's pages
+    # and policy under site/, with client/ and the listing at the root.
+    { src = "../ui/dist", dst = "/site" },
     { src = "../client-plugin/dist", dst = "/" },
-    { src = "../approval", dst = "/" },
+    { src = "../approval", dst = "/site" },
     # The site's settings, which are files of the folder (Ipfs/SITES.md):
     # `_spa` (one document for every address under it: `/app/<account>`)
     # and `_csp` (the default policy with the key vault's frame, the
     # account menu's avatar, and the dock as a frame's parent. Pictures
     # come from this host only: a listing's icon and screenshots are served
     # by this app's own query service, `/listing/...`).
-    { src = "../site-settings", dst = "/" },
+    { src = "../site-settings", dst = "/site" },
     # The store's own listing (../listing: `profile.json` and `appstore/`) rides in its site.
     { src = "../listing", dst = "/" },
 ]

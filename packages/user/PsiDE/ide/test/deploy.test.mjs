@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   cp,
   mkdir,
@@ -13,11 +14,20 @@ import {
 } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deploy } from "../deploy.mjs";
+import { deploy, deployedCodeHash } from "../deploy.mjs";
 
 const base = dirname(fileURLToPath(import.meta.url));
 const cid = "bafybeihmj5hb5uuyiwdtxhamrotazxcwcbkfyxvb62xzmo5jar4ox6vb4u";
 const folder = "/headcount-stage-v1";
+
+test("Files deployment hashes match every uncompressed Brotli consensus vector", async () => {
+  const vectors = new URL("../../../../../doc/consensus/vectors/stored-code.json", import.meta.url);
+  const { notCompressed } = JSON.parse(await readFile(vectors, "utf8"));
+  assert.ok(notCompressed.cases.length);
+  for (const { length, codeHash } of notCompressed.cases)
+    assert.equal(deployedCodeHash(new Uint8Array(length).fill(7)), codeHash, "length " + length);
+});
+
 async function setup(t, variant) {
   const tmp = await mkdtemp(join(base, "test-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
@@ -46,7 +56,12 @@ async function setup(t, variant) {
         types: {},
         actions: suffix ? {serveSys: {}} : {count: {}},
       });
-      const wasm = Buffer.from([0,97,115,109,1,0,0,0]);
+      const base = Buffer.from([0,97,115,109,1,0,0,0]);
+      // A 1 MiB custom section crosses both the Brotli block and Files
+      // chunk boundaries. The service remains a single small block.
+      const wasm = suffix ? Buffer.concat([
+        base, Buffer.from([0,0x80,0x80,0x40,1,120]), Buffer.alloc(1024 * 1024 - 2, 42),
+      ]) : base;
       await writeFile(join(dir, name + ".wasm"), wasm);
       await writeFile(join(dir, name + ".schema.json"), schema);
       bytes += wasm.length + schema.length;
@@ -258,6 +273,12 @@ test("only owner and +1, with compatible ownership and both schemas in one relea
     "packages.setSchema", "appstore.install", "appstore.release", "appstore.list",
   ]);
   assert.deepEqual(tx[1].data,{name:"headcount+1",owner:"headcount",mode:"matchExisting"});
+  for (const [i, role] of ["service", "query"].entries()) {
+    const module = await readFile(join(dir, "server/" + role + ".wasm"));
+    assert.equal(tx[3 + i].data.codeHash, deployedCodeHash(module));
+    assert.equal(tx[3 + i].data.codeHash, plan.services[i].codeHash);
+    assert.notEqual(tx[3 + i].data.codeHash, createHash("sha256").update(module).digest("hex"));
+  }
   assert.equal(tx[5].data.site, false);
   assert.equal(tx[7].sender,"headcount+1");
   assert.equal(tx[8].data.expected,cid);

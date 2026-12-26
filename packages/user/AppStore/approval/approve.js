@@ -46,7 +46,7 @@ async function openRequest() {
             (listing ? " The App Store listing also changes." : "");
         const details = el("modules");
         for (let i = 0; i < hashes.length; i++) {
-            for (const [label, hash] of [["Wasm", hashes[i]], ["Schema", schemas[i]]]) {
+            for (const [label, hash] of [["Stored code", hashes[i]], ["Schema", schemas[i]]]) {
                 const dt = document.createElement("dt"), dd = document.createElement("dd");
                 dt.textContent = "@" + row.account + (i ? "+1" : "") + " · " + label + " SHA-256";
                 dd.textContent = hash;
