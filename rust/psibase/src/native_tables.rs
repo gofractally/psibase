@@ -776,6 +776,11 @@ pub struct CodeEntry {
 /// service with a write handle to `native` (`setcode`); the node holds
 /// every put to the canonical form, whoever makes it
 /// ([`CodeEntriesRow::canonical`]). An account with no entry has no row.
+///
+/// THE FORM IS OPEN AND THE CHECK IS CLOSED: the row and its entries are
+/// packed so that a later member can follow the ones here, and the check
+/// refuses a row that carries a member this node does not know, so a later
+/// member is a change of the rule made on purpose, never bytes that pass.
 #[derive(
     Debug,
     Clone,
@@ -2943,9 +2948,13 @@ mod code_entries_tests {
         assert_eq!(CodeEntriesRow::canonical(&key, &longer), format);
         let shorter = &packed[..packed.len() - 1];
         assert_eq!(CodeEntriesRow::canonical(&key, shorter), format);
-        // A MEMBER THE TYPE DOES NOT HAVE, after `entries`: one more place
-        // in the row's fixed part, and its byte at the end. A reader that
-        // skips what it does not know reads the same row from it.
+    }
+
+    /// `row` packed as a writer would pack it whose `CodeEntriesRow` has
+    /// one member more, after `entries`: one more place in the row's fixed
+    /// part, and the member's byte at the end.
+    fn with_a_member_more_in_the_row(row: &CodeEntriesRow) -> Vec<u8> {
+        let packed = psio::to_pssz(row);
         let fixed = u32::from_le_bytes(packed[..4].try_into().unwrap()) as usize;
         let (head, entries) = packed.split_at(4 + fixed);
         let mut wider = ((fixed + 4) as u32).to_le_bytes().to_vec();
@@ -2954,12 +2963,83 @@ mod code_entries_tests {
         wider.extend_from_slice(&((fixed + 4 + entries.len()) as u32).to_le_bytes());
         wider.extend_from_slice(entries);
         wider.push(7);
+        wider
+    }
+
+    /// `row` packed as a writer would pack it whose `CodeEntry` has one
+    /// member more, after `hash`: in every entry one more place in its
+    /// fixed part (34 bytes, not 33), and the member's byte after it: 36
+    /// bytes an entry, not 34.
+    fn with_a_member_more_in_each_entry(row: &CodeEntriesRow) -> Vec<u8> {
+        let mut list = Vec::new();
+        let places = 4 * row.entries.len();
+        for (at, _) in row.entries.iter().enumerate() {
+            list.extend_from_slice(&((places + at * 36) as u32).to_le_bytes());
+        }
+        for entry in &row.entries {
+            list.push(34);
+            list.push(entry.kind);
+            list.extend_from_slice(&entry.hash);
+            list.push(34);
+            list.push(7);
+        }
+        let mut wider = 12u32.to_le_bytes().to_vec();
+        wider.extend_from_slice(&row.account.value.to_le_bytes());
+        wider.extend_from_slice(&12u32.to_le_bytes());
+        wider.extend_from_slice(&list);
+        wider
+    }
+
+    // The form is open, the check is closed (two tests: one for a member
+    // more in the row, one for a member more in an entry). A reader that
+    // skips what it does not know reads the same row from either; the
+    // check takes neither, so a later member cannot come in as bytes that
+    // happen to pass.
+    #[test]
+    fn a_row_with_a_member_this_node_does_not_know_is_refused() {
+        let known = row(alice(), &[(1, 0xab), (2, 0xcd)]);
+        let wider = with_a_member_more_in_the_row(&known);
+        assert_eq!(wider.len(), psio::to_pssz(&known).len() + 4 + 1);
         assert_eq!(
             psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
-            Some(row(alice(), &[(1, 0xab), (2, 0xcd)])),
-            "the bytes built here are a row with one member more"
+            Some(known.clone()),
+            "the bytes built here are the row with one member more"
         );
-        assert_eq!(CodeEntriesRow::canonical(&key, &wider), format);
+        let refused = CodeEntriesRow::canonical(&key_of(alice()), &wider);
+        assert_eq!(refused, Err(NotCodeEntries::Format));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "CodeEntriesRow has invalid format"
+        );
+    }
+
+    #[test]
+    fn an_entry_with_a_member_this_node_does_not_know_is_refused() {
+        let known = row(alice(), &[(1, 0xab), (2, 0xcd)]);
+        let wider = with_a_member_more_in_each_entry(&known);
+        assert_eq!(wider.len(), psio::to_pssz(&known).len() + 2 * 2);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
+            Some(known.clone()),
+            "the bytes built here are the row with one member more in each entry"
+        );
+        let refused = CodeEntriesRow::canonical(&key_of(alice()), &wider);
+        assert_eq!(refused, Err(NotCodeEntries::Format));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "CodeEntriesRow has invalid format"
+        );
+        // One entry with a member more among entries without is no better.
+        let one = row(alice(), &[(1, 0xab)]);
+        let wider = with_a_member_more_in_each_entry(&one);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
+            Some(one.clone())
+        );
+        assert_eq!(
+            CodeEntriesRow::canonical(&key_of(alice()), &wider),
+            Err(NotCodeEntries::Format)
+        );
     }
 
     #[test]
