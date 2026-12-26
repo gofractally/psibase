@@ -3181,19 +3181,53 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   instance is made with are drawn before the instance is made, so before a byte of a data
   segment is copied and before anything of it runs: for a called code together with its
   `setup`; for the claim's own code, whose `setup` the budget already holds (B2), as the
-  first draw from its run. The pages a memory grew by are drawn when the entry that grew
-  it ends, however it ends: the node reads the size of the instance's memory, which does
-  not shrink, and draws for what is beyond the pages already paid. A RUN THAT CANNOT PAY
-  IS OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
+  first draw from its run. The pages a memory grew by are drawn AT THE INSTANCE'S NEXT
+  CALL TO THE NODE, before that call is charged or looked at, and when the entry that
+  grew it ends, however it ends: the node reads the size of the instance's memory, which
+  does not shrink, and draws for what is beyond the pages already paid. So a code the
+  run calls is given what is left AFTER its caller's growth. A RUN THAT CANNOT PAY IS
+  OVER ITS BUDGET, with the same refusal as one that runs out of count (`a run is over
   the budget`), whatever else the entry did.
-- **Why not at the grow itself.** The engine has two places a host could act at a
-  `memory.grow`, and neither holds one answer on every host. Its own charge for a page is
-  taken before or after the grow by what its compiler sees of the operand ("A grow costs
-  1", above: the reason the two entries are 0). Its limiter, which is asked at every
-  grow, cannot reach the gas of the run. So the node reads the size where an entry ends,
-  which hangs on no host and no compiler. What a run is held to is the same: the total
-  above; only a run that is over learns it a little later, and what it wrote in between is
-  thrown away with it.
+- **At the grow itself: a grow the run cannot pay ends it, before anything is mapped**
+  (BUILT in the Rust node: `Instance::gate_grows` of the engine crate;
+  `a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped`). The engine has two
+  places a host could act at a `memory.grow`. Its own charge for a page is taken before
+  or after the grow by what its compiler sees of the operand ("A grow costs 1", above:
+  the reason the two entries are 0). Its limiter is asked at every grow, before anything
+  is mapped, but is handed no store: it can neither read the gas the run has left nor
+  draw from it. So the size is read, and the draw made, where the node has the run in
+  hand (above), which hangs on no host and no compiler; and the limiter is given A BOUND
+  to ask with: what the run had left when the node last set or charged the instance's
+  gas (each entry, each call to the node, each return of a code it called), less the
+  price of the pages granted since and not yet drawn. While code runs what is truly left
+  only falls, so the bound is never under it. A GROW THE BOUND DOES NOT COVER IS ONE THE
+  RUN CANNOT PAY, AND THE RUN ENDS THERE: over its budget, with nothing mapped and
+  nothing after the grow run. A grow the bound covers is granted and taken from the
+  bound.
+  - `memory.grow` NEVER ANSWERS -1 FOR GAS: code could see that and go another way,
+    which would be a rule between nodes. It answers -1 as before for a grow the limits
+    for proofs or the memory's own maximum refuse, which is asked no price.
+  - NO OUTCOME AND NO NUMBER CHANGES BY THIS. Gas only goes down, so a run whose grow
+    is not covered at the grow could not have paid for it when its entry ended either:
+    the same transactions are accepted and refused, a run that is accepted has used
+    what it used before, and what is billed is the same. It is a node's own matter and
+    no rule between nodes: another implementation may find the same run over at either
+    place.
+  - WHAT HOLDS: in one run, the pages all its instances grow by, times `PAGE`, are never
+    more than the gas the run was given, and a run given less than a grow costs maps
+    nothing by it. With 4.3 ("What a check costs a node") that is of all the runs of
+    one transaction's check together.
+  - WHAT DOES NOT, OPEN: the bound is exact where the node last set the gas, not at the
+    grow. A run that had the gas for a grow then, and has used it in operators since
+    with no call to the node in between, is granted the grow all the same and is found
+    over at its next call to the node or when its entry ends (the test has the
+    smallest case: given exactly two pages' price when its entry begins, the run is
+    three operators short at the grow). What a run can so map without paying is at most
+    its gas divided by `PAGE` in pages, which is worth at most the time that gas buys
+    in count ("What the charge is held to", below): so the work of a run is within
+    TWICE what its gas buys, where a draw from what is truly left would hold it to
+    once. Closing the rest needs the engine to hand its limiter the gas of the store,
+    which is a change to the engine: NOT BUILT.
 - **Every instance pays for its own memory.** A checker that calls other verify code pays
   for the memory of each instance the check makes, the callee's beside its own. A second
   entry of an instance the check already has (a second call to a code, a code that calls
@@ -3202,7 +3236,9 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
 - **One rule wherever verify code runs:** a transaction's claim, the code a service asks
   with the flag value 3, each under the pair it is held to (4.3). A node's own pre-check
   has no pair in hand: it draws nothing for a page and keeps how many its run held, and
-  the claim is held to its budget by them where its transaction is checked (4.5).
+  the claim is held to its budget by them where its transaction is checked (4.5). With no
+  price for a page its limiter is given no bound either: a pre-check's instances grow
+  within the limits for proofs, as before.
 - **Tables.** A verify module's tables are bounded by the limits for proofs
   (`max_table_elements`, 8,192 by default, for each table at its making and through every
   `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
@@ -3712,18 +3748,17 @@ before: 4.9). Each can change as is said with it.
      µs, 0.0112 ns, in the same run: a ninth more, and a quarter of the costliest
      checker's unit. NOT MEASURED ON THE SECOND HOST: OWED, with the next run of the test
      there.
-   - NOT CLOSED: A RUN THAT IS REFUSED PAYS NOTHING, AND WHAT A RUN GROWS BY IS DRAWN
-     WHEN ITS ENTRY ENDS (4.1, "Memory", "Why not at the grow itself"). So a run given
-     too little to pay for its growth can grow to 512 pages and write them all before
-     the node finds it over: 3 to 5.4 ms of a node's time for a run given some 100,000
-     units, and one such instance for each code it has called by then, nested (each
-     call draws a `setup` first; a chain allows 14 nested calls at most). It happens
-     once in the check of a transaction, which ends at its first refusal, and the
-     transaction is refused and billed nothing. What would close it is a bound on the
-     pages an entry may grow by, taken from the gas the run has when the entry begins
-     and held by the engine's limiter, so that a grow the run could not pay for is
-     refused at the grow. That changes what a run sees, so it is a rule between nodes:
-     NOT DECIDED, NOT BUILT.
+   - A RUN THAT IS REFUSED PAYS NOTHING, so what a run can map and write before it is
+     found over is unpaid work. While what a run grew by was drawn only when its entry
+     ended, a run given some 100,000 units could grow to 512 pages and write them all
+     first: 3 to 5.4 ms of a node's time, and one such instance for each code it had
+     called by then, nested (a chain allows 14 nested calls at most). CLOSED AS FAR AS
+     THE ENGINE ALLOWS, DECIDED 26 December by the conductor (4.1, "Memory", "At the
+     grow itself"): a grow the gas of the run does not cover ends the run at the grow,
+     before anything is mapped, and a caller's growth is drawn before its callee is
+     given the gas. That run now maps no page by growing: one page costs 250,000. What
+     is left open is there too: a run can still map, unpaid, at most as many pages as
+     the gas it was given would have paid for.
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
    numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
    9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
@@ -4144,9 +4179,9 @@ function that begins (4.1). A failure in any of them, for gas too, is the failur
 run. A later entry of an instance the check already has (a second call to a code, a code
 that calls its own id or is called back) is steps 6 and 7 alone, on what the run has left.
 When an entry of any code of the check ends, in whatever way, the pages its memory grew
-by in that entry are drawn from what is left (4.1, "Memory"), and what is then left goes
-back to its caller: one count for the whole check, and a callee that never ends stops the
-whole run with nothing left.
+by in that entry and that were not drawn at a call to the node before are drawn from
+what is left (4.1, "Memory"), and what is then left goes back to its caller: one count
+for the whole check, and a callee that never ends stops the whole run with nothing left.
 
 Steps 1 and 2 are the node's and the engine's own work. A module cannot make them long:
 they are bounded by the module's size and by the limits for proofs, and they are what
@@ -4334,6 +4369,17 @@ changes in both or the tests fail.
 3g. `a_module_says_how_many_pages_its_memory_is_made_with` (`tests/engine.rs`): the
     number the node draws pages by before an instance is made is the module's own (the
     least size its memory declares) and is what the instance then has; no memory: 0.
+3h. `a_grow_the_gas_of_its_run_does_not_cover_ends_the_run_and_maps_nothing` (4.1,
+    "Memory", "At the grow itself"): an instance whose grows are held to its gas at
+    250,000 a page. Given two pages' price, a grow by two is granted; ONE UNIT UNDER,
+    the run ends at the grow: the memory is as it was, the byte the code writes after
+    the grow is not written, the count is what it was when the grow was asked, and the
+    limiter says it refused. A grow the memory's own maximum refuses answers -1 with
+    100 units of gas, is asked no price, and the run goes on. What was granted and not
+    yet drawn by the host is kept back from what the next entry is given, until the
+    host says it has drawn. An instance with no gate grows as before. (Seen failing
+    with the limiter granting whatever it was asked: one unit under, three pages and
+    the byte written.)
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
@@ -4519,6 +4565,19 @@ pages of an instance not drawn, made with and grown by).
     failing with the pages an instance is made with not drawn: 0 pages for 1; with the
     pages grown by not drawn: 1 page for 3; and, where a callee's instance pays, with a
     called code drawing no `setup`.)
+23a. `a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped` (4.1, "Memory",
+    "At the grow itself"), under the default pair's draws, asserting the refusal and the
+    pages the instances of the run held when it ended, read from their memories. A code
+    that grows by two pages, one unit under what the grow needs when its entry begins:
+    over its budget, and ONE page (the one it was made with). Given exactly the two
+    pages' price: the grow is granted (the run is three operators short by then, which
+    the node cannot see) and the run is over at its next call to the node: three pages.
+    A caller of that code, short by less than the two pages cost: the run ends at the
+    callee's grow, two pages. A caller that grows by two itself and then calls it, short
+    by more than one page's cost: its own grow is granted and drawn at its call, the
+    callee is entered with less than its grow needs: four pages, not six. Each code
+    given all it needs: accepted, with the count and the pages it had before this was
+    built. (Seen failing with no bound given to the limiter: three pages for one.)
 24. `a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used` (4.5): the same
     verdict, text and runs with a token and without; a run one unit over is refused by
     its token as by its run; a claim by its token and one by its run are added up (B4);

@@ -189,6 +189,20 @@ fn charge_copied(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Res
     charge_bytes(cx, bytes)
 }
 
+/// Draws, from the run of verify code that is counted, the pages the
+/// calling instance grew by since it last paid
+/// (`ExecutionContext::pay_grown_at_call`).
+fn claim_grown(cx: &mut HostContext<'_, NativeFunctions>) -> Result<()> {
+    let host = cx.host();
+    let (Some(tc), Some(ec)) = (
+        host.transaction_context.upgrade(),
+        host.execution_context.upgrade(),
+    ) else {
+        return Ok(());
+    };
+    ec.pay_grown_at_call(&tc, cx)
+}
+
 /// Takes `gas` from the run of verify code that is counted. A run that
 /// has less has none from here on and is over its budget.
 #[inline]
@@ -2169,8 +2183,10 @@ impl Host for NativeFunctions {
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
         // A CALL TO THE NODE BY VERIFY CODE THAT IS COUNTED is paid before
         // the call is looked at: also one the node then refuses. Not an
-        // abort, which ends the run.
+        // abort, which ends the run. Before it, the pages the instance
+        // grew by since it last paid (4.1, "Memory").
         if cx.host().claim_gas && name != "abortMessage" {
+            claim_grown(cx)?;
             claim_charge(cx, psizam::engine::claim_draws::CALL)?;
         }
         // Before any gas rule: while the instance makes room for a host

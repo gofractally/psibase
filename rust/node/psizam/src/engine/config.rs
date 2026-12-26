@@ -726,6 +726,131 @@ mod tests {
         EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator()
     }
 
+    /// A GROW IS HELD TO THE GAS OF ITS RUN, AT THE GROW
+    /// (claims-build.md, 4.1, "Memory"; `Instance::gate_grows`). The page
+    /// here costs 250,000. This module grows by what it is called with,
+    /// then writes one byte at address 0 and answers what the grow
+    /// answered: a run the grow ended has written nothing.
+    #[test]
+    fn a_grow_the_gas_of_its_run_does_not_cover_ends_the_run_and_maps_nothing() {
+        use crate::engine::runtime::{Grows, InstanceLimits, Runtime};
+        use crate::engine::Value::I32;
+        const PAGE: u64 = 250_000;
+        let wasm = wat::parse_str(
+            r#"(module (memory (export "memory") 1 8)
+                 (func (export "run") (param $n i32) (result i32) (local $was i32)
+                   (local.set $was (memory.grow (local.get $n)))
+                   (i32.store8 (i32.const 0) (i32.const 7))
+                   (local.get $was)))"#,
+        )
+        .unwrap();
+        let runtime = Runtime::<()>::new(every_operator(), &[]).unwrap();
+        let limits = crate::admission::VmOptions::default();
+        let costs =
+            crate::admission::admit_with(&wasm, &limits, 0, crate::admission::Scope::Module)
+                .unwrap()
+                .costs;
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
+        let made = || {
+            let mut instance = runtime
+                .instantiate(&module, (), InstanceLimits::of(&limits))
+                .unwrap();
+            instance.gate_grows(PAGE);
+            instance.set_fuel(1 << 40);
+            instance.init(1 << 20, START_ARGUMENT).unwrap();
+            instance
+        };
+        // One entry, given `gas`, that grows by `pages`: what the grow
+        // answered (`None`: the run did not end), the gas the entry used,
+        // the pages the memory has afterwards, whether the byte after the
+        // grow was written, and what the gate was asked so far
+        type Entry = (Option<i32>, u64, usize, bool, Grows);
+        let enter =
+            |instance: &mut crate::engine::runtime::Instance<()>, gas: u64, pages: i32| -> Entry {
+                instance.memory_mut()[0] = 0;
+                instance.set_fuel(gas);
+                let answer = instance
+                    .call_dynamic("run", &[I32(pages)])
+                    .ok()
+                    .map(|answer| match answer[0] {
+                        I32(answer) => answer,
+                        other => panic!("{other:?}"),
+                    });
+                (
+                    answer,
+                    gas - instance.fuel().unwrap(),
+                    instance.memory().len() / 65536,
+                    instance.memory()[0] == 7,
+                    instance.grows(),
+                )
+            };
+        let asked = |asked: u64, granted: u64, refused: bool| Grows {
+            asked,
+            granted,
+            refused,
+        };
+        // What the whole entry counts, and what it has counted when the
+        // grow is asked: the function, `local.get`, `memory.grow`
+        const WHOLE: u64 = 8;
+        const TO_THE_GROW: u64 = 3;
+
+        // COVERED, to the unit: the run has what two pages cost
+        assert_eq!(
+            enter(&mut made(), 2 * PAGE, 2),
+            (Some(1), WHOLE, 3, true, asked(1, 2, false))
+        );
+        // ONE UNIT UNDER: the run ends at the grow. Nothing is mapped, and
+        // nothing after the grow has run: the byte is not written and the
+        // count is what it was when the grow was asked.
+        let mut under = made();
+        let (answer, used, pages, written, grows) = enter(&mut under, 2 * PAGE - 1, 2);
+        assert_eq!(
+            (answer, pages, written, grows),
+            (None, 1, false, asked(1, 0, true))
+        );
+        assert!(used <= TO_THE_GROW, "{used}");
+        // NEVER -1 FOR GAS, and -1 as before for a grow the limits or the
+        // memory's own maximum refuse, whatever gas the run has: it is
+        // asked no price, and the run goes on.
+        assert_eq!(
+            enter(&mut made(), 100, 8),
+            (Some(-1), WHOLE, 1, true, asked(0, 0, false))
+        );
+        // A grow by nothing costs nothing (the engine does not ask for it)
+        assert_eq!(
+            enter(&mut made(), 100, 0),
+            (Some(1), WHOLE, 1, true, asked(0, 0, false))
+        );
+        // WHAT IS GRANTED AND NOT YET DRAWN BY THE HOST IS KEPT BACK from
+        // what the next entry is given: of 2 pages' worth, one page's is
+        // owed for the page granted before.
+        let mut twice = made();
+        assert_eq!(enter(&mut twice, PAGE, 1).0, Some(1));
+        assert_eq!(enter(&mut twice, 2 * PAGE, 2).0, None);
+        // Once the host has drawn for the pages granted, the run has for
+        // a grow all that it is given
+        let mut paid = made();
+        assert_eq!(enter(&mut paid, PAGE, 1).0, Some(1));
+        paid.grown_paid();
+        assert_eq!(
+            enter(&mut paid, 2 * PAGE, 2),
+            (Some(2), WHOLE, 4, true, asked(2, 3, false))
+        );
+        // AN INSTANCE WITH NO GATE grows as it always did
+        let mut free = runtime
+            .instantiate(&module, (), InstanceLimits::of(&limits))
+            .unwrap();
+        free.set_fuel(1 << 40);
+        free.init(1 << 20, START_ARGUMENT).unwrap();
+        assert_eq!(
+            enter(&mut free, 100, 2),
+            (Some(1), WHOLE, 3, true, Grows::default())
+        );
+    }
+
     /// A loop of `n` turns of nine operators, in a block; then one
     /// `local.get`. No operator in it is free under either table but
     /// `block` and `loop` themselves.

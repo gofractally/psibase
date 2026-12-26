@@ -6135,6 +6135,25 @@ fn claim_run_of(
     gas: u64,
     draws: ClaimDraws,
 ) -> (Result<(), String>, Option<psibase::claim_gas::Run>, u64) {
+    let (outcome, run, left, _) = claim_run_held(chain, id, args, gas, draws);
+    (outcome, run, left)
+}
+
+/// [`claim_run_of`], and how many pages of memory the instances of the
+/// run held when it ended, whether or not it was over: the pages they
+/// were made with and the pages the node found them grown by.
+fn claim_run_held(
+    chain: &Chain,
+    id: u64,
+    args: &[u8],
+    gas: u64,
+    draws: ClaimDraws,
+) -> (
+    Result<(), String>,
+    Option<psibase::claim_gas::Run>,
+    u64,
+    u64,
+) {
     let bc = chain.block();
     let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
     let _session = bc.db.start_write(chain.writer.clone()).unwrap();
@@ -6155,6 +6174,7 @@ fn claim_run_of(
         result.map_err(|e| e.what()),
         tc.claim_run(),
         tc.fuel.get().expect("gas is counted"),
+        tc.claim_pages.get(),
     )
 }
 
@@ -6819,6 +6839,124 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
             "given {gas}"
         );
     }
+}
+
+/// A GROW A RUN CANNOT PAY FOR ENDS THE RUN AT THE GROW, WITH NOTHING
+/// MAPPED (4.1, "Memory", "Where the node draws it"). The node keeps, for
+/// every instance of a counted run, what the run had left when it last
+/// set or charged the instance's gas, and the engine's limiter is asked
+/// with it at each grow: a grow that does not cover ends the run there as
+/// over its budget, and `memory.grow` never answers -1 for gas. The pages
+/// an instance grew by are drawn at its next call to the node and when
+/// its entry ends, so a code it calls is given what is left after them.
+///
+/// Under the default pair's draws: a setup of 1,000,000, a page of
+/// 250,000. What is asserted is the refusal and THE PAGES THE INSTANCES
+/// OF THE RUN HELD WHEN IT ENDED, read from their memories: the grow
+/// that ended a run added none.
+#[test]
+fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
+    use psibase::claim_gas::{Run, DEFAULT_PAIR};
+    let mut chain = Chain::new("claim-gas-grow-gate");
+    chain.set_privileged(true);
+    let draws = ClaimDraws::of(DEFAULT_PAIR);
+    const PAGE: u64 = 250_000;
+    const SETUP: u64 = 1_000_000;
+    assert_eq!((draws.setup, draws.page), (SETUP, PAGE));
+    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const GROW: &str = "(drop (memory.grow (i32.const 2)))";
+    const ANSWERED: u64 = NODE_CALL + 1;
+    const METHOD: &str = "(local.get $method)";
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    let over = |pages: u64| (Err(OVER.to_string()), None, 0, pages);
+
+    // ONE CODE, made with one page, that grows by two and accepts
+    let grows = stored(&mut chain, &with_memory("1 4", "", GROW));
+    let counted = FRAME + 3;
+    let held = |gas: u64| claim_run_held(&chain, grows, &[], gas, draws);
+    // (all it needs and one more: accepted, three pages)
+    assert_eq!(
+        held(counted + 3 * PAGE + 1),
+        (
+            Ok(()),
+            Some(Run {
+                counted,
+                called: 0,
+                pages: 3
+            }),
+            1,
+            3
+        )
+    );
+    // ONE UNIT UNDER WHAT THE GROW NEEDS, when its entry begins (the page
+    // it is made with is drawn before): the run ends at the grow, over
+    // its budget, and its memory is the one page it was made with.
+    assert_eq!(held(PAGE + 2 * PAGE - 1), over(1));
+    // (with far less too)
+    assert_eq!(held(PAGE + 100), over(1));
+    // WHAT THE NODE KNOWS IS WHAT THE RUN HAD WHEN ITS GAS WAS LAST SET:
+    // given exactly the two pages when the entry begins, the run has
+    // three units less at the grow (the function, the constant, the
+    // operator) and the grow is granted all the same. It is over at its
+    // next call to the node, where the two pages are drawn.
+    assert_eq!(held(PAGE + 2 * PAGE), over(3));
+
+    // A CODE THE RUN CALLS DRAWS FROM THE SAME RUN: this caller (one
+    // page) calls the code above. Short of what it all needs by less
+    // than the two pages cost, the callee is entered with less than its
+    // grow needs: the run ends at the callee's grow, and the check holds
+    // the two pages its instances were made with.
+    let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(grows), METHOD));
+    let counted = 14 + ANSWERED + ACCEPTS + FRAME + 3;
+    let whole = counted + SETUP + 4 * PAGE;
+    let held = |gas: u64| claim_run_held(&chain, calls, &[], gas, draws);
+    assert_eq!(
+        held(whole + 1),
+        (
+            Ok(()),
+            Some(Run {
+                counted,
+                called: 1,
+                pages: 4
+            }),
+            1,
+            4
+        )
+    );
+    assert_eq!(held(whole - 100_000), over(2));
+
+    // WHAT A CALLER GREW BY IS DRAWN BEFORE ITS CALLEE IS GIVEN THE GAS.
+    // This caller grows by two pages itself, then calls the same code:
+    // six pages in all. Short by more than one page's cost and less than
+    // two, its own grow is granted; at its call the two pages are drawn,
+    // and the callee is entered with less than its grow needs. The check
+    // holds the caller's three pages and the one the callee was made
+    // with, and not six.
+    let grows_and_calls = stored(
+        &mut chain,
+        &with_memory(
+            "1 4",
+            "",
+            &format!("{GROW} {}", call_and_drop(&id_of(grows), METHOD)),
+        ),
+    );
+    let counted = 1 + 3 + 10 + 3 + ANSWERED + ACCEPTS + FRAME + 3;
+    let whole = counted + SETUP + 6 * PAGE;
+    let held = |gas: u64| claim_run_held(&chain, grows_and_calls, &[], gas, draws);
+    assert_eq!(
+        held(whole + 1),
+        (
+            Ok(()),
+            Some(Run {
+                counted,
+                called: 1,
+                pages: 6
+            }),
+            1,
+            6
+        )
+    );
+    assert_eq!(held(whole - 300_000), over(4));
 }
 
 /// A module of these tests whose memory is `memory`: `items`, and a

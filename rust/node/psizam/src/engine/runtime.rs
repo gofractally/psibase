@@ -7,7 +7,7 @@
 //! `wt::interrupter`. `HostContext` is what a host function is handed: the
 //! caller's store, through which it reads memory and may re-enter.
 
-use crate::engine::config::{Costs, EngineHandle, EngineOptions};
+use crate::engine::config::{claim_draws, Costs, EngineHandle, EngineOptions};
 use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
 use crate::engine::host::Import;
 use crate::engine::native_stack::on_native_stack;
@@ -363,13 +363,141 @@ fn frames_of(backtrace: Option<&WasmBacktrace>) -> Vec<Frame> {
         .collect()
 }
 
+/// What a gate of grows has been asked since it was set
+/// ([`Instance::gate_grows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Grows {
+    /// The grows it was asked to pay for: those the instance's limits and
+    /// the memory's own maximum allow.
+    pub asked: u64,
+    /// The 64 KiB pages of the grows it granted.
+    pub granted: u64,
+    /// It ended a run at a grow the run's gas did not cover.
+    pub refused: bool,
+}
+
+/// THE GATE OF AN INSTANCE'S GROWS (doc/consensus/claims-build.md, 4.1,
+/// "Memory"): where the run that holds the instance pays for memory by
+/// the page, a grow is held to the gas of the run AT THE GROW, before
+/// anything is mapped.
+///
+/// The engine asks its limiter at every grow and hands it no store, so
+/// the gas the run has left cannot be read there. The gate keeps a bound
+/// instead: `left` is what the run had left when the host last set or
+/// charged the instance's gas, less the price of the pages granted since
+/// that the host has not drawn yet (`unpaid`). While wasm runs the true
+/// remainder only falls, so the bound is never under it: A GROW THE BOUND
+/// DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends the run there. A
+/// grow the bound covers is granted and taken from the bound; the host
+/// draws its price from the real gas at its next chance
+/// ([`Instance::grown_paid`]).
+struct GrowGate {
+    /// The price of a 64 KiB page, in gas.
+    page_gas: u64,
+    left: u64,
+    unpaid: u64,
+    grows: Grows,
+}
+
+/// What a gate ends a run with: a failure of the engine's limiter, which
+/// ends the `memory.grow` as a trap does.
+#[derive(Debug)]
+struct GrowOverGas;
+
+impl std::fmt::Display for GrowOverGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the gas of the run does not cover the pages of a memory.grow")
+    }
+}
+
+impl std::error::Error for GrowOverGas {}
+
+/// A store's limiter: the limits of its instance and, where one is set,
+/// the gate of its grows.
+struct Limits {
+    store: StoreLimits,
+    gate: Option<GrowGate>,
+}
+
+impl Limits {
+    /// The host set or charged the instance's gas: `fuel` is what the run
+    /// has left.
+    fn gas_is(&mut self, fuel: u64) {
+        if let Some(gate) = &mut self.gate {
+            gate.left = fuel.saturating_sub(gate.unpaid);
+        }
+    }
+}
+
+impl wasmtime::ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // The limits first, and the memory's own maximum: a grow they
+        // refuse answers -1 as it always did, and is asked no price.
+        if !self.store.memory_growing(current, desired, maximum)?
+            || maximum.is_some_and(|maximum| desired > maximum)
+        {
+            return Ok(false);
+        }
+        let Some(gate) = &mut self.gate else {
+            return Ok(true);
+        };
+        let pages = (desired.saturating_sub(current) as u64).div_ceil(claim_draws::PAGE_BYTES);
+        gate.grows.asked += 1;
+        let price = u128::from(pages) * u128::from(gate.page_gas);
+        if price > u128::from(gate.left) {
+            // NOT -1: code could see that and go another way. The run
+            // ends here, and its host says what for (`Grows::refused`).
+            gate.grows.refused = true;
+            return Err(wasmtime::Error::new(GrowOverGas));
+        }
+        gate.left -= price as u64;
+        gate.unpaid += price as u64;
+        gate.grows.granted += pages;
+        Ok(true)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.store.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.store.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.store.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.store.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.store.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.store.memories()
+    }
+}
+
 /// What a store holds (the shim's `Data`, with the host object in place of
 /// a pointer to it).
 pub struct StoreData<T> {
     host: T,
     memory: Option<Memory>,
     native_stack: usize,
-    limits: StoreLimits,
+    limits: Limits,
     interrupt: Arc<AtomicBool>,
     instance: Option<wasmtime::Instance>,
     entries: Entries,
@@ -460,14 +588,17 @@ impl<T: 'static> Runtime<T> {
             host,
             memory: None,
             native_stack,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(limits.max_memory_bytes as usize)
-                .table_elements(limits.max_table_elements as usize)
-                .instances(1)
-                .memories(1)
-                .tables(1)
-                .trap_on_grow_failure(false)
-                .build(),
+            limits: Limits {
+                store: StoreLimitsBuilder::new()
+                    .memory_size(limits.max_memory_bytes as usize)
+                    .table_elements(limits.max_table_elements as usize)
+                    .instances(1)
+                    .memories(1)
+                    .tables(1)
+                    .trap_on_grow_failure(false)
+                    .build(),
+                gate: None,
+            },
             interrupt: Arc::new(AtomicBool::new(false)),
             instance: None,
             entries: module.0.entries,
@@ -815,6 +946,43 @@ impl<T: 'static> Instance<T> {
     /// counts no fuel.
     pub fn set_fuel(&mut self, fuel: u64) {
         let _ = self.store.set_fuel(fuel);
+        self.store.data_mut().limits.gas_is(fuel);
+    }
+
+    /// FROM HERE ON A GROW OF THIS INSTANCE'S MEMORY IS HELD TO THE GAS OF
+    /// ITS RUN ([`GrowGate`]): each 64 KiB page costs `page_gas`, and a
+    /// grow that what the run has left does not cover ends the run at the
+    /// grow, with nothing mapped ([`grows`](Self::grows) then says
+    /// `refused`). Set after the instance is made: the pages a memory is
+    /// made with are the host's to draw before.
+    pub fn gate_grows(&mut self, page_gas: u64) {
+        let left = self.store.get_fuel().unwrap_or(0);
+        self.store.data_mut().limits.gate = Some(GrowGate {
+            page_gas,
+            left,
+            unpaid: 0,
+            grows: Grows::default(),
+        });
+    }
+
+    /// What the gate of this instance's grows has been asked; nothing
+    /// where none is set.
+    pub fn grows(&self) -> Grows {
+        self.store
+            .data()
+            .limits
+            .gate
+            .as_ref()
+            .map(|gate| gate.grows)
+            .unwrap_or_default()
+    }
+
+    /// The host has drawn, from the gas of the run, the price of every
+    /// page the gate granted so far.
+    pub fn grown_paid(&mut self) {
+        if let Some(gate) = &mut self.store.data_mut().limits.gate {
+            gate.unpaid = 0;
+        }
     }
 
     /// Runs the module's start function, if it has one. It was held back
@@ -1080,11 +1248,11 @@ impl<'a, T: 'static> HostContext<'a, T> {
     pub fn charge_gas(&mut self, gas: u64) -> bool {
         match self.caller.get_fuel() {
             Ok(left) if left >= gas => {
-                let _ = self.caller.set_fuel(left - gas);
+                self.set_fuel(left - gas);
                 true
             }
             Ok(_) => {
-                let _ = self.caller.set_fuel(0);
+                self.set_fuel(0);
                 false
             }
             Err(_) => true,
@@ -1102,6 +1270,25 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// left. Nothing in an engine that counts none.
     pub fn set_fuel(&mut self, fuel: u64) {
         let _ = self.caller.set_fuel(fuel);
+        self.caller.data_mut().limits.gas_is(fuel);
+    }
+
+    /// [`Instance::grows`] of the instance that called.
+    pub fn grows(&self) -> Grows {
+        self.caller
+            .data()
+            .limits
+            .gate
+            .as_ref()
+            .map(|gate| gate.grows)
+            .unwrap_or_default()
+    }
+
+    /// [`Instance::grown_paid`] of the instance that called.
+    pub fn grown_paid(&mut self) {
+        if let Some(gate) = &mut self.caller.data_mut().limits.gate {
+            gate.unpaid = 0;
+        }
     }
 
     pub fn host_mut(&mut self) -> &mut T {

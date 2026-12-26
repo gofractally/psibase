@@ -39,7 +39,8 @@ pub struct ExecutionContext {
     /// In a counted run of verify code: how many 64 KiB pages of this
     /// code's instance the run has paid for. The pages its memory is made
     /// with are drawn before the instance is made (`new`), those it grows
-    /// by when the entry that grew it ends (`pay_grown`).
+    /// by at its next call to the node (`pay_grown_at_call`) and when the
+    /// entry that grew it ends (`pay_grown`).
     pages_paid: Cell<u64>,
     /// Made by the first call (`init`). Borrowed for as long as wasm of the
     /// service is on the stack.
@@ -500,7 +501,10 @@ impl ExecutionContext {
             if tc.fuel.get().is_some() {
                 tc.fuel.set(cx.fuel());
             }
-            let outcome = self.pay_grown(tc, cx.memory_size(), outcome.map_err(Error::from));
+            let refused = cx.grows().refused;
+            cx.grown_paid();
+            let outcome =
+                self.pay_grown(tc, cx.memory_size(), refused, outcome.map_err(Error::from));
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
             (ac, outcome)
@@ -516,8 +520,14 @@ impl ExecutionContext {
                     if tc.fuel.get().is_some() {
                         tc.fuel.set(instance.fuel());
                     }
-                    let outcome =
-                        self.pay_grown(tc, instance.memory().len(), outcome.map_err(Error::from));
+                    let refused = instance.grows().refused;
+                    instance.grown_paid();
+                    let outcome = self.pay_grown(
+                        tc,
+                        instance.memory().len(),
+                        refused,
+                        outcome.map_err(Error::from),
+                    );
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                     (ac, outcome)
                 }
@@ -556,6 +566,16 @@ impl ExecutionContext {
                             // when the gas is used. What the engine counted
                             // while it made the instance is thrown away
                             // here: it is in no count.
+                            //
+                            // WHERE THE RUN PAYS FOR MEMORY BY THE PAGE,
+                            // EVERY GROW OF THE INSTANCE IS HELD TO THE
+                            // GAS OF THE RUN, AT THE GROW (4.1, "Memory"):
+                            // set before the gas, so that the gate has
+                            // what the run has left from its first
+                            // operator on.
+                            if let Some(draws) = self.page_draws(tc) {
+                                instance.gate_grows(draws.page);
+                            }
                             if let Some(fuel) = given() {
                                 instance.set_fuel(fuel);
                             }
@@ -573,9 +593,12 @@ impl ExecutionContext {
                             if tc.fuel.get().is_some() {
                                 tc.fuel.set(instance.fuel());
                             }
+                            let refused = instance.grows().refused;
+                            instance.grown_paid();
                             let outcome = self.pay_grown(
                                 tc,
                                 instance.memory().len(),
+                                refused,
                                 outcome.map_err(Error::from),
                             );
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
@@ -601,20 +624,48 @@ impl ExecutionContext {
         (ac, outcome)
     }
 
+    /// What the node draws for a page of this code's instance, where its
+    /// run is one that pays for memory by the page.
+    fn page_draws(
+        &self,
+        tc: &TransactionContext,
+    ) -> Option<crate::transaction_context::ClaimDraws> {
+        tc.claim_draws.get().filter(|_| self.cache.is_for_claims())
+    }
+
+    /// The pages the instance's memory has now beyond those the run has
+    /// paid for, which are from here on taken as paid: how many.
+    fn grown(&self, tc: &TransactionContext, memory_bytes: usize) -> u64 {
+        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
+        let paid = self.pages_paid.get();
+        if pages <= paid {
+            return 0;
+        }
+        self.pages_paid.set(pages);
+        tc.claim_pages.set(tc.claim_pages.get() + (pages - paid));
+        pages - paid
+    }
+
     /// THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
-    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended:
-    /// for each 64 KiB page the instance's memory has now beyond those the
-    /// run has paid for, the chain's page, drawn from what the run has
-    /// left. A memory does not shrink, so its size at the end is the most
-    /// it had. A run that cannot pay is over its budget, whatever else the
-    /// entry did.
+    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended,
+    /// where they were not paid before (`pay_grown_at_call`): for each 64
+    /// KiB page the instance's memory has now beyond those the run has
+    /// paid for, the chain's page, drawn from what the run has left. A
+    /// memory does not shrink, so its size at the end is the most it had.
+    /// A run that cannot pay is over its budget, whatever else the entry
+    /// did.
     ///
-    /// Not at the `memory.grow` itself: the engine's own charge for a page
-    /// is taken before or after the grow by what its compiler sees of the
-    /// operand (4.1), and its limiter, which is asked at every grow, cannot
-    /// reach the gas. The size is read from the instance here, which hangs
-    /// on no host; the total a run is held to is the same wherever the
-    /// draw is made.
+    /// THE DRAW IS NOT MADE AT THE `memory.grow` ITSELF: the engine's own
+    /// charge for a page is taken before or after the grow by what its
+    /// compiler sees of the operand (4.1), and its limiter, which is asked
+    /// at every grow, is handed no store and cannot reach the gas. What
+    /// the limiter is given instead is what the run had left when the
+    /// node last set or charged the instance's gas
+    /// (`Instance::gate_grows`): A GROW THAT DOES NOT COVER ENDS THE RUN
+    /// AT THE GROW, before anything is mapped, and `refused` says so
+    /// here: the run is over its budget. The size is read from the
+    /// instance, which hangs on no host; the total a run is held to is
+    /// the same wherever the draw is made.
     ///
     /// `outcome`: what the entry ended with; `memory_bytes`: the size of
     /// the instance's memory now. Called after what the instance left is
@@ -623,21 +674,53 @@ impl ExecutionContext {
         &self,
         tc: &TransactionContext,
         memory_bytes: usize,
+        refused: bool,
         outcome: Result<()>,
     ) -> Result<()> {
-        let Some(draws) = tc.claim_draws.get().filter(|_| self.cache.is_for_claims()) else {
+        let Some(draws) = self.page_draws(tc) else {
             return outcome;
         };
-        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
-        let paid = self.pages_paid.get();
-        if pages <= paid {
+        let grown = self.grown(tc, memory_bytes);
+        if refused {
+            // (as `TransactionContext::draw` leaves a run that cannot pay)
+            tc.fuel.set(Some(0));
+            tc.service_abort.set(false);
+            return Err(crate::transaction_context::run_over());
+        }
+        if grown == 0 {
             return outcome;
         }
-        self.pages_paid.set(pages);
-        let grown = pages - paid;
-        tc.claim_pages.set(tc.claim_pages.get() + grown);
         tc.draw(u128::from(grown) * u128::from(draws.page))
             .and(outcome)
+    }
+
+    /// THE PAGES AN INSTANCE GREW BY ARE PAID AT ITS NEXT CALL TO THE NODE
+    /// (4.1, "Memory"), before the call is charged or looked at: so what
+    /// the call does is done on gas that has paid for them, and a code the
+    /// call enters is given what is left after them. While an instance
+    /// runs the gas is the instance's: the draw is from there. A run that
+    /// cannot pay has none from here on and is over its budget.
+    pub(crate) fn pay_grown_at_call(
+        &self,
+        tc: &TransactionContext,
+        cx: &mut HostContext<'_, NativeFunctions>,
+    ) -> Result<()> {
+        let Some(draws) = self.page_draws(tc) else {
+            return Ok(());
+        };
+        let grown = self.grown(tc, cx.memory_size());
+        if grown == 0 {
+            return Ok(());
+        }
+        cx.grown_paid();
+        let price = u128::from(grown) * u128::from(draws.page);
+        match u64::try_from(price) {
+            Ok(price) if cx.charge_gas(price) => Ok(()),
+            _ => {
+                cx.set_fuel(0);
+                Err(crate::transaction_context::run_over())
+            }
+        }
     }
 
     /// C++ `onTransferControl`: what a caller exported is what the callee
