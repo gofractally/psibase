@@ -24,6 +24,7 @@
 #include <psibase/peer_manager.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
+#include <psio/annotate.hpp>
 #include <span>
 #include <string>
 #include "close.hpp"
@@ -127,8 +128,37 @@ namespace psibase::http
          impl->close(shared_from_this());
       }
       void onLock(CloseLock&& l) override { impl->onLock(std::move(l), shared_from_this()); }
+      // THE PAYLOAD OF THIS SOCKET'S CLOSE FRAME, given by the service
+      // that owns the socket (a send with WebSocketFlags::close; the
+      // contract is beside the flag, in psibase/WebSocket.hpp). It is
+      // checked and kept, and nothing else happens: no message is queued
+      // and the socket is not closed here. The frame is written when the
+      // socket is closed (startClose), after every message the socket has
+      // accepted. A second payload replaces the first. The node's own code
+      // and reason (uiTooSlow) are written in place of the service's
+      // whenever the node has set them by then.
+      void keepClosePayload(std::span<const char> payload)
+      {
+         if (payload.size() < 2)
+            abortMessage(closePayloadHasNoCode);
+         const auto code =
+             static_cast<std::uint16_t>((static_cast<unsigned char>(payload[0]) << 8) |
+                                        static_cast<unsigned char>(payload[1]));
+         if (code < minServiceCloseCode || code > maxServiceCloseCode)
+            abortMessage(closeCodeIsNotAServices);
+         const auto reason = payload.subspan(2);
+         if (reason.size() > maxCloseReason || !psio::utf8_spec::validate(reason).ok())
+            abortMessage(closeReasonIsNotText);
+         std::lock_guard l{mutex};
+         serviceClose = ServiceClose{code, std::string{reason.begin(), reason.end()}};
+      }
       void send(Writer&, std::span<const char> data, std::uint32_t flags) override
       {
+         if (flags == WebSocketFlags::close)
+         {
+            keepClosePayload(data);
+            return;
+         }
          if (flags != WebSocketFlags::binary && flags != WebSocketFlags::text)
             abortMessage("Invalid websocket flags: " + std::to_string(flags));
          std::vector<char> copy(data.begin(), data.end());
@@ -564,6 +594,14 @@ namespace psibase::http
       std::string closeReason;
       // And the code that goes with it, if the socket has one of its own
       std::optional<boost::beast::websocket::close_code> uiCloseCode;
+      // What the service that owns the socket gave for its close frame
+      // (keepClosePayload). Guarded by the mutex.
+      struct ServiceClose
+      {
+         std::uint16_t code;
+         std::string   reason;
+      };
+      std::optional<ServiceClose> serviceClose;
       //
       std::function<void(const std::error_code&, std::vector<char>&&)> readCallback;
    };
@@ -702,6 +740,14 @@ namespace psibase::http
          boost::beast::websocket::close_reason reason{code};
          {
             std::lock_guard l{self->mutex};
+            // What the socket's service gave for this frame
+            if (self->serviceClose)
+            {
+               reason.code   = self->serviceClose->code;
+               reason.reason = self->serviceClose->reason;
+            }
+            // ... unless the node closes the socket for a reason of its
+            // own: then the node's is what the client is told
             if (!self->closeReason.empty())
                reason.reason = self->closeReason;
             if (self->uiCloseCode)
