@@ -296,7 +296,10 @@ fn what_the_stored_checkers_use() {
     };
     let bls_secret = SecretKey::key_gen(&[1u8; 32], &[]).unwrap();
     let bls_key = bls_secret.sk_to_pk().compress().to_vec();
-    let bls_proof = bls_secret.sign(&HASH, SIGNATURE_TAG, &[]).compress().to_vec();
+    let bls_proof = bls_secret
+        .sign(&HASH, SIGNATURE_TAG, &[])
+        .compress()
+        .to_vec();
     let who = account("alice");
     let mut possessed = who.value.to_le_bytes().to_vec();
     possessed.extend_from_slice(&bls_key);
@@ -386,7 +389,9 @@ fn what_the_stored_checkers_use() {
         let instantiate = median(&mut timed, |check| check.instantiate);
         let start = median(&mut timed, |check| check.start);
         let end = median(&mut timed, |check| check.end);
-        let run = median(&mut timed, |check| check.time - check.instantiate - check.start);
+        let run = median(&mut timed, |check| {
+            check.time - check.instantiate - check.start
+        });
         for check in &timed {
             assert_eq!(check.gas, cold.gas, "{}", line.name);
         }
@@ -430,7 +435,10 @@ fn what_the_stored_checkers_use() {
     // keys over other hashes, each accepted. What a signer is told a
     // check needs has to cover the largest, not the one check above.
     let other_hash = |seed: u8| -> [u8; 32] {
-        std::array::from_fn(|i| seed.wrapping_mul(31).wrapping_add((i as u8).wrapping_mul(7)))
+        std::array::from_fn(|i| {
+            seed.wrapping_mul(31)
+                .wrapping_add((i as u8).wrapping_mul(7))
+        })
     };
     let mut spread = Vec::new();
     for (name, named, keys) in [("K1", k1, 32u8), ("R1", r1, 32), ("BLS", bls, 8)] {
@@ -495,7 +503,10 @@ fn what_the_stored_checkers_use() {
     // by this test.
     let told = psibase::claim_gas::SIGNATURE_CHECK;
     let need = |most: u64| most + 501;
-    assert!(told >= need(spread[0].1) && told >= need(spread[1].1), "{told}");
+    assert!(
+        told >= need(spread[0].1) && told >= need(spread[1].1),
+        "{told}"
+    );
     println!(
         "a signature check is told as {told}: K1 needs {}, R1 {}, BLS {} ({:.1} times what is told)",
         need(spread[0].1),

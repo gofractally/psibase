@@ -1141,8 +1141,7 @@ mod tests {
         }
 
         fn member(&self, name: &str) -> &Json {
-            self.get(name)
-                .unwrap_or_else(|| panic!("no member {name}"))
+            self.get(name).unwrap_or_else(|| panic!("no member {name}"))
         }
 
         fn text(&self) -> &str {
@@ -1248,7 +1247,10 @@ mod tests {
                    (drop (i32.const 0)) unreachable))"#,
         )
         .unwrap();
-        assert_eq!(gas_runs(every_operator(), &trap, 0, &[100]), [(false, 100 - 4)]);
+        assert_eq!(
+            gas_runs(every_operator(), &trap, 0, &[100]),
+            [(false, 100 - 4)]
+        );
         assert_eq!(gas_runs(engine, &trap, 0, &[100]), [(false, 100 - 2)]);
     }
 
@@ -1327,7 +1329,10 @@ mod tests {
             }
             // (limits on both sides of what the call uses)
             assert!(limits_held >= 11, "{name}");
-            assert!(said.contains_key(&uses) && said.contains_key(&(uses + 2)), "{name}");
+            assert!(
+                said.contains_key(&uses) && said.contains_key(&(uses + 2)),
+                "{name}"
+            );
         }
     }
 
