@@ -287,6 +287,45 @@ pub fn hold_checker_code(code: &crate::CodeRow) {
     );
 }
 
+/// THE ONE FORM OF A KEY, for telling whether two keys are the same key.
+///
+/// A key of a type the table knows has two forms that its verifiers take:
+/// its point uncompressed (04 || X || Y) or compressed (02 or 03, by whether
+/// Y is even or odd, then X). They are other bytes and the same key. This
+/// answers the DER SubjectPublicKeyInfo with the point compressed: `spki`
+/// itself where its point is compressed already, and the same key rebuilt
+/// around 02 or 03 || X where its point is uncompressed.
+///
+/// Anything else is answered as it is: bytes that are no key of a known
+/// type, and a point in a form the verifiers refuse (the hybrid form).
+/// There is no curve arithmetic here, and whether the point is on the curve
+/// is not examined: 04 || X || Y that is no point is given the form of the
+/// key with that X and a Y of that parity. No proof can be made for such
+/// bytes, so the only effect is that they are taken for that key.
+///
+/// Whoever stores a key keeps the bytes it was given; this is for
+/// comparing.
+pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
+    let Some((key_type, point)) = KEY_TYPES
+        .into_iter()
+        .find_map(|t| ec_point(spki, t).map(|point| (t, point)))
+    else {
+        return spki.to_vec();
+    };
+    let coordinate = key_type.coordinate_size();
+    if point.len() != 1 + 2 * coordinate || point[0] != 0x04 {
+        return spki.to_vec();
+    }
+    let algorithm = key_type.algorithm();
+    let mut key = Vec::with_capacity(2 + algorithm.len() + 3 + 1 + coordinate);
+    key.extend_from_slice(&[0x30, (algorithm.len() + 3 + 1 + coordinate) as u8]);
+    key.extend_from_slice(algorithm);
+    key.extend_from_slice(&[0x03, (1 + coordinate + 1) as u8, 0x00]);
+    key.push(0x02 | (point[2 * coordinate] & 1));
+    key.extend_from_slice(&point[1..1 + coordinate]);
+    key
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +448,56 @@ mod tests {
             VERIFY_384,
             &spki(KeyType::Secp256r1, &point)
         ));
+    }
+
+    /// The one form of a key: the uncompressed point becomes 02 or 03 by
+    /// the parity of Y, then X, for every type of key; everything else is
+    /// answered as it is.
+    #[test]
+    fn a_key_in_either_form_has_one_compressed_form() {
+        for key_type in KEY_TYPES {
+            let size = key_type.coordinate_size();
+            let x: Vec<u8> = (1..=size as u8).collect();
+            for (last, prefix) in [(0x10u8, 0x02u8), (0x11, 0x03), (0x00, 0x02), (0xff, 0x03)] {
+                let mut y = vec![0x55; size];
+                y[size - 1] = last;
+                let uncompressed = [&[0x04][..], &x, &y].concat();
+                let compressed = [&[prefix][..], &x].concat();
+                let wide = spki(key_type, &uncompressed);
+                let narrow = spki(key_type, &compressed);
+                assert_eq!(compressed_key(&wide), narrow);
+                // (a key of the same type, as its verifiers require it)
+                assert_eq!(super::key_type(&narrow), Some(key_type));
+                assert_eq!(compressed_key(&narrow), narrow);
+                // The hybrid form, which the verifiers refuse, is left
+                for hybrid in [0x06, 0x07] {
+                    let mut point = uncompressed.clone();
+                    point[0] = hybrid;
+                    let key = spki(key_type, &point);
+                    assert_eq!(compressed_key(&key), key);
+                }
+            }
+            // Another X is another key, whatever Y
+            let mut other = vec![0x04];
+            other.extend_from_slice(&vec![0x77; 2 * size]);
+            let mut same_y = vec![0x04];
+            same_y.extend_from_slice(&x);
+            same_y.extend_from_slice(&vec![0x77; size]);
+            assert_ne!(
+                compressed_key(&spki(key_type, &other)),
+                compressed_key(&spki(key_type, &same_y))
+            );
+        }
+        // Bytes that are no key of a known type
+        for bytes in [&b""[..], &[0x30], &[0u8; 91], b"-----BEGIN PUBLIC KEY-----"] {
+            assert_eq!(compressed_key(bytes), bytes);
+        }
+        // (one byte more than a key)
+        let mut point = vec![0x04];
+        point.extend_from_slice(&[0x11; 64]);
+        let mut trailing = spki(KeyType::Secp256k1, &point);
+        trailing.push(0);
+        assert_eq!(compressed_key(&trailing), trailing);
     }
 
     #[test]
