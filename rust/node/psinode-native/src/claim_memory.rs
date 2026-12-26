@@ -128,9 +128,8 @@ impl Entry {
     }
 }
 
-/// The memory. A node has one ([`remember`], [`recall`], [`holds`],
-/// [`forget`]); it is a type so that its rules can be asked of one that
-/// is nobody else's.
+/// The memory. A node has one (`remember_run`, [`recall`], [`holds`]); it
+/// is a type so that its rules can be asked of one that is nobody else's.
 #[derive(Default)]
 pub struct ClaimMemory {
     runs: HashMap<Checksum256, Entry>,
@@ -320,9 +319,21 @@ fn memory() -> MutexGuard<'static, ClaimMemory> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// [`ClaimMemory::remember`], of the process's memory.
-pub fn remember(token: &Checksum256, run: Run, called: Option<&[Called]>) {
+/// WHAT A PRE-CHECK THAT ACCEPTED LEAVES: [`ClaimMemory::remember`], of the
+/// process's memory. THE ONE WAY A RUN COMES TO BE REMEMBERED IN A NODE
+/// (`run_queue::run_action`, for the run it has just made). Not public:
+/// nothing outside this crate can put a run here, and a run that is here
+/// is priced in place of a run at a block.
+pub(crate) fn remember_run(token: &Checksum256, run: Run, called: Option<&[Called]>) {
     memory().remember(token, run, called);
+}
+
+/// A TEST'S DOOR: plants a run in the process's memory, as if a pre-check
+/// had left it. Behind the crate's feature `testing`, which no build of
+/// the node has (the crate's manifest; tests/node_build_features.rs).
+#[cfg(any(test, feature = "testing"))]
+pub fn remember(token: &Checksum256, run: Run, called: Option<&[Called]>) {
+    remember_run(token, run, called);
 }
 
 /// [`ClaimMemory::recall`], of the process's memory. The state is asked
@@ -344,8 +355,11 @@ pub fn holds() -> Holds {
     memory().holds()
 }
 
-/// Forgets every pre-check this process remembers: what a node that is
-/// started again remembers.
+/// A TEST'S DOOR: forgets every pre-check this process remembers, which is
+/// what a node that is started again remembers. Behind the crate's feature
+/// `testing`, as [`remember`] is: a node drops what it remembers only where
+/// the memory starts over at one of its bounds ([`ClaimMemory::remember`]).
+#[cfg(any(test, feature = "testing"))]
 pub fn forget() {
     memory().forget();
 }

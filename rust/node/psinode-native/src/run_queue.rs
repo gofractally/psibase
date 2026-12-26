@@ -615,7 +615,7 @@ pub fn run_action(
     // a call and the codes it called (`claim_memory`).
     if let (Some(run), Ok(token)) = (run, &token) {
         let called = calls.as_ref().map(|calls| calls.called.as_slice());
-        crate::claim_memory::remember(token, run, called);
+        crate::claim_memory::remember_run(token, run, called);
     }
     ActionResult { trace, token }
 }

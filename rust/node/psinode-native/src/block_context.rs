@@ -202,8 +202,11 @@ pub struct ProofsChecked {
 /// remember stands for nothing, and the claim is run. The node's own
 /// matter: nothing of it leaves the process.
 ///
-/// This door remembers what the pre-check that left `token` used, of a
-/// run that MADE NO CALL.
+/// A TEST'S DOOR: remembers what the pre-check that left `token` used, of
+/// a run that MADE NO CALL, as if this node had made that run. Behind the
+/// crate's feature `testing`, which no build of the node has: a node
+/// remembers a run only by making it (`claim_memory::remember_run`).
+#[cfg(any(test, feature = "testing"))]
 pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
     crate::claim_memory::remember(token, run, None);
 }
@@ -286,9 +289,11 @@ fn check_no_claim_budget(budget: u16) -> std::result::Result<(), psibase::claim_
     psibase::claim_gas::run_limit(psibase::claim_gas::DEFAULT_PAIR, budget, 0).map(|_| ())
 }
 
-/// Forgets every pre-check this process remembers: what a node that is
-/// started again remembers. Every claim is then run where it is checked,
-/// whatever token comes with it.
+/// A TEST'S DOOR: forgets every pre-check this process remembers, which is
+/// what a node that is started again remembers. Every claim is then run
+/// where it is checked, whatever token comes with it. Behind the crate's
+/// feature `testing`, which no build of the node has.
+#[cfg(any(test, feature = "testing"))]
 pub fn forget_claim_runs() {
     crate::claim_memory::forget();
 }

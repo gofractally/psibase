@@ -2876,6 +2876,7 @@ dependencies = [
  "p256",
  "psibase",
  "psinode-difftest",
+ "psinode-native",
  "psinode-storage",
  "psinode-vault",
  "psio",
