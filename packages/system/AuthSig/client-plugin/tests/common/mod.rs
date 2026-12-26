@@ -13,6 +13,15 @@
 //! of that file. Its one reader is the crate `auth-sig-record`, which its
 //! own tests hold to the service's bytes (`ui-changed.json`).
 //!
+//! THE NODE'S LIST OF CHECKERS is what the test gives the host
+//! ([`Host::checker_list`]; [`checker_list`] writes one by its layout).
+//! Its one reader is held to its own file elsewhere (`tests/checkers.rs`).
+//!
+//! A LIVE QUERY is prepared here as a view has it prepared when it is
+//! built ([`Prepared`]), opened by a view ([`Host::watch`]) or by whoever
+//! the test says ([`Host::open`]), and its items are kept by its request
+//! ([`Host::item`]).
+//!
 //! ONE HOST A TEST. What the plugin holds is the plugin's own (a test has
 //! a thread, and so a plugin, of its own); a second host in one test would
 //! meet what the first left.
@@ -211,6 +220,23 @@ pub fn changed(account: &str) -> Vec<u8> {
     body(SERVICE, UI | CHANGED, &named(account))
 }
 
+// --------------------------------------------------- the node's checkers
+
+/// A node's list of checkers, written by its layout: for each entry the
+/// account's number, least significant byte first, and the 8 bytes of the
+/// id of the code it holds (here as hex), 16 bytes an entry and nothing
+/// else.
+pub fn checker_list(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (account, code_id) in entries {
+        out.extend(number(account).to_le_bytes());
+        let id = unhex(code_id);
+        assert_eq!(id.len(), 8, "an id is 8 bytes: {code_id}");
+        out.extend(id);
+    }
+    out
+}
+
 // ------------------------------------------------------------ the host
 
 /// What the node says to a request of the service's query side.
@@ -263,6 +289,9 @@ pub struct Host {
     pub queries: Vec<Vec<u8>>,
     /// How often the plugin asked for the node's list of checkers.
     pub checkers: usize,
+    /// What the node answers then: the bytes of its list (empty: the chain
+    /// has no checker of keys).
+    pub checker_list: Vec<u8>,
     /// How often the plugin asked the host for a pause.
     pub pauses: usize,
     /// Every other request to the host, by method.
@@ -418,7 +447,7 @@ impl Host {
                     }
                     (None, "key_checkers") => {
                         self.checkers += 1;
-                        psio::to_pssz(&Vec::<u8>::new())
+                        psio::to_pssz(&self.checker_list)
                     }
                     (None, "sleep") => {
                         self.pauses += 1;
@@ -558,10 +587,30 @@ impl Host {
         self.call_on(SERVICE, VIEW, method, body)
     }
 
+    /// Opens a live query, as `from` on a chain of requests that
+    /// `origin`'s view started. Its number: see `items`, `ended`,
+    /// `withdraw`.
+    pub fn open(&mut self, origin: &str, from: &str, query: Vec<u8>) -> u64 {
+        self.send(origin, from, "live", psio::to_pssz(&(query,)))
+    }
+
+    /// auth-sig's own view opens a live query, with these values of its
+    /// parameters (JSON).
+    pub fn watch(&mut self, query: &Prepared, values: &str) -> u64 {
+        self.open(SERVICE, VIEW, query.request(values))
+    }
+
     /// The items the live query `request` was answered with since last asked.
     pub fn items(&mut self, request: u64) -> Vec<Live> {
         self.serve();
         self.items.remove(&request).unwrap_or_default()
+    }
+
+    /// The one item that came since last asked.
+    pub fn item(&mut self, request: u64) -> Live {
+        let mut items = self.items(request);
+        assert_eq!(items.len(), 1, "one answer: {items:?}");
+        items.remove(0)
     }
 
     /// Why the live query ended, if it has.
@@ -584,5 +633,64 @@ impl Host {
             plugin,
         );
         self.serve();
+    }
+}
+
+// ------------------------------------------------------- a prepared query
+
+/// A query prepared against the schema the plugin answers by, as a view
+/// has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        // (The schema as the plugin publishes it. Until its file is
+        // written, from the plugin itself.)
+        let (bytes, _hash) =
+            psio::graphql::service::published_schema::<auth_sig_client_plugin::query::Root>()
+                .expect("the plugin's schema");
+        let schema = psio::graphql::GqlSchema::from_bytes(&bytes).expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes, with these values of its parameters (JSON).
+    pub fn request(&self, values: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(values).unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> Value {
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The data an answer says: each field of the root by its name; a
+    /// field that failed is null.
+    pub fn data(&self, answer: &[u8]) -> Value {
+        self.read(answer)["data"].clone()
+    }
+
+    /// Why the first field that failed did, if any did.
+    pub fn failure(&self, answer: &[u8]) -> Option<String> {
+        self.read(answer)["errors"][0]["message"]
+            .as_str()
+            .map(str::to_string)
     }
 }

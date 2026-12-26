@@ -117,7 +117,7 @@ fn the_sign_in_follows_the_service_with_the_request_for_the_own_record() {
     assert_eq!(picture::list(List::Accounts), Held::Nothing);
     assert_eq!(picture::list(List::Waiting), Held::Nothing);
     assert_eq!(
-        picture::to_read(&Part::ALL),
+        picture::to_read(&Part::SIGNED_IN),
         [Part::Accounts, Part::Waiting]
     );
 
@@ -172,7 +172,7 @@ fn a_list_is_read_when_it_is_first_asked_for_and_never_because_time_passed() {
         [(number("grace"), 0), (number("frank"), 2)]
     );
     assert_eq!(picture::list(List::Waiting), Held::Read(waits));
-    assert!(picture::to_read(&Part::ALL).is_empty());
+    assert!(picture::to_read(&Part::SIGNED_IN).is_empty());
     assert_eq!(host.pauses, 0);
 }
 
@@ -310,10 +310,10 @@ fn an_event_that_names_another_account_has_both_lists_read_again_and_not_the_own
     let block = host.next_block(vec![changed("heidi"), changed("grace"), changed("frank")]);
     assert!(host.read_since().is_empty());
     assert_eq!(
-        picture::to_read(&Part::ALL),
+        picture::to_read(&Part::SIGNED_IN),
         [Part::Accounts, Part::Waiting]
     );
-    assert_eq!(host.ensure(&Part::ALL), Some(true));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(true));
     assert_eq!(
         host.read_since(),
         [at(&accounts, block), at(&waiting, block)]
@@ -330,7 +330,7 @@ fn an_event_that_names_another_account_has_both_lists_read_again_and_not_the_own
     // An account that is in what is held: both lists again (it may have
     // left the one and not the other).
     let block = host.next_block(vec![changed("grace")]);
-    assert!(host.ensure(&Part::ALL).is_some());
+    assert!(host.ensure(&Part::SIGNED_IN).is_some());
     assert_eq!(
         host.read_since(),
         [at(&accounts, block), at(&waiting, block)]
@@ -338,8 +338,8 @@ fn an_event_that_names_another_account_has_both_lists_read_again_and_not_the_own
 
     // An event that names pat itself: the own record, and no list.
     let block = host.next_block(vec![changed("pat")]);
-    assert_eq!(picture::to_read(&Part::ALL), [Part::Own]);
-    assert!(host.ensure(&Part::ALL).is_some());
+    assert_eq!(picture::to_read(&Part::SIGNED_IN), [Part::Own]);
+    assert!(host.ensure(&Part::SIGNED_IN).is_some());
     assert_eq!(host.read_since(), [at(&own, block)]);
 }
 
@@ -354,10 +354,10 @@ fn an_event_that_names_another_account_has_both_lists_read_again_and_not_the_own
 #[test]
 fn while_the_events_are_not_followed_nothing_is_read_and_following_that_begins_reads_once() {
     let (mut host, [own, accounts, waiting]) = pat();
-    assert!(host.ensure(&Part::ALL).is_some());
+    assert!(host.ensure(&Part::SIGNED_IN).is_some());
     host.read_since();
     assert!(picture::followed());
-    let held_as_of = picture::as_of(&Part::ALL);
+    let held_as_of = picture::as_of(&Part::SIGNED_IN);
 
     // The connection is lost. The next subscription is asked for at once,
     // and the host holds it.
@@ -366,7 +366,7 @@ fn while_the_events_are_not_followed_nothing_is_read_and_following_that_begins_r
     assert!(!picture::followed());
     assert_eq!((host.subscriptions.len(), host.pauses), (2, 0));
     assert_eq!(host.subscriptions[1].1, own);
-    assert_eq!(host.ensure(&Part::ALL), Some(false));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
 
     // The node is full: it answers, and ends.
     for round in 0..3 {
@@ -375,10 +375,10 @@ fn while_the_events_are_not_followed_nothing_is_read_and_following_that_begins_r
         host.end_subscription(kind::NO_PLACE);
         assert!(!picture::followed());
         assert_eq!(host.subscriptions.len(), 3 + round);
-        assert_eq!(host.ensure(&Part::ALL), Some(false));
+        assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
     }
     assert!(host.read_since().is_empty());
-    assert_eq!(picture::as_of(&Part::ALL), held_as_of);
+    assert_eq!(picture::as_of(&Part::SIGNED_IN), held_as_of);
     assert_eq!(host.pauses, 0);
 
     // The node has a place: its answer, and then its events.
@@ -390,15 +390,15 @@ fn while_the_events_are_not_followed_nothing_is_read_and_following_that_begins_r
     assert!(picture::followed());
     assert_eq!(picture::as_of(&[Part::Own]), from);
     assert_eq!(
-        picture::to_read(&Part::ALL),
+        picture::to_read(&Part::SIGNED_IN),
         [Part::Accounts, Part::Waiting]
     );
-    assert!(host.ensure(&Part::ALL).is_some());
+    assert!(host.ensure(&Part::SIGNED_IN).is_some());
     assert_eq!(host.read_since(), [at(&accounts, from), at(&waiting, from)]);
 
     // And then nothing, as before.
     host.next_block(vec![]);
-    assert_eq!(host.ensure(&Part::ALL), Some(false));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
     assert!(host.read_since().is_empty());
 }
 
@@ -468,7 +468,7 @@ fn a_subscription_the_host_fails_as_a_guests_is_not_asked_again_and_nothing_is_f
     assert_eq!((host.subscriptions.len(), host.pauses), (2, 0));
     assert!(!picture::followed());
     assert!(host.read_since().is_empty());
-    assert_eq!(host.ensure(&Part::ALL), Some(false));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
     assert!(host.read_since().is_empty());
 }
 
@@ -480,10 +480,10 @@ fn a_subscription_the_host_fails_as_a_guests_is_not_asked_again_and_nothing_is_f
 #[test]
 fn when_the_chain_went_another_way_all_that_is_held_is_read_again() {
     let (mut host, [own, accounts, waiting]) = pat();
-    assert!(host.ensure(&Part::ALL).is_some());
+    assert!(host.ensure(&Part::SIGNED_IN).is_some());
     host.read_since();
-    assert_eq!(picture::as_of(&Part::ALL), 40);
-    assert!(picture::to_read(&Part::ALL).is_empty());
+    assert_eq!(picture::as_of(&Part::SIGNED_IN), 40);
+    assert!(picture::to_read(&Part::SIGNED_IN).is_empty());
 
     // The chain as it is now is three blocks shorter, and on it nobody
     // has named pat.
@@ -493,17 +493,17 @@ fn when_the_chain_went_another_way_all_that_is_held_is_read_again() {
     host.answers(&accounts, page(List::Accounts, NO_ACCOUNT));
     host.answers(&waiting, page(List::Waiting, NOTHING_WAITS));
     assert!(!picture::followed());
-    assert_eq!(picture::to_read(&Part::ALL), Part::ALL);
+    assert_eq!(picture::to_read(&Part::SIGNED_IN), Part::SIGNED_IN);
 
-    assert_eq!(host.ensure(&Part::ALL), Some(true));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(true));
     assert_eq!(
         host.read_since(),
         [now(&own), now(&accounts), now(&waiting)]
     );
     assert_eq!(picture::list(List::Accounts), Held::Read(vec![]));
     assert_eq!(picture::list(List::Waiting), Held::Read(vec![]));
-    assert_eq!(picture::as_of(&Part::ALL), 38);
-    assert!(picture::to_read(&Part::ALL).is_empty());
+    assert_eq!(picture::as_of(&Part::SIGNED_IN), 38);
+    assert!(picture::to_read(&Part::SIGNED_IN).is_empty());
 }
 
 /// THE FAULTS THIS CATCHES: an answer of an earlier block put over what is
@@ -578,14 +578,14 @@ fn a_read_that_fails_is_held_as_the_failure_until_something_has_it_read_again() 
     // Neither is asked again because it is asked for, or because blocks pass.
     for _ in 0..3 {
         host.next_block(vec![]);
-        assert_eq!(host.ensure(&Part::ALL), Some(false));
+        assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
     }
     assert!(host.read_since().is_empty());
 
     // Whoever knows that it may be otherwise now marks it: read once.
     host.answers(&waiting, page(List::Waiting, WAITING));
     picture::stale(&[Part::Waiting], 0);
-    assert_eq!(host.ensure(&Part::ALL), Some(true));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(true));
     assert_eq!(host.read_since(), [now(&waiting)]);
     assert_eq!(
         picture::list(List::Waiting),
@@ -596,7 +596,7 @@ fn a_read_that_fails_is_held_as_the_failure_until_something_has_it_read_again() 
     // And so does an event that names an account.
     host.answers(&accounts, page(List::Accounts, ALL_ON_ONE_PAGE));
     let block = host.next_block(vec![changed("grace")]);
-    assert_eq!(host.ensure(&Part::ALL), Some(true));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(true));
     assert_eq!(
         host.read_since(),
         [at(&accounts, block), at(&waiting, block)]
@@ -614,7 +614,7 @@ fn with_nobody_signed_in_nothing_is_followed_and_nothing_is_asked() {
     let mut host = Host::held("", &[]);
     assert!(host.subscriptions.is_empty());
     assert!(!picture::followed());
-    assert_eq!(host.ensure(&Part::ALL), Some(false));
+    assert_eq!(host.ensure(&Part::SIGNED_IN), Some(false));
     assert!(host.reads.is_empty() && host.queries.is_empty() && host.other.is_empty());
     assert_eq!(picture::own(), Held::Nothing);
 }
