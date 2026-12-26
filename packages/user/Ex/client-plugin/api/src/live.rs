@@ -557,6 +557,32 @@ shape! {
 }
 
 shape! {
+    /// WHAT A LOAN HAS WON OR LOST, at the pool's price now (its quote
+    /// reserve over its base reserve), in atoms of the market's QUOTE
+    /// token: `amount`, a loss where `loss` is true. It is of WHAT WAS
+    /// BORROWED AND HAS TRADED, by the exchange's own record of the loan
+    /// (`Owes.borrowed`, `Owes.cost`): what the borrowed funds bought, at
+    /// the price now, less the loan (one who owes the quote token); what
+    /// they were sold for, less what buying the loan back costs at the
+    /// price now (one who owes the base token). THE INTEREST SO FAR IS
+    /// COUNTED IN, as owed: `interest`, atoms of the token owed. THE FEE OF
+    /// CLOSING IS NOT, nor what the closing trade would move the price.
+    /// WHAT OF THE LOAN STILL WAITS IN AN ORDER HAS WON OR LOST NOTHING
+    /// and is left out (what the person's waiting margin orders hold of
+    /// the token owed is taken to be the loan's first). What the person's
+    /// own funds bought in the same orders is not a loan and not in it.
+    /// `ppm`: `amount` in millionths of the quote side of what traded
+    /// (what was borrowed, or what the borrowed was sold for), rounded
+    /// down; 4,294,967,295 stands for that and anything over it.
+    pub struct Profit {
+        pub amount: u64,
+        pub loss: bool,
+        pub ppm: u32,
+        pub interest: u64,
+    }
+}
+
+shape! {
     /// WHAT THE PERSON OWES in a market, as of `asOf` (the chain's time of
     /// the newest event heard of the market: nothing here reads a clock,
     /// and in a silent market the figures stand still). `amount`: what is
@@ -589,7 +615,12 @@ shape! {
     /// times): the largest figure in the 1.25's place with which that
     /// same test of the service still holds, so `holds` is `level` being
     /// at or over the market's `openMarginPpm`. Rounded down; 4,294,967,295
-    /// stands for that and anything over it.
+    /// stands for that and anything over it. `near`: THE LEVEL IS NEAR
+    /// WHERE A COVER IS FORCED: in the lowest third of the way from 1.00
+    /// times (the cover's own test is the level's with 1.00 in the 1.25's
+    /// place) up to the market's `openMarginPpm`; with 1.25, under 1.0833.
+    /// `profit`: what the loan has won or lost at the pool's price now;
+    /// null: nothing of it has traded yet, or the pool has no price.
     pub struct Owes {
         pub token: u32,
         pub amount: u64,
@@ -607,6 +638,8 @@ shape! {
         pub as_of: u32,
         pub details: OwesDetails,
         pub level: u32,
+        pub near: bool,
+        pub profit: Option<Profit>,
     }
 }
 

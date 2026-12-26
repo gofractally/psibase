@@ -609,15 +609,24 @@ export type MarginMarket = { market: MarketId; open: boolean; open_margin_ppm: P
  * market's figure is exactly where the service refuses: the page never works a level out. 4,294,967,295 stands for
  * itself and anything over. (A quote's `level_after` is against the pool before the order's own trade, a position's
  * `level` against the pool the trade left: the two differ a little.)
- * NOT THE PLUGIN'S YET (the dummy hooks say them; absent: nothing is drawn): `near`, that the price is near the
- * forced-cover price; `profit`, what the position has won or lost at the price now, quote atoms, and of what it cost
- * in millionths (`Features.profit`).
+ * `near`: THE LEVEL IS NEAR WHERE A COVER IS FORCED, the plugin's word (the lowest third of the way from 1.00x up to
+ * the market's figure; with 1.25x, under 1.0833x). `profit` (drawn where `Features.profit` is on): WHAT THE LOAN HAS
+ * WON OR LOST, the plugin's figure (`Profit`); null: nothing of the loan has traded yet. (Absent, in a row a test
+ * makes by hand: nothing is drawn for either.)
  */
 export type Owes = {
     token: TokenId; amount: Quantity; collateral_token: TokenId; collateral: Quantity; rate_ppm: Ppm; interest_day: Quantity;
     at: Pair | null; in_a_day: Pair | null; due_at: Time | null; holds: boolean; borrowed: Quantity; cost: Quantity; entry: Ratio | null; as_of: Time;
-    level: Ppm; near?: boolean; profit?: { amount: bigint; ppm: number } | null;
+    level: Ppm; near?: boolean; profit?: Profit | null;
 }; // prettier-ignore
+/**
+ * WHAT A LOAN HAS WON OR LOST at the pool's price now, as the plugin says it: `amount`, atoms of the market's quote
+ * token, a loss where `loss`; `ppm`: the same in millionths of the quote side of what traded, cut. It is of what was
+ * borrowed and has traded: what the borrowed funds bought at the price now less the loan, or what they were sold for
+ * less what buying the loan back costs now. THE INTEREST SO FAR IS COUNTED IN (`interest`, atoms of the token owed);
+ * THE FEE OF CLOSING IS NOT. What of the loan still waits in an order has won or lost nothing and is left out.
+ */
+export type Profit = { amount: Quantity; loss: boolean; ppm: Ppm; interest: Quantity };
 /**
  * The person's margin account of one market. `held`: its two balances, AS THE WALLET SAYS THEM (live; never a figure
  * kept by the page). `in_orders`, `claimable`: what the person's margin orders of the market hold and can collect.

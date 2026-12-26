@@ -228,10 +228,14 @@ exactly this on its own chain, and says which of the two it had to do).
 - OF STAGE 2 (margin and lending): AN ORDER TO LEND. The service refuses
   it (`bad kind`): the pool lends, and whoever holds a market's shares is
   the lender. Nor the gradual pool exit (`setOpen` with its bit: `not
-  built`), a stop on a margin position, a position's profit or loss. The
-  page keeps these for its mock-up alone, behind switches that are off
-  on a network (`Features`, `ui/src/hooks.ts`: `stage2`, `lending`,
-  `margin_stops`, `profit`). BUILT of the stage, and closed on a network
+  built`), a stop on a margin position. The page keeps these for its
+  mock-up alone, behind switches that are off on a network (`Features`,
+  `ui/src/hooks.ts`: `stage2`, `lending`, `margin_stops`). WHAT A LOAN
+  HAS WON OR LOST the client plugin says (`Owes.profit`: of what was
+  borrowed and has traded, at the pool's price, the interest so far
+  counted in, the fee of closing not; `client-plugin/CONTRACT-NOTES.md`
+  26) and the terminal view shows; on the page the figure is still
+  behind its switch (`profit`). BUILT of the stage, and closed on a network
   until `ex` opens it ("Opening margin on a network", above; with the
   bits closed every action answers as before, and a margin action
   `margin not open`): a market's price clock and the

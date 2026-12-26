@@ -152,6 +152,22 @@ describe("a position, on a network", () => {
         expect((document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled).toBe(!owes.holds);
     });
 
+    it("a loan the plugin says is near its forced cover is marked so behind its level, in its row and in the form's head, and its forced-cover price stands in the warning's ink; one the plugin says is only under the market's figure says that, in plain ink", async () => {
+        // (the plugin's answer of the play, with the plugin's words of a level low down: `near`, and `holds` false with it)
+        const near: Position = { ...position, owes: { ...owes, level: 1_050_000, holds: false, near: true } }, under: Position = { ...near, owes: { ...near.owes!, near: false } }; // prettier-ignore
+        const row = () => [document.querySelector(".pos")!.getAttribute("data-standing"), text(".pos .plevel .tag"), document.querySelector(".pos [data-liq]")!.className];
+        const rows = await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[near]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect(row()).toEqual(["near", "▲ Near liq. price", "warnink"]);
+        await rows.again((m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect(row()).toEqual(["under", "Under " + times(side.open_margin_ppm), ""]);
+        // THE FORM'S HEAD says the same of the same loan, beside the level's figure
+        const head = () => [text("#mhead .mlv .tag"), text("#mlevel b"), document.querySelector("#mliqnow")!.className];
+        const screen = await mount("", LIVE, answering(null), formOf(market, near));
+        expect(head()).toEqual(["▲ Near liq. price", times(1_050_000), "warnink"]);
+        await screen.again(formOf(market, under));
+        expect(head()).toEqual(["Under " + times(side.open_margin_ppm), times(1_050_000), ""]);
+    });
+
     it("a waiting order of which the plugin says no repayment (null, where the account's rows could not be said) has no repayment line and never a nought; one it says a repayment of has its line", async () => {
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[{ ...orders[0], cancel_repays: null }]} extras={[]} stops={[]} open={() => undefined} />);
         expect([document.querySelector(".pos .pwait"), text(".pos [data-waiting]")]).toEqual([null, "1 waiting order"]);

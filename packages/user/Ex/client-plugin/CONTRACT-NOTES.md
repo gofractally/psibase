@@ -3988,3 +3988,85 @@ press no reply came to); the chain's refusal handed with its kind; the
 kind written anew before every text (the bare `timed out`, and a text
 that names no kind); a failed press leaves the stop SENT; the terminal
 says the receipt's text as it came.
+
+## 26. What a loan has won or lost, and near a forced cover (2026-12-26)
+
+`Owes` says two things more, both worked out in the plugin from what it
+already holds (`preview::profit`, `preview::near`); a view works neither
+out.
+
+`profit` (`Profit { amount, loss, ppm, interest }`): WHAT THE LOAN HAS
+WON OR LOST AT THE POOL'S PRICE NOW (the pool's quote reserve over its
+base reserve, the same two figures `Market.pool` says), in atoms of the
+market's quote token.
+
+- IT IS OF WHAT WAS BORROWED, by the exchange's own record of the loan:
+  `principal` (what was borrowed and is not paid back) and `cost` (what
+  that was traded for), which the service cuts in proportion at every
+  payment and brings to date after a forced cover. One who owes the
+  quote: what the borrowed funds bought, at the price now, less what is
+  owed. One who owes the base: what the borrowed was sold for, less what
+  buying back what is owed costs at the price now. Rounded against the
+  person (what is had is rounded down, what is needed up).
+- THE INTEREST SO FAR IS COUNTED IN: the figure is against what is OWED,
+  which has it. `interest` says it by itself (what is owed over what was
+  borrowed, atoms of the token owed).
+- THE FEE OF CLOSING IS NOT COUNTED, nor what the closing trade would
+  move the price: the figure is at the pool's price, not a quote of the
+  closing order. (What OPENING cost is in it: the fee and any surcharge
+  the trade paid, against how far its own trade moved the pool's price.
+  So a loan just traded at the market starts a little off nought, either
+  way.)
+- WHAT OF THE LOAN STILL WAITS IN AN ORDER HAS WON OR LOST NOTHING AND IS
+  LEFT OUT. The service's `cost` counts a loan that rests at the price it
+  will trade at, so without this a sale on loan waiting above the market
+  would show a gain nobody has made. The service keeps no loan by order,
+  so the plugin takes what the person's waiting margin orders hold of
+  the token owed to be the loan's FIRST (`picture::Mine::margin_waits`:
+  what they hold, and what that will fetch at EACH ORDER'S OWN PRICE,
+  rounded down as the service counted it into `cost`). Both are taken
+  off: what traded is `principal` less what waits, it was traded for
+  `cost` less what the waiting part will fetch, and what is owed less
+  what waits is set against it. (Not at the loan's average entry: a bid
+  waiting far under the market would make what did trade look cheaper
+  than it was.) Where the orders hold as much as was borrowed, or more
+  (the person's own funds wait beside the loan), nothing of the loan is
+  taken to have traded and nothing is said.
+- NOT IN IT: what the person's own funds bought in the same orders (the
+  service records what a LOAN was traded for, nothing else), and what
+  earlier, closed trades won or lost (that is in the collateral). A
+  short sale is on loan whole; of a purchase made with own funds and a
+  loan together the figure is the loan's part.
+- `ppm`: `amount` in millionths of the quote side of what traded (what
+  was borrowed, or what the borrowed was sold for), cut.
+- NULL: nothing of the loan has traded (all of it waits), or the pool
+  lacks a token (no price).
+
+`near`: THE LEVEL IS NEAR WHERE A COVER IS FORCED. The cover's own test
+is the level's with 1.00 in the 1.25's place, so the way from a forced
+cover up to what a loan must have runs from 1,000,000 to the market's
+`openMarginPpm`; `near` is the level standing in the lowest
+`preview::NEAR_PART`-th of it (a third: with 1.25, under 1.0833). The
+mock-up's rule, on the service's two figures. It is of the pool as it
+stands, as the level is; the cover itself is due by the slow average.
+
+Tests: `tests/margin.rs`
+(`a_loans_profit_is_what_it_was_traded_for_at_the_price_now_less_what_is_owed`,
+the arithmetic on figures worked by hand;
+`a_position_says_what_its_loan_has_won_or_lost_by_the_chains_rows_and_the_pool`;
+`near_a_forced_cover_is_the_lowest_third_of_the_way_from_one_to_the_markets_figure`;
+`what_of_a_sale_on_loan_still_waits_in_an_order_is_left_out_of_what_it_has_won_or_lost`;
+`what_of_a_purchase_on_loan_still_waits_in_an_order_is_left_out_too`),
+`cli-view/tests/screen.rs`
+(`a_markets_margin_screen_says_what_the_loan_has_won_or_lost`,
+`a_loan_near_its_forced_cover_is_said_so_behind_the_level`).
+
+PLANTED, each run and taken out, each red at an assertion of its own.
+The arithmetic: the interest left out; the buy-back rounded down; what
+waits counted as traded; what waits valued at the loan's average entry;
+a loan that waits whole said as traded; an empty pool said as nought.
+The plugin's answer: the pool's two reserves swapped; what was borrowed
+in place of what is owed; a loss not said as one; near said wherever
+the level is under the market's figure; the waiting orders of the other
+side read (a sale, and a purchase). The terminal: a loss written as a
+gain; no line where the plugin says none; near not written.

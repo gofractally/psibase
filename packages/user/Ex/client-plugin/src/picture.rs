@@ -1151,6 +1151,24 @@ impl Mine {
         (rests, due)
     }
 
+    /// WHAT THE PERSON'S WAITING MARGIN ORDERS OF ONE MARKET HOLD AND WILL
+    /// FETCH, the bids' and then the asks': what they hold of the token
+    /// they pay with (a bid: quote; an ask: base), and what that will fetch
+    /// of the other token at each order's own price, rounded down, as the
+    /// service counts a loan that rests into what the loan cost
+    /// (`margin::fetched_at`; an amount past 64 bits fetches nothing here).
+    pub fn margin_waits(&self, market: u32) -> [(u64, u64); 2] {
+        let mut waits = [(0u64, 0u64); 2];
+        for o in self.of_market(market).filter(|o| o.margin()) {
+            let at = Price { m: o.m, x: o.x };
+            let fetches = ex_model::margin::fetched_at(o.remaining, o.side, at, Faults::NONE);
+            let side = &mut waits[(o.side == ASK) as usize];
+            side.0 = side.0.saturating_add(o.remaining);
+            side.1 = side.1.saturating_add(fetches.unwrap_or(0));
+        }
+        waits
+    }
+
     pub fn apply(&mut self, block: u32, e: &Ev) {
         self.block = self.block.max(block);
         if self.recent.0 != block {

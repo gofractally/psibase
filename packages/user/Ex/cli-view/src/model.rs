@@ -122,6 +122,14 @@ pub const UNDER: &str = "Under";
 pub const LIQ_PRICE: &str = "Liq. price";
 pub const ABOUT: &str = "≈";
 pub const IN_A_DAY: &str = "in a day";
+/// The loan is near where a cover is forced (the page's tag), behind the level where the plugin says so: it
+/// stands where "Under" would, as on the page.
+pub const NEAR_LIQ: &str = "▲ Near liq. price";
+/// WHAT THE LOAN HAS WON OR LOST at the price now, as the plugin says it (the page's "Profit / loss"): a shape
+/// and a sign, the amount in the quote token, and the same in hundredths of a percent, cut. Under it what the
+/// figure counts, in the words of the page's tip. "—": the plugin says none (nothing of the loan has traded).
+pub const PROFIT_LOSS: &str = "Profit / loss";
+pub const PROFIT_COUNTS: &str = "Interest so far counted in, the closing fee left out";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
 /// left open in that market and with some; and the note that stands while one of those is open.
@@ -404,6 +412,11 @@ pub struct OwesRow {
     pub at: Option<(u64, u64)>,
     /// The same a day on, should nothing else change.
     pub in_a_day: Option<(u64, u64)>,
+    /// The level is near where a cover is forced: the plugin's word.
+    pub near: bool,
+    /// What the loan has won or lost at the price now, as the plugin says it: quote atoms, whether it is a
+    /// loss, and millionths of what traded. None: the plugin says none.
+    pub profit: Option<(u64, bool, u32)>,
 }
 
 /// The person's margin account of one market.
@@ -1227,6 +1240,8 @@ impl Model {
                         at: o.at.map(|p| (p.quote, p.base)),
                         // (`inADay`, as the query's macro spells the field.)
                         in_a_day: o.in_aday.map(|p| (p.quote, p.base)),
+                        near: o.near,
+                        profit: o.profit.map(|p| (p.amount, p.loss, p.ppm)),
                     }),
                 });
                 self.needed = d.margin_market.flatten().map(|m| m.open_margin_ppm);
@@ -2509,11 +2524,14 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         }
     ));
     if let Some((o, _)) = owed {
-        let under = model
-            .needed
-            .filter(|_| !o.holds)
-            .map(|needed| format!("   {UNDER} {}", times(needed)))
-            .unwrap_or_default();
+        let under = match o.near {
+            true => format!("   {NEAR_LIQ}"),
+            false => model
+                .needed
+                .filter(|_| !o.holds)
+                .map(|needed| format!("   {UNDER} {}", times(needed)))
+                .unwrap_or_default(),
+        };
         out.push(format!("  {MARGIN_LEVEL:<14} {}{under}", times(o.level)));
         if let Some(at) = o.at {
             let px = Px::of(&m.row);
@@ -2522,6 +2540,22 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
                 .map(|later| format!("   {ABOUT} {} {IN_A_DAY}", px.text(later)))
                 .unwrap_or_default();
             out.push(format!("  {LIQ_PRICE:<14} {ABOUT} {}{later}", px.text(at)));
+        }
+        match o.profit {
+            None => out.push(format!("  {PROFIT_LOSS:<14} —")),
+            Some((won, loss, ppm)) => {
+                let (shape, sign) = match loss {
+                    true => ("▼", "−"),
+                    false => ("▲", "+"),
+                };
+                out.push(format!(
+                    "  {PROFIT_LOSS:<14} {shape} {sign}{}   {sign}{}.{:02}%",
+                    said(won, &m.row.quote),
+                    ppm / 10_000,
+                    ppm % 10_000 / 100
+                ));
+                out.push(format!("  {:<14} {PROFIT_COUNTS}", ""));
+            }
         }
     }
 }

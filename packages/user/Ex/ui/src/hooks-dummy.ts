@@ -735,7 +735,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             at: liq ? pairAt(liq, m) : null, in_a_day: then ? pairAt(then, m) : null, due_at: null, holds: lv >= RULES.needed - 1e-9,
             borrowed: get(borrowed, token), cost: B(entry * size * unit(m.quote)), entry: entry ? ratioOf(entry, m) : null, as_of: now(),
             level: Math.round(lv * 1e6), near: standing(lv, RULES) === "near",
-            profit: pl === null ? null : { amount: BigInt(Math.round(pl * unit(m.quote))), ppm: Math.round((pl / (entry * size)) * 1e6) },
+            // (the mock-up's own arithmetic, in the plugin's shape; its loans carry no interest so far)
+            profit: pl === null ? null : { amount: BigInt(Math.round(Math.abs(pl) * unit(m.quote))), loss: pl < 0, ppm: Math.floor((Math.abs(pl) / (entry * size)) * 1e6), interest: 0n },
         }; // prettier-ignore
     }
     const marginPositions = (market: MarketId | null): Position[] => {

@@ -1265,6 +1265,358 @@ fn the_margin_level_of_a_purchase_on_loan_is_the_chains_too() {
     );
 }
 
+// ----- what a loan has won or lost, and near a forced cover ------------------
+
+const WON: &str = "{ positions(market: 1) { inOrders { base quote } owes { token amount borrowed cost level holds near profit { amount loss ppm interest } } } }";
+
+/// A profit as (amount, loss, millionths, interest); none: none is said.
+type Won = Option<(u64, bool, u32, u64)>;
+
+fn won(p: Option<ex_client_plugin::api::live::Profit>) -> Won {
+    p.map(|p| (p.amount, p.loss, p.ppm, p.interest))
+}
+
+/// A loan's record, for the arithmetic alone.
+fn loan(token: u32, principal: u64, cost: u64) -> ex_client_plugin::picture::Owed {
+    ex_client_plugin::picture::Owed {
+        token,
+        principal,
+        cost,
+        ..Default::default()
+    }
+}
+
+/// What a view is told a loan has won or lost.
+fn said_won(owes: &Value) -> Won {
+    let p = &owes["profit"];
+    (!p.is_null()).then(|| {
+        (
+            n(&p["amount"]),
+            p["loss"].as_bool().expect("loss"),
+            n(&p["ppm"]) as u32,
+            n(&p["interest"]),
+        )
+    })
+}
+
+/// THE SAME OF THE CHAIN'S OWN ROWS of alice's loan in market 1: its record (what was borrowed and is not
+/// paid back, what that was traded for), what is owed with its interest, and the pool. `waits`: what of the
+/// token owed her waiting margin orders hold and what that will fetch at their prices, as the play placed
+/// them.
+fn chains_won(host: &Host, waits: (u64, u64)) -> Won {
+    let p = position(host, "alice").expect("a loan");
+    let (x, y, _) = pool(&host.chain);
+    won(ex_client_plugin::preview::profit(
+        &loan(p.token, p.principal, p.cost),
+        p.token == BASE,
+        owed(host, "alice"),
+        (x, y),
+        waits,
+    ))
+}
+
+/// WHAT A LOAN HAS WON OR LOST, THE ARITHMETIC, on figures a person can check by hand. In atoms of the
+/// quote token, at the pool's price (its quote over its base): one who owes the quote has what the borrowed
+/// funds bought, at that price, less what is owed; one who owes the base has what the borrowed was sold for,
+/// less what buying back what is owed costs at that price. Beside it the same in millionths of the quote
+/// side of what traded, and the interest so far.
+#[test]
+fn a_loans_profit_is_what_it_was_traded_for_at_the_price_now_less_what_is_owed() {
+    type Loan = ex_client_plugin::picture::Owed;
+    let of = |p: &Loan, amount: u64, pool: (u64, u64), waits: (u64, u64)| {
+        won(ex_client_plugin::preview::profit(
+            p,
+            p.token == BASE,
+            amount,
+            pool,
+            waits,
+        ))
+    };
+    let none = (0, 0);
+    // A LONG: 4,000 of the quote were borrowed and bought 40 of the base; 4,010 are owed, 10 of them interest.
+    // A SHORT: 40 of the base were borrowed and sold for 4,400; 41 are owed, 1 of them interest.
+    let (long, short) = (loan(QUOTE, 4_000, 40), loan(BASE, 40, 4_400));
+    let at = |price: u64| (1_000, 1_000 * price);
+    // THE INTEREST SO FAR IS COUNTED IN. The long at 110: the 40 are worth 4,400, 390 over the 4,010 owed,
+    // 9.75% of the 4,000; at 90 they are worth 3,600, 410 under. The short at 100: buying the 41 back costs
+    // 4,100, 300 under the 4,400, 6.8181% of them; at 120 it costs 4,920, 520 over.
+    assert_eq!(
+        [
+            of(&long, 4_010, at(110), none),
+            of(&long, 4_010, at(90), none),
+            of(&short, 41, at(100), none),
+            of(&short, 41, at(120), none)
+        ],
+        [
+            Some((390, false, 97_500, 10)),
+            Some((410, true, 102_500, 10)),
+            Some((300, false, 68_181, 1)),
+            Some((520, true, 118_181, 1))
+        ]
+    );
+    // ROUNDED AGAINST THE PERSON. A pool of 3 and 1,000: buying the 41 back costs 13,666.67, counted as
+    // 13,667; the long's 40 are worth 13,333.33, counted as 13,333.
+    let thirds = (3, 1_000);
+    assert_eq!(
+        [of(&short, 41, thirds, none), of(&long, 4_010, thirds, none)],
+        [
+            Some((9_267, true, 2_106_136, 1)),
+            Some((9_323, false, 2_330_750, 10))
+        ]
+    );
+    // WHAT OF THE LOAN STILL WAITS IN AN ORDER HAS WON OR LOST NOTHING. Of the long's 4,000, 1,000 wait in a
+    // bid at 100, to buy 10: 3,000 traded, for 30 of the base, worth 3,300 at 110; 3,010 of what is owed is
+    // theirs: 290, of 3,000. Of the short's 40, 10 wait in an ask at 110, to sell for 1,100: 30 were sold
+    // for 3,300, and 31 are bought back for 3,100: 200.
+    assert_eq!(
+        [
+            of(&long, 4_010, at(110), (1_000, 10)),
+            of(&short, 41, at(100), (10, 1_100))
+        ],
+        [
+            Some((290, false, 96_666, 10)),
+            Some((200, false, 60_606, 1))
+        ]
+    );
+    // WHAT WAITS IS LEFT OUT AT ITS OWN ORDER'S PRICE, not at the loan's average. The long's 1,000 wait in a
+    // bid at 50, to buy 20: then the 3,000 that traded bought 20, worth 2,200 at 110, against 3,010: 810
+    // lost. The short's 10 wait in an ask at 140, to sell for 1,400: the 30 that traded sold for 3,000,
+    // against 3,100 to buy 31 back: 100 lost.
+    assert_eq!(
+        [
+            of(&long, 4_010, at(110), (1_000, 20)),
+            of(&short, 41, at(100), (10, 1_400))
+        ],
+        [Some((810, true, 270_000, 10)), Some((100, true, 33_333, 1))]
+    );
+    // ALL OF IT WAITS (her orders hold as much as the loan, or more: some of that is her own): nothing has
+    // traded, and nothing is said.
+    assert_eq!(
+        [
+            of(&long, 4_010, at(110), (4_000, 40)),
+            of(&short, 41, at(100), (55, 6_050))
+        ],
+        [None, None]
+    );
+    // NO PRICE: a pool that lacks either token says nothing.
+    assert_eq!(
+        [
+            of(&long, 4_010, (0, 0), none),
+            of(&short, 41, (0, 5), none),
+            of(&short, 41, (5, 0), none)
+        ],
+        [None, None, None]
+    );
+}
+
+/// A VIEW IS TOLD WHAT THE LOAN HAS WON OR LOST BY THE CHAIN'S OWN ROWS: the loan's record, what is owed
+/// with the interest the chain has charged, and the pool as another's trade left it.
+#[test]
+fn a_position_says_what_its_loan_has_won_or_lost_by_the_chains_rows_and_the_pool() {
+    let mut host = world(ALL);
+    let view = host.open(WON);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let owes = |host: &mut Host| host.latest(&view)["positions"][0]["owes"].clone();
+    // A SHORT SALE ON LOAN, just made: the pool is where her own sale left it.
+    let said = said_won(&owes(&mut host));
+    assert_eq!(
+        (said, said.is_some()),
+        (chains_won(&host, (0, 0)), true),
+        "just sold"
+    );
+    // TEN DAYS ON, the market's clock stepped: the interest of the ten days is owed, and is in the figure.
+    host.block_after(10 * 86_400);
+    host.act("bob", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    host.block();
+    let interest = owed(&host, "alice") - position(&host, "alice").expect("a loan").principal;
+    assert!(interest > 0, "this play charges interest");
+    let said = said_won(&owes(&mut host));
+    assert_eq!(
+        (said, said.map(|w| w.3)),
+        (chains_won(&host, (0, 0)), Some(interest)),
+        "ten days on"
+    );
+    // THE PRICE MOVES AGAINST HER (another buys): a loss, said as one, and larger than the fee and the
+    // interest had made it.
+    let before = said.map_or(0, |w| w.0);
+    host.act("carol", take(1, 0, 3_000_000, 1_000, 1)).unwrap();
+    host.block();
+    let said = said_won(&owes(&mut host));
+    assert_eq!(
+        (said.map(|w| (w.1, w.0 > before)), said),
+        (Some((true, true)), chains_won(&host, (0, 0))),
+        "the price against her"
+    );
+}
+
+/// NEAR A FORCED COVER is the lowest third of the way from 1.00 times (where the cover's own test fails) up
+/// to the market's figure: a loan that is under the market's figure is not yet near.
+#[test]
+fn near_a_forced_cover_is_the_lowest_third_of_the_way_from_one_to_the_markets_figure() {
+    let mut host = world(ALL);
+    let view = host.open(WON);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 300_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let refused = quote(&mut host, "MARGIN", "SELL", 1_000_000, (1, 1_000), Some(0));
+    let most = n(&refused["refusal"]["most"]);
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", most))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let needed = figure(&host.chain) as u64;
+    let line = 1_000_000 + (needed - 1_000_000) / 3;
+    // The price moves against her step by step, until her level is under that line. (The pool stops a
+    // twentieth from its slow average: half an hour between the steps lets the average follow.)
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        let o = host.latest(&view)["positions"][0]["owes"].clone();
+        let level = n(&o["level"]);
+        rows.push((level, o["near"].as_bool().expect("near")));
+        if level < line {
+            break;
+        }
+        host.block_after(1_800);
+        host.act("carol", take(1, 0, 2_000_000, 1_000, 1)).unwrap();
+        host.block();
+    }
+    // (THE PLAY: she stands well, then under the market's figure and over the line, then under the line.)
+    let has = |from: u64, under: u64| rows.iter().any(|r| r.0 >= from && r.0 < under);
+    assert!(
+        has(needed, u64::MAX) && has(line, needed) && has(0, line),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+        rows.iter().map(|r| r.0 < line).collect::<Vec<_>>(),
+        "{rows:?}"
+    );
+}
+
+/// WHAT OF A SALE ON LOAN STILL WAITS IN AN ORDER is left out of what the loan has won or lost: while all
+/// of it waits nothing is said, and once more is sold at the market the figure is of that part alone.
+#[test]
+fn what_of_a_sale_on_loan_still_waits_in_an_order_is_left_out_of_what_it_has_won_or_lost() {
+    let mut host = world(ALL);
+    let view = host.open(WON);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    // A sale above the market (at 2.25): all of it rests, on a loan of all of it.
+    assert_eq!(
+        host.intent("place_limit", order("MARGIN", "SELL", 2_000_000, (9, 4)))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let first = host.latest(&view)["positions"][0].clone();
+    // 1,000,000 more are sold at the market: 3,000,000 are owed, and 2,000,000 of them still wait.
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let then = host.latest(&view)["positions"][0].clone();
+    // (THE PLAY: the order holds 2,000,000, which at 2.25 will sell for 4,500,000: what the loan cost says.)
+    assert_eq!(
+        (
+            pair(&first["inOrders"]),
+            pair(&then["inOrders"]),
+            n(&first["owes"]["cost"])
+        ),
+        ((2_000_000, 0), (2_000_000, 0), 4_500_000),
+        "the play"
+    );
+    let said = said_won(&then["owes"]);
+    assert_eq!(
+        (
+            n(&first["owes"]["borrowed"]),
+            said_won(&first["owes"]),
+            said.is_some(),
+            said
+        ),
+        (
+            2_000_000,
+            None,
+            true,
+            chains_won(&host, (2_000_000, 4_500_000))
+        ),
+        "{first} {then}"
+    );
+}
+
+/// THE SAME OF A PURCHASE ON LOAN, whose order holds the quote token.
+#[test]
+fn what_of_a_purchase_on_loan_still_waits_in_an_order_is_left_out_too() {
+    let mut host = world(ALL);
+    let view = host.open(WON);
+    assert_eq!(
+        moved(&mut host, "to_margin", BASE, 10_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    // A bid under the market (for 1,000,000 at 1.75): it offers 1,750,000 of the quote, all of it lent.
+    assert_eq!(
+        host.intent("place_limit", order("MARGIN", "BUY", 1_000_000, (7, 4)))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let first = host.latest(&view)["positions"][0].clone();
+    // 500,000 more of the base are bought at the market, on loan too: of what is owed 1,750,000 still wait.
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "BUY", 500_000))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let then = host.latest(&view)["positions"][0].clone();
+    // (THE PLAY: the order holds 1,750,000, which at 1.75 will buy 1,000,000: what the loan cost says.)
+    assert_eq!(
+        (
+            pair(&first["inOrders"]),
+            pair(&then["inOrders"]),
+            n(&first["owes"]["cost"])
+        ),
+        ((0, 1_750_000), (0, 1_750_000), 1_000_000),
+        "the play"
+    );
+    let said = said_won(&then["owes"]);
+    assert_eq!(
+        (
+            n(&first["owes"]["borrowed"]),
+            said_won(&first["owes"]),
+            said.is_some(),
+            said
+        ),
+        (
+            1_750_000,
+            None,
+            true,
+            chains_won(&host, (1_750_000, 1_000_000))
+        ),
+        "{first} {then}"
+    );
+}
+
 /// THE REFUSAL IS THE FIRST TEST THAT FAILS, IN THE SERVICE'S ORDER. With
 /// margin closed a margin order at a price off the grid is refused as
 /// margin not open (the grid is asked later). With margin open the price

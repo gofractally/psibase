@@ -571,6 +571,11 @@ impl Root {
             .mine
             .as_ref()
             .map_or(((0, 0), (0, 0)), |mine| mine.margin_orders(id));
+        let waits = w
+            .picture
+            .mine
+            .as_ref()
+            .map_or([(0, 0); 2], |mine| mine.margin_waits(id));
         Ok(Some(Position {
             market: id,
             held: Pair {
@@ -585,7 +590,7 @@ impl Root {
                 base: due.0,
                 quote: due.1,
             },
-            owes: preview::owes(open, &me)?,
+            owes: preview::owes(open, &me, waits)?,
         }))
     }
 

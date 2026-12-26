@@ -1072,7 +1072,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
     const long = owes.token === m.quote.id, size = long ? owes.collateral : owes.amount, st = standingOf(owes), t = tokenOf(m, owes.token); // prettier-ignore
     const set = armed(stops, id), sl = set.find((s) => s.kind !== "TAKE_PROFIT"), tp = set.find((s) => s.kind === "TAKE_PROFIT"); // prettier-ignore
     const pl = features.profit ? owes.profit : undefined;
-    const signed = (v: bigint) => (v < 0n ? "−" : "+") + about(units(v < 0n ? -v : v, m.quote.precision), m.quote.precision, 2);
+    const sign = pl?.loss ? "−" : "+";
     return (
         <article className="pos" data-pos={id} data-standing={st} data-side={long ? "LONG" : "SHORT"} aria-busy={worked || undefined}>
             <header>
@@ -1082,7 +1082,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 <span className="psize" data-size>{long ? holds(size, m.base) : read(size, m.base)} <Tok t={m.base} m={m} /></span>
                 {waiting.length > 0 && <span className="tag wait" data-waiting>{waiting.length === 1 ? "1 waiting order" : waiting.length + " waiting orders"}</span>}
                 <span className="sp" />
-                {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.amount < 0n ? "down" : "up"}>{!pl ? "—" : <>{pl.amount < 0n ? "▼ " : "▲ "}{signed(pl.amount)} <Tok t={m.quote} m={m} /> <i>{pl.amount < 0n ? "−" : "+"}{(Math.abs(pl.ppm) / 1e4).toFixed(2)}%</i></>}</b></span>}
+                {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.loss ? "down" : "up"}>{!pl ? "—" : <>{pl.loss ? "▼ " : "▲ "}{sign}{about(units(pl.amount, m.quote.precision), m.quote.precision, 2)} <Tok t={m.quote} m={m} /> <i>{sign}{(pl.ppm / 1e4).toFixed(2)}%</i></>}</b></span>}
             </header>
             {features.margin_level && owes.level != null
                 ? <LevelRow className="plevel" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px}><span>Margin level<GuideSign /></span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></LevelRow>

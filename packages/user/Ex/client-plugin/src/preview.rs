@@ -19,8 +19,8 @@
 use crate::picture::{MarketP, Open, Owed as OwedP, Side};
 use ex_client_api::live::{
     CurvePoint, Depth, MarginMarket, MarginQuote, MarginSide, MoveQuote, OrderMost, Owes,
-    OwesDetails, Pair, ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio,
-    Refusal, BUY, SELL,
+    OwesDetails, Pair, ParsedPrice, PoolEntry, Price as LivePrice, Profit, Quote,
+    Ratio as LiveRatio, Refusal, BUY, SELL,
 };
 use ex_client_api::refusal as said;
 use ex_model::cover::{forced_cover, ForcedCover};
@@ -507,9 +507,80 @@ fn held_in(model: &Model, m: &MarketP) -> Pair {
     }
 }
 
+/// NEAR WHERE A COVER IS FORCED: the margin level is in the lowest of this
+/// many equal parts of the way from 1.00 times (the cover's own test is the
+/// level's with 1.00 in the 1.25's place) up to the market's figure. The
+/// mock-up's rule (the page's `lib/margin.ts`, `standing`: a third), on the
+/// service's own two figures.
+pub const NEAR_PART: u64 = 3;
+
+/// Whether a margin `level` is near where a cover is forced, in a market
+/// whose loans need `needed` (both in millionths). With 1.25: under 1.0833.
+pub fn near(level: u32, needed: u32) -> bool {
+    const ONE: u64 = 1_000_000;
+    (level as u64) < ONE + (needed as u64).saturating_sub(ONE) / NEAR_PART
+}
+
+/// WHAT A LOAN HAS WON OR LOST at the pool's price (`Profit`'s own words).
+/// `p`: the loan's record as it truly is now, the service's own (what was
+/// borrowed and is not paid back, and what that was traded for: the part
+/// of it that rests in an order counted at the order's price). `amount`:
+/// what is owed, the interest in it. `pool`: (base, quote). `waits`: what
+/// the person's waiting margin orders hold of the token owed, and what
+/// that will fetch of the other token at each order's own price (as the
+/// service counted it into the loan's cost when it lent to an order that
+/// rests): so much of the loan has not traded, and has won or lost
+/// nothing. Rounded against the person. None: nothing of the loan has
+/// traded (the orders hold as much as was borrowed, or more: the loan is
+/// taken to wait first), or there is no price.
+pub fn profit(
+    p: &OwedP,
+    base_owed: bool,
+    amount: u64,
+    pool: (u64, u64),
+    waits: (u64, u64),
+) -> Option<Profit> {
+    let (x, y) = (pool.0 as u128, pool.1 as u128);
+    let (principal, cost) = (p.principal as u128, p.cost as u128);
+    let (held, fetches) = (waits.0 as u128, waits.1 as u128);
+    if x == 0 || y == 0 || held >= principal {
+        return None;
+    }
+    // What traded of the loan, what that was traded for (of the other token), and what of the debt is that
+    // part's: the interest so far with it.
+    let traded = principal - held;
+    let fetched = cost.saturating_sub(fetches);
+    let owed = (amount as u128).saturating_sub(held);
+    // In quote atoms: what the loan has, what ending it takes, and what the two are measured against.
+    let (has, needs, of) = if base_owed {
+        // Sold for `fetched`; buying back what is owed costs this at the price now, rounded up.
+        (fetched, (owed * y + x - 1) / x, fetched)
+    } else {
+        // Bought `fetched` of the base, worth this at the price now; what is owed is quote.
+        (fetched * y / x, owed, traded)
+    };
+    if of == 0 {
+        return None;
+    }
+    let (won, loss) = if has >= needs {
+        (has - needs, false)
+    } else {
+        (needs - has, true)
+    };
+    Some(Profit {
+        amount: won.min(u64::MAX as u128) as u64,
+        loss,
+        ppm: (won.saturating_mul(1_000_000) / of).min(u32::MAX as u128) as u32,
+        interest: (amount as u128).saturating_sub(principal) as u64,
+    })
+}
+
 /// WHAT THE PERSON OWES in the open market now. None: nothing. It fails
 /// where the picture has a loan and not the market's rows it is read by.
-pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
+/// `waits`: what the person's waiting margin orders of the market hold and
+/// what that will fetch at their prices (`picture::Mine::margin_waits`),
+/// the bids' and the asks'.
+pub fn owes(open: &Open, me: &Me, waits: [(u64, u64); 2]) -> Result<Option<Owes>, String> {
     let Some(p) = &me.owes else {
         return Ok(None);
     };
@@ -522,11 +593,15 @@ pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
         return Err("the exchange's answer has no debt of the token owed".into());
     };
     let line = cover_line(&stands, m.id, as_of(open));
-    let (quote, base) = if p.token == m.base {
+    let base_owed = p.token == m.base;
+    let (quote, base) = if base_owed {
         (p.cost, p.principal)
     } else {
         (p.principal, p.cost)
     };
+    let needed = open.two.params.map_or(0, |all| all.pos.open_margin_ppm);
+    // (The orders that pay with the token owed: one who owes the base sells it, one who owes the quote bids.)
+    let waits = waits[if base_owed { ASK } else { BID } as usize];
     Ok(Some(Owes {
         token: o.token,
         amount: o.amount,
@@ -548,6 +623,8 @@ pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
             counted: o.counted,
         },
         level: o.level,
+        near: near(o.level, needed),
+        profit: profit(p, base_owed, o.amount, (m.x, m.y), waits),
     }))
 }
 

@@ -3386,8 +3386,33 @@ fn figure(v: &serde_json::Value) -> u64 {
 /// to show. (They are held to the chain in the plugin's own tests.)
 fn told(open: &mut Open) -> serde_json::Value {
     open.host.now(
-        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: 1) { openMarginPpm } }",
+        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } near profit { amount loss ppm } } } marginMarket(market: 1) { openMarginPpm } }",
     )
+}
+
+/// WHAT THE LOAN HAS WON OR LOST, THE SCREEN'S LINES of market 1 from what the plugin says of the loan, by
+/// this test's own hand: the page's "Profit / loss", a shape and a sign, the amount in USD (2 decimals), and
+/// the same in hundredths of a percent, cut; under it what the figure counts, in the words of the page's tip.
+/// Where the plugin says none: the one line, with a dash.
+fn profit_lines(owes: &serde_json::Value) -> Vec<String> {
+    let p = &owes["profit"];
+    if p.is_null() {
+        return vec!["Profit / loss —".to_string()];
+    }
+    let (shape, sign) = match p["loss"].as_bool().expect("loss") {
+        true => ("▼", "−"),
+        false => ("▲", "+"),
+    };
+    let ppm = figure(&p["ppm"]);
+    vec![
+        format!(
+            "Profit / loss {shape} {sign}{} USD {sign}{}.{:02}%",
+            model::amount(figure(&p["amount"]), 2, 2),
+            ppm / 10_000,
+            ppm % 10_000 / 100
+        ),
+        "Interest so far counted in, the closing fee left out".to_string(),
+    ]
 }
 
 /// THE FORCED-COVER PRICE'S LINE of market 1, from what the plugin says of the loan (`owes`), by this test's
@@ -3485,7 +3510,7 @@ fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_a
     let said = told(&mut open);
     let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
     assert_eq!(
-        account(&open),
+        account(&open)[..5],
         [
             format!("Borrowed {} BTC", model::amount(figure(&o["amount"]), 4, 4)),
             format!(
@@ -3572,7 +3597,7 @@ fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
     let said = told(&mut open);
     let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
     assert_eq!(
-        account(&open),
+        account(&open)[..5],
         [
             format!("Borrowed {} USD", model::amount(figure(&o["amount"]), 2, 2)),
             format!(
@@ -3587,6 +3612,144 @@ fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
             liq_line(o).expect("this play has a forced-cover price"),
         ],
         "{said}"
+    );
+}
+
+/// The Margin screen's lines from "Profit / loss" on.
+fn profit_shown(open: &Open) -> Vec<String> {
+    let all = account(open);
+    let from = all
+        .iter()
+        .position(|l| l.starts_with("Profit / loss"))
+        .unwrap_or(all.len());
+    all[from..].to_vec()
+}
+
+/// WHAT THE LOAN HAS WON OR LOST is the screen's last figure, as the plugin says it and in the page's words:
+/// a loss and a gain, each with what the figure counts under it; and a dash, with nothing under it, where
+/// the plugin says none (all of the loan still waits in an order).
+#[test]
+fn a_markets_margin_screen_says_what_the_loan_has_won_or_lost() {
+    // Another's purchase moves the price up: A SHORT SALE on loan has lost, A PURCHASE on loan has won.
+    let play = |collateral: u32, side: u8| {
+        let mut open = margin_markets("alice");
+        let funds = Action::ToMargin {
+            market: 1,
+            token: collateral,
+            amount: 200_000,
+        };
+        does(&mut open, funds);
+        does(&mut open, margin_take(side, 100_000));
+        open.keys("Enter m");
+        open.host
+            .act("bob", take(1, 0, 3_000_000, 1_000, 1))
+            .unwrap();
+        open.block();
+        let owes = told(&mut open)["positions"][0]["owes"].clone();
+        (profit_shown(&open), owes)
+    };
+    let ((short, lost), (long, won)) = (play(QUOTE, 1), play(BASE, 0));
+    assert_eq!(
+        (
+            lost["profit"]["loss"].as_bool(),
+            won["profit"]["loss"].as_bool()
+        ),
+        (Some(true), Some(false)),
+        "the play: {lost} {won}"
+    );
+    assert_eq!(
+        [short, long],
+        [profit_lines(&lost), profit_lines(&won)],
+        "{lost} {won}"
+    );
+
+    // ALL OF THE LOAN STILL WAITS IN AN ORDER (a sale on loan above the market): none is said.
+    let mut open = margin_markets("alice");
+    let funds = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, funds);
+    let waits = Action::PlaceLimit(OrderInput {
+        market: 1,
+        mode: 1,
+        side: 1,
+        amount: 50_000,
+        limit: Ratio { quote: 9, base: 4 },
+        kind: 0,
+    });
+    does(&mut open, waits);
+    open.keys("Enter m");
+    let owes = told(&mut open)["positions"][0]["owes"].clone();
+    assert_eq!(
+        (owes["amount"].is_null(), owes["profit"].is_null()),
+        (false, true),
+        "the play: {owes}"
+    );
+    assert_eq!(profit_shown(&open), ["Profit / loss —"], "{owes}");
+}
+
+/// NEAR A FORCED COVER, where the plugin says so, is said behind the level in the page's words, where
+/// "Under" stands until then.
+#[test]
+fn a_loan_near_its_forced_cover_is_said_so_behind_the_level() {
+    let mut open = margin_markets("alice");
+    let funds = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, funds);
+    let asked = "{ quote(market: 1, mode: \"MARGIN\", side: \"SELL\", amount: 100000000, limitQuote: 1, limitBase: 1000, atLeast: 0) { refusal { most } } }";
+    let most = figure(&open.host.now(asked)["quote"]["refusal"]["most"]);
+    does(&mut open, margin_take(1, most));
+    open.keys("Enter m");
+    // The price moves against her step by step, until the plugin says she is near. (The pool stops a
+    // twentieth from its slow average: half an hour between the steps lets the average follow.)
+    let mut seen = Vec::new();
+    for _ in 0..16 {
+        let said = told(&mut open);
+        let o = &said["positions"][0]["owes"];
+        seen.push((
+            o["holds"].as_bool().expect("holds"),
+            o["near"].as_bool().expect("near"),
+            figure(&o["level"]),
+            figure(&said["marginMarket"]["openMarginPpm"]),
+            account(&open)[3].clone(),
+        ));
+        if seen.last().is_some_and(|s| s.1) {
+            break;
+        }
+        open.host.block_after(1_800);
+        open.host
+            .act("bob", take(1, 0, 2_000_000, 1_000, 1))
+            .unwrap();
+        open.block();
+    }
+    // (THE PLAY: she stands well, then under the market's figure and not near, then near.)
+    let kinds: Vec<(bool, bool)> = seen.iter().map(|s| (s.0, s.1)).collect();
+    assert!(
+        kinds.contains(&(true, false))
+            && kinds.contains(&(false, false))
+            && kinds.last() == Some(&(false, true)),
+        "{seen:?}"
+    );
+    let written: Vec<String> = seen
+        .iter()
+        .map(|(holds, near, level, needed, _)| {
+            let behind = match (near, holds) {
+                (true, _) => " ▲ Near liq. price".to_string(),
+                (false, false) => format!(" Under {}", times(*needed)),
+                (false, true) => String::new(),
+            };
+            format!("Margin level {}{behind}", times(*level))
+        })
+        .collect();
+    assert_eq!(
+        seen.iter().map(|s| s.4.clone()).collect::<Vec<_>>(),
+        written,
+        "{seen:?}"
     );
 }
 
