@@ -2,7 +2,28 @@
 
 Use Node 22.13 or newer. Start in `packages/user/PsiDE/ide` on the Psibase revision you want to test. A standalone copy of this directory works too.
 
-Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 670 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 678 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+
+## Targeting bytemaster/next
+
+This development kit targets Psibase `2568f8061e` with the PsiDE integration. The network version string alone cannot identify its transaction format. Transact replaced `headTapos` with `signingHead` and changed the fixed header returned by `getTransaction`. Restore the original SDK to verify an older release. To port a source project, work in a copy. Review the changed contract, update the project's SDK and Transact pins, and rebuild before deploying.
+
+After restoring the kit, run these checks from the IDE directory. The first compiles a probe with the actual Wasm Rust compiler. It compares the linked Transact, Tokens and NFT interfaces with the catalog, then checks the Tickets example, funding template and any additional project directories passed on the command line.
+
+```sh
+node test/sdk-abi.mjs
+node test/cpp-service.mjs
+node --test test/*.test.mjs
+```
+
+For a release ZIP, compare the editor's clean Chromium rebuild with the terminal report. The browser test uses Playwright Core and Chromium. Both builds must agree on the SDK, source, release and each file.
+
+```sh
+bin/clpsi pside verify app.zip --sdk "$PWD" --report json > report.json
+node test/verify-release-browser.mjs app.zip report.json
+```
+
+The test chain preserves the historical ledger for replay. Staged applications use the branch's Transact module with the captured funded state. See [the test chain](../test-chain/README.md) for the distinction. The offline catalog contains the new C++ Transact schema and retained package metadata from the integration snapshot. Validate dependencies against the intended network before deployment.
 
 ## Restore from a trusted kit
 
@@ -22,7 +43,7 @@ node pside.mjs build examples/headcount --out /path/to/new/headcount-release
 node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.mjs
 ```
 
-The default check covers 409 files. There are 405 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
+The default check covers 411 files. There are 407 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
 
 ### Install one language
 
@@ -30,9 +51,9 @@ Use `--sdk cpp` or `--sdk rust` with either `--from` or `--site`. Both include W
 
 | Selection | Installed size | Builds |
 | --- | ---: | --- |
-| `--sdk cpp` | 136 MiB | Freestanding C++ projects with Clang and wasm-ld |
-| `--sdk rust` | 578 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
-| `--sdk both` (default) | 670 MiB | Both languages and C++ Tickets, which uses Rust for its shared contract, query, verifier and plugins |
+| `--sdk cpp` | 144 MiB | Freestanding C++ projects with Clang and wasm-ld |
+| `--sdk rust` | 586 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
+| `--sdk both` (default) | 678 MiB | Both languages and C++ Tickets, which uses Rust for its shared contract, query, verifier and plugins |
 
 The C++ selection includes the service runtime, PSIO, Psibase headers, libc++ and the Boost subset used by the service profile. See [C++ service support](README.md#c-service-support) for the Psibase libraries needed to build a standalone C++ service.
 

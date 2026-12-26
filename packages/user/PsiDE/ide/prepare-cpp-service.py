@@ -53,7 +53,15 @@ def prepare(tmp):
         "libpsibase-service-verbose-abort.a": [service / "verbose_abort_message.cpp"],
         "libpsibase-service-wasi-polyfill.a": [
             *sorted((service / "wasi-polyfill").glob("*.cpp")), service / "time.c", service / "ossl.c"],
-        "libpsibase.a": [common / "src" / (f + ".cpp") for f in ("codecAbort", "api", "db", "crypto")],
+        # Match the Wasm common library in libraries/psibase/CMakeLists.txt.
+        # Exclude fileUtil and package, which read packages from a host filesystem.
+        "libpsibase.a": [common / "src" / (f + ".cpp") for f in (
+            "HttpHeaders", "KvMerkle", "Rpc", "SocketInfo", "TransactionTree",
+            "WebSocket", "api", "base64", "block", "blockStore", "codecAbort",
+            "crypto", "db", "indexRequests", "jwt", "nativeTables", "pem",
+            "schema", "semver", "serviceEntry", "siteFiles", "trace", "usage",
+            "wif", "zip",
+        )],
         "libc-simple-malloc.a": [service / "simple_malloc.cpp"],
         "libc++abi-replacements.a": [service / "abort_message.cpp"],
     }
@@ -72,6 +80,7 @@ def prepare(tmp):
     files = {"lib/" + lib: tmp / lib for lib in archives}
     files.update({"lib/libc++.a": libs / "libc++.a", "lib/libcrypto.a": sysroot / "lib/libcrypto.a",
                   "lib/rt.a": clang / "lib/wasm32-unknown-wasip1/libclang_rt.builtins.a"})
+    files["lib/libz.a"] = sysroot / "lib/libz.a"
     def tree(source, name):
         if not source.is_dir():
             raise ValueError("Missing headers " + str(source))

@@ -34,7 +34,7 @@
       ]
     },
     "transact": {
-      "sha256": "79152b381463b80b1a6bb59329d94d47fc41c6789a40526385b0e86c62cd1818",
+      "sha256": "068cc09f1a3189309a12e53ca92482eb484584c2137e36a0709ccfd49283e3ce",
       "methods": [
         "getTransaction"
       ]

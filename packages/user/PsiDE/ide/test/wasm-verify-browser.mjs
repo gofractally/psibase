@@ -23,6 +23,10 @@ const out =
   (await mkdtemp(resolve(tmpdir(), "pside-verify-")));
 try {
   for (const kind of ["chromium", "webkit"]) {
+    // Exercise both input methods. Headless WebKit can send simulated
+    // pointer events outside the viewport.
+    const activate = (control) =>
+      kind === "webkit" ? control.press("Enter") : control.click();
     const browser = await pw[kind].launch({
       executablePath:
         kind === "webkit" ? process.env.WEBKIT : process.env.CHROME,
@@ -39,20 +43,20 @@ try {
             : pathToFileURL(resolve(path)).href;
           await p.goto(url, { timeout: 120000 });
           await p.waitForSelector("#state.ok");
-          await p.click("#new-project");
+          await activate(p.locator("#new-project"));
           await p.selectOption("#starter-type", profile);
           const account = "my-7-app";
           await p.fill("#app-name", account);
           await p.press("#app-name", "Enter");
           await p.waitForSelector("#starter", { state: "hidden" });
           await p.waitForSelector("#state.ok", { timeout: 65000 });
-          await p.click("#ui-test");
+          await activate(p.locator("#ui-test"));
           await p
             .locator("#stats")
             .filter({ hasText: "4 checks passed" })
             .waitFor({ timeout: 14000 });
-          await p.click("#verify");
-          await p.click("#verify-run");
+          await activate(p.locator("#verify"));
+          await activate(p.locator("#verify-run"));
           await p.waitForSelector("#verify-status.verified", {
             timeout: 65000,
           });
@@ -60,18 +64,18 @@ try {
             .locator(".checks-list details")
             .filter({ hasText: "site/tables.wasm" });
           assert.match(await row.innerText(), /match/);
-          await row.locator("summary").click();
+          await activate(row.locator("summary"));
           const name = resolve(out, kind + "-" + profile);
           await p.screenshot({ path: name + ".png" });
           const [report] = await Promise.all([
             p.waitForEvent("download"),
-            p.click("#verify-download"),
+            activate(p.locator("#verify-download")),
           ]);
           await report.saveAs(name + ".json");
-          await p.click("#verify-close");
+          await activate(p.locator("#verify-close"));
           const [zip] = await Promise.all([
             p.waitForEvent("download"),
-            p.click("#export"),
+            activate(p.locator("#export")),
           ]);
           await zip.saveAs(name + ".zip");
           const bundle = await unpack(await readFile(name + ".zip"));

@@ -149,7 +149,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -206,7 +206,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@13"
+                        "type": "@12"
                       }
                     }
                   },
@@ -217,7 +217,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@19"
+                        "type": "@18"
                       }
                     }
                   },
@@ -248,22 +248,11 @@
                   "attributes": []
                 },
                 {
-                  "name": "refBlockSuffix",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
                   "name": "flags",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@12"
+                        "type": "@11"
                       }
                     }
                   },
@@ -275,6 +264,17 @@
                     "value": {
                       "Type": {
                         "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "claimBudget",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
                       }
                     }
                   },
@@ -316,18 +316,6 @@
         "type": {
           "value": {
             "Int": {
-              "bits": 32,
-              "isSigned": false
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@12",
-        "type": {
-          "value": {
-            "Int": {
               "bits": 16,
               "isSigned": false
             }
@@ -336,7 +324,7 @@
         "attributes": []
       },
       {
-        "name": "@13",
+        "name": "@12",
         "type": {
           "value": {
             "List": {
@@ -399,7 +387,7 @@
                         "type": {
                           "value": {
                             "Type": {
-                              "type": "@18"
+                              "type": "@17"
                             }
                           }
                         },
@@ -430,7 +418,7 @@
                         "type": {
                           "value": {
                             "Type": {
-                              "type": "@16"
+                              "type": "@15"
                             }
                           }
                         },
@@ -453,7 +441,7 @@
         "attributes": []
       },
       {
-        "name": "@16",
+        "name": "@15",
         "type": {
           "value": {
             "Int": {
@@ -478,7 +466,7 @@
                         "type": {
                           "value": {
                             "Type": {
-                              "type": "@16"
+                              "type": "@15"
                             }
                           }
                         },
@@ -501,7 +489,7 @@
         "attributes": []
       },
       {
-        "name": "@18",
+        "name": "@17",
         "type": {
           "value": {
             "Custom": {
@@ -525,7 +513,7 @@
         "attributes": []
       },
       {
-        "name": "@19",
+        "name": "@18",
         "type": {
           "value": {
             "List": {
@@ -563,7 +551,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@18"
+                        "type": "@17"
                       }
                     }
                   },
@@ -577,7 +565,7 @@
         "attributes": []
       },
       {
-        "name": "@21",
+        "name": "@20",
         "type": {
           "value": {
             "Custom": {
@@ -596,7 +584,7 @@
         "attributes": []
       },
       {
-        "name": "@22",
+        "name": "@21",
         "type": {
           "value": {
             "Object": {
@@ -606,7 +594,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -625,6 +613,18 @@
         "attributes": []
       },
       {
+        "name": "@22",
+        "type": {
+          "value": {
+            "Int": {
+              "bits": 32,
+              "isSigned": false
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
         "name": "@23",
         "type": {
           "value": {
@@ -635,7 +635,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -664,7 +664,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -693,7 +693,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -722,7 +722,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -751,7 +751,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -791,7 +791,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -854,7 +854,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -1188,7 +1188,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -1234,7 +1234,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -1263,7 +1263,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -1354,7 +1354,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1387,7 +1387,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1398,7 +1398,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1829,7 +1829,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1864,7 +1864,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1880,7 +1880,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1896,7 +1896,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1912,7 +1912,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1928,7 +1928,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1944,7 +1944,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1960,7 +1960,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1976,7 +1976,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -1992,7 +1992,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2008,7 +2008,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2024,7 +2024,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2040,7 +2040,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2056,7 +2056,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2072,7 +2072,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2088,7 +2088,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2104,7 +2104,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2120,7 +2120,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2136,7 +2136,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2152,7 +2152,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2168,7 +2168,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2184,7 +2184,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2200,7 +2200,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2216,7 +2216,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2232,7 +2232,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2248,7 +2248,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2264,7 +2264,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2280,7 +2280,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2296,7 +2296,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2474,7 +2474,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@16"
+                        "type": "@15"
                       }
                     }
                   },
@@ -2520,7 +2520,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2584,26 +2584,101 @@
         "attributes": []
       },
       {
-        "name": "@73",
+        "name": "SigningHead",
         "type": {
           "value": {
-            "Tuple": {
+            "Object": {
               "members": [
                 {
-                  "value": {
-                    "Type": {
-                      "type": "@3"
+                  "name": "headNum",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@22"
+                      }
                     }
-                  }
+                  },
+                  "attributes": []
                 },
                 {
-                  "value": {
-                    "Type": {
-                      "type": "@11"
+                  "name": "headTime",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@10"
+                      }
                     }
-                  }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "refBlockIndex",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "refBlockNum",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@22"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "refBlockId",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "isFinal",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@20"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "claimGasLimit",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@15"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "claimGasSetup",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@15"
+                      }
+                    }
+                  },
+                  "attributes": []
                 }
-              ]
+              ],
+              "attributes": []
             }
           }
         },
@@ -2620,7 +2695,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2711,7 +2786,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -2735,7 +2810,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -2792,7 +2867,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@21"
+                        "type": "@20"
                       }
                     }
                   },
@@ -2812,22 +2887,11 @@
             "Object": {
               "members": [
                 {
-                  "name": "blockSuffixes",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@81"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
                   "name": "blockNum",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2835,24 +2899,6 @@
                 }
               ],
               "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@81",
-        "type": {
-          "value": {
-            "Array": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "@11"
-                  }
-                }
-              },
-              "len": 256
             }
           }
         },
@@ -2869,7 +2915,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@22"
                       }
                     }
                   },
@@ -2880,7 +2926,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@16"
+                        "type": "@15"
                       }
                     }
                   },
@@ -2920,7 +2966,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@13"
+                        "type": "@12"
                       }
                     }
                   },
@@ -2979,7 +3025,7 @@
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@86"
+                        "type": "@85"
                       }
                     }
                   },
@@ -2993,7 +3039,7 @@
         "attributes": []
       },
       {
-        "name": "@86",
+        "name": "@85",
         "type": {
           "value": {
             "Custom": {
@@ -3036,7 +3082,7 @@
       "result": {
         "value": {
           "Type": {
-            "type": "@21"
+            "type": "@20"
           }
         }
       }
@@ -3109,22 +3155,6 @@
         }
       }
     },
-    "headTapos": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@72"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@73"
-          }
-        }
-      }
-    },
     "isAuth": {
       "params": {
         "value": {
@@ -3136,7 +3166,7 @@
       "result": {
         "value": {
           "Type": {
-            "type": "@21"
+            "type": "@20"
           }
         }
       }
@@ -3152,7 +3182,7 @@
       "result": {
         "value": {
           "Type": {
-            "type": "@21"
+            "type": "@20"
           }
         }
       }
@@ -3168,7 +3198,7 @@
       "result": {
         "value": {
           "Type": {
-            "type": "@21"
+            "type": "@20"
           }
         }
       }
@@ -3214,7 +3244,7 @@
       "result": {
         "value": {
           "Type": {
-            "type": "@18"
+            "type": "@17"
           }
         }
       }
@@ -3273,7 +3303,7 @@
       "params": {
         "value": {
           "Type": {
-            "type": "@22"
+            "type": "@21"
           }
         }
       },
@@ -3288,6 +3318,22 @@
         }
       },
       "result": null
+    },
+    "signingHead": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@72"
+          }
+        }
+      },
+      "result": {
+        "value": {
+          "Type": {
+            "type": "SigningHead"
+          }
+        }
+      }
     },
     "startBlock": {
       "params": {

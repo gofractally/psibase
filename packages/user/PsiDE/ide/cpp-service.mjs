@@ -159,6 +159,7 @@ export async function compileCppService(
     "-lpsibase",
     "-lpsibase-service-verbose-abort",
     "-lcrypto",
+    "-lz",
     "-lc++",
     "-lc++abi-replacements",
     "-lc-simple-malloc",

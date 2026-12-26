@@ -16,6 +16,8 @@ const project = new Map([
     bytes(`
 #include <boost/mp11.hpp>
 #include <psibase/dispatch.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/InclusionProof.hpp>
 #include <generated/services/user/Venue.hpp>
 #include <generated/services/user/Fees.hpp>
 #include <prices.hpp>
@@ -26,6 +28,12 @@ namespace test {
       static constexpr auto service = psibase::AccountNumber("venue");
       int price(int seats) {
         static_assert(boost::mp11::mp_size<boost::mp11::mp_list<int>>::value == 1);
+        static_assert(SystemService::Accounts::service == psibase::AccountNumber("accounts"));
+        // Exercise the linked transaction tree and the block header decoder.
+        // The short header cannot describe a valid block.
+        SystemService::InclusionProof proof{};
+        proof.header.resize(static_cast<unsigned>(seats) % 16);
+        if (SystemService::checkInclusionProof({}, proof, {})) return -1;
         return seats * (base + fee + tax + reserve);
       }
   };
