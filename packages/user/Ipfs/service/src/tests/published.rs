@@ -708,3 +708,93 @@ fn an_entry_that_names_a_folder_whose_release_has_begun_is_not_followed(
     every_count_is_exact(&chain, "at the end");
     Ok(())
 }
+
+/// What the store's pql door says of an account's website in the one
+/// question the Files client plugin asks (`client-plugin/src/node.rs`,
+/// `site`): the id of the folder KEPT at `/site` of its files, and the id
+/// of the folder its address SHOWS.
+fn kept_and_shown(chain: &Chain, account: &str) -> (Option<String>, Option<String>) {
+    let reply = super::apps::pql(
+        chain,
+        &format!(
+            "query {{ ids(places: [{{account: {account:?}, path: \"/site\"}}]) \
+             siteShown(account: {account:?}) }}"
+        ),
+    );
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    assert!(reply["errors"].is_null(), "{reply}");
+    (
+        text(&reply["data"]["ids"][0]),
+        text(&reply["data"]["siteShown"]),
+    )
+}
+
+/// WHAT IS SHOWN IS ASKED APART FROM WHAT IS KEPT. The door's `siteShown`
+/// answers the folder an account's address is served from by the one rule
+/// (its entry, and what the store holds as published): the same id, in
+/// the same form, that `ids` gives for the folder while it is at `/site`,
+/// and none wherever the address serves no folder. It follows no path:
+/// the folder kept at `/site` changes and the answer stays; and it is no
+/// half of the rule alone: an entry that the store has not followed, and
+/// a folder the store still holds for an entry that names another, both
+/// answer none.
+// FAULT: the answer is the folder at `/site`; or the store's `Published`
+// row alone, so that a folder is said to be shown while the entry names
+// another and the address answers 404.
+#[psibase::test_case(packages("Ipfs"))]
+fn the_door_says_what_an_address_shows_apart_from_what_is_kept_at_site(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let id = |cid: &Cid| Some(cid.to_string());
+    assert_eq!(kept_and_shown(&chain, "alice"), (None, None));
+
+    // Kept, and not published.
+    let one = pages(&chain, alice, "one");
+    a.setPath("/site".into(), one.to_string()).get()?;
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&one), None));
+
+    // The entry alone: still nothing is shown.
+    set_entry(&chain, alice, Some(&one));
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&one), None));
+
+    // Followed: shown, and the same as kept, id for id.
+    follow(&chain, alice, alice).get()?;
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&one), id(&one)));
+    assert_eq!(front(&chain, "alice"), served(&one, "<p>one</p>"));
+
+    // The files change: kept is another folder, shown is as it was.
+    let two = pages(&chain, alice, "two");
+    a.setPath("/site".into(), two.to_string()).get()?;
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&two), id(&one)));
+    assert_eq!(front(&chain, "alice"), served(&one, "<p>one</p>"));
+
+    // The entry names the new folder and the store still holds the old
+    // one: the address serves no folder, and none is said to be shown.
+    set_entry(&chain, alice, Some(&two));
+    chain.finish_block();
+    assert_eq!(published(&chain, alice), Some(one));
+    assert_eq!(
+        front(&chain, "alice"),
+        not_published(crate::ENTRY_FOLDER_NOT_HELD)
+    );
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&two), None));
+
+    // Followed: the new folder is shown.
+    follow(&chain, alice, alice).get()?;
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (id(&two), id(&two)));
+
+    // The folder leaves her files and stays published: nothing is kept,
+    // and what is shown is as it was.
+    a.unpin("/site".into()).get()?;
+    chain.finish_block();
+    assert_eq!(kept_and_shown(&chain, "alice"), (None, id(&two)));
+    assert_eq!(front(&chain, "alice"), served(&two, "<p>two</p>"));
+    Ok(())
+}
