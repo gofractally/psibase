@@ -3,25 +3,28 @@ use crate::bindings::host::http::api as Server;
 use crate::bindings::host::types::types as CommonTypes;
 use crate::bindings::host::types::types::Pem;
 use crate::errors::ErrorType::*;
-use crate::types::{AccWithKeyResponse, AuthKey, OptionalResponse, Response, Status};
+use crate::types::{AccWithKeyResponse, OptionalResponse, Status, StatusKey};
 
-/// The account's active key and the verifier stored with it: what a claim
-/// for the account is made of. The verifier is the account's choice, so it is
-/// read from the chain and not derived from the key.
-pub fn get_key_record(account_name: &str) -> Result<AuthKey, CommonTypes::Error> {
-    let user_key_json = Server::post_graphql_get_json(&format!(
-        "query {{ account(name: \"{}\") {{ active {{ key verifier }} }} }}",
-        account_name
-    ))?;
-
-    let summary_val = serde_json::from_str::<Response>(&user_key_json)
-        .map_err(|e| JsonDecodeError(e.to_string()))?;
-
-    Ok(summary_val.data.account.active)
+/// The account's sign-in key as its record holds it: the key and, WITH it,
+/// the id of the code that checks its signatures. This is what a claim for
+/// the account is made of (doc/consensus/claims-build.md, 3.4, the first
+/// row): the id is the record's, read with the key, and is never worked out
+/// from the key's type, from a checker account's name or from the code
+/// that account holds now.
+///
+/// It goes through the one read of the record (`read_records`). Until that
+/// read is written this answers its plain error, and no claim is made:
+/// nothing signs under a guessed id.
+pub fn sign_in_key(account_name: &str) -> Result<StatusKey, CommonTypes::Error> {
+    read_records(Asked::Account(account_name))?
+        .pop()
+        .map(|record| record.active)
+        .ok_or_else(|| KeyNotFound(account_name).into())
 }
 
+/// The account's sign-in key alone, where nothing of its checker is used.
 pub fn get_pubkey(account_name: &str) -> Result<Pem, CommonTypes::Error> {
-    Ok(get_key_record(account_name)?.key)
+    find_pubkey(account_name)?.ok_or_else(|| KeyNotFound(account_name).into())
 }
 
 pub fn find_pubkey(account_name: &str) -> Result<Option<Pem>, CommonTypes::Error> {
