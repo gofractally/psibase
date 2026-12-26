@@ -1403,6 +1403,11 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     assert_eq!(values(bob, site), vec![value(bob, site, h1)]);
     assert_eq!(values(alice, site).len(), 3);
 
+    // NO KEY OF A CHANGE OF CODE IS ONE OF THESE: under the account alone
+    // (8 bytes, the key of a `CodeSet`) none of these writes left an event
+    assert_eq!(proven(&chain, "setcode", alice), none);
+    assert_eq!(proven(&chain, "setcode", bob), none);
+
     // NO ACCOUNT IS LEFT OUT
     for service in [account!("merkle"), account!("events")] {
         setcode::Wrapper::push_from(&chain, service)
