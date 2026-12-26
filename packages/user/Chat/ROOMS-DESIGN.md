@@ -355,7 +355,7 @@ row), which step 1 replaces.
     pin; the walk's state, which is of what lies below the floor.
   - **Rows**: `RoomRow { room, n, what }`, the head (row 0: the edge, the floor, the pin note) and one row for
     each slot and each mark, at most 2298 bytes each. The value made again from its rows is the value, but for
-    the rates and for what it remembers of asking.
+    the rates and for what it remembers of asking; and its device comes back (asking above, below).
 - **Asking** (`HeldRoom::ask`). By id: what held lines name and the device does not know, at most 64, what the
   newest lines name first; and the pinned message while the device does not know it. By range: the newest gap,
   from the slot below the lowest of the lines in a row that name unknown messages up to that line. A gap that an
@@ -363,14 +363,41 @@ row), which step 1 replaces.
   once; that is the request the walk reads, and only an answer to that ask is counted for it, once for each
   peer asked (at most 64). With the edge set nothing below the floor is asked. What is remembered of asking
   counts only while the floor and the ids missed are what they were, and until a peer comes that was not
-  asked.
+  asked (`HeldRoom::peer_came`).
+- **Asking above** (a device that comes back). A device that was away knows nothing of what came meanwhile,
+  and nothing it holds names it: a device that already held the newest lines it knew learned of a delete or a
+  pin made while it was away only from a live copy. So a device that COMES BACK asks two things before every
+  other, once each, in the wire form there is:
+  - **The lines above**: a `RoomAsk` whose range runs from the slot that was the device's newest, up, for as
+    many lines as any ask. Its answer is taken like any other, the notes dated from that slot's time on with
+    it.
+  - **The notes above**: a range from `ROOM_AWAY_MS` (240 seconds, twice the window a writer's time is
+    believed live in) before that slot's time, up, and no lines (`most` 0). A delete or a pin written while
+    the device was away can be dated before its newest line, by what two clocks may differ. It is an ask of
+    its own because an answer fills with lines first, and the lines of that stretch are ones the device
+    holds.
+  - **A coming back, and its bound.** A device comes back when its value is made again from its rows, and
+    when a peer comes while it had none: `peer_came(peers)` is handed the peers there are, this one with
+    them, and with 1 the device had none. The two asks belong to a coming back, not to every peer: a peer that
+    joins a room the device has a peer in is asked nothing for this, so a busy room where people come and go
+    costs a device that stays nothing more. An ask goes to the peers there are when it is made, to at most
+    `ROOM_ASK_PEERS` (64) of them: nothing is taken of the answer of a peer numbered 64 or more. A value that
+    holds no slot asks neither: its first ask is everything.
+  - **The notes above are asked on.** An answer gives at most 65 notes, its delete notes the newest first.
+    When an answer to the notes' ask is full (65 notes), the ask is made again with its upper end at the time
+    of the oldest delete note that answer gave, and so on down, until no answer is full or a full one gives
+    none that is older. Counted for that are the delete notes dated inside the ask's range that the judge
+    accepted, now or before; not the pin note, which an answer gives out of its order. Only an answer to the
+    notes' ask that stands moves it, the first such that comes; and none of a writer the caller knows nothing
+    of yet.
 - **Answering** (`HeldRoom::answer`): only what a page of the answerer reads. To a first ask (its range is
   everything) the pin note and the pinned line, before anything else. Then what was asked for by id: the line;
   of one that was taken back, the delete note. Then the range's lines from its newest end; then the notes dated
-  inside the range: the pin note, the delete notes of lines the answerer held, those of lines it never held,
-  each kind the newest first. No line after one that did not go in, and no note after one that did not; then
-  the answer says it is not whole. It says the room starts there only when it is whole, of a range with no
-  `after`, by a device whose own state is the start.
+  inside the range: the pin note, then the delete notes in one order, the newest first and of two of one time
+  the one with the larger id, those of lines the answerer held and those of lines it never held alike. No line
+  after one that did not go in, and no note after one that did not; then the answer says it is not whole. It
+  says the room starts there only when it is whole, of a range with no `after`, by a device whose own state is
+  the start.
 - **Taking an answer** (`HeldRoom::take_answer`): the caller hands the ask back with it. Taken, as history, the
   notes before the lines: a line whose id was asked for or whose place is inside the range; a note that names
   an id asked for or is dated inside the range. Nothing else in it is taken; and nothing of a writer the caller
@@ -383,11 +410,16 @@ row), which step 1 replaces.
   under the edge is not taken for being pinned. A device that never held a line that has ended misses its id
   for good, and its state before the oldest message is then "none", never the start. With the edge set, what
   the lowest lines name is taken for what the bound dropped, so a real gap among those lines is not asked for.
-  A note written while a device was away reaches it only inside a range it asks, and nothing asks above the
-  newest slot. An answer gives at most 65 notes, the newest dated inside the range. Lines in a gap that an
-  answer filled from its newest end are asked on only while the lowest that came names another. Two devices
-  that took the same lines and notes read the same page in whatever order they came, while neither has dropped
-  for its bound.
+  A note written while a device was away reaches it only inside a range it asks: the notes above reach back
+  240 seconds before the slot that was its newest, and a note dated earlier comes only with the stretch it is
+  dated in. The asks above are made once for a coming back, answered or not: if the peers asked do not answer,
+  nothing asks above again until the device comes back again. An answer gives at most 65 notes, the newest
+  dated inside the range: the notes' ask is made again for the rest, but of the delete notes of one millisecond
+  it brings only as many as one answer holds; and of a gap's range and of what lies below the floor, the notes
+  that one answer could not give are asked by nobody. A peer can leave notes out (one peer's word, as with
+  lines), and the notes' ask goes on from the first full answer that came. Lines in a gap that an answer filled
+  from its newest end are asked on only while the lowest that came names another. Two devices that took the
+  same lines and notes read the same page in whatever order they came, while neither has dropped for its bound.
 
 ## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
 
