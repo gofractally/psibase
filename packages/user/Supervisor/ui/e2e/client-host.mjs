@@ -1381,7 +1381,28 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${refusal}`;
             });
 
-            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+            // WHICH TOKEN THE HOST PRESENTS FOR THE THIRD APP'S FILE IS A RACE, AND BOTH ENDS OF IT ARE RIGHT. The host
+            // has ONE token for all its user's apps (the one a frame stated), and by the time the third app's page
+            // opens the node has retired it for certain: the wallet was logged out and entered again above, the
+            // shop is in this step.
+            //   - TOLD AT A JOIN (since c3332f5004 of 11 December 2026, "token check after a switch"; src/host/
+            //     remote.ts, `stillTaken`): a frame that joins a host which holds a token, and a page attached to
+            //     one, has that token checked with the node. The node says it is nobody's, the frames state the
+            //     new one, and the third app's file is asked for with a living token: served at once.
+            //   - REFUSED ONCE: that check is made AT MOST ONCE IN 5 SECONDS (`CHECK_AGAIN_MS`), and a page is
+            //     attached without waiting for it. Where the shop's new sign-in comes within 5 s of the check
+            //     before it, nobody has told the host: the file is asked for with the retired token, the node
+            //     refuses it, the frames are asked for the token again, and the second request is served.
+            // So this step holds NEITHER ORDER. It holds what is true in both: every answer of the node to the
+            // host's request for the file is 200 or 401, and THE LAST IS 200; no page is told a loss; all three
+            // are live. And it SAYS WHICH of the two this run saw. A first answer of 200 says "the host did not
+            // present the retired token" ONLY BECAUSE THE PROBE HELD (that token, at a door of the same kind:
+            // 401). Where the probe did not hold, what the host met is NOT JUDGED and the step is red: it never
+            // passes on the host's answers alone.
+            // PLANT (a take of its own): the host does not ask the frames again after a refusal (src/host/deps.ts
+            // `notGiven` without `env.refused`): where the file was refused once it then ENDS refused, and "the
+            // last is 200" is red. In a run that was told at a join there is no refusal for that plant to act on.
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again, and the node retired each one's token (probed: the shop's old token opens nothing, its new one does). A page of a THIRD app (${OTHER}) then opens. Whether the host was told at a join and asks with a living token, or its file is refused once and the frames state a token the node takes: the file's last answer is 200 and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
                 // THE NODE'S OWN RULE FOR A TOKEN GIVEN UP, PROBED BY THIS SCRIPT ITSELF (beside what the host meets,
                 // below): the shop's sign-in token from BEFORE its log-out, presented alone at a door that needs a
                 // sign-in, an app's plugin file (the shop's: the kind of door the host knocks at, and one that is
@@ -1465,13 +1486,19 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // (The probe's answers first: a failed step's words are cut short.)
                 const said = `the node, ${probed}; ${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
                 // THE PROBE HELD: a token given up opens nothing at the node, and the same door opens to a living one.
-                expect(probeHeld, `A TOKEN GIVEN UP: ${taken ? "the node's four answers are not 200, then 401 and 401 in its own words, then 200" : "not probed"}. ${said}`);
+                // (Without it nothing below is judged: see the top of this step.)
+                expect(probeHeld, `A TOKEN GIVEN UP: ${taken ? "the node's four answers are not 200, then 401 and 401 in its own words, then 200" : "not probed"}; WHAT THE HOST MET IS NOT JUDGED: the probe did not hold. ${said}`);
                 for (const [who, list] of Object.entries(states))
                     expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
                 for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
-                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
-                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
-                return said;
+                if (!answers) return `WHAT THE HOST MET: not read (no CHAIN_DIR: the node's log is not at hand). ${said}`;
+                // WHAT THE HOST MET, in either order: 200 or 401 each time, and the last is 200.
+                expect(answers.length > 0 && answers.every((status) => status === "200" || status === "401") && answers.at(-1) === "200", `the node's answers to the host's requests for ${OTHER}'s plugin are not each 200 or 401 with the last 200. ${said}`);
+                // WHICH OF THE TWO THIS RUN SAW (the probe held: a retired token at such a door is 401).
+                const met = answers.includes("401")
+                    ? "THE HOST'S TOKEN WAS REFUSED AND RENEWED: it presented the retired token, the node refused it, and the file was served to the token the frames then stated"
+                    : "THE HOST DID NOT PRESENT THE RETIRED TOKEN: it was told at a join, and the file was served at once";
+                return `${met}. ${said}`;
             });
 
             // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
