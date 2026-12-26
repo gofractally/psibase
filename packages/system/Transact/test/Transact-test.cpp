@@ -26,6 +26,7 @@
 #include <services/test/CheckerStub.hpp>
 #include <services/test/RemoveCode.hpp>
 #include <services/user/Nop.hpp>
+#include <services/user/Sites.hpp>
 
 using namespace psibase;
 using namespace SystemService;
@@ -1762,6 +1763,653 @@ TEST_CASE("A sign-in ends when the account is paused, and is not back when the p
    f.checkNoSignIn(aliceKeys);
    CHECK(f.who({bearer(second)}) == "200 null");
    CHECK(privateRead(t, {bearer(second)}) == "401 Not authorized");
+}
+
+// ---------------------------------------------------------------------
+// A TOKEN THAT IS PASSED OVER IS SAID SO ON THE ANSWER
+// (gofractally/psibase#2817)
+// ---------------------------------------------------------------------
+//
+// A token that is no session is passed over, and the request is answered
+// as one that came without it. On a node that serves everybody such an
+// answer reads like any other, and whoever holds the token is not told
+// that it has ended. So the node says it. A request that CARRIED, as its
+// bearer or in the session cookie, a value of the form of this service's
+// sign-in token that was not taken as a session is answered with one more
+// header, on whatever answer it gets:
+//
+//    WWW-Authenticate: Bearer error="invalid_token"
+//
+// No other status, nothing a service is shown or can set, and nothing on
+// the answer to a request that carries no token, or a good one. The
+// node's own HTTP service (x-http) adds it, last, from what the lookup
+// said, and to no answer that a cache may keep.
+//
+// WRITTEN, NOT BUILT OR RUN. For both testers: the accounts sign in
+// without a key, and a token in a state that no sign-in gives is written
+// with the node's key, as above.
+namespace
+{
+   // The sign: the header's value
+   const std::string passedOver = "Bearer error=\"invalid_token\"";
+
+   HttpHeader anonCookie(const std::string& token)
+   {
+      return HttpHeader{"Cookie", "__Secure-ANON=" + token};
+   }
+
+   // Every value a reply has for a header, in the reply's order
+   std::vector<std::string> valuesOf(const HttpReply& reply, std::string_view name)
+   {
+      std::vector<std::string> result;
+      for (const auto& header : reply.headers)
+         if (header.matches(name))
+            result.push_back(header.value);
+      return result;
+   }
+   // One value and no other: what a header's values are compared with
+   std::vector<std::string> only(std::string value)
+   {
+      return {std::move(value)};
+   }
+   // What a reply says of a token that was passed over: every
+   // `WWW-Authenticate` it carries, and nothing where it carries none
+   std::string signOf(const HttpReply& reply)
+   {
+      std::string result;
+      for (const auto& value : valuesOf(reply, "WWW-Authenticate"))
+         result += (result.empty() ? "" : " | ") + value;
+      return result;
+   }
+   // All of a reply's headers, in order: for "the answer a request with
+   // no token gets, header for header"
+   std::string headersOf(const HttpReply& reply)
+   {
+      std::string result;
+      for (const auto& header : reply.headers)
+         result += header.name + ": " + header.value + "\n";
+      return result;
+   }
+   std::string statusAndText(const HttpReply& reply)
+   {
+      return std::to_string(static_cast<int>(reply.status)) + " " + replyText(reply);
+   }
+
+   // A GET of `target` on `host` with these headers
+   HttpReply fetch(TestChain&              t,
+                   const std::string&      host,
+                   std::string             target,
+                   std::vector<HttpHeader> headers = {})
+   {
+      return t.http(HttpRequest{.host    = host,
+                                .method  = "GET",
+                                .target  = std::move(target),
+                                .headers = std::move(headers)});
+   }
+   // The host of the service that says whom a request is for
+   const std::string whoHost = "get-user.psibase.io";
+}  // namespace
+
+// (a) THE SIGN ITSELF. alice's token ends (her number moves). Carried as
+// the bearer, and carried in the session cookie, it is passed over as
+// before: the read anybody may make is answered `null`, with 200. And the
+// answer says that a token was passed over, is never kept by a cache, and
+// lets a page of another origin that the answer admits read the header.
+//
+// Before the sign: the answer carried none of the three headers.
+TEST_CASE("An answer says that the sign-in token the request carried was passed over")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+
+   // While the token is a session nothing is said
+   for (const auto& carried : {bearer(kept), sessionCookie(kept)})
+   {
+      INFO("a session, carried as " << carried.name);
+      const auto reply = fetch(t, whoHost, "/", {carried});
+      REQUIRE(statusAndText(reply) == "200 \"alice\"");
+      CHECK(signOf(reply) == "");
+      CHECK(valuesOf(reply, "Cache-Control").empty());
+      CHECK(valuesOf(reply, "Access-Control-Expose-Headers").empty());
+   }
+
+   f.moveNumber(f.alice);
+
+   for (const auto& carried : {bearer(kept), sessionCookie(kept)})
+   {
+      INFO("ended, carried as " << carried.name);
+      const auto reply = fetch(t, whoHost, "/", {carried});
+      // Answered as a request with no token is
+      CHECK(statusAndText(reply) == "200 null");
+      // ... and told
+      CHECK(signOf(reply) == passedOver);
+      CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
+      CHECK(valuesOf(reply, "Access-Control-Expose-Headers") == only("WWW-Authenticate"));
+   }
+}
+
+// (b) NOTHING IS SAID WHERE NOTHING WAS PASSED OVER: to a request with no
+// token; to one with a good token, an account's or a guest's; to a
+// browser nobody is signed in on, whose cookie (`__Secure-ANON`) is no
+// sign-in and is never spoken of, in time or expired.
+//
+// This case passes before the sign and after it. It fails where the sign
+// is given to every request that carries a credential.
+TEST_CASE("Nothing is said to a request that carries no token, a good token, or the id of a "
+          "browser nobody is signed in on")
+{
+   SignIns f;
+   auto&   t   = f.t;
+   const auto key = tokenKey(t);
+   const auto exp = tenMinutesOn();
+
+   CHECK(signOf(fetch(t, whoHost, "/")) == "");
+
+   const auto alices = t.login(f.alice, f.getUser);
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(alices)})) == "");
+   CHECK(signOf(fetch(t, whoHost, "/", {sessionCookie(alices)})) == "");
+
+   // A guest's token, as r-transact writes one: no account, the guest's id
+   const auto guests = encodeJWT(
+       key, TokenWithNumber{.aud = "psibase.io", .exp = exp, .gst = "guest-1", .jti = "1"});
+   REQUIRE(lookup(t, {bearer(guests)}).guest == "guest-1");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(guests)})) == "");
+   CHECK(signOf(fetch(t, whoHost, "/", {sessionCookie(guests)})) == "");
+
+   // The id of a browser nobody is signed in on: in time, and expired
+   const std::string id(32, 'a');
+   const auto anon = encodeJWT(key, TokenWithNumber{.aud = "psibase.io", .exp = exp, .anon = id});
+   REQUIRE(lookup(t, {anonCookie(anon)}).anon == id);
+   CHECK(signOf(fetch(t, whoHost, "/", {anonCookie(anon)})) == "");
+   const auto oldAnon =
+       encodeJWT(key, TokenWithNumber{.aud = "psibase.io", .exp = exp - 1200, .anon = id});
+   REQUIRE(lookup(t, {anonCookie(oldAnon)}).anon == "");
+   CHECK(signOf(fetch(t, whoHost, "/", {anonCookie(oldAnon)})) == "");
+}
+
+// (c) EXPIRED, GIVEN UP, MADE FOR ANOTHER NAME. A token of this node's
+// that is no session for any other reason is said in the same way: one
+// whose time has run out, one its holder gave up (`POST /logout`), one
+// made for another host name than the one asked. To the holder each of
+// them means one thing: sign in again.
+//
+// Before the sign: none of them was said.
+TEST_CASE("An expired token, a token given up and a token for another name are said to have "
+          "been passed over")
+{
+   SignIns f;
+   auto&   t   = f.t;
+   const auto key = tokenKey(t);
+   const auto exp = tenMinutesOn();
+   REQUIRE(storedAuthSequence(t, f.alice) == std::optional<std::uint64_t>{0});
+   auto written = [&](std::string aud, std::int64_t until, std::string id)
+   {
+      return encodeJWT(key, TokenWithNumber{.sub     = f.alice,
+                                            .aud     = std::move(aud),
+                                            .exp     = until,
+                                            .jti     = std::move(id),
+                                            .authSeq = std::uint64_t{0}});
+   };
+   auto saidOf = [&](const std::string& token)
+   {
+      const auto reply = fetch(t, whoHost, "/", {bearer(token)});
+      CHECK(statusAndText(reply) == "200 null");
+      return signOf(reply);
+   };
+
+   // (for this name and in time, such a token is alice, and nothing is
+   // said: what ends each one below is the one thing that differs)
+   {
+      const auto reply = fetch(t, whoHost, "/", {bearer(written("psibase.io", exp, "1"))});
+      REQUIRE(statusAndText(reply) == "200 \"alice\"");
+      CHECK(signOf(reply) == "");
+   }
+   CHECK(saidOf(written("psibase.io", exp - 1200, "2")) == passedOver);
+   CHECK(saidOf(written("elsewhere.example", exp, "3")) == passedOver);
+
+   // Given up
+   const auto kept = t.login(f.alice, f.getUser);
+   REQUIRE(f.who({bearer(kept)}) == "200 \"alice\"");
+   const auto givingUp = t.http(HttpRequest{.host    = "transact.psibase.io",
+                                            .method  = "POST",
+                                            .target  = "/logout",
+                                            .headers = {bearer(kept)}});
+   REQUIRE(static_cast<int>(givingUp.status) == 200);
+   // (the answer to the request that gave it up says nothing: the token
+   // was a session when the request came)
+   CHECK(signOf(givingUp) == "");
+   CHECK(saidOf(kept) == passedOver);
+}
+
+// (d) WHAT IS NO TOKEN OF THIS SERVICE IS NOT SPOKEN OF, AND A TOKEN MADE
+// UNDER ANOTHER KEY IS. Other services of the node take a bearer of
+// their own (the file store's is hex, the admin's begins `padm.`), and a
+// request may carry anything at all. The sign is for a value that has
+// the FORM of this service's token: three parts, this service's header,
+// and a payload that reads as this service's token data. Such a value
+// that this node's key did not sign is passed over and said. Each node
+// signs with a key of its own, so where several nodes answer for one
+// network name a token that one of them made is no session at the next
+// (gofractally/psibase#3382), and its holder has to sign in again too.
+//
+// The first half passes before the sign and after it; it fails where the
+// sign is given to every bearer that is no session. The second half:
+// before the sign, nothing was said.
+TEST_CASE("Only a value of the form of a sign-in token is said to have been passed over, "
+          "whichever key signed it")
+{
+   SignIns f;
+   auto&   t   = f.t;
+   const auto key = tokenKey(t);
+   const std::vector<char> another(key.size(), 'k');
+   REQUIRE(another != key);
+
+   // NOT OF THE FORM: nobody, and nothing said
+   const std::string notTokens[] = {
+       "abc.def.ghi",
+       // (what the file store takes: hex)
+       std::string(64, 'a'),
+       // (what the admin's sign-in gives begins so)
+       "padm.0123456789abcdef",
+       // Three parts and this service's header, signed by this node: the
+       // payload is not token data
+       encodeJWT(key, R"({"sub":"alice"})"),
+       // ... and signed by another key
+       encodeJWT(another, R"({"hello":"world"})"),
+   };
+   for (const auto& value : notTokens)
+   {
+      for (const auto& carried : {bearer(value), sessionCookie(value)})
+      {
+         INFO(carried.name << ": " << carried.value);
+         const auto reply = fetch(t, whoHost, "/", {carried});
+         CHECK(statusAndText(reply) == "200 null");
+         CHECK(signOf(reply) == "");
+      }
+   }
+
+   // OF THE FORM, UNDER ANOTHER KEY: nobody, and said
+   REQUIRE(storedAuthSequence(t, f.alice) == std::optional<std::uint64_t>{0});
+   const TokenWithNumber alices{.sub     = f.alice,
+                                .aud     = "psibase.io",
+                                .exp     = tenMinutesOn(),
+                                .jti     = "1",
+                                .authSeq = std::uint64_t{0}};
+   // (under this node's key it is alice: the key is all that differs)
+   REQUIRE(f.who({bearer(encodeJWT(key, alices))}) == "200 \"alice\"");
+   const auto foreign = encodeJWT(another, alices);
+   for (const auto& carried : {bearer(foreign), sessionCookie(foreign)})
+   {
+      INFO(carried.name);
+      const auto reply = fetch(t, whoHost, "/", {carried});
+      CHECK(statusAndText(reply) == "200 null");
+      CHECK(signOf(reply) == passedOver);
+   }
+   // (a read that needs a sign-in is refused it, as before)
+   CHECK(privateRead(t, {bearer(foreign)}) == "401 Not authorized");
+   // The form without the number, which older tokens have, is the form too
+   const auto older = encodeJWT(another, TokenWithoutNumber{.sub = f.alice,
+                                                            .aud = "psibase.io",
+                                                            .exp = tenMinutesOn(),
+                                                            .jti = "2"});
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(older)})) == passedOver);
+}
+
+// (e) THE VISITOR COOKIE IS NOT SPOKEN OF. `__Secure-VISITOR` says whom
+// to bill; nothing renews it, and the next sign-in replaces it. A token
+// that has ended there is passed over and nothing is said, alone and
+// beside a good session.
+//
+// Passes before the sign and after it; fails where the sign is given for
+// the visitor cookie.
+TEST_CASE("Nothing is said of a visitor cookie whose token has ended")
+{
+   SignIns f;
+   auto&   t      = f.t;
+   const auto alices = t.login(f.alice, f.getUser);
+   const auto bobs   = t.login(f.bob, f.getUser);
+   f.moveNumber(f.alice);
+   REQUIRE(lookup(t, {visitorCookie(alices)}).visitor == "");
+
+   CHECK(signOf(fetch(t, whoHost, "/", {visitorCookie(alices)})) == "");
+   // Beside bob's good session: bob, and nothing said
+   const auto reply = fetch(t, whoHost, "/", {bearer(bobs), visitorCookie(alices)});
+   CHECK(statusAndText(reply) == "200 \"bob\"");
+   CHECK(signOf(reply) == "");
+}
+
+// (f) AN ENDED TOKEN BESIDE A GOOD ONE. The bearer is looked at first. An
+// ended bearer is passed over, the good cookie answers, and the bearer's
+// holder is told. A good bearer answers at once and the cookie is not
+// looked at: nothing is said of a cookie that nobody read.
+//
+// Before the sign: the first answer said nothing. The second passes
+// before and after; it fails where the cookie is read behind a good
+// bearer.
+TEST_CASE("An ended bearer beside a good cookie is said; a cookie behind a good bearer is not "
+          "looked at")
+{
+   SignIns f;
+   auto&   t      = f.t;
+   const auto alices = t.login(f.alice, f.getUser);
+   const auto bobs   = t.login(f.bob, f.getUser);
+   f.moveNumber(f.alice);
+   {
+      const auto reply = fetch(t, whoHost, "/", {bearer(alices), sessionCookie(bobs)});
+      CHECK(statusAndText(reply) == "200 \"bob\"");
+      CHECK(signOf(reply) == passedOver);
+   }
+   {
+      const auto reply = fetch(t, whoHost, "/", {bearer(bobs), sessionCookie(alices)});
+      CHECK(statusAndText(reply) == "200 \"bob\"");
+      CHECK(signOf(reply) == "");
+   }
+}
+
+// (g) A COOKIE ON A REQUEST THAT NAMES ANOTHER ORIGIN IS NOT THE VISITOR
+// SPEAKING, AND NOTHING IS SAID OF IT. A browser sends a host's cookie
+// with what a page of another origin asks of that host. A good cookie
+// there names nobody (HttpServerRequest.hpp, `sessionUser`), and an ended
+// one is not spoken of: the answer would tell the asking page that this
+// browser was signed in here. A bearer was attached by the caller itself
+// and is said wherever the request comes from; so is a cookie on a
+// request of the host's own page.
+//
+// The line for the cookie from another origin passes before the sign and
+// after it; it fails where the sign is given for a cookie whatever
+// origin the request names. The other two: before the sign, nothing was
+// said.
+TEST_CASE("Nothing is said of an ended cookie on a request that names another origin")
+{
+   SignIns f;
+   auto&   t = f.t;
+   const HttpHeader fromSupervisor{"Origin", "https://supervisor.psibase.io"};
+   const HttpHeader fromOwnPage{"Origin", "https://" + whoHost};
+   const auto       alices = t.login(f.alice, f.getUser);
+   // (a good cookie there is nobody; a good bearer is alice)
+   REQUIRE(statusAndText(fetch(t, whoHost, "/", {sessionCookie(alices), fromSupervisor})) ==
+           "200 null");
+   REQUIRE(statusAndText(fetch(t, whoHost, "/", {bearer(alices), fromSupervisor})) ==
+           "200 \"alice\"");
+   REQUIRE(statusAndText(fetch(t, whoHost, "/", {sessionCookie(alices), fromOwnPage})) ==
+           "200 \"alice\"");
+
+   f.moveNumber(f.alice);
+
+   CHECK(signOf(fetch(t, whoHost, "/", {sessionCookie(alices), fromSupervisor})) == "");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(alices), fromSupervisor})) == passedOver);
+   CHECK(signOf(fetch(t, whoHost, "/", {sessionCookie(alices), fromOwnPage})) == passedOver);
+}
+
+// (h) A PUSHED TRANSACTION. A push needs no sign-in, and one that carries
+// an ended token is taken as before. Its answer says that the token was
+// passed over: the answer that comes at once (`wait_for=none`), and the
+// answer that is kept back until the block has ended (`wait_for=block`),
+// which is sent by another run than the one that read the token.
+//
+// Before the sign: neither said anything.
+TEST_CASE("The answer to a pushed transaction says that the token it carried was passed over, "
+          "at once and when it is kept back")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   f.moveNumber(f.alice);
+
+   auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto creating = [&](AccountNumber name)
+   {
+      return t.signTransaction(t.makeTransaction(
+          {accounts.newAccount(name, AuthAny::service, NewAccountMode::requireNew)}, 10));
+   };
+   auto push = [&](std::string_view level, AccountNumber name, std::vector<HttpHeader> headers)
+   {
+      return t.asyncHttp(
+          HttpRequest{.host        = "transact.psibase.io",
+                      .method      = "POST",
+                      .target      = "/push_transaction?wait_for=" + std::string{level},
+                      .contentType = "application/octet-stream",
+                      .headers     = std::move(headers),
+                      .body        = psio::to_pssz(creating(name))});
+   };
+   // The answer of a push that waits for its block
+   auto keptBack = [&](AccountNumber name, std::vector<HttpHeader> headers)
+   {
+      auto waiting = push("block", name, std::move(headers));
+      REQUIRE(!waiting.poll());
+      t.finishBlock();
+      auto reply = waiting.poll();
+      REQUIRE(reply.has_value());
+      REQUIRE(reply->status == HttpStatus::ok);
+      return std::move(*reply);
+   };
+
+   // AT ONCE
+   {
+      auto reply = push("none", "carol"_a, {bearer(kept)}).get();
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(signOf(reply) == passedOver);
+   }
+   // KEPT BACK
+   CHECK(signOf(keptBack("dave"_a, {bearer(kept)})) == passedOver);
+
+   // (a push with no token is answered without the sign, both ways)
+   CHECK(signOf(push("none", "erin"_a, {}).get()) == "");
+   CHECK(signOf(keptBack("frank"_a, {})) == "");
+}
+
+// (i) THE SIGN IS ON NO ANSWER A CACHE MAY KEEP. An answer that says a
+// token was passed over is this request's alone. So the sign is left off
+// an answer that is not new (304), an answer that carries what a kept
+// copy is checked by (`ETag`), and an answer whose `Cache-Control` does
+// not forbid keeping it. Where an answer says nothing about keeping
+// (case (a)), the sign comes with `Cache-Control: no-store`; an answer
+// that forbids keeping already gets the sign and no second
+// `Cache-Control`.
+//
+// An answer that gets no sign is the answer a request with no token
+// gets, header for header. Each line of the rule has a path of its own
+// at the service that answers here (GetUser.cpp), and a file of a site
+// is asked for as any page asks for one.
+//
+// The three paths and the file pass before the sign and after it: each
+// path fails where its line of the rule is missing. The last answer:
+// before the sign, nothing was said.
+TEST_CASE("No answer that a cache may keep says that a token was passed over")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   f.moveNumber(f.alice);
+
+   // The answer with the ended token is the answer with no token
+   auto leftAlone = [&](const std::string& host, const std::string& target)
+   {
+      INFO(host << target);
+      const auto without = fetch(t, host, target);
+      const auto with    = fetch(t, host, target, {bearer(kept)});
+      CHECK(signOf(with) == "");
+      CHECK(headersOf(with) == headersOf(without));
+      CHECK(static_cast<int>(with.status) == static_cast<int>(without.status));
+      return without;
+   };
+   // (each path answers with what its line of the rule goes by)
+   CHECK(valuesOf(leftAlone(whoHost, "/kept"), "Cache-Control") == only("max-age=60"));
+   CHECK(valuesOf(leftAlone(whoHost, "/tagged"), "ETag") == only("\"1\""));
+   CHECK(static_cast<int>(leftAlone(whoHost, "/unchanged").status) == 304);
+
+   // A file of alice's site
+   REQUIRE(t.from(f.alice)
+               .to<Sites>()
+               .storeSys("/hello.txt", "text/plain", std::nullopt, std::vector<char>{'h', 'i'})
+               .succeeded());
+   {
+      const auto file = leftAlone("alice.psibase.io", "/hello.txt");
+      REQUIRE(static_cast<int>(file.status) == 200);
+      CHECK(replyText(file) == "hi");
+      CHECK(valuesOf(file, "ETag").size() == 1);
+   }
+
+   // An answer that forbids keeping: the sign, and the one `Cache-Control`
+   // it had
+   {
+      REQUIRE(valuesOf(fetch(t, whoHost, "/not-kept"), "Cache-Control") == only("no-store"));
+      const auto reply = fetch(t, whoHost, "/not-kept", {bearer(kept)});
+      CHECK(signOf(reply) == passedOver);
+      CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
+   }
+}
+
+// (j) THE HEADER'S NAME JOINS WHAT AN ANSWER ALREADY LETS ANOTHER ORIGIN
+// READ. A page of another origin reads only the headers an answer names
+// in `Access-Control-Expose-Headers`. Where an answer names some, the
+// sign's name is added to them; an answer with no sign is left as it is.
+//
+// Before the sign: the answer named its own header only.
+TEST_CASE("The sign's name is added to the headers an answer lets another origin read")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   f.moveNumber(f.alice);
+
+   CHECK(valuesOf(fetch(t, whoHost, "/exposes"), "Access-Control-Expose-Headers") ==
+         only("Psibase-Site-Version"));
+   const auto reply = fetch(t, whoHost, "/exposes", {bearer(kept)});
+   CHECK(signOf(reply) == passedOver);
+   CHECK(valuesOf(reply, "Access-Control-Expose-Headers") ==
+         only("Psibase-Site-Version, WWW-Authenticate"));
+}
+
+// (k) NO SERVICE CAN SAY IT. A service of the chain that sets the header
+// itself is refused by the chain's HTTP service, which lets a service set
+// the headers of a list and no other: the request fails, and no answer
+// of the service's is sent.
+//
+// Passes before the sign and after it; fails where `WWW-Authenticate` is
+// put on that list.
+TEST_CASE("A service that sets the sign itself is refused")
+{
+   SignIns f;
+   auto&   t     = f.t;
+   const auto reply = fetch(t, whoHost, "/sets-the-sign");
+   INFO(replyText(reply));
+   CHECK(static_cast<int>(reply.status) == 500);
+   CHECK(replyText(reply).find("attempted to set http header WWW-Authenticate") !=
+         std::string::npos);
+   CHECK(signOf(reply) == "");
+}
+
+// (l) A READ THAT NEEDS A SIGN-IN. With an ended token it is refused as
+// it is with no token, 401 in the same words. The refusal of the ended
+// token says that a token was passed over: "sign in again", where the
+// other says "this needs a sign-in".
+//
+// Before the sign: the two refusals were the same, header for header.
+TEST_CASE("A read that needs a sign-in is refused an ended token as it is refused no token, "
+          "and says that the token was passed over")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   auto       ask  = [&](std::vector<HttpHeader> headers)
+   {
+      headers.push_back(HttpHeader{"Accept", "application/octet-stream"});
+      return t.http(HttpRequest{.host        = "transact.psibase.io",
+                                .method      = "POST",
+                                .target      = "/tx_proof",
+                                .contentType = "application/octet-stream",
+                                .headers     = std::move(headers),
+                                .body        = psio::to_pssz(TxProofQuery{})});
+   };
+   REQUIRE(static_cast<int>(ask({bearer(kept)}).status) == 200);
+   const auto none = ask({});
+   REQUIRE(statusAndText(none) == "401 Not authorized");
+   CHECK(signOf(none) == "");
+
+   f.moveNumber(f.alice);
+
+   const auto ended = ask({bearer(kept)});
+   CHECK(statusAndText(ended) == "401 Not authorized");
+   CHECK(signOf(ended) == passedOver);
+}
+
+// (m) ON A HOST THAT A SERVICE OF THE NODE ITSELF ANSWERS, AND ON AN
+// ANSWER OF THE NODE'S HTTP SERVICE'S OWN. The chain's HTTP service sees
+// neither request. Both answers leave through the service that adds the
+// sign: a node-local service's reply (here x-http's own route that says
+// whether visitors must sign in, asked over the tester's connection,
+// which is an admin's), and the 404 x-http gives for a path under
+// `/native/` that is none of the node's.
+//
+// Before the sign: neither said anything.
+TEST_CASE("The answers of the node's own services say that a token was passed over, too")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   f.moveNumber(f.alice);
+   {
+      const auto without = fetch(t, "x-http.psibase.io", "/identity_gate");
+      INFO(replyText(without));
+      REQUIRE(static_cast<int>(without.status) == 200);
+      CHECK(signOf(without) == "");
+      const auto with = fetch(t, "x-http.psibase.io", "/identity_gate", {bearer(kept)});
+      CHECK(statusAndText(with) == statusAndText(without));
+      CHECK(signOf(with) == passedOver);
+   }
+   {
+      const auto without = fetch(t, "psibase.io", "/native/nothing-of-the-nodes");
+      REQUIRE(static_cast<int>(without.status) == 404);
+      CHECK(signOf(without) == "");
+      const auto with = fetch(t, "psibase.io", "/native/nothing-of-the-nodes", {bearer(kept)});
+      CHECK(static_cast<int>(with.status) == 404);
+      CHECK(signOf(with) == passedOver);
+   }
+}
+
+// (n) WHERE VISITORS MUST SIGN IN. On a node that answers only whom it
+// can bill, a request with an ended token is refused as one with no
+// token is: 401, "sign-in required". The refusal of the ended token says
+// that a token was passed over, and that header is all that tells the
+// holder of an ended sign-in from a visitor who never signed in.
+//
+// Before the sign: the two refusals were the same, header for header.
+TEST_CASE("Where visitors must sign in, the refusal of an ended token says that it was passed "
+          "over")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   const auto bobs = t.login(f.bob, f.getUser);
+   f.moveNumber(f.alice);
+
+   // An admin has every visitor sign in (x-http's route; the tester's own
+   // connection is an admin's)
+   const std::string on = R"({"required":true})";
+   REQUIRE(static_cast<int>(t.http(HttpRequest{.host        = "x-http.psibase.io",
+                                               .method      = "PUT",
+                                               .target      = "/identity_gate",
+                                               .contentType = "application/json",
+                                               .body = std::vector<char>(on.begin(), on.end())})
+                                .status) == 200);
+
+   const std::string refusal = R"(401 {"error":"sign-in required"})";
+   const auto        none    = fetch(t, whoHost, "/");
+   REQUIRE(statusAndText(none) == refusal);
+   CHECK(signOf(none) == "");
+
+   const auto ended = fetch(t, whoHost, "/", {bearer(kept)});
+   CHECK(statusAndText(ended) == refusal);
+   CHECK(signOf(ended) == passedOver);
+   // (the refusal already forbids keeping it: one `Cache-Control`)
+   CHECK(valuesOf(ended, "Cache-Control") == only("no-store"));
+
+   // A good token is served, and nothing is said
+   const auto good = fetch(t, whoHost, "/", {bearer(bobs)});
+   CHECK(statusAndText(good) == "200 \"bob\"");
+   CHECK(signOf(good) == "");
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
