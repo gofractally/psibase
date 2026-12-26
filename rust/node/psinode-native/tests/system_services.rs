@@ -9068,3 +9068,1037 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
     // left
     assert!(held(&chain, "auth-multi", &r1_hash) && !held(&chain, "auth-multi", &br1_hash));
 }
+
+/// `requester` asks transact to run `act` as its sender, with no consent
+/// asked for anything more
+fn run_as(requester: &str, act: Action) -> Action {
+    action(
+        requester,
+        "transact",
+        "runAs",
+        psio::to_pssz(&(act, Vec::<psibase::ServiceMethod>::new())),
+    )
+}
+
+/// What transact refuses a `runAs` with whose requester does not stand
+/// behind the sender by the walk of who stands behind whom
+const NOT_BY_A_WALK: &str = "runAs: caller is not authorized";
+
+// FROM A WALK OF WHO STANDS BEHIND WHOM, AT MOST ONE SEAT IS COUNTED
+// (doc/consensus/claims-build.md, 3.3). `transact::runAs` and the
+// staged-transaction service ask `isAuthSys` with the accounts a walk found
+// behind the requester or the accepters. Such a walk cannot tell two acts
+// of two people from one act of one person who stands behind two members:
+// an account one member owns (under `auth-delg`) is found behind that
+// member's one signature. So an account that needs two or more approvals
+// is acted for only by a transaction of its own with enough keys, or by a
+// proposal of its own, by seat; a walk meets a number of one, with one
+// member, and no more. `isRejectSys` by the same rule.
+// FAULT (before this change): every member a walk found was counted, so ONE
+// member who owned another member was two approvals at once, with one
+// signature and no proposal: it ran the account's actions, and changed the
+// account's auth service where a change of control needed two.
+#[test]
+fn auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom() {
+    let (first, owners, other) = (k1_key(118), k1_key(119), k1_key(120));
+    let (mut chain, mut now) = multi_chain("auth-multi-one-seat-from-a-walk", Vec::new());
+    let mut nonce = 0u32;
+    // needs two of its two members
+    const TEAM: &str = "team";
+    // needs one of its two members, and two for a change of control
+    const OF_ONE: &str = "teamofone";
+    // needs two of its three members
+    const OF_THREE: &str = "teamofthree";
+    const OWNER: &str = "memberone";
+    const OWNED: &str = "memberowned";
+    const THREE: &str = "memberthree";
+    const ANYBODY: &str = "anybody";
+    // needs one of its two members, for a change of control too
+    const OF_ANY: &str = "teamofany";
+    const NO_KEY: &str = "membernokey";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+
+    // A MEMBER AND AN ACCOUNT IT OWNS, both members: the owner's one key
+    // stands behind both.
+    sig_account(&mut chain, &mut now, OWNER, &owners.spki);
+    sig_account(&mut chain, &mut now, THREE, &other.spki);
+    plain_account(&mut chain, &mut now, ANYBODY);
+    let owned = by_itself(
+        &mut chain,
+        &mut now,
+        action(
+            OWNER,
+            "auth-delg",
+            "newAccount",
+            psio::to_pssz(&(account(OWNED), account(OWNER), NewAccountMode::RequireNew)),
+        ),
+    );
+    assert_eq!(owned, Ok(psio::to_pssz(&true)));
+    let starts = [key_member(k1, &first.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[OWNER, OWNED], 2);
+    multi_team(&mut chain, &mut now, OF_THREE, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, OF_THREE, &first, &[OWNER, OWNED, THREE], 2);
+    // (a team that needs one, for a send and for a change of control: one of
+    // its members is an account that needs no key)
+    plain_account(&mut chain, &mut now, NO_KEY);
+    multi_team(&mut chain, &mut now, OF_ANY, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, OF_ANY, &first, &[NO_KEY, OWNER], 1);
+    multi_team(&mut chain, &mut now, OF_ONE, &starts, 1);
+    let two = members_become(&mut chain, &mut now, &mut nonce, OF_ONE, &first, &[OWNER, OWNED], 1);
+    // (one for a send, TWO FOR A CHANGE OF CONTROL: by the member's key,
+    // which is one member and meets the control rule of one it had)
+    let control_of_two = action(
+        OF_ONE,
+        "auth-multi",
+        "setRecord",
+        psio::to_pssz(&(account(OF_ONE), two.clone(), 1u8, 2u8, false, 3600u32)),
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, control_of_two, &[&owners]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        multi_record(&chain, OF_ONE).map(|record| (record.members, record.needed, record.control)),
+        Some((two, 1, 2))
+    );
+
+    let leaves = |team: &str| {
+        action(team, "accounts", "setAuthServ", psio::to_pssz(&(account("auth-any"),)))
+    };
+    // (each step with what the node said of the proofs and what the action
+    // answered)
+    let mut seen = Vec::new();
+    macro_rules! step {
+        ($name:expr, $act:expr) => {
+            let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, $act, &[&owners]);
+            eprintln!("{}: {:?}", $name, ran);
+            seen.push(($name, ran));
+        };
+    }
+    // What the service answers when it is asked outright, as a walk asks it
+    macro_rules! asked {
+        ($name:expr, $question:expr, $team:expr, $who:expr, $service:expr, $method:expr) => {
+            let who: Vec<AccountNumber> = $who.iter().map(|name: &&str| account(name)).collect();
+            let about = Some(psibase::ServiceMethod {
+                service: account($service),
+                method: MethodNumber::from($method),
+            });
+            let answer = by_itself(
+                &mut chain,
+                &mut now,
+                action(ANYBODY, "auth-multi", $question, psio::to_pssz(&(account($team), who, about))),
+            );
+            eprintln!("{}: {:?}", $name, answer);
+            seen.push(($name, (Ok(()), answer)));
+        };
+    }
+
+    // ONE MEMBER, ONE SIGNATURE, THROUGH `transact::runAs`: the walk finds
+    // the member, and the account it owns behind it. AN ACCOUNT THAT NEEDS
+    // TWO IS NOT ACTED FOR SO: not for an ordinary action,
+    step!(
+        "the member asks transact to run an action of the team that needs two",
+        run_as(OWNER, asks_its_auth(TEAM))
+    );
+    // not for a change of its record (which the service's own control rule
+    // would refuse next, by the transaction's one key),
+    step!(
+        "the member asks transact to change the record of the team that needs two",
+        run_as(OWNER, set_record(TEAM, &[account_member(OWNER)], 1))
+    );
+    // and not for a change of its auth service, which nothing else holds.
+    step!(
+        "the member asks transact to change the auth service of the team that needs two",
+        run_as(OWNER, leaves(TEAM))
+    );
+    let team_is_under = by_itself(&mut chain, &mut now, asks_its_auth(TEAM));
+    // AN ACCOUNT THAT NEEDS ONE IS ACTED FOR BY ONE MEMBER, as it was,
+    step!(
+        "the member asks transact to run an action of the team that needs one",
+        run_as(OWNER, asks_its_auth(OF_ONE))
+    );
+    // BUT NOT FOR A CHANGE OF CONTROL THAT NEEDS TWO,
+    step!(
+        "the member asks transact to change the auth service of the team that needs one, two for control",
+        run_as(OWNER, leaves(OF_ONE))
+    );
+    let of_one_is_under = by_itself(&mut chain, &mut now, asks_its_auth(OF_ONE));
+    // and by nobody who is no member.
+    {
+        let ran = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            run_as(THREE, asks_its_auth(OF_ONE)),
+            &[&other],
+        );
+        eprintln!("somebody who is no member asks the same: {:?}", ran);
+        seen.push(("somebody who is no member asks the same", ran));
+    }
+
+    // WHERE A WALK IS ENOUGH (one member, a number of one), A CHANGE OF THE
+    // RECORD STILL NEEDS THE SERVICE'S OWN CONTROL RULE, which reads the
+    // transaction's keys: a member that signs with no key changes nothing.
+    {
+        let ran = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            run_as(NO_KEY, set_record(OF_ANY, &[account_member(NO_KEY)], 1)),
+            &[],
+        );
+        eprintln!("a member with no key asks transact to change the record of a team that needs one: {:?}", ran);
+        seen.push((
+            "a member with no key asks transact to change the record of a team that needs one",
+            ran,
+        ));
+    }
+
+    // THE SERVICE'S OWN ANSWERS, asked as a walk asks them: with the two
+    // members a walk finds behind the one,
+    asked!(
+        "two members stand behind the team that needs two",
+        "isAuthSys", TEAM, [OWNER, OWNED], "accounts", "getAuthOf"
+    );
+    asked!(
+        "one member stands behind the team that needs two",
+        "isAuthSys", TEAM, [OWNER], "accounts", "getAuthOf"
+    );
+    asked!(
+        "one member stands behind the team that needs one",
+        "isAuthSys", OF_ONE, [OWNED], "accounts", "getAuthOf"
+    );
+    asked!(
+        "two members stand behind the team that needs one, for a change of control that needs two",
+        "isAuthSys", OF_ONE, [OWNER, OWNED], "accounts", "setAuthServ"
+    );
+    asked!(
+        "nobody who is a member stands behind the team that needs one",
+        "isAuthSys", OF_ONE, [THREE, ANYBODY], "accounts", "getAuthOf"
+    );
+    // THE ACCOUNT ITSELF (it accepted, by a proposal of its own: by seat)
+    // is enough for what a send may do, and not for a change of control
+    asked!(
+        "the team that needs two stands behind itself",
+        "isAuthSys", TEAM, [TEAM], "accounts", "getAuthOf"
+    );
+    asked!(
+        "the team that needs two stands behind itself, for a change of control",
+        "isAuthSys", TEAM, [TEAM], "accounts", "setAuthServ"
+    );
+    // A REJECTION FROM A WALK IS ONE SEAT'S: two members a walk finds
+    // behind one rejecter do not close what two of three may still approve;
+    // one seat closes what needs every member.
+    asked!(
+        "two members reject for the team that needs two of three",
+        "isRejectSys", OF_THREE, [OWNER, OWNED], "accounts", "getAuthOf"
+    );
+    asked!(
+        "one member rejects for the team that needs two of three",
+        "isRejectSys", OF_THREE, [OWNER], "accounts", "getAuthOf"
+    );
+    asked!(
+        "one member rejects for the team that needs two of two",
+        "isRejectSys", TEAM, [OWNED], "accounts", "getAuthOf"
+    );
+
+    let refused = || -> (Result<(), String>, Result<Vec<u8>, String>) {
+        (Ok(()), Err(NOT_BY_A_WALK.to_string()))
+    };
+    let taken = || -> (Result<(), String>, Result<Vec<u8>, String>) { (Ok(()), taken_as_multi()) };
+    let says = |yes: bool| -> (Result<(), String>, Result<Vec<u8>, String>) {
+        (Ok(()), Ok(psio::to_pssz(&yes)))
+    };
+    let meant = vec![
+        ("the member asks transact to run an action of the team that needs two", refused()),
+        (
+            "the member asks transact to change the record of the team that needs two",
+            refused(),
+        ),
+        (
+            "the member asks transact to change the auth service of the team that needs two",
+            refused(),
+        ),
+        ("the member asks transact to run an action of the team that needs one", taken()),
+        (
+            "the member asks transact to change the auth service of the team that needs one, two for control",
+            refused(),
+        ),
+        ("somebody who is no member asks the same", refused()),
+        (
+            "a member with no key asks transact to change the record of a team that needs one",
+            (
+                Ok(()),
+                Err("changing who controls the account needs its control rule".to_string()),
+            ),
+        ),
+        ("two members stand behind the team that needs two", says(false)),
+        ("one member stands behind the team that needs two", says(false)),
+        ("one member stands behind the team that needs one", says(true)),
+        (
+            "two members stand behind the team that needs one, for a change of control that needs two",
+            says(false),
+        ),
+        ("nobody who is a member stands behind the team that needs one", says(false)),
+        ("the team that needs two stands behind itself", says(true)),
+        (
+            "the team that needs two stands behind itself, for a change of control",
+            says(false),
+        ),
+        ("two members reject for the team that needs two of three", says(false)),
+        ("one member rejects for the team that needs two of three", says(false)),
+        ("one member rejects for the team that needs two of two", says(true)),
+    ];
+    assert_eq!(seen, meant);
+    // Both teams are under the service still, each with the record it had
+    assert_eq!(team_is_under, taken_as_multi());
+    assert_eq!(of_one_is_under, taken_as_multi());
+    assert_eq!(
+        multi_record(&chain, TEAM).map(|record| (record.members.len(), record.needed, record.control)),
+        Some((2, 2, 2))
+    );
+}
+
+/// A DEFINER WHOSE CODE ACTS WHILE IT IS ASKED who the members are. It
+/// answers every question with `set`. Called with `propose`, it has
+/// `auth-multi` store the proposal `proposes` as itself. Told
+/// `armWithdraw(id)` or `armReject(id)`, it does that to the proposal the
+/// next time it is asked in the same transaction, as itself, before it
+/// answers. And where `on_second` is a proposal's number, it withdraws that
+/// proposal the second time it is asked in one transaction: an account's
+/// own send asks twice, once to be let in and once when it runs.
+fn acting_definer(name: &str, set: &[u8], proposes: &[u8], on_second: u64) -> Vec<u8> {
+    // The arguments of `reject` and of `withdraw`, as they are packed: the
+    // module writes the proposal's number it was told into each, where the
+    // number stands (found by packing one that shows).
+    const SHOWS: u64 = 0x1122_3344_5566_7788;
+    let number_at = |packed: &[u8]| -> usize {
+        let at: Vec<usize> = (0..packed.len().saturating_sub(7))
+            .filter(|at| packed[*at..*at + 8] == SHOWS.to_le_bytes())
+            .collect();
+        assert_eq!(at.len(), 1, "where a proposal's number stands in the packed arguments");
+        at[0]
+    };
+    let reject_args = psio::to_pssz(&(SHOWS, String::new()));
+    let withdraw_args = psio::to_pssz(&(SHOWS,));
+    let (in_reject, in_withdraw) = (number_at(&reject_args), number_at(&withdraw_args));
+    // (the test tells the module a number with the arguments of `withdraw`)
+    let in_told = in_withdraw;
+    assert!(set.len() <= 8192 && proposes.len() <= 8192);
+    let data =
+        |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("\\{byte:02x}")).collect() };
+    let method = |name: &str| MethodNumber::from(name).value as i64;
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "{set}")
+  (data (i32.const 8192) "{proposes}")
+  (data (i32.const 16384) "{reject_args}")
+  (data (i32.const 20480) "{withdraw_args}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 32768))
+  (func $ask (param $method i64) (param $args i32) (param $size i32) (result i32)
+    (local $answer i64)
+    (local.set $answer
+      (call $call (i64.const {me}) (i64.const {auth_multi}) (local.get $method)
+        (local.get $args) (local.get $size) (i64.const 0)
+        (i32.const 65536) (i32.const 32768)))
+    (if (i64.lt_s (local.get $answer) (i64.const 0))
+      (then
+        (call $abort (i32.const 65536)
+          (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $answer))))))
+    (i32.wrap_i64 (local.get $answer)))
+  (func $number (param $id i64)
+    (i64.store (i32.const {reject_number}) (local.get $id))
+    (i64.store (i32.const {withdraw_number}) (local.get $id)))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $args i32) (param $size i32)
+    (local $armed i32)
+    (if (i64.eq (local.get $method) (i64.const {propose}))
+      (then
+        (call $setRetval (i32.const 65536)
+          (call $ask (i64.const {propose}) (i32.const 8192) (i32.const {proposes_len})))
+        (return)))
+    (if (i64.eq (local.get $method) (i64.const {arm_withdraw}))
+      (then
+        (call $number (i64.load (i32.add (local.get $args) (i32.const {in_told}))))
+        (i32.store8 (i32.const 49152) (i32.const 1))
+        (return)))
+    (if (i64.eq (local.get $method) (i64.const {arm_reject}))
+      (then
+        (call $number (i64.load (i32.add (local.get $args) (i32.const {in_told}))))
+        (i32.store8 (i32.const 49152) (i32.const 2))
+        (return)))
+    (i32.store (i32.const 49156) (i32.add (i32.load (i32.const 49156)) (i32.const 1)))
+    (local.set $armed (i32.load8_u (i32.const 49152)))
+    (if (i32.and (i32.eqz (local.get $armed))
+          (i32.and (i32.eq (i32.load (i32.const 49156)) (i32.const 2))
+            (i64.ne (i64.const {on_second}) (i64.const 0))))
+      (then
+        (call $number (i64.const {on_second}))
+        (local.set $armed (i32.const 1))))
+    (if (local.get $armed)
+      (then
+        (i32.store8 (i32.const 49152) (i32.const 0))
+        (if (i32.eq (local.get $armed) (i32.const 1))
+          (then
+            (drop
+              (call $ask (i64.const {withdraw}) (i32.const 20480) (i32.const {withdraw_len}))))
+          (else
+            (drop
+              (call $ask (i64.const {reject}) (i32.const 16384) (i32.const {reject_len})))))))
+    (call $setRetval (i32.const 0) (i32.const {set_len}))))"#,
+        set = data(set),
+        proposes = data(proposes),
+        reject_args = data(&reject_args),
+        withdraw_args = data(&withdraw_args),
+        me = account(name).value as i64,
+        auth_multi = account("auth-multi").value as i64,
+        propose = method("propose"),
+        arm_withdraw = method("armWithdraw"),
+        arm_reject = method("armReject"),
+        withdraw = method("withdraw"),
+        reject = method("reject"),
+        reject_number = 16384 + in_reject,
+        withdraw_number = 20480 + in_withdraw,
+        proposes_len = proposes.len(),
+        reject_len = reject_args.len(),
+        withdraw_len = withdraw_args.len(),
+        set_len = set.len(),
+        on_second = on_second as i64,
+    ))
+    .unwrap()
+}
+
+/// Who approved and who rejected, as a proposal's row holds them; none:
+/// there was no row
+fn votes_of(row: &Option<Vec<u8>>) -> Option<(Vec<AccountNumber>, Vec<AccountNumber>)> {
+    row.as_ref().map(|row| {
+        let proposal: MultiProposal = psio::from_pssz(row).expect("a proposal's row");
+        (
+            proposal.approvals.iter().map(|approval| approval.member).collect(),
+            proposal.rejections.iter().map(|rejection| rejection.member).collect(),
+        )
+    })
+}
+
+// NO ACTION WRITES BACK, CLOSES OR SENDS A PROPOSAL IT READ BEFORE A CALL IT
+// MADE TO CODE THAT IS NOT THE CHAIN'S OWN. The service asks a definer who
+// the members are, and a definer is somebody's code: it may run anything
+// while it is asked, this service's actions among it. A definer that is a
+// member acts on the proposal while another member's action is asking it:
+// what the definer did stands, and the other action goes on from the row as
+// it is then.
+// FAULT (before this change): `approve`, `reject` and `sendPreApproved` read
+// the proposal, asked the definer, and went on with the row they had read.
+// A proposal its proposer had withdrawn meanwhile was written back open,
+// with the approval that made it ready, and was sent; a member's vote given
+// meanwhile was lost; and the account's own send ran the actions of a
+// proposal that had just been withdrawn.
+#[test]
+fn auth_multi_goes_on_from_a_proposal_as_it_is_after_a_definers_code_ran() {
+    let (first, a, b) = (k1_key(121), k1_key(122), k1_key(123));
+    const TEAM: &str = "defined";
+    const SENDS: &str = "definedtoo";
+    const DEFINER: &str = "def-acts";
+    const SENDS_DEFINER: &str = "def-sends";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const ANYBODY: &str = "anybody";
+    // Each definer answers: two accounts and itself, two of the three
+    // needed. So it may propose, approve, reject and withdraw as any member.
+    let answer = |definer: &str| {
+        psio::to_pssz(&MultiSet {
+            members: vec![account_member(ONE), account_member(TWO), account_member(definer)],
+            needed: 2,
+            control: 2,
+        })
+    };
+    let proposes = |team: &str| {
+        psio::to_pssz(&(
+            account(team),
+            vec![asks_its_auth(team)],
+            String::from("by the definer"),
+            None::<u32>,
+        ))
+    };
+    let (mut chain, mut now) = multi_chain(
+        "auth-multi-definer-acts",
+        vec![
+            (DEFINER, 0, acting_definer(DEFINER, &answer(DEFINER), &proposes(TEAM), 0)),
+            // (its own proposal at its team is the chain's fourth)
+            (
+                SENDS_DEFINER,
+                0,
+                acting_definer(SENDS_DEFINER, &answer(SENDS_DEFINER), &proposes(SENDS), 4),
+            ),
+        ],
+    );
+    let mut nonce = 0u32;
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    sig_account(&mut chain, &mut now, ONE, &a.spki);
+    sig_account(&mut chain, &mut now, TWO, &b.spki);
+    plain_account(&mut chain, &mut now, ANYBODY);
+    for (team, definer) in [(TEAM, DEFINER), (SENDS, SENDS_DEFINER)] {
+        multi_team(&mut chain, &mut now, team, &[key_member(k1, &first.spki)], 1);
+        assert_eq!(
+            run_naming(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                by_k1,
+                set_definer(team, team, Some(definer)),
+                &[&first]
+            ),
+            (Ok(()), Ok(Vec::new()))
+        );
+    }
+
+    let propose = |name: &str| {
+        action(
+            name,
+            "auth-multi",
+            "propose",
+            psio::to_pssz(&(
+                account(TEAM),
+                vec![asks_its_auth(TEAM)],
+                String::from("while the definer acts"),
+                None::<u32>,
+            )),
+        )
+    };
+    let approve = |name: &str, id: u64| action(name, "auth-multi", "approve", psio::to_pssz(&(id,)));
+    let reject = |name: &str, id: u64| {
+        action(name, "auth-multi", "reject", psio::to_pssz(&(id, String::from("no"))))
+    };
+    let send = |name: &str, id: u64| {
+        action(name, "auth-multi", "sendPreApproved", psio::to_pssz(&(id,)))
+    };
+    // The definer is told what to do the next time it is asked in this
+    // transaction
+    let told = |what: &str, id: u64| action(ANYBODY, DEFINER, what, psio::to_pssz(&(id,)));
+    let definer_proposes =
+        |definer: &str| action(ANYBODY, definer, "propose", Vec::new());
+    // (what each action of a transaction answered, or the refusal)
+    let mut seen: Vec<(&str, Result<Vec<Vec<u8>>, String>)> = Vec::new();
+    macro_rules! step {
+        ($name:expr, $acts:expr, $keys:expr) => {
+            let keys: &[&Key] = $keys;
+            let claimed: Vec<(psibase::CodeId, Signs)> =
+                keys.iter().map(|key| (k1, Signs::K1(key))).collect();
+            let (proofs, ran) = run_all_claims(&mut chain, &mut now, &mut nonce, $acts, &claimed);
+            assert_eq!(proofs, Ok(()));
+            eprintln!("{}: {:?}", $name, ran);
+            seen.push(($name, ran));
+        };
+    }
+
+    // THE PROPOSER WITHDRAWS WHILE A MEMBER APPROVES. The definer proposes;
+    // it is told to withdraw; the first member's `approve` asks it who the
+    // members are, and it withdraws then. The proposal stays closed: the
+    // approval is not given, and nothing is there to send.
+    let proposed = by_itself(&mut chain, &mut now, definer_proposes(DEFINER));
+    assert_eq!(proposed, Ok(psio::to_pssz(&1u64)));
+    step!(
+        "the first member approves what its proposer withdraws meanwhile",
+        vec![told("armWithdraw", 1), approve(ONE, 1)],
+        &[&a]
+    );
+    let withdrawn_meanwhile = proposal_row(&chain, 1);
+    step!("the second member sends it", vec![send(TWO, 1)], &[&b]);
+
+    // A MEMBER REJECTS WHILE ANOTHER APPROVES, and the proposal stays open
+    // (two of three may still approve): both votes are in the row.
+    step!("the first member proposes", vec![propose(ONE)], &[&a]);
+    step!(
+        "the second member approves what the definer rejects meanwhile",
+        vec![told("armReject", 2), approve(TWO, 2)],
+        &[&b]
+    );
+    let both_votes = proposal_row(&chain, 2);
+
+    // A MEMBER REJECTS WHILE ANOTHER REJECTS: the two rejections are counted
+    // together, and two of three close it.
+    step!("the first member proposes again", vec![propose(ONE)], &[&a]);
+    step!(
+        "the second member rejects what the definer rejects meanwhile",
+        vec![told("armReject", 3), reject(TWO, 3)],
+        &[&b]
+    );
+    let both_rejections = proposal_row(&chain, 3);
+
+    // THE PROPOSER WITHDRAWS WHILE THE ACCOUNT SENDS. The other definer
+    // proposes at its team and the first member approves: two of three. The
+    // account's own send asks the definer twice, and the second time the
+    // definer withdraws: nothing is sent.
+    let proposed = by_itself(&mut chain, &mut now, definer_proposes(SENDS_DEFINER));
+    assert_eq!(proposed, Ok(psio::to_pssz(&4u64)));
+    step!("the first member approves the other definer's proposal", vec![approve(ONE, 4)], &[&a]);
+    step!(
+        "the account sends what its proposer withdraws meanwhile",
+        vec![send(SENDS, 4)],
+        &[]
+    );
+    let after_the_send = proposal_row(&chain, 4);
+
+    let said = |answers: &[Vec<u8>]| -> Result<Vec<Vec<u8>>, String> { Ok(answers.to_vec()) };
+    let (yes, no, nothing) = (psio::to_pssz(&true), psio::to_pssz(&false), Vec::<u8>::new());
+    let meant = vec![
+        (
+            "the first member approves what its proposer withdraws meanwhile",
+            said(&[nothing.clone(), no.clone()]),
+        ),
+        ("the second member sends it", Err("no such proposal".to_string())),
+        ("the first member proposes", said(&[psio::to_pssz(&2u64)])),
+        (
+            "the second member approves what the definer rejects meanwhile",
+            said(&[nothing.clone(), yes.clone()]),
+        ),
+        ("the first member proposes again", said(&[psio::to_pssz(&3u64)])),
+        // (neither action answers anything)
+        ("the second member rejects what the definer rejects meanwhile", said(&[])),
+        ("the first member approves the other definer's proposal", said(&[yes])),
+        (
+            "the account sends what its proposer withdraws meanwhile",
+            Err("no such proposal".to_string()),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    let names = |names: &[&str]| names.iter().map(|name| account(name)).collect::<Vec<_>>();
+    // Withdrawn while it was approved: closed, and not written back
+    assert_eq!(votes_of(&withdrawn_meanwhile), None);
+    // The definer's rejection and the member's approval, both
+    assert_eq!(votes_of(&both_votes), Some((names(&[ONE, TWO]), names(&[DEFINER]))));
+    // Two rejections of three approvers where two are needed: closed
+    assert_eq!(votes_of(&both_rejections), None);
+    // The send was refused whole, so the withdrawal in it is undone with it:
+    // the proposal is as it was, and nothing of it ran
+    assert_eq!(
+        votes_of(&after_the_send),
+        Some((names(&[SENDS_DEFINER, ONE]), Vec::new()))
+    );
+}
+
+// AN APPROVAL COUNTS ONLY WHILE ITS APPROVER MAY APPROVE: the count looks at
+// the members as they are when it is made, whatever the proposal's row
+// holds. Where the members are a DEFINER's answer nobody tells this service
+// that the answer changed (`refresh` does, when somebody sends it), so the
+// row keeps the approval of somebody the answer no longer names; it is not
+// counted. The definer says who the members are now: an approval stands
+// while its approver is in the answer, and counts again if the approver
+// returns to it.
+#[test]
+fn auth_multi_counts_no_approval_of_whoever_a_definers_answer_no_longer_names() {
+    let (first, a, b, c) = (k1_key(124), k1_key(125), k1_key(126), k1_key(127));
+    const TEAM: &str = "defined";
+    const DEFINER: &str = "def-seats";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    // A definer that answers these accounts, two of them needed
+    let answers = |names: &[&str]| {
+        answering(&psio::to_pssz(&MultiSet {
+            members: names.iter().map(|name| account_member(name)).collect(),
+            needed: 2,
+            control: 2,
+        }))
+    };
+    let (mut chain, mut now) = multi_chain(
+        "auth-multi-definer-answer-changes",
+        vec![(DEFINER, 0, answers(&[ONE, TWO, THREE]))],
+    );
+    let mut nonce = 0u32;
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    sig_account(&mut chain, &mut now, ONE, &a.spki);
+    sig_account(&mut chain, &mut now, TWO, &b.spki);
+    sig_account(&mut chain, &mut now, THREE, &c.spki);
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(k1, &first.spki)], 1);
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            set_definer(TEAM, TEAM, Some(DEFINER)),
+            &[&first]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    // THE DEFINER'S ANSWER CHANGES, AND NOBODY TELLS THIS SERVICE: the
+    // definer's account is given other code
+    let answer_becomes = |chain: &mut Chain, now: &mut i64, names: &[&str]| {
+        let module = answers(names);
+        let given = by_itself(
+            chain,
+            now,
+            action(
+                DEFINER,
+                "setcode",
+                "setCode",
+                psio::to_pssz(&(
+                    account(DEFINER),
+                    0u8,
+                    1u8,
+                    module.len() as u32,
+                    psibase::code_not_compressed(&module).to_vec(),
+                )),
+            ),
+        );
+        assert_eq!(given, Ok(Vec::new()));
+    };
+
+    let propose = |name: &str| {
+        action(
+            name,
+            "auth-multi",
+            "propose",
+            psio::to_pssz(&(
+                account(TEAM),
+                vec![asks_its_auth(TEAM)],
+                String::from("while the answer changes"),
+                None::<u32>,
+            )),
+        )
+    };
+    let approve = |name: &str, id: u64| action(name, "auth-multi", "approve", psio::to_pssz(&(id,)));
+    let send = |name: &str, id: u64| {
+        action(name, "auth-multi", "sendPreApproved", psio::to_pssz(&(id,)))
+    };
+    let mut seen = Vec::new();
+    macro_rules! step {
+        ($name:expr, $act:expr, $key:expr) => {
+            let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, $act, &[$key]);
+            seen.push(($name, ran));
+        };
+    }
+
+    step!("the first member proposes", propose(ONE), &a);
+    step!("the second member approves", approve(TWO, 1), &b);
+    // THE SECOND MEMBER LEAVES THE ANSWER. Its approval is in the row still,
+    // and is not counted.
+    answer_becomes(&mut chain, &mut now, &[ONE, THREE]);
+    step!("the third member sends it", send(THREE, 1), &c);
+    let after_it_left = proposal_row(&chain, 1);
+    step!("who left approves again", approve(TWO, 1), &b);
+    // IT RETURNS TO THE ANSWER: its approval counts as it did.
+    answer_becomes(&mut chain, &mut now, &[ONE, TWO, THREE]);
+    step!("the third member sends it once more", send(THREE, 1), &c);
+
+    let meant = vec![
+        ("the first member proposes", (Ok(()), Ok(psio::to_pssz(&1u64)))),
+        ("the second member approves", (Ok(()), Ok(psio::to_pssz(&true)))),
+        (
+            "the third member sends it",
+            (Ok(()), Err("proposal is not approved: 1 of 2 approvals".to_string())),
+        ),
+        ("who left approves again", (Ok(()), Err(NOT_APPROVER.to_string()))),
+        ("the third member sends it once more", (Ok(()), Ok(Vec::new()))),
+    ];
+    assert_eq!(seen, meant);
+    // Nothing took the approval out of the row: the count left it out
+    assert_eq!(seats_of(&after_it_left), Some(vec![account(ONE), account(TWO)]));
+}
+
+// AN APPROVAL IS ITS SENDER'S, AND THE SENDER MUST ITSELF BE A MEMBER THAT
+// MAY APPROVE: who owns a member, and an account a member owns, approve
+// nothing as themselves. (The owner gives the owned member's approval by
+// sending it AS the owned member: the test of the owned seat, above.)
+#[test]
+fn auth_multi_takes_no_approval_from_an_owner_or_an_owned_account_that_is_no_member() {
+    let (first, owners, a) = (k1_key(128), k1_key(129), k1_key(130));
+    let (mut chain, mut now) = multi_chain("auth-multi-owner-is-no-member", Vec::new());
+    let mut nonce = 0u32;
+    // its members: an account, and an account that another OWNS
+    const OF_THE_OWNED: &str = "teamofowned";
+    // its members: an account, and an account that OWNS another
+    const OF_THE_OWNER: &str = "teamofowner";
+    const OWNER: &str = "memberone";
+    const OWNED: &str = "memberowned";
+    const OTHER: &str = "memberthree";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    sig_account(&mut chain, &mut now, OWNER, &owners.spki);
+    sig_account(&mut chain, &mut now, OTHER, &a.spki);
+    let owned = by_itself(
+        &mut chain,
+        &mut now,
+        action(
+            OWNER,
+            "auth-delg",
+            "newAccount",
+            psio::to_pssz(&(account(OWNED), account(OWNER), NewAccountMode::RequireNew)),
+        ),
+    );
+    assert_eq!(owned, Ok(psio::to_pssz(&true)));
+    let starts = [key_member(k1, &first.spki)];
+    multi_team(&mut chain, &mut now, OF_THE_OWNED, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, OF_THE_OWNED, &first, &[OTHER, OWNED], 2);
+    multi_team(&mut chain, &mut now, OF_THE_OWNER, &starts, 1);
+    members_become(&mut chain, &mut now, &mut nonce, OF_THE_OWNER, &first, &[OTHER, OWNER], 2);
+
+    let propose = |at: &str| {
+        action(
+            OTHER,
+            "auth-multi",
+            "propose",
+            psio::to_pssz(&(
+                account(at),
+                vec![asks_its_auth(at)],
+                String::from("who is a member"),
+                None::<u32>,
+            )),
+        )
+    };
+    let approve = |name: &str, id: u64| action(name, "auth-multi", "approve", psio::to_pssz(&(id,)));
+    let mut seen = Vec::new();
+    macro_rules! step {
+        ($name:expr, $act:expr, $key:expr) => {
+            let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, $act, &[$key]);
+            seen.push(($name, ran));
+        };
+    }
+    step!("a member proposes where the owned account is a member", propose(OF_THE_OWNED), &a);
+    step!("its owner approves as itself", approve(OWNER, 1), &owners);
+    let by_the_owner = proposal_row(&chain, 1);
+    step!("a member proposes where the owner is a member", propose(OF_THE_OWNER), &a);
+    step!("the account it owns approves as itself", approve(OWNED, 2), &owners);
+    step!(
+        "the owner asks transact to run that approval of the account it owns",
+        run_as(OWNER, approve(OWNED, 2)),
+        &owners
+    );
+    let by_the_owned = proposal_row(&chain, 2);
+    // Each member gives its own
+    step!("the owned account approves where it is a member", approve(OWNED, 1), &owners);
+    step!("the owner approves where it is a member", approve(OWNER, 2), &owners);
+
+    let no = || -> (Result<(), String>, Result<Vec<u8>, String>) {
+        (Ok(()), Err(NOT_APPROVER.to_string()))
+    };
+    let yes = || -> (Result<(), String>, Result<Vec<u8>, String>) { (Ok(()), Ok(psio::to_pssz(&true))) };
+    let meant = vec![
+        (
+            "a member proposes where the owned account is a member",
+            (Ok(()), Ok(psio::to_pssz(&1u64))),
+        ),
+        ("its owner approves as itself", no()),
+        (
+            "a member proposes where the owner is a member",
+            (Ok(()), Ok(psio::to_pssz(&2u64))),
+        ),
+        ("the account it owns approves as itself", no()),
+        ("the owner asks transact to run that approval of the account it owns", no()),
+        ("the owned account approves where it is a member", yes()),
+        ("the owner approves where it is a member", yes()),
+    ];
+    assert_eq!(seen, meant);
+    assert_eq!(seats_of(&by_the_owner), Some(vec![account(OTHER)]));
+    assert_eq!(seats_of(&by_the_owned), Some(vec![account(OTHER)]));
+}
+
+/// A service that has `auth-multi` run the action it is called with, the
+/// same method and arguments, AS ITSELF, and answers what that answered
+fn asks_auth_multi_the_same(name: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $args i32) (param $size i32)
+    (local $answer i64)
+    (local.set $answer
+      (call $call (i64.const {me}) (i64.const {auth_multi}) (local.get $method)
+        (local.get $args) (local.get $size) (i64.const 0)
+        (i32.const 65536) (i32.const 32768)))
+    (if (i64.lt_s (local.get $answer) (i64.const 0))
+      (then
+        (call $abort (i32.const 65536)
+          (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $answer))))))
+    (call $setRetval (i32.const 65536) (i32.wrap_i64 (local.get $answer)))))"#,
+        me = account(name).value as i64,
+        auth_multi = account("auth-multi").value as i64,
+    ))
+    .unwrap()
+}
+
+// A SERVICE THAT CALLS `approve` IS TAKEN AS THAT SERVICE: the approval is
+// the seat of the account that sent the action to this service, and that is
+// the service whose code made the call, whoever called the service and
+// whoever signed the transaction. A member that calls a service which is no
+// member gives nothing by it; a service that is a member approves as
+// itself, whoever asked it to.
+#[test]
+fn auth_multi_takes_a_services_approval_as_that_services_own() {
+    let (first, a, b) = (k1_key(131), k1_key(132), k1_key(133));
+    const TEAM: &str = "team";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const NOBODY: &str = "nomember";
+    const IS_MEMBER: &str = "svc-member";
+    const NO_MEMBER: &str = "svc-other";
+    let (mut chain, mut now) = multi_chain(
+        "auth-multi-a-service-approves",
+        vec![
+            (IS_MEMBER, 0, asks_auth_multi_the_same(IS_MEMBER)),
+            (NO_MEMBER, 0, asks_auth_multi_the_same(NO_MEMBER)),
+        ],
+    );
+    let mut nonce = 0u32;
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    sig_account(&mut chain, &mut now, ONE, &a.spki);
+    sig_account(&mut chain, &mut now, TWO, &b.spki);
+    sig_account(&mut chain, &mut now, NOBODY, &first.spki);
+    // THREE MEMBERS, ALL NEEDED: two accounts, and a service
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(k1, &first.spki)], 1);
+    members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[ONE, TWO, IS_MEMBER], 3);
+
+    let propose = action(
+        ONE,
+        "auth-multi",
+        "propose",
+        psio::to_pssz(&(
+            account(TEAM),
+            vec![asks_its_auth(TEAM)],
+            String::from("a service approves"),
+            None::<u32>,
+        )),
+    );
+    // `who` calls `service`, which sends `approve` as itself
+    let through = |who: &str, service: &str| action(who, service, "approve", psio::to_pssz(&(1u64,)));
+    let mut seen = Vec::new();
+    macro_rules! step {
+        ($name:expr, $act:expr, $key:expr) => {
+            let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, $act, &[$key]);
+            seen.push(($name, ran));
+        };
+    }
+    step!("the first member proposes", propose, &a);
+    // A member that has not approved calls a service that is no member: the
+    // call is the service's, and the service may not approve
+    step!(
+        "the second member calls a service that is no member",
+        through(TWO, NO_MEMBER),
+        &b
+    );
+    let by_no_member = proposal_row(&chain, 1);
+    // Somebody who is no member calls the service that is one: the approval
+    // is the service's seat
+    step!(
+        "somebody who is no member calls the service that is a member",
+        through(NOBODY, IS_MEMBER),
+        &first
+    );
+    let by_the_service = proposal_row(&chain, 1);
+    // and it has given it: a member that calls it gives nothing more
+    step!(
+        "the second member calls the service that is a member",
+        through(TWO, IS_MEMBER),
+        &b
+    );
+    let again = proposal_row(&chain, 1);
+
+    let meant = vec![
+        ("the first member proposes", (Ok(()), Ok(psio::to_pssz(&1u64)))),
+        (
+            "the second member calls a service that is no member",
+            (Ok(()), Err(NOT_APPROVER.to_string())),
+        ),
+        (
+            "somebody who is no member calls the service that is a member",
+            (Ok(()), Ok(psio::to_pssz(&false))),
+        ),
+        (
+            "the second member calls the service that is a member",
+            (Ok(()), Err("already approved".to_string())),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    let seats = |names: &[&str]| Some(names.iter().map(|name| account(name)).collect::<Vec<_>>());
+    assert_eq!(seats_of(&by_no_member), seats(&[ONE]));
+    assert_eq!(seats_of(&by_the_service), seats(&[ONE, IS_MEMBER]));
+    assert_eq!(seats_of(&again), seats(&[ONE, IS_MEMBER]));
+}
+
+// THE APPROVALS OF ONE PROPOSAL ARE READ FOR NO OTHER: each proposal is
+// approved by itself, though the account, the members and the actions are
+// the same.
+#[test]
+fn auth_multi_reads_the_approvals_of_one_proposal_for_no_other() {
+    let (first, a, b) = (k1_key(134), k1_key(135), k1_key(136));
+    let (mut chain, mut now) = multi_chain("auth-multi-each-proposal-by-itself", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    sig_account(&mut chain, &mut now, ONE, &a.spki);
+    sig_account(&mut chain, &mut now, TWO, &b.spki);
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(k1, &first.spki)], 1);
+    members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[ONE, TWO], 2);
+
+    let propose = || {
+        action(
+            ONE,
+            "auth-multi",
+            "propose",
+            psio::to_pssz(&(
+                account(TEAM),
+                vec![asks_its_auth(TEAM)],
+                String::from("the same twice"),
+                None::<u32>,
+            )),
+        )
+    };
+    let approve = |name: &str, id: u64| action(name, "auth-multi", "approve", psio::to_pssz(&(id,)));
+    let send = |name: &str, id: u64| {
+        action(name, "auth-multi", "sendPreApproved", psio::to_pssz(&(id,)))
+    };
+    let mut seen = Vec::new();
+    macro_rules! step {
+        ($name:expr, $act:expr, $key:expr) => {
+            let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, $act, &[$key]);
+            seen.push(($name, ran));
+        };
+    }
+    step!("the first member proposes", propose(), &a);
+    step!("the first member proposes the same again", propose(), &a);
+    step!("the second member approves the first proposal", approve(TWO, 1), &b);
+    step!("a member sends the second proposal", send(TWO, 2), &b);
+    let the_second = proposal_row(&chain, 2);
+    step!("a member sends the first proposal", send(TWO, 1), &b);
+    step!("a member sends the second proposal once the first is sent", send(ONE, 2), &a);
+
+    let one_of_two = || -> (Result<(), String>, Result<Vec<u8>, String>) {
+        (Ok(()), Err("proposal is not approved: 1 of 2 approvals".to_string()))
+    };
+    let meant = vec![
+        ("the first member proposes", (Ok(()), Ok(psio::to_pssz(&1u64)))),
+        ("the first member proposes the same again", (Ok(()), Ok(psio::to_pssz(&2u64)))),
+        (
+            "the second member approves the first proposal",
+            (Ok(()), Ok(psio::to_pssz(&true))),
+        ),
+        ("a member sends the second proposal", one_of_two()),
+        ("a member sends the first proposal", (Ok(()), Ok(Vec::new()))),
+        ("a member sends the second proposal once the first is sent", one_of_two()),
+    ];
+    assert_eq!(seen, meant);
+    assert_eq!(seats_of(&the_second), Some(vec![account(ONE)]));
+}
