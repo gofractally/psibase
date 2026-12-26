@@ -641,10 +641,9 @@ const signUp = async (via: Channel) => {
     // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
     // for that name, so before any is made: this browser must not already hold the account (its vault or its
     // signing key is here), and the invite's page must say the sign-up is one that can go on.
-    if (await heldHere()) {
-        via.tell("failed", { code: "held-here" });
-        return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
-    }
+    // (A name that is held here ends the round as every other refusal of it does, `endInvite`: the invitation's page
+    // is told, and what can be done about the name is that page's to say. This window keeps no sentence of its own.)
+    if (await heldHere()) return endInvite("held-here");
     const standing = await finaliseWith({});
     // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
     if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
