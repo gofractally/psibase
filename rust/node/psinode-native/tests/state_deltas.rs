@@ -1984,29 +1984,30 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
     );
-    // The stack is no less than the least a function costs, 16 bytes,
-    // in the limits of either table (claims-build.md, 4.3, B2d): under
-    // less, no function of any code is entered.
-    for table in [
-        nt::TRANSACTION_WASM_CONFIG_TABLE,
-        nt::PROOF_WASM_CONFIG_TABLE,
+    // The stack is no less than an entry under the limits costs at the
+    // least (claims-build.md, 4.3, B2d): 24 bytes in the limits for
+    // services, 48 in the limits for proofs. Under less, no entry is
+    // entered there, whatever the code.
+    for (table, floor) in [
+        (nt::TRANSACTION_WASM_CONFIG_TABLE, 24),
+        (nt::PROOF_WASM_CONFIG_TABLE, 48),
     ] {
         let key = psio::to_key(&nt::WasmConfigRow::key(table));
         let mut wasm = nt::WasmConfigRow::default();
-        for stack in [0, 15] {
+        for stack in [0, floor - 1] {
             wasm.vmOptions.max_stack_bytes = stack;
             assert_eq!(
                 refused(key.clone(), psio::to_pssz(&wasm)),
                 format!(
                     "state delta: native table {table}: wasm configuration: \
-                     max_stack_bytes is {stack}, under its floor of 16"
+                     max_stack_bytes is {stack}, under its floor of {floor}"
                 )
             );
         }
-        wasm.vmOptions.max_stack_bytes = 16;
+        wasm.vmOptions.max_stack_bytes = floor;
         assert!(
             put(key.clone(), psio::to_pssz(&wasm)).is_ok(),
-            "table {table}: the least a function costs"
+            "table {table}: the least its entry costs"
         );
     }
     // A status row whose head's header has three more places, each

@@ -1034,24 +1034,29 @@ fn an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some() {
     assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
 }
 
-/// THE LEAST A FUNCTION COSTS OF THE STACK IS 16 BYTES, AND A FUNCTION IS
-/// ENTERED WITH EXACTLY ITS COST (doc/consensus/claims-build.md, 4.3, B2d).
-/// A function's cost is the bytes of its parameters, locals and operands
-/// at their most, and 16 more for every function: one with none of the
-/// three costs the 16 alone, and no function costs less. Given a stack of
-/// 16 bytes it is entered; given 15, or none, nothing of the module runs:
-/// `stack overflow`. A function with one parameter of 32 bits costs 20,
-/// and is entered with 20 and not with 19. On every engine a node has, and
-/// on the engine of a claim's run.
+/// THE LEAST AN ENTRY POINT COSTS OF THE STACK, AND A FUNCTION IS ENTERED
+/// WITH EXACTLY ITS COST (doc/consensus/claims-build.md, 4.3, B2d). A
+/// function's cost is the bytes of its parameters, locals and operands at
+/// their most, and 16 more for every function. So one with none of the
+/// three costs the 16 alone, and a function of an entry point's type costs
+/// no less than the 16 and the bytes of the parameters the node enters it
+/// with: `called`, with three of 64 bits and two of 32, costs 48 at least;
+/// the entries that take their bytes (`processTransaction`, `serve`,
+/// `recv`, `close`), with two of 32 bits, 24. Given exactly its cost a
+/// function is entered; given one byte less, nothing of the module runs:
+/// `stack overflow`. On every engine a node has, and on the engine of a
+/// claim's run.
 #[test]
-fn the_least_a_function_costs_of_the_stack_is_16_bytes() {
+fn the_least_an_entry_point_costs_of_the_stack() {
     let wasm = wat::parse_str(
         r#"(module (memory (export "memory") 1)
              (func (export "run"))
-             (func (export "one") (param i32)))"#,
+             (func (export "one") (param i32))
+             (func (export "called") (param i64 i64 i64 i32 i32))
+             (func (export "processTransaction") (param i32 i32)))"#,
     )
     .unwrap();
-    assert_eq!(costs(&wasm), [16, 20]);
+    assert_eq!(costs(&wasm), [16, 20, 48, 24]);
     let mut variants = engine_variants();
     variants.push(EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator());
     for options in variants {
@@ -1084,12 +1089,26 @@ fn the_least_a_function_costs_of_the_stack_is_16_bytes() {
                 Err(other) => panic!("{options:?}: {other}"),
             }
         };
-        for (stack, runs) in [(0, false), (15, false), (16, true), (17, true)] {
-            assert_eq!(entered("run", &[], stack), runs, "{options:?}: {stack}");
-        }
-        for (stack, runs) in [(16, false), (19, false), (20, true)] {
-            let one = [Value::I32(1)];
-            assert_eq!(entered("one", &one, stack), runs, "{options:?}: {stack}");
+        let (word, long) = (Value::I32(1), Value::I64(1));
+        let entries: [(&str, &[Value], u32); 4] = [
+            ("run", &[], 16),
+            ("one", &[word], 20),
+            ("called", &[long, long, long, word, word], 48),
+            ("processTransaction", &[word, word], 24),
+        ];
+        for (export, arguments, cost) in entries {
+            for (stack, runs) in [
+                (0, false),
+                (cost - 1, false),
+                (cost, true),
+                (cost + 1, true),
+            ] {
+                assert_eq!(
+                    entered(export, arguments, stack),
+                    runs,
+                    "{options:?}: {export} with {stack}"
+                );
+            }
         }
     }
 }

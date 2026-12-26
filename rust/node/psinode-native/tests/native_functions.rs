@@ -8667,9 +8667,9 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 ///   as claims, where the block came with its proofs section; B2: the
 ///   budget covers a setup for each claim; B2a to B2d: the chain's limits
 ///   for proofs hold a stack the engine allows, room for the code a claim
-///   names, no more pages than a memory has, and the stack of one
-///   function at least (which only a state that came in unchecked fails:
-///   nineteen of the last twenty-one blocks);
+///   names, no more pages than a memory has, and the stack the entry of a
+///   claim's code costs at least (which only a state that came in
+///   unchecked fails: twenty of the last twenty-three blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -8686,10 +8686,11 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// named by its id is judged by the rules of version 0), and one whose
 /// claim's code is made with more pages than its budget leaves, are
 /// executed there and refused by a node that checks. So is a block with
-/// a claim on a chain whose limits for proofs give a run the stack of the
-/// least function and no more, which a block may write: what refuses
-/// there is the first function of the claim's code that is entered,
-/// which costs more (one of the last blocks). So the two kinds differ in
+/// a claim on a chain whose limits for proofs give a run the stack its
+/// entry costs at the least and no more, which a block may write: what
+/// refuses there is a function of the claim's own code that costs more,
+/// and a claim whose code costs no more is accepted by both (two of the
+/// last blocks). So the two kinds differ in
 /// the blocks that loading a code or running it refuses, and in the words
 /// for a block that a run refuses BEFORE the rule the other node stops at
 /// is reached (one case below: the first claim never ends and the second
@@ -8727,9 +8728,11 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
-    // them (stored under code version 2, which admits them), and a code
+    // them (stored under code version 2, which admits them), a code
     // made with three pages whose start section's function aborts with
-    // "no": run at all, it says so
+    // "no": run at all, it says so; and a code that costs the least stack
+    // an accepted code can: it accepts in the function its start section
+    // names, and its `called` has nothing but its parameters
     struct Twin {
         on: Changing,
         endless: u64,
@@ -8737,6 +8740,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         gone: u64,
         tail: u64,
         wide: u64,
+        least: u64,
     }
     let twin_with = |name: &str, proofs_limits: Option<&psibase::WasmConfigRow>| -> Twin {
         let mut on = Changing::new(name);
@@ -8770,6 +8774,18 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 "",
             ),
         );
+        let least = wat::parse_str(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func $begin (call $setRetval (i32.const 0) (i32.const 1)))
+  (start $begin)
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+        )
+        .unwrap();
+        let least = stored(&mut on.chain, &least);
         Twin {
             on,
             endless,
@@ -8777,6 +8793,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             gone: id_number(&row),
             tail,
             wide,
+            least,
         }
     };
     let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
@@ -9188,8 +9205,8 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // and the floor), whose limits for proofs hold a stack the engine's
     // native stack does not allow (B2a), or room for no running code at
     // all (B2b), or more pages than a memory of 32-bit addresses has
-    // (B2c), or more than one of these, or less stack than the least a
-    // function costs (B2d). Each is one row of the chain and constants of
+    // (B2c), or more than one of these, or less stack than the entry of
+    // a claim's code costs (B2d). Each is one row of the chain and constants of
     // the node, no byte of a claim's code: every kind of node asks them
     // of a transaction with claims, after B2 and before V1, and of one
     // with no claim nobody does.
@@ -9204,27 +9221,29 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     all_three.vmOptions.max_pages = 65_537;
     let mut the_last_two = no_room.clone();
     the_last_two.vmOptions.max_pages = 65_537;
-    // LESS STACK THAN THE LEAST A FUNCTION COSTS (B2d). Every function
-    // costs 16 bytes of the stack and what its parameters, locals and
-    // operands take, so under a stack of less no function of any code is
-    // entered: no stack at all, and one byte short. Every kind of node
-    // refuses a transaction with claims there, in the words a run would
-    // end with, before a claim is looked at (so a claim that names no
-    // code is not told so). Asked after B2c.
+    // LESS STACK THAN THE ENTRY OF A CLAIM'S CODE COSTS AT THE LEAST
+    // (B2d). The node enters the code a claim names by `called`, whose
+    // five parameters it fixes: 32 bytes of the stack, and 16 more as
+    // every function costs. Under a stack of less than those 48 no code
+    // is entered there, so no claim is accepted, whatever its code: no
+    // stack at all, and one byte short. Every kind of node refuses a
+    // transaction with claims there, in the words a run would end with,
+    // before a claim is looked at (so a claim that names no code is not
+    // told so). Asked after B2c.
     let mut no_stack = psibase::WasmConfigRow::default();
     no_stack.vmOptions.max_stack_bytes = 0;
     let mut a_byte_short = psibase::WasmConfigRow::default();
-    a_byte_short.vmOptions.max_stack_bytes = 15;
+    a_byte_short.vmOptions.max_stack_bytes = 47;
     let mut too_many_pages_and_no_stack = too_many_pages.clone();
     too_many_pages_and_no_stack.vmOptions.max_stack_bytes = 0;
-    // Then limits a block MAY write: the stack of the least function and
-    // no more. B2d passes. What refuses is the first function of the
-    // claim's code that is entered, which costs more than 16 (it has
-    // parameters). That is said by the code's own entry, with the
-    // function's cost: a refusal of the run, so the two kinds of node
-    // differ, as declared.
-    let mut the_least = psibase::WasmConfigRow::default();
-    the_least.vmOptions.max_stack_bytes = 16;
+    // Then limits a block MAY write: the 48 and no more. B2d passes, and
+    // WHAT A CLAIM COMES TO THERE IS ITS CODE'S: one whose functions cost
+    // no more is accepted by every kind of node; the burner, whose
+    // `called` has operands, is refused where that function is entered,
+    // with the function's cost: a refusal of the run, so the two kinds of
+    // node differ, as declared.
+    let mut the_floor = psibase::WasmConfigRow::default();
+    the_floor.vmOptions.max_stack_bytes = 48;
     let with_a_claim: Made = &|at| vec![within(at)];
     let with_a_claim_and_the_budget_0: Made = &|at| {
         vec![claims_trx(
@@ -9243,13 +9262,21 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         )]
     };
     let with_no_claim: Made = &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)];
+    let with_a_claim_of_the_least_code: Made = &|at| {
+        vec![claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[(at.least, proof())],
+            None,
+        )]
+    };
     type Limited<'a> = (
         &'a psibase::WasmConfigRow,
         &'a str,
         Made<'a>,
         [Option<&'a str>; 3],
     );
-    let under_other_limits: [Limited; 21] = [
+    let under_other_limits: [Limited; 23] = [
         (
             &over_the_ceiling,
             "a stack over the ceiling: a claim within its budget",
@@ -9344,13 +9371,19 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         (&no_stack, "no stack: no claim", with_no_claim, [None; 3]),
         (
             &a_byte_short,
-            "a stack one byte short of a function: a claim within its budget",
+            "a stack one byte short of the entry: a claim within its budget",
             with_a_claim,
             [Some(OVERFLOW); 3],
         ),
         (
             &a_byte_short,
-            "a stack one byte short of a function: a claim that names no code",
+            "a stack one byte short of the entry: a claim of the least code",
+            with_a_claim_of_the_least_code,
+            [Some(OVERFLOW); 3],
+        ),
+        (
+            &a_byte_short,
+            "a stack one byte short of the entry: a claim that names no code",
             with_a_claim_that_names_no_code,
             [Some(OVERFLOW); 3],
         ),
@@ -9362,14 +9395,20 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             [Some(PAGES); 3],
         ),
         (
-            &the_least,
-            "the stack of the least function: a claim within its budget",
+            &the_floor,
+            "the stack of the entry and no more: a claim within its budget",
             with_a_claim,
             [None, None, Some(OVERFLOW)],
         ),
         (
-            &the_least,
-            "the stack of the least function: a claim that names no code",
+            &the_floor,
+            "the stack of the entry and no more: a claim of the least code",
+            with_a_claim_of_the_least_code,
+            [None; 3],
+        ),
+        (
+            &the_floor,
+            "the stack of the entry and no more: a claim that names no code",
             with_a_claim_that_names_no_code,
             [Some(NO_CODE); 3],
         ),
@@ -9402,18 +9441,23 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     );
 }
 
-/// LIMITS ARE NOT WRITTEN WITH LESS STACK THAN THE LEAST A FUNCTION COSTS
-/// (4.3, B2d). Every function costs 16 bytes of `max_stack_bytes` and what
-/// its parameters, locals and operands take, so under limits whose stack
-/// is less no function of any code is entered: under such limits for
-/// proofs no claim is accepted, and under such limits for services no
-/// transaction runs, not the one that would mend them. A put of either
-/// row with less is refused in words of its own, and the row stays as it
-/// was. With exactly the 16 it is written: what a code's functions cost
-/// above that is the code's, and a run says it. So this chain's next
-/// transaction ends at the first function it enters.
+/// LIMITS ARE NOT WRITTEN WITH LESS STACK THAN AN ENTRY UNDER THEM COSTS
+/// AT THE LEAST (4.3, B2d). A function costs 16 bytes of `max_stack_bytes`
+/// and what its parameters, locals and operands take, and the node enters
+/// code by functions whose parameters it fixes. Under the limits for
+/// proofs that is `called`, with five parameters of 32 bytes together: 48
+/// at the least. Under the limits for services a transaction is entered
+/// by `processTransaction`, with two of 4 bytes: 24 at the least (`serve`,
+/// `recv` and `close` have the same type, and `called` costs more). Under
+/// a stack of less no entry is entered, whatever the code is: no claim is
+/// accepted, and no transaction runs, not the one that would mend the
+/// limits. A put of either row with less is refused in words of its own,
+/// and the row stays as it was. With exactly its floor it is written:
+/// what a code's own functions cost above that is the code's, and a run
+/// says it. So this chain's next run, which enters a service by `called`,
+/// ends there.
 #[test]
-fn limits_are_not_written_with_less_stack_than_the_least_a_function_costs() {
+fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
     let mut chain = Chain::new("limits-stack-floor");
     chain.set_privileged(true);
     let held = |chain: &Chain, table: psibase::NativeTable| {
@@ -9435,22 +9479,22 @@ fn limits_are_not_written_with_less_stack_than_the_least_a_function_costs() {
     };
     // (the limits for services last: under them this chain runs nothing
     // more)
-    for table in [
-        psibase::PROOF_WASM_CONFIG_TABLE,
-        psibase::TRANSACTION_WASM_CONFIG_TABLE,
+    for (table, floor) in [
+        (psibase::PROOF_WASM_CONFIG_TABLE, 48),
+        (psibase::TRANSACTION_WASM_CONFIG_TABLE, 24),
     ] {
         let before = held(&chain, table);
-        for stack in [0, 1, 15] {
+        for stack in [0, 1, floor - 1] {
             assert_eq!(
                 put(&mut chain, table, stack).0,
                 Some(format!(
-                    "wasm configuration: max_stack_bytes is {stack}, under its floor of 16"
+                    "wasm configuration: max_stack_bytes is {stack}, under its floor of {floor}"
                 )),
                 "table {table}"
             );
             assert_eq!(held(&chain, table), before, "table {table}: {stack}");
         }
-        let (answer, limits) = put(&mut chain, table, 16);
+        let (answer, limits) = put(&mut chain, table, floor);
         assert_eq!(answer, None, "table {table}");
         assert_eq!(held(&chain, table), Some(limits), "table {table}");
     }
