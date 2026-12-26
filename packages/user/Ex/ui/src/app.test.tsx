@@ -3181,6 +3181,29 @@ describe("the Spot stop by its own flag, and the person's switch for what is sen
         expect(row()[0]).toBe("Armed");
     });
 
+    // THE SWITCH TURNED OFF IN THE HOST'S SETTINGS WHILE THE PERSON WAS AWAY FROM THE PAGE. Neither the page nor the plugin
+    // is told of it: the row goes on saying what the host last said. Back at the page, the page makes its one call of the
+    // plugin, in which the plugin asks the host, and the row says what is true, with no press.
+    it("the switch turned off while Home's settings stood over the page: the stop's row still says Armed, and when the page is shown again it says Waiting and that it asks at its price", async () => {
+        const doc = await page(LIVE), mock = mockOf(); // prettier-ignore
+        const row = () => [stateOf(doc, "s311"), said(doc, '#acct [data-does="s311"]')];
+        await act(async () => mock.shown_now(false));
+        await act(async () => mock.switched_unseen(false));
+        const behind = row()[0];
+        await act(async () => mock.shown_now(true));
+        expect([behind, row()]).toEqual(["Armed", ["Waiting", "asks when the price reaches 61,000.00"]]);
+    });
+
+    it("the same at the two other ways back to the page: the window is focused; the page is shown from the browser's cache", async () => {
+        const doc = await page(LIVE), mock = mockOf(); // prettier-ignore
+        await act(async () => mock.switched_unseen(false));
+        await act(async () => void window.dispatchEvent(new Event("focus")));
+        expect(stateOf(doc, "s311")).toBe("Waiting");
+        await act(async () => mock.switched_unseen(true));
+        await act(async () => void window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+        expect(stateOf(doc, "s311")).toBe("Armed");
+    });
+
     it("a stop's state in one word: Armed only where its order goes by itself; Waiting where it will ask; Not watching where this device does not watch it now, whichever of the two; On another device for one that waits there; and what became of one that was reached", () => {
         const s = { state: "ARMED", here: true, watching: true } as const;
         expect([stopStateWord(s), stopStateWord({ ...s, state: "ASK" }), stopStateWord({ ...s, watching: false }), stopStateWord({ ...s, state: "ASK", watching: false }), stopStateWord({ ...s, here: false, watching: false }), stopStateWord({ ...s, state: "ASK", here: false })]).toEqual(["Armed", "Waiting", "Not watching", "Not watching", "On another device", "On another device"]);

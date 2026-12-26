@@ -14,7 +14,8 @@
 // account is asked for (`margin`, which turns `stage2` on with it).
 // STOPS have a flag of their own as well (`stops`: the Stop order type and
 // the person's stops without the rest of `stage2`), and THE PERSON'S SWITCH
-// is played (`background`: off as the page is drawn; `Dummy.switched`).
+// is played (`background`: off as the page is drawn; `Dummy.switched`;
+// `Dummy.switched_unseen`: turned at the host with the plugin not told).
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, LendQuote, LendingMarket, Level, Live, MarginMarket, Market, MarketId, Mode, MoveQuote, MoveTo, Order, OrderExtra,
     OrderInput, OrderMost, Owes, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Refusal, Scheme,
@@ -194,10 +195,21 @@ export type Dummy = ExHooks & {
      * the plugin learns of the switch only where it asks the host.
      */
     switched(on: boolean): void;
+    /**
+     * THE PERSON TURNS THEIR SWITCH IN THE HOST'S SETTINGS AND THE PLUGIN IS NOT TOLD, as it is on a network: every row
+     * goes on saying what it said until the played plugin next asks the host. It asks where the real one asks and
+     * nowhere else: where the person's records are read (`sign_in`), in the page's call (`tick`, `allow_auto`), where a
+     * stop is placed, an order is placed with a time or a time is set, and at the moment something would be sent by
+     * itself (a stop's price reached; an order's time, which the played plugin looks at in the page's call alone).
+     * Nothing is ever sent against the switch.
+     */
+    switched_unseen(on: boolean): void;
+    /** THE HOST SAYS THE PAGE IS SHOWN, OR NOT (another app in front, Home's settings over it, its tab hidden): `shown` is told. */
+    shown_now(on: boolean): void;
     stop(): void;
 };
 
-type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION" | "AUTO";
+type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION" | "AUTO" | "SHOWN";
 
 export const NOW = 1_797_517_800; // a fixed start (seconds), so every run is the same
 export const INTERVALS = [60, 300, 900, 3600, 14400, 86400];
@@ -269,6 +281,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
      * device go by themselves; off, each ASKS (whatever its record's own permission says) and nothing is sent.
      */
     let background = !options.background;
+    /**
+     * THE SWITCH AT THE HOST where the played plugin has not been told of it (`Dummy.switched_unseen`); null: the plugin
+     * holds what the host has. `background` is what the PLUGIN holds, and every view is told by that.
+     */
+    let unseen: boolean | null = null;
+    /** Whether the host says the page is shown to the person (`Dummy.shown_now`). */
+    let front = true;
     /**
      * A FORCED COVER starts where collateral is worth 1.055 x the debt (5.5% over break-even: the tested design's
      * figure, the market's own parameter).
@@ -898,6 +917,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (live) changed(...EVERY);
         });
     };
+    /** The pools as they stand: whether a press moved one is told by this (the plugin looks at its stops where their pool changed). */
+    const poolsNow = () => [...markets.values()].map((m) => `${m.id}:${m.X}/${m.Y}`).join(" ");
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) => {
             if (late) changed(...EVERY);
@@ -918,6 +939,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 // (`busy`: the press's block as far as another's transaction, which stands before the press in it: every answer as it stood, under that block)
                 const shared = busy && !!user;
                 if (shared) { block++; others(...EVERY); block--; } // prettier-ignore
+                const stood = poolsNow();
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused || shared) block++;
@@ -929,7 +951,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const after = late || busy;
                 if (!after) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
-                if (!refused) checkStops();
+                if (!refused) checkStops(poolsNow() !== stood);
                 // (the receipt names the block the press was applied in: what it changed is in no answer stamped before it;
                 // and it says DONE, as the plugin's does where the action's own answer was handed and says so)
                 const answered = !!refused || unanswered === 0;
@@ -1201,6 +1223,18 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return paid;
     }
     /**
+     * THE PLAYED PLUGIN ASKS THE HOST FOR THE PERSON'S SWITCH, where the real one does (`Dummy.switched_unseen` lists
+     * the places): what it holds is what the host says now, and where that is another answer every view is told.
+     */
+    function askHost() {
+        if (unseen === null) return;
+        const on = unseen;
+        unseen = null;
+        if (on === background) return;
+        background = on;
+        changed("AUTO", "ORDERS", "STOPS");
+    }
+    /**
      * EXPIRATION IS THE CLIENT'S (plugin.schema, change 3): at the time the person chose the plugin sends the cancel, if it
      * holds the permission AND THE PERSON'S SWITCH IS ON; else the order is DUE and the view asks. (A lending order that
      * earns gives notice instead.)
@@ -1222,16 +1256,21 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /**
      * A STOP IS THE CLIENT'S TOO: checked when the pool changes (and as it is placed, and when the person allows at the
      * one question); with the permission, AND THE PERSON'S SWITCH ON, the one take is sent; else the view asks.
+     * `looks`: a moment at which the real plugin looks at its stops (a pool changed; the person allowed at the one
+     * question): only there does it ask the host for the switch. A press that moved no pool asks nothing.
      */
-    function checkStops() {
-        let any = false;
-        if (!background) return;
+    function checkStops(looks: boolean) {
+        let any = false, asked = !looks; // prettier-ignore
         for (const s of stops) {
             const m = markets.get(s.market);
             // (a take profit reads its trigger the other way about: a SELL at or over it, a BUY at or under)
             const reads: Side = s.kind === "TAKE_PROFIT" ? (s.side === "SELL" ? "BUY" : "SELL") : s.side;
             // (only the stop's own device sends its order: one that waits on another device is not this one's to send)
             if (!m || !s.here || s.state !== "ARMED" || !live || !stopReached({ base: m.X, quote: m.Y }, reads, s.trigger)) continue;
+            // (REACHED: the person's switch decides at this moment, so the host is asked now, once for all of them)
+            if (!asked) askHost();
+            asked = true;
+            if (!background) break;
             const refused = place({ market: s.market, mode: s.mode ?? "SPOT", side: s.side, amount: s.amount, limit: s.worst_price, kind: "STANDARD", expires: null, auto: false }, s.at_least) || null;
             Object.assign(s, { state: refused ? "FAILED" : "DONE", tx: refused ? null : "tx" + nextTx++, refused });
             any = true;
@@ -1250,7 +1289,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         applyTake(m, side, t);
         block++;
         others(...ALL, "HISTORY", "STAMP");
-        checkStops();
+        checkStops(true);
     }
     let ticking: ReturnType<typeof setInterval> | null = null;
     if (options.tick) ticking = setInterval(() => tick_once(), options.tick); // prettier-ignore
@@ -1292,8 +1331,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             skew += seconds;
         },
         switched(on) {
+            unseen = null;
             background = on;
             changed("AUTO", "ORDERS", "STOPS");
+        },
+        switched_unseen(on) {
+            unseen = on;
+        },
+        shown_now(on) {
+            if (front === on) return;
+            front = on;
+            changed("SHOWN");
         },
         stop() {
             if (ticking) clearInterval(ticking);
@@ -1397,7 +1445,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // (a market's creation is its pool's first entry: what was paid into the pool, of each token)
             pooled("ENTER", id, { base, quote }, baseAmount, quoteAmount);
         }, ...ALL), // prettier-ignore
-        place_limit: (order) => send(delay ? 900 : 0, () => place(order, null), ...ALL),
+        // (an order placed WITH A TIME: the plugin asks the host for the person's switch, as the real one does there)
+        place_limit: (order) => send(delay ? 900 : 0, () => {
+            if (order.expires !== null) askHost();
+            return place(order, null);
+        }, ...ALL), // prettier-ignore
         take: (market, side, amount, worst, atLeast, mode) => send(delay, () => place({ market, mode: mode ?? "SPOT", side, amount, limit: worst, kind: "STANDARD", expires: null, auto: false }, atLeast), ...ALL),
         cancel: (id) => send(delay ? 600 : 0, () => {
             const o = orders.find((o) => o.id === id);
@@ -1425,12 +1477,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
             if (time !== null && time <= now()) return "expired";
+            // (A TIME SET: the plugin asks the host for the person's switch; a time taken off asks nothing)
+            if (time !== null) askHost();
             Object.assign(o, { expires: time, autoOn: auto, due: false });
         }, "ORDERS"), // prettier-ignore
         place_stop: (stop) => send(0, () => {
             if (!markets.has(stop.market)) return "no market";
             if (stop.trigger.quote <= 0n || stop.trigger.base <= 0n || stop.worst_price.quote <= 0n || stop.worst_price.base <= 0n) return "bad price";
             if (stop.amount <= 0n) return "zero amount";
+            // (A STOP PLACED: the plugin asks the host for the person's switch)
+            askHost();
             stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null, collected: null, unread: false, unknown: false, ...(stop.mode ? { mode: stop.mode } : null), ...(stop.kind ? { kind: stop.kind } : null) }, ...stops];
         }, "STOPS"), // prettier-ignore
         // (A WAITING STOP IS CANCELLED ON ITS OWN DEVICE ONLY, as the plugin has it: another device's is refused, and stays.)
@@ -1465,16 +1521,27 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!s || !s.unknown) return "no stop";
             Object.assign(s, { state: "DISMISSED", unknown: false });
         }, "STOPS"), // prettier-ignore
-        tick: () => Promise.resolve(expireDue()),
+        // (THE PAGE'S CALL: the plugin asks the host for the person's switch in it, and then looks at what is due)
+        tick: () => {
+            askHost();
+            return Promise.resolve(expireDue());
+        },
         // THE ONE QUESTION, as the plugin has it: the host asks the person (the played person allows; with
         // `background: "no"` they say no, every time). Allowed: the switch is on, and WHAT IS ALREADY DUE GOES IN THIS
         // CALL: an order past its time is cancelled, a stop past its price is sent.
         allow_auto: async () => {
-            if (!user || options.background === "no") return false;
+            if (!user) return false;
+            if (options.background === "no") {
+                // (answered no: the plugin holds the host's record as it stands)
+                askHost();
+                return false;
+            }
+            // (allowed: the host's record is on now, and the plugin holds that)
+            unseen = null;
             background = true;
             changed("AUTO", "ORDERS", "STOPS");
             expireDue();
-            checkStops();
+            checkStops(true);
             return true;
         },
         enter_pool: (market, base, quote, atLeast) => send(delay, () => {
@@ -1550,6 +1617,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
+        shown: open<boolean>(["SHOWN"], () => front),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
         features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true, profit: true, ...(options.stops ? { stops: true } : null) } : {
@@ -1561,6 +1629,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // Home signs somebody in; here, the sample person.
             if (user) return;
             user = "alice42";
+            // (the person's records are read: the plugin asks the host for their switch with them)
+            askHost();
             changed("SESSION", "BALANCES", "ORDERS", "HISTORY", "POSITIONS", "STOPS", "EXITS");
         },
         refresh() {

@@ -378,10 +378,11 @@ async fn background_said() -> bool {
 
 /// THE PERSON'S SWITCH, ASKED OF THE HOST NOW AND KEPT (`World::background`:
 /// what every view is told by). Asked where the device's records are read,
-/// in a view's call, and AT THE MOMENT SOMETHING WOULD BE SENT BY ITSELF (a
-/// stop's price reached, an order's time come): the switch is the host's
-/// record and the person changes it in the host's settings, of which no
-/// plugin is told. Never on a timer.
+/// in a view's call, WHERE THE PERSON PLACES WHAT IS TOLD BY IT (a stop, an
+/// order with a time, a time set), and AT THE MOMENT SOMETHING WOULD BE SENT
+/// BY ITSELF (a stop's price reached, an order's time come): the switch is
+/// the host's record and the person changes it in the host's settings, of
+/// which no plugin is told. Never on a timer.
 async fn switch() -> bool {
     let w = world();
     let user = w.borrow().user;
@@ -716,12 +717,19 @@ fn look(w: &mut World, only: Option<u32>) {
 /// views are told that these stops ask, and the person's press sends. (Each
 /// that fired is out from here on, the ones that wait their turn too.)
 async fn send_reached() -> Result<()> {
-    let w = world();
-    let reached = std::mem::take(&mut w.borrow_mut().triggered);
+    let reached = std::mem::take(&mut world().borrow_mut().triggered);
     if reached.is_empty() {
         return Ok(());
     }
     let on = switch().await;
+    send_reached_by(reached, on).await
+}
+
+/// The stops `reached`, by the person's switch as the host said it at this
+/// moment (`on`): asked by [`send_reached`], or by the placing that found
+/// its own stop past its price (`place_stop`, which asks once for both).
+async fn send_reached_by(reached: Vec<String>, on: bool) -> Result<()> {
+    let w = world();
     let fired: Vec<Taking> = {
         let mut w = w.borrow_mut();
         let device = w.device.clone();
@@ -3271,6 +3279,9 @@ impl ApiHandler for Ex {
                 unbound = Some(record.key);
                 // The record is bound by the order's own event: the person's orders are pictured before the order is sent.
                 hold(&Want::Mine, names::me()).await?;
+                // THE PLACING ASKS THE HOST FOR THE PERSON'S SWITCH, ONCE (as `place_stop` does): the order's
+                // time is told from its first moment by the switch as it is now.
+                switch().await;
             }
         }
         let input = wire::OrderIn {
@@ -3400,6 +3411,9 @@ impl ApiHandler for Ex {
                 };
                 Table::<Expiry>::new().put(&record).await?;
                 w.borrow_mut().expiries.insert(order, record);
+                // THE TIME SET ASKS THE HOST FOR THE PERSON'S SWITCH, ONCE (as `place_stop` does): it is told
+                // from its first moment by the switch as it is now.
+                switch().await;
             }
         }
         keep_watch();
@@ -3463,6 +3477,11 @@ impl ApiHandler for Ex {
         for id in &old {
             Table::<StopRec>::new().erase(id).await?;
         }
+        // THE PLACING ASKS THE HOST FOR THE PERSON'S SWITCH, ONCE. The person may have changed it in the
+        // host's settings since it was last asked, of which no plugin is told: the stop is told from its
+        // first moment by the switch as it is now, and one that is past its price already goes, or asks, by
+        // this same answer.
+        let on = switch().await;
         let mut w = w.borrow_mut();
         w.stops.retain(|s| !old.contains(&s.id));
         let (id, market) = (record.id.clone(), record.market);
@@ -3475,7 +3494,8 @@ impl ApiHandler for Ex {
         // on, its take leaves IN THIS CALL, within its worst price; off, the row asks at once. (The stop is
         // placed whatever becomes of that: a failure there is not the placing's.)
         look(&mut world().borrow_mut(), Some(market));
-        if let Err(error) = send_reached().await {
+        let reached = std::mem::take(&mut world().borrow_mut().triggered);
+        if let Err(error) = send_reached_by(reached, on).await {
             pcp::log(&format!("ex: stop {id}: {}", error.message()));
         }
         announce();

@@ -5,12 +5,22 @@
 // the shapes the page gets (hooks.ts) are made from the plugin's own bytes.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** A played dock: whether it says the page is shown, and who is told when that changes. */
+const dockSays = vi.hoisted(() => {
+    const told = new Set<(visible: boolean) => void>();
+    const dock = { visible: true, told, say: (now: boolean) => { dock.visible = now; for (const handler of [...told]) handler(now); } }; // prettier-ignore
+    return dock;
+});
 vi.mock("@psibase/common-lib", () => ({
     clientPlugin: () => {
         throw new Error("the test hands in its plugin");
     },
     account: { signIn: vi.fn() },
     preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
+    dock: {
+        visible: () => dockSays.visible,
+        onVisibility: (handler: (visible: boolean) => void) => (dockSays.told.add(handler), () => void dockSays.told.delete(handler)),
+    },
 }));
 
 import type * as H from "./hooks";
@@ -396,6 +406,18 @@ describe("a live query", () => {
         hooks.session((s) => seen.push(s.user));
         host.state({ user: "alice" });
         expect(seen).toEqual([null, "alice"]);
+    });
+
+    it("says whether the page is shown to the person as the dock says it: now, and at every change, until it is stopped", () => {
+        play();
+        dockSays.say(false);
+        const seen: boolean[] = [];
+        const stop = hooks.shown((shown) => seen.push(shown));
+        dockSays.say(true);
+        dockSays.say(false);
+        stop();
+        dockSays.say(true);
+        expect(seen).toEqual([false, true, false]);
     });
 });
 
