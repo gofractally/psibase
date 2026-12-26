@@ -14,6 +14,7 @@ import { accountNumberFromString } from "../../../CommonApi/common/packages/comm
 import * as psio from "../../../../../external/psio/js/src/index";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
+import { keyNeededOf } from "./host/failure";
 import { fakeIndexedDb } from "./host/idb-fake";
 import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
@@ -1403,25 +1404,76 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(vault.request).not.toHaveBeenCalled();
     });
 
-    it("a locked vault: the visitor is sent to unlock it, and the transaction ends as one that needs the user", async () => {
+    // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905). The note for the sign-in page is left, the
+    // failure's text for the plugin is as it was, and the failure carries a MARK that says which refusal it was
+    // (host/failure.ts): the host that asked answers the page and tells the dock (host/host-key-needed.test.ts).
+    // THIS FRAME ASKS NO PAGE ABOVE IT FOR A SIGN-IN: `requestSignIn` is not called from here.
+    /** What a submit failed with: the failure itself. */
+    const failureOf = (submit: Promise<unknown>) => submit.then(() => undefined, (e: Error) => e);
+
+    it("a locked vault: the note is left, the failure says `locked` by its mark, and the page above is asked nothing", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "locked", detail: { account: "alice" } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: alice's vault is locked/);
+        const failed = await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
+        expect(failed?.message).toMatch(/^needs-user: alice's vault is locked/);
+        expect(keyNeededOf(failed)).toEqual({ why: "locked" });
         expect(vault.noteLocked).toHaveBeenCalledWith("alice");
-        expect(vault.signIn).toHaveBeenCalledTimes(1);
+        expect(vault.signIn).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
     });
 
-    it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the visitor is sent to log in to it with its passkey, as for a locked vault", async () => {
+    it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the note is left, the failure says `no-key` by its mark, and the page above is asked nothing", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY) } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        const failed = await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
+        expect(failed?.message).toMatch(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        expect(keyNeededOf(failed)).toEqual({ why: "no-key" });
         expect(vault.noteMissing).toHaveBeenCalledWith("alice");
-        expect(vault.signIn).toHaveBeenCalledTimes(1);
+        expect(vault.signIn).not.toHaveBeenCalled();
         expect(vault.noteLocked).not.toHaveBeenCalled();
         expect(signatures).toEqual([]);
         expect(pushed).toEqual([]);
+    });
+
+    it("no key, where the browser keeps the vault's frame apart under these pages: the vault's request for its own page goes WITH THE MARK, and only where the vault said it is kept apart", async () => {
+        const { supervisor } = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), partition: true, request: "rq.A_b~c-9" } });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toEqual({ why: "no-key", enter: "rq.A_b~c-9" });
+        // (A request beside an answer that does not say the frame is kept apart is not the vault's to pass on.)
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), request: "rq.A_b~c-9" } });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toEqual({ why: "no-key" });
+        // (And a refusal of the vault that is neither carries no mark.)
+        vault.request.mockResolvedValue({ ok: false, code: "failed", message: "the vault could not be reached" });
+        expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))).toBeUndefined();
+        expect(vault.signIn).not.toHaveBeenCalled();
+    });
+
+    it("A REFUSED SUBMIT POSTS NOTHING TO THE PARENT WINDOW, locked or with no key: the vault's request for its own page is not handed to whatever page frames this one", async () => {
+        // (Here the frame HAS a page above it, and the function that would ask that page is the real one.)
+        const actual = await vi.importActual<typeof import("./guest-session")>("./guest-session");
+        const posted = vi.fn();
+        const was = Object.getOwnPropertyDescriptor(window, "parent");
+        Object.defineProperty(window, "parent", { configurable: true, value: { postMessage: posted } });
+        vault.signIn.mockImplementation(actual.requestSignIn);
+        try {
+            const { supervisor } = signingSupervisor("alice");
+            for (const answer of [
+                { ok: false, code: "locked", detail: { account: "alice" } },
+                { ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), partition: true, request: "rq.A_b~c-9" } },
+            ]) {
+                vault.request.mockResolvedValue(answer);
+                expect(keyNeededOf(await failureOf(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))))?.why).toBe(answer.code);
+                expect(posted.mock.calls, answer.code).toEqual([]);
+            }
+            // (The stand-in hears what IS posted: the function itself, called here as the legacy `sign` still calls it.)
+            actual.requestSignIn("rq.A_b~c-9");
+            expect(posted.mock.calls).toEqual([[{ type: "PSIBASE_SIGN_IN_REQUIRED", enter: "rq.A_b~c-9" }, "*"]]);
+        } finally {
+            vault.signIn.mockReset();
+            if (was) Object.defineProperty(window, "parent", was);
+            else delete (window as { parent?: unknown }).parent;
+        }
     });
 
     it("QUEUE: the turns that ask who is signed in, the feed's turn and the turn before fetching ahead, issued while the vault is asked, run only after the submit", async () => {

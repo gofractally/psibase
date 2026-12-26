@@ -33,24 +33,44 @@ export const takeSent = (app: string, account: string): { confirmed: boolean } |
 // THE SIGN-IN PAGE SENDING ITSELF TO LOG AN ACCOUNT IN AGAIN (`relogin=<name>` in its own address): noted here the
 // same way, by the page that sends, because an address cannot say it. `relogin` written by anybody else (an app's
 // page, another site) would have the visitor's passkey asked for and the app entered as an account they never chose
-// for it; it is honoured only with this note, or where the app is entered as that account already. Good once, for
-// the app and account it names, for a few seconds.
+// for it; it is honoured only with this note.
+//
+// WHICH ARRIVAL THE NOTE IS FOR IS DECIDED EXACTLY, BY NO CLOCK (gofractally/psibase#3359). The note holds A VALUE of
+// the browser's own making, 16 bytes, new for each note, and the address this page sends itself to carries the same
+// value beside the name (`relogin_state`). The arrival is this page's own where the two are the same; then, and
+// whatever the arrival said, THE NOTE IS TAKEN OUT: one note, one arrival. An address anybody else wrote cannot carry
+// the value: it is in no address but the one this page went to, which another origin's page cannot read. (Before,
+// the note stood for half a minute for ANY address that named the same app and account.)
 const RELOGIN_KEY = "psibase.sign-in.relogin.v1";
+/** The address's parameter for the note's value. */
+export const RELOGIN_STATE = "relogin_state";
+/** A value: 16 bytes in hex. */
+const VALUE = /^[0-9a-f]{32}$/;
 
-export const noteRelogin = (app: string, account: string): void => {
+/**
+ * This page sends itself to log `account` in again, into `app`: THE NOTE IS LEFT, and what the address must carry is
+ * answered: the name and the note's value. Where the tab kept nothing, the name alone: such an arrival is not this
+ * page's own to anybody, and the visit ends at the accounts, which ask.
+ */
+export const reloginParams = (app: string, account: string): Record<string, string> => {
     try {
-        window.sessionStorage.setItem(RELOGIN_KEY, JSON.stringify({ app, account, at: Date.now() }));
+        const value = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        window.sessionStorage.setItem(RELOGIN_KEY, JSON.stringify({ app, account, value }));
+        return { relogin: account, [RELOGIN_STATE]: value };
     } catch {
-        // Not noted: the visit ends at the accounts, which ask.
+        return { relogin: account };
     }
 };
 
-/** Whether this page left the note for this app and account a moment ago; it is taken out either way. */
-export const takeRelogin = (app: string, account: string): boolean => {
+/**
+ * Whether this arrival is the one this page sent itself to: the note is for this app and this account, and `value`
+ * (what the address carries as `relogin_state`) is the note's own. The note is taken out either way.
+ */
+export const takeRelogin = (app: string, account: string, value: unknown): boolean => {
     try {
-        const kept = JSON.parse(window.sessionStorage.getItem(RELOGIN_KEY) ?? "null") as { app?: unknown; account?: unknown; at?: unknown } | null;
+        const kept = JSON.parse(window.sessionStorage.getItem(RELOGIN_KEY) ?? "null") as { app?: unknown; account?: unknown; value?: unknown } | null;
         window.sessionStorage.removeItem(RELOGIN_KEY);
-        return !!kept && kept.app === app && kept.account === account && typeof kept.at === "number" && Math.abs(Date.now() - kept.at) <= GOOD_MS;
+        return !!kept && kept.app === app && kept.account === account && typeof value === "string" && VALUE.test(value) && kept.value === value;
     } catch {
         return false;
     }

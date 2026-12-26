@@ -34,7 +34,16 @@
 // a failed request (transit.ts, "NOTHING IS ASKED FOR WHERE NOTHING CAN
 // BE"). So 1 and 2, which this page knows by itself, are worked out first,
 // and the address must carry a mark: only then can the note change what the
-// page does, and only then is the node asked. A round a person pressed for
+// page does, and only then is the node asked.
+//
+// WHICH ROUNDS CARRY A MARK: the round nobody pressed for, into an app the
+// sign-in page's record has entered as the account; and the DOCK'S OWN
+// round that came with a request of the vault's frame, where that record
+// had the dock entered as the account (Supervisor ui sign-in/quiet-entry.ts,
+// rule 5; gofractally/psibase#3359). Nothing of the rule changes for
+// either: 1 and 2 are this page's own and decide, and where one of them
+// does not hold the page does as ever (its question; in a round nobody
+// pressed for, nothing at all). Any other round a person pressed for
 // carries no mark, and makes no such request.
 //
 // A NOTE THAT IS NOT TAKEN (1 or 2 did not hold in its round, or the tab

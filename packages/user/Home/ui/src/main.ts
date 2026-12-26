@@ -79,6 +79,7 @@ import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-sett
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
+import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
@@ -154,6 +155,33 @@ let apart: string | undefined;
  * started. Nothing is said meanwhile: the tab leaves, or, where no round is made after all, the note is drawn.
  */
 let returning = false;
+/**
+ * THIS DEVICE CANNOT SIGN FOR THE ACCOUNT (key-round.ts; gofractally/psibase#2905): the supervisor's frame said so of
+ * a call of the app in front, after it answered that call. The tab is taken to the passkey BY ITSELF ONCE for an
+ * account in a tab; after that the dock's note is over the app, with the reason and the one press (`draw`). What is
+ * handed in is the dock's own: who it shows, its two keepers, the app in front, this tab's storage and this tab's
+ * address. Nothing of a page.
+ */
+const keys = keyRound({
+    origin: originOf("supervisor", here),
+    who: () => knownWho(answered, who),
+    how: () => parted(who, device),
+    front: () => active,
+    keeper: () => tabKeeper(),
+    place: () => placeForRound(),
+    go: (address) => location.assign(address),
+    // (The app's page under the note is not drawn and takes no press or key while it is up, and has its place back
+    // when it comes down: `slotIs`, the one place a frame becomes visible or pressable.)
+    changed: (app) => {
+        const [frame, slot] = [frames.get(app), slots.get(app)];
+        if (frame && slot) slotIs(app, frame, slot);
+        draw();
+    },
+});
+// (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING for that round: Back, in a browser that kept this page. What fails next is heard again.)
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) keys.shown();
+});
 let desk: Desk = { open: [], routes: {} };
 /**
  * THE ROLES ENTERED (roles-core.ts), outermost first; empty: the person acts as themselves. The account in use is
@@ -341,7 +369,9 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     slots.set(app, slot);
     // (AND A FRAME THAT ASKED FOR SOMEBODY, `signInAsked`: the dock's words are over its place from then on, whether
     // its page had come up or not. An app's own page that said hello and then asked is as covered as a slot is.)
-    const covered = !!slot.cover || atSignIn.has(frame);
+    // (AND THE APP THE DOCK'S NOTE IS OVER because this device cannot sign for the account, key-round.ts: its page is
+    // as covered, until the note comes down.)
+    const covered = !!slot.cover || atSignIn.has(frame) || keys.note()?.app === app;
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
     if (covered) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
@@ -1210,6 +1240,9 @@ const draw = () => {
     const frontFrame = active !== undefined ? frames.get(active) : undefined;
     const going = active !== undefined && sending === active;
     const told = !who && !going && !!frontFrame && atSignIn.has(frontFrame);
+    // (THIS DEVICE CANNOT SIGN FOR THE ACCOUNT, said of a call of the app in front after the tab was taken to the
+    // passkey for it once: the dock's note is over that app, key-round.ts.)
+    const keyAsk = who && active !== undefined ? keys.note() : undefined;
     note.hidden = !mute && !gone && !going && !told;
     // (THE COVER: the dock's own ground over the whole place of an app nothing of whose frame may be shown; the
     // note is on it. The frame under it is not drawn and takes no press, and this is what a press there meets.)
@@ -1225,6 +1258,16 @@ const draw = () => {
             ...noteLines(words).map((line) => el("p", line.hint ? { class: "hint" } : {}, line.text)),
             el("div", { class: "row" }, ...words.presses.map((press, i) => el("button", { class: `press${i ? " quiet" : ""}`, "data-continue": press.account }, press.label)), el("button", { class: "press quiet", "data-do": "sign-out" }, "Sign out")),
         );
+        return;
+    }
+    // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT (key-round.ts): the reason, in the supervisor's two cases, and THE ONE
+    // PRESS that takes the tab to the passkey and back to this place. Nothing of the app's page is offered under it:
+    // what the person would do there next fails the same way. It comes down when this device signs again.
+    if (keyAsk && keyAsk.app === active && who) {
+        const words = keyNote(who, keyAsk.why);
+        note.hidden = false;
+        $("cover").hidden = false;
+        note.replaceChildren(el("p", {}, words.said), el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "key-round" }, words.press)));
         return;
     }
     // THE DOCK IS TAKING A VISITOR TO SIGN IN (`sendVisitor`): it says that, and nothing else, until the tab leaves.
@@ -3639,6 +3682,9 @@ document.addEventListener("click", (event) => {
         case "unpublished-ok":
             unpublished = undefined;
             return drawUnpublished();
+        case "key-round":
+            // (The note's one press: the tab goes to the passkey and comes back to this place. key-round.ts.)
+            return keys.press();
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;
@@ -5063,6 +5109,8 @@ const start = (account_: string | null) => {
     returning = false;
     unpublished = undefined;
     drawUnpublished();
+    // (The note that this device cannot sign was the account's before: it is not this one's.)
+    keys.forget();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
@@ -5094,6 +5142,8 @@ const start = (account_: string | null) => {
             unpublished = why === "" ? undefined : why;
             drawUnpublished();
         },
+        // (This device could not sign for the account in a call of that app's page, or signed: key-round.ts.)
+        keyNeeded: (said) => keys.heard(said),
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
