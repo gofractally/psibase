@@ -1,5 +1,7 @@
 #!/usr/bin/python
 
+import asyncio
+import struct
 import testutil
 import unittest
 import urllib3
@@ -42,6 +44,84 @@ class TestWebSocket(unittest.TestCase):
             for message in ['lorem', 'ipsum', 'dolor', 'sit', 'amet']:
                 await websocket.send(message)
                 self.assertEqual(decode(await websocket.recv()), message)
+
+    @testutil.psinode_test
+    async def test_close_frame_payload(self, cluster):
+        # A service says what the frame that closes its socket carries: a
+        # code of 4000 to 4999 and a reason of at most 123 bytes of UTF-8
+        # (psibase/WebSocket.hpp, WebSocketFlags::close). The client is sent
+        # what the socket had accepted, then the close frame with that code
+        # and reason. A payload the node does not take is refused in words
+        # of its own and closes nothing.
+        #
+        # The socket of the test service's `/closing` answers each message
+        # with the text "closing" and then gives the node a close payload: a
+        # binary message itself, as it came; for a text message two in turn,
+        # (4000, "first") and (4999, the text).
+        #
+        # Before this: the node took no close payload from a service, and a
+        # service could close a socket with code 1000 and no reason only.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+
+        XAdmin(a).install(os.path.join(testutil.test_packages(), "WSEcho.psi"))
+        url = websocket_url(a, '/closing', service='x-echo')
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def payload(code, reason=b''):
+            return struct.pack('>H', code) + reason
+        async def ended(websocket):
+            # What the socket is sent until it is closed, and how it is closed
+            got = []
+            try:
+                while True:
+                    got.append(decode(await asyncio.wait_for(websocket.recv(), 5)))
+            except websockets.exceptions.ConnectionClosed as e:
+                return got, ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None)
+            except asyncio.TimeoutError:
+                return got, 'not closed'
+
+        # The code and the reason the service gave, after the message the
+        # socket had accepted: both ends of the range, no reason, the
+        # longest reason, a reason that is not ASCII
+        for code, reason in ((4401, b'invalid_token'), (4000, b''), (4999, b'x' * 123),
+                             (4321, 'gr\u00fc\u00dfe'.encode())):
+            async with connect() as websocket:
+                await websocket.send(payload(code, reason))
+                self.assertEqual(await ended(websocket), (['closing'], (code, reason.decode())))
+
+        # A second payload replaces the first
+        async with connect() as websocket:
+            await websocket.send('second')
+            self.assertEqual(await ended(websocket), (['closing'], (4999, 'second')))
+
+        # What the node does not take. The socket is not closed by it and
+        # nothing of it is kept: the payload that follows is what closes
+        # the socket, with its own code and reason.
+        no_code = "a close frame's payload starts with its 2-byte code"
+        not_a_services = "a service's close code is 4000 to 4999"
+        not_text = "a close frame's reason is at most 123 bytes of UTF-8"
+        refused = [
+            (b'', no_code),
+            (b'\x11', no_code),
+            (payload(3999), not_a_services),
+            (payload(5000), not_a_services),
+            # (the codes a protocol keeps for itself, the node's own among them)
+            (payload(1000), not_a_services),
+            (payload(1008, b'too slow'), not_a_services),
+            (payload(4401, b'x' * 124), not_text),
+            (payload(4401, b'\xff\xfe'), not_text),
+        ]
+        for bad, _ in refused:
+            async with connect() as websocket:
+                await websocket.send(bad)
+                await websocket.send(payload(4402, b'after'))
+                self.assertEqual(await ended(websocket),
+                                 (['closing', 'closing'], (4402, 'after')), bad)
+        # Each was refused in its own words: the node's log has them
+        with a.log() as f:
+            log = f.read()
+        for words in (no_code, not_a_services, not_text):
+            self.assertIn(words, log)
 
     @testutil.psinode_test
     async def test_fast_recv(self, cluster):
