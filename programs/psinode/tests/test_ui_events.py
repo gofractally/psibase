@@ -17,8 +17,8 @@ import urllib3
 import websockets
 from name import account_to_number
 from predicates import *
-from services import Transact
-from psinode import Action, Transaction, TransactionError
+from services import AuthSig, Transact
+from psinode import Action, PrivateKey, Transaction, TransactionError
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
@@ -33,6 +33,9 @@ def split(type_):
 EMITTER = 'ui-emitter'
 # Another service, which emits nothing while a test listens
 SERVICE = 'tokens'
+# How a socket is closed whose token the node does not take, or no longer
+# takes (services/local/XEvents.hpp): the close frame's code and reason
+INVALID_TOKEN = (4401, 'invalid_token')
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
@@ -902,6 +905,182 @@ class TestUiEvents(unittest.TestCase):
             await ws.send(request(token='not-a-token', subscribe=filters([{'service': EMITTER}])))
             with self.assertRaises(websockets.exceptions.ConnectionClosed):
                 await asyncio.wait_for(ws.recv(), 10)
+
+    @testutil.psinode_test
+    async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
+        # A socket is signed in by a `token` message, and what it asks from
+        # then on is read as that token's account. A sign-in ends: the
+        # account's keys change (gofractally/psibase#2817), or its holder
+        # gives the token up. The next QUERY on a socket whose token has
+        # ended closes the socket, with a code and a word of its own
+        # (4401, "invalid_token"): the client signs in again. The query is
+        # not answered as nobody instead, which the client, believing it
+        # reads as an account, could not tell from the account's own answer.
+        #
+        # Before this: the query was answered, read as nobody, and the
+        # socket stayed open.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def whoami(token):
+            with a.get('/common/whoami', 'explorer',
+                       headers={'Authorization': 'Bearer ' + token}) as reply:
+                reply.raise_for_status()
+                return reply.json()['account']
+        def head_query(sub):
+            return request(query=Query(sub, emitter, target='/common/tapos/head', method='GET'))
+        async def answered(ws, sub):
+            # The query is answered: a packed QueryResult under its number, 200
+            await ws.send(head_query(sub))
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, got, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, status), (RESULT, 14, sub, 200))
+        async def asked(ws, sub):
+            # How the socket ended after a query, and the kinds of the
+            # messages that came first
+            await ws.send(head_query(sub))
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        # alice's account gets a key and she signs in under it; bob signs in
+        # twice
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        alice_token = transact.login('alice', keys=[first])
+        bob_given_up = transact.login('bob')
+        bob_kept = transact.login('bob')
+
+        async with connect() as ws_moved, connect() as ws_given_up, \
+                   connect() as ws_good, connect() as ws_listening:
+            # While each token is a session, a query on its socket is answered
+            for ws, token in ((ws_moved, alice_token), (ws_given_up, bob_given_up),
+                              (ws_good, bob_kept)):
+                await ws.send(request(token=token))
+                await answered(ws, 1)
+            # One more of alice's, which subscribes and then sends nothing
+            listening = Listener(ws_listening)
+            await listening.sign_in(alice_token)
+            await listening.subscribe([{'service': EMITTER}])
+
+            # alice's owner key gives her account another active key, and bob
+            # gives one of his two tokens up
+            second = PrivateKey()
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': second.spki_der(), 'seq': 0, 'verifier': None}}, keys=[first])
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + bob_given_up}) as reply:
+                reply.raise_for_status()
+            a.wait(new_block())
+            self.assertIsNone(whoami(alice_token))
+            self.assertIsNone(whoami(bob_given_up))
+            self.assertEqual(whoami(bob_kept), 'bob')
+
+            # A query on a socket whose token has ended: the socket is
+            # closed and told why, and no answer is given first
+            for ws in (ws_moved, ws_given_up):
+                ended, before = await asked(ws, 2)
+                self.assertEqual(ended, INVALID_TOKEN)
+                self.assertNotIn(RESULT, before)
+            # A query on the socket whose token is still a session is answered
+            await answered(ws_good, 2)
+            # ... and so is alice's, once she has signed in again under her
+            # new key, on a socket of its own
+            async with connect() as ws_again:
+                await ws_again.send(request(token=transact.login('alice', keys=[second])))
+                await answered(ws_again, 1)
+
+            # WHAT THIS DOES NOT CHANGE (gofractally/psibase#3381). A socket
+            # that subscribed while its token was a session and sends nothing
+            # afterwards is not looked at again: it stays open, and what is
+            # for alice alone still reaches it. That issue is where this
+            # last step is to be turned round.
+            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
+                                    {'bit': 0, 'audience': ['alice'], 'text': 'still told'})
+            self.assertEqual([t[0] for t in await listening.texts(1)], ['still told'])
+
+    @testutil.psinode_test
+    async def test_token_message_the_node_does_not_take_closes_with_invalid_token(self, cluster):
+        # A `token` message that carries a value the node does not take as a
+        # session closes the socket (it is not read as nobody instead). The
+        # close says which close it is, by the same code and word as the
+        # close at a query on a socket whose token has ended: 4401,
+        # "invalid_token". Nothing else is said on the socket first: no
+        # `subscribed` for a subscription asked in the same message, no
+        # answer to a query in it.
+        #
+        # Before this: the socket was closed as any socket is (1000, no
+        # reason), which a client could not tell from a close for any other
+        # cause.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        async def sent(message):
+            # How a new socket ended after this one message, and the kinds
+            # of the messages that came first
+            async with connect() as ws:
+                await ws.send(message)
+                before = []
+                try:
+                    while True:
+                        before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+                except websockets.exceptions.ConnectionClosed as e:
+                    return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+                except asyncio.TimeoutError:
+                    return 'not closed', before
+
+        # A token of alice's that has ended: her key was replaced after it
+        # was made
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        ended = transact.login('alice', keys=[first])
+        a.push_action('alice', 'auth-sig', 'setActive',
+                      {'active': {'key': PrivateKey().spki_der(), 'seq': 0, 'verifier': None}},
+                      keys=[first])
+        a.wait(new_block())
+
+        subscribe = filters([{'service': EMITTER}])
+        query = Query(1, emitter, target='/common/tapos/head', method='GET')
+        # A value that is no token at all, and the token that has ended
+        for token in ('not-a-token', ended):
+            self.assertEqual(await sent(request(token=token)), (INVALID_TOKEN, []))
+            # With a subscription asked in the same message: nothing is said of it
+            self.assertEqual(await sent(request(token=token, subscribe=subscribe)),
+                             (INVALID_TOKEN, []))
+            # With a query in the same message: it is not answered
+            self.assertEqual(await sent(request(token=token, query=query)), (INVALID_TOKEN, []))
+
+        # A token the node takes: the socket stays, and is told `subscribed`
+        async with connect() as ws:
+            listener = Listener(ws)
+            await listener.sign_in(transact.login('bob'))
+            await listener.subscribe([{'service': EMITTER}])
+        # An empty token signs the socket out. It is no refusal
+        async with connect() as ws:
+            await ws.send(request(token=''))
+            await Listener(ws).subscribe([{'service': EMITTER}])
 
     @testutil.psinode_test
     async def test_limits(self, cluster):
