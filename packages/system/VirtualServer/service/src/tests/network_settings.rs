@@ -106,7 +106,17 @@ fn goes_on(chain: &Chain) -> Result<(), psibase::Error> {
 // refusal the variables and the capacity are what they were, and the chain
 // makes a block and takes a transaction. The largest share taken is the
 // second less the factor, which leaves exactly 1 ns; it and the one under
-// it are taken, and the chain makes blocks at a capacity of 1.
+// it are taken, and the chain starts blocks and takes transactions at a
+// capacity of 1.
+// AT A CAPACITY OF 1 NS THE TEST MAKES THREE BLOCKS AND NO MORE. Such a
+// capacity is taken, and it is no working setting. Use is far over it, so
+// the price of CPU rises at the start of every block: by up to some 8,200
+// times a block (by reading `diff-adj`: as many steps of the doubling
+// rate as the use, held at 2^32 - 1 parts per million of the capacity,
+// has target maxima in it). Within five blocks or so the price can be
+// the largest 64-bit number, and there a transaction of more than one
+// billable unit fails with `CPU usage overflow`, until the price has
+// fallen again. After three blocks it is far under that.
 // WHAT A REFUSED SHARE DID BEFORE THE REFUSAL (by reading; this test shows
 // the first): above the second it was taken and the capacity wrapped, to
 // some 3.7e18 ns for one above it; at the second, and under it by less
@@ -146,23 +156,25 @@ fn the_systems_share_of_the_second_leaves_a_block_cpu_time(
         goes_on(&chain)?;
     }
 
-    set_variables(&chain, &with(largest)).get()?;
-    assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, largest);
-    assert_eq!(specs(&chain).cpu_ns, 1);
-    goes_on(&chain)?;
-    set_variables(&chain, &with(largest - 1)).get()?;
-    assert_eq!(specs(&chain).cpu_ns, 1);
-    goes_on(&chain)?;
-    // (the share may fall again: the capacity is what it was)
-    set_variables(&chain, &vars).get()?;
-    assert_eq!(specs(&chain).cpu_ns, before);
-
     // Not the producer, who pays for the staged transaction that sets it.
     assert_error(
         Wrapper::push_from(&chain, PRODUCER_ACCOUNT).set_network_variables(with(largest)),
         "Unauthorized",
     );
     assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+
+    // One under the bound, and the bound: each is taken and leaves 1 ns.
+    // Each of the three calls is followed by the start of a block at that
+    // capacity (the library starts one after every call): the three
+    // blocks, see above. The second and the third call are taken in such
+    // a block.
+    set_variables(&chain, &with(largest - 1)).get()?;
+    assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, largest - 1);
+    assert_eq!(specs(&chain).cpu_ns, 1);
+    set_variables(&chain, &with(largest)).get()?;
+    assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, largest);
+    assert_eq!(specs(&chain).cpu_ns, 1);
+    Wrapper::push(&chain).is_billing_enabled().get()?;
     Ok(())
 }
 

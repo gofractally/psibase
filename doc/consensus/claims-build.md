@@ -4588,12 +4588,17 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
 - `per_block_sys_cpu_ns leaves the network no CPU time` (NEW): `set_network_variables`
   refuses a share of the second for the system that leaves a block less than 1 ns of CPU
   after the division by the replay factor. The largest share taken is the second less the
-  factor. Before the refusal a share above the second was taken and the capacity wrapped
-  to a huge figure; at the second, or under it by less than the factor, it was taken, the
-  capacity was 0 and the start of the next block failed, by a division by zero. And where
-  the capacity is derived (`init`, `set_specs`, `set_network_variables`), for a stored row
-  no setter wrote: `CPU capacity underflow` for a share above the second, and `CPU
-  capacity must be greater than 0` for one that leaves nothing (both NEW);
+  factor. (A capacity that small is taken and is no working setting. BY READING, not seen:
+  with use far over the capacity the price of CPU rises at every block's start, by up to
+  some 8,200 times a block, and at the largest 64-bit number a transaction of more than
+  one billable unit fails with `CPU usage overflow` until the price has fallen again. The
+  refusal holds the chain's blocks, not a sensible capacity.) Before the refusal a share
+  above the second was taken and the capacity wrapped to a huge figure; at the second, or
+  under it by less than the factor, it was taken, the capacity was 0 and the start of the
+  next block failed, by a division by zero. And where the capacity is derived (`init`,
+  `set_specs`, `set_network_variables`), for a stored row no setter wrote: `CPU capacity
+  underflow` for a share above the second, and `CPU capacity must be greater than 0` for
+  one that leaves nothing (both NEW);
 - `Total storage allocation must not exceed available server storage`: as before, the
   objective and the subjective storage allotment that `set_network_variables` is handed
   are together more than the server's storage; now also two allotments whose sum passes
