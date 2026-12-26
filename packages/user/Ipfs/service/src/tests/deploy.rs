@@ -1527,9 +1527,19 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     let fault =
         transact(&chain, vec![auth_as(alice, alice, &four, 1, 0)]).expect("there is one VM type");
     assert!(fault.contains("unsupported type or version"), "{fault}");
-    let fault = transact(&chain, vec![auth_as(alice, alice, &four, 0, default + 1)])
-        .expect("no such version");
+    // (One past the highest version `setcode` takes: the bound it checks a
+    // version against is `psibase::VM_VERSION_TAIL_CALLS`. The default is
+    // not the highest, so the default plus one is a version it takes.)
+    let no_such = psibase::VM_VERSION_TAIL_CALLS + 1;
+    assert!(default < no_such);
+    let fault =
+        transact(&chain, vec![auth_as(alice, alice, &four, 0, no_such)]).expect("no such version");
     assert!(fault.contains("unsupported type or version"), "{fault}");
+    // And the highest it takes is taken.
+    assert_eq!(
+        transact(&chain, vec![auth_as(alice, alice, &four, 0, no_such - 1)]),
+        None
+    );
 
     // ANOTHER VERSION THAN THE CONSENT NAMES IS REFUSED. The chain's default becomes 0, so 0 and 1 are two versions.
     setcode::Wrapper::push_from(&chain, setcode::SERVICE)
