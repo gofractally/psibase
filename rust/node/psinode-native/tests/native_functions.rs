@@ -167,6 +167,18 @@ impl Chain {
         transact: &[u8],
         conformance: GenesisService,
     ) -> Result<Chain, String> {
+        Chain::with_boot(name, debug, transact, vec![conformance], |_| Ok(()))
+    }
+
+    /// The same with these services beside `transact`, and with the rest
+    /// of the first block: what `boot` pushes after the genesis action.
+    fn with_boot(
+        name: &str,
+        debug: Option<bool>,
+        transact: &[u8],
+        services: Vec<GenesisService>,
+        boot: impl FnOnce(&Rc<BlockContext>) -> Result<(), String>,
+    ) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -189,7 +201,7 @@ impl Chain {
             last: None,
             proofs_limits_by_hand: None,
         };
-        chain.genesis(debug, transact, conformance)?;
+        chain.genesis(debug, transact, services, boot)?;
         Ok(chain)
     }
 
@@ -273,21 +285,20 @@ impl Chain {
         &mut self,
         debug: Option<bool>,
         transact: &[u8],
-        conformance: GenesisService,
+        services: Vec<GenesisService>,
+        boot: impl FnOnce(&Rc<BlockContext>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let data = GenesisActionData {
+        let mut data = GenesisActionData {
             debug,
             memo: String::new(),
-            services: vec![
-                GenesisService::of_module(
-                    psibase::TRANSACTION_SERVICE,
-                    CodeRow::IS_PRIVILEGED,
-                    1,
-                    transact,
-                ),
-                conformance,
-            ],
+            services: vec![GenesisService::of_module(
+                psibase::TRANSACTION_SERVICE,
+                CodeRow::IS_PRIVILEGED,
+                1,
+                transact,
+            )],
         };
+        data.services.extend(services);
         let transaction = Transaction {
             tapos: Default::default(),
             actions: vec![Action {
@@ -305,6 +316,7 @@ impl Chain {
         let (trace, result) = bc.push_transaction(trx, false, true);
         let _ = trace;
         result.map_err(|e| e.what())?;
+        boot(&bc)?;
         self.finish(bc);
         Ok(())
     }
@@ -7009,12 +7021,13 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
 
     // A GROW THE LIMITS FOR PROOFS REFUSE IS ASKED NO PRICE, however
     // little the run has: this code, made with one page and with no
-    // maximum of its own, asks for 512 more (the limits allow 512 in
-    // all). The grow answers -1 and the run goes on: given its count,
-    // its one page and one unit more, it is accepted with the one page.
+    // maximum of its own, asks for 8 more (the limits allow 8 in all,
+    // where a chain has written none). The grow answers -1 and the run
+    // goes on: given its count, its one page and one unit more, it is
+    // accepted with the one page.
     let beyond = stored(
         &mut chain,
-        &with_memory("1", "", "(drop (memory.grow (i32.const 512)))"),
+        &with_memory("1", "", "(drop (memory.grow (i32.const 8)))"),
     );
     assert_eq!(
         claim_run_held(&chain, beyond, &[], counted + PAGE + 1, draws),
@@ -10429,4 +10442,253 @@ fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
             );
         }
     }
+}
+
+/// THE LIMITS FOR PROOFS WHERE A CHAIN HAS WRITTEN NONE ALLOW 8 PAGES OF
+/// MEMORY (doc/consensus/claims-build.md, 4.1, "Memory": "The limits for
+/// proofs"). They are `WasmConfigRow::default_for` of the proofs' table:
+/// the type's defaults but for `max_pages`. The limits for transactions
+/// where a chain has written none are the type's defaults, 512 pages.
+///
+/// A missing row has that one meaning for every reader of the node: where
+/// a claim's code is admitted, where it grows, and in what the chain's
+/// headers say of the limits for proofs (the consensus a block writes
+/// when the row and the header differ).
+#[test]
+fn the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none() {
+    use psibase::claim_gas::DEFAULT_PAIR;
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    // The library's function
+    let plain = WasmConfigRow::default();
+    assert_eq!(plain.vmOptions.max_pages, 512);
+    let mut for_proofs = plain.clone();
+    for_proofs.vmOptions.max_pages = 8;
+    assert_eq!(
+        WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE),
+        for_proofs
+    );
+    assert_eq!(
+        WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE),
+        plain
+    );
+
+    let mut chain = Chain::new("proof-limits-default");
+    chain.set_privileged(true);
+    // (the chain holds neither row)
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        let row: Option<WasmConfigRow> = chain
+            .block()
+            .db
+            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
+            .unwrap();
+        assert_eq!(row, None);
+    }
+    // A module made with `pages` pages that returns `true`; and one made
+    // with one page that grows by `pages`, traps unless the grow answers
+    // `answer`, and returns `true`.
+    let made_with = |pages: u32| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") {pages})
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    };
+    let grows_by = |pages: u32, answer: i32| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i32.ne (memory.grow (i32.const {pages})) (i32.const {answer}))
+      (then unreachable))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    };
+    let draws = ClaimDraws::of(DEFAULT_PAIR);
+    // What a claim's run of the code answers, and the pages its instance
+    // held when it ended
+    let held = |chain: &Chain, id: u64| {
+        let (outcome, _, _, pages) = claim_run_held(chain, id, &[], AMPLE_GAS, draws);
+        (outcome, pages)
+    };
+
+    // A CLAIM'S CODE MADE WITH 8 PAGES is admitted and runs; made with 9
+    // it is not admitted.
+    let eight = store_code(&mut chain, &made_with(8), 0);
+    let nine = store_code(&mut chain, &made_with(9), 0);
+    assert_eq!(held(&chain, id_number(&eight)), (Ok(()), 8));
+    assert_eq!(
+        held(&chain, id_number(&nine)).0,
+        Err("native WASM exceeds max_pages: 9 is more than 8".to_string())
+    );
+    // ITS GROWS: made with one page, a grow by 7 is granted, 8 pages in
+    // all; a grow by 8 answers -1.
+    let to_eight = stored(&mut chain, &grows_by(7, 1));
+    let to_nine = stored(&mut chain, &grows_by(8, -1));
+    assert_eq!(held(&chain, to_eight), (Ok(()), 8));
+    assert_eq!(held(&chain, to_nine), (Ok(()), 1));
+
+    // THE SAME BYTES AS A SERVICE OF A TRANSACTION are held to the limits
+    // for transactions, which are not changed: the nine pages run.
+    let large: AccountNumber = "ninepages".parse().unwrap();
+    give_code(&mut chain, &[large], &nine);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        Ops::new()
+            .call(conf().value, large.value, 0, &[], 0, 8)
+            .done(),
+    )
+    .unwrap();
+    assert_eq!(
+        call_answer(&output, 0, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+
+    // WHAT THE CHAIN'S HEADERS SAY of the limits for proofs: the
+    // consensus its first block wrote, which had none before.
+    let status: psibase::StatusRow = chain
+        .block()
+        .db
+        .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+        .unwrap()
+        .unwrap();
+    let said = match status.consensus.next {
+        Some(next) => next.consensus.wasmConfig,
+        None => status.consensus.current.wasmConfig,
+    };
+    assert_eq!(
+        (said.numExecutionMemories, said.vmOptions),
+        (for_proofs.numExecutionMemories, for_proofs.vmOptions)
+    );
+}
+
+/// THE LIMITS FOR PROOFS ARE HELD TO 512 PAGES WHEREVER A BLOCK WRITES
+/// THEM (4.1, "Memory": "The limits for proofs"): a put of the proofs'
+/// row with more is refused in words, by a privileged service here (a
+/// row of a state delta is held to the same function:
+/// `state_deltas.rs`). The limits for transactions keep the ceiling they
+/// had, 65,536 pages.
+#[test]
+fn a_chain_holds_its_limits_for_proofs_to_512_pages() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let mut chain = Chain::new("proof-limits-ceiling");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, pages: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_pages = pages;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 8), None);
+    assert_eq!(put(PROOF_WASM_CONFIG_TABLE, 512), None);
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 513).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512")
+    );
+    assert_eq!(
+        put(PROOF_WASM_CONFIG_TABLE, 65_536).as_deref(),
+        Some("wasm configuration for proofs: max_pages is 65536, above its ceiling of 512")
+    );
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 513), None);
+    assert_eq!(
+        put(TRANSACTION_WASM_CONFIG_TABLE, 65_537).as_deref(),
+        Some("wasm configuration: max_pages is 65537, above its ceiling of 65536")
+    );
+}
+
+/// A BOOTED CHAIN HOLDS THE DEFAULT LIMITS OF EACH TABLE (4.1, "Memory":
+/// "The limits for proofs"): `Transact` writes both rows where the boot
+/// ends (`finishBoot`), the limits for transactions with 512 pages and
+/// the limits for proofs with 8. The rows themselves are read here, after
+/// a first block that holds the genesis action and `finishBoot`.
+///
+/// The `Transact` is the stored module of its Rust build
+/// (`tests/data/transact-service.wasm`), or the module the environment
+/// names: `PROOF_LIMITS_TRANSACT_WASM=<path>`, for a build that is not
+/// stored and for the packaged module of a build tree.
+///
+/// RED UNTIL THE STORED MODULE IS REBUILT, AND NOT IGNORED. The stored
+/// `Transact` was built before the limits for proofs had a default of
+/// their own: it writes 512 pages into both tables. The stored modules
+/// are rebuilt once, after the branches of this work are joined (the
+/// test `what_the_stored_checkers_use` waits for the same rebuild), and
+/// until then this test fails with the stored module and passes with a
+/// `Transact` built from this tree and named by the variable above. An
+/// ignored test is forgotten; a red one is not.
+#[test]
+fn a_booted_chain_holds_the_default_limits_of_each_table() {
+    use psibase::{Tapos, TimePointSec};
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let transact = match std::env::var_os("PROOF_LIMITS_TRANSACT_WASM") {
+        Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
+        None => include_bytes!("data/transact-service.wasm").to_vec(),
+    };
+    let chain = Chain::with_boot(
+        "proof-limits-boot",
+        None,
+        &transact,
+        vec![
+            // (`Transact` keeps its tables through the `db` service)
+            GenesisService::of_module(
+                "db".parse().unwrap(),
+                CodeRow::IS_PRIVILEGED,
+                1,
+                include_bytes!("data/db-service.wasm"),
+            ),
+            Chain::conformance_service(CONFORMANCE_WASM),
+        ],
+        |bc| {
+            let transaction = Transaction {
+                tapos: Tapos {
+                    expiration: TimePointSec::from_ticks(3),
+                    ..Default::default()
+                },
+                actions: vec![Action {
+                    sender: psibase::TRANSACTION_SERVICE,
+                    service: psibase::TRANSACTION_SERVICE,
+                    method: MethodNumber::from("finishBoot"),
+                    rawData: psio::to_pssz(&()).into(),
+                }],
+                claims: Vec::new(),
+            };
+            let trx = SignedTransaction {
+                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+                proofs: Vec::new(),
+                subjectiveData: None,
+            };
+            let (_, result) = bc.push_transaction(trx, true, true);
+            result.map_err(|e| e.what())
+        },
+    )
+    .unwrap_or_else(|e| panic!("the boot: {e}"));
+    let row = |table: psibase::NativeTable| -> Option<WasmConfigRow> {
+        chain
+            .block()
+            .db
+            .kv_get(WasmConfigRow::DB, &WasmConfigRow::key(table))
+            .unwrap()
+    };
+    assert_eq!(
+        row(TRANSACTION_WASM_CONFIG_TABLE),
+        Some(WasmConfigRow::default_for(TRANSACTION_WASM_CONFIG_TABLE))
+    );
+    assert_eq!(
+        row(PROOF_WASM_CONFIG_TABLE),
+        Some(WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE)),
+        "the limits for proofs after the boot (a `Transact` built before \
+         the limits for proofs had a default of their own writes 512 pages)"
+    );
 }
