@@ -219,7 +219,9 @@ impl WasmCache {
     /// The cache of a claim's metered run: what it compiles counts one
     /// for every operator, and an instance stops when the gas it was
     /// given is used up. Nothing but a claim's run may use it: a run that
-    /// sets no gas has none and ends at once.
+    /// sets no gas has none and ends at once (the engine makes an instance
+    /// with none, and `ExecutionContext::run` leaves none in one that ran
+    /// before).
     pub fn for_claims(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
         Ok(WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(claim_runtimes()?, size, artifacts)),
@@ -231,6 +233,12 @@ impl WasmCache {
     /// Whether this is an index thread's cache ([`WasmCache::metered`]).
     pub fn is_metered(&self) -> bool {
         self.counts == Counts::IndexGas
+    }
+    /// Whether this is the cache of a claim's metered run
+    /// ([`WasmCache::for_claims`]): on its engines a run has the gas it
+    /// was given and no other.
+    pub fn is_for_claims(&self) -> bool {
+        self.counts == Counts::ClaimGas
     }
     /// A cache of a thread that does not load modules itself: see the
     /// type's documentation.

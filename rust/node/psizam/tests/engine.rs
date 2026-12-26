@@ -954,3 +954,81 @@ fn measure_a_new_instance_from_the_pool() {
         );
     }
 }
+
+/// AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS GIVEN SOME
+/// (doc/consensus/claims-build.md, 4.4, "The order of calls"). The engine
+/// counts while it makes an instance, and has to have gas for that; what
+/// is left of it is no gas of the module's. So nothing of a module runs on
+/// such an engine unless the host said how much it may use: a module that
+/// loops for ever ends at once, in its start section's function too.
+#[test]
+fn an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some() {
+    let seven = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (data (i32.const 0) "0123456789abcdef")
+             (func (export "run") (result i32) (i32.const 7)))"#,
+    )
+    .unwrap();
+    let for_ever = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (func $begin (loop $again (br $again)))
+             (start $begin)
+             (func (export "run") (result i32) (i32.const 7)))"#,
+    )
+    .unwrap();
+    let runtime_of = |options: EngineOptions| {
+        if options.pool_instances != 0 {
+            Runtime::<()>::with_engine(EngineHandle::new(options).unwrap(), &[]).unwrap()
+        } else {
+            Runtime::<()>::new(options, &[]).unwrap()
+        }
+    };
+    for options in [
+        EngineOptions::unpooled(FloatProfile::Strict, false),
+        EngineOptions::pooled(FloatProfile::Strict, false, 4),
+    ] {
+        let options = options.metered_every_operator();
+        let runtime = runtime_of(options);
+        let module = runtime
+            .engine()
+            .compile_metered(&seven, &costs(&seven), None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(instance.fuel(), Some(0), "{options:?}");
+        instance.init_without_start(1 << 20).unwrap();
+        assert!(instance.call_dynamic("run", &[]).is_err(), "{options:?}");
+        assert_eq!(instance.fuel(), Some(0));
+        // Given some, it runs: the function, and its one operator
+        instance.set_fuel(10);
+        assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
+        assert_eq!(instance.fuel(), Some(8));
+
+        let module = runtime
+            .engine()
+            .compile_metered(&for_ever, &costs(&for_ever), None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(instance.fuel(), Some(0), "{options:?}");
+        assert!(instance.init_without_start(1 << 20).is_err(), "{options:?}");
+    }
+
+    // The engines of the index threads are as they were: every run on
+    // them is given its gas by the node.
+    let runtime = runtime_of(EngineOptions::unpooled(FloatProfile::Strict, false).metered());
+    let module = runtime
+        .engine()
+        .compile_metered(&seven, &costs(&seven), None)
+        .unwrap();
+    let instance = runtime.instantiate(&module, (), limits()).unwrap();
+    assert!(instance.fuel().unwrap() > 1 << 62);
+    // And an engine that counts nothing has none to give.
+    let runtime = runtime_of(EngineOptions::unpooled(FloatProfile::Strict, false));
+    let module = runtime
+        .engine()
+        .compile_metered(&seven, &costs(&seven), None)
+        .unwrap();
+    let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+    assert_eq!(instance.fuel(), None);
+    instance.init_without_start(1 << 20).unwrap();
+    assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
+}

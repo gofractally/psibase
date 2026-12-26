@@ -7,7 +7,7 @@
 //! `wt::interrupter`. `HostContext` is what a host function is handed: the
 //! caller's store, through which it reads memory and may re-enter.
 
-use crate::engine::config::{EngineHandle, EngineOptions};
+use crate::engine::config::{Costs, EngineHandle, EngineOptions};
 use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
 use crate::engine::host::Import;
 use crate::engine::native_stack::on_native_stack;
@@ -470,7 +470,10 @@ impl<T: 'static> Runtime<T> {
         // wasmtime, `new_epoch` in vm/libcalls.rs; gofractally/psibase#2263).
         // Do not move this to an engine without that change.
         if self.handle.options.fuel {
-            // Until the host says how much (`Instance::set_fuel`)
+            // For what the engine counts while it makes the instance. An
+            // index thread's instance keeps what is left until the host
+            // says how much (`Instance::set_fuel`); a claim engine's has
+            // it taken away again, below.
             let _ = store.set_fuel(u64::MAX);
         }
         store.set_epoch_deadline(1);
@@ -486,6 +489,15 @@ impl<T: 'static> Runtime<T> {
         });
         match outcome {
             Ok(instance) => {
+                // AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS
+                // GIVEN SOME. Nothing of the module has run (its start
+                // function is held back), and nothing of it runs on what
+                // the engine was given to make the instance: a host that
+                // states no amount gets a run that ends at once, not one
+                // without a limit.
+                if self.handle.options.fuel && self.handle.options.costs == Costs::EveryOperator {
+                    let _ = store.set_fuel(0);
+                }
                 // Host functions take pointers into the module's memory
                 // whether or not the module exports it.
                 let memory = instance

@@ -5723,3 +5723,63 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
         }
     }
 }
+
+/// A RUN ON THE ENGINES THAT COUNT A CLAIM'S GAS HAS NO GAS UNLESS IT WAS
+/// GIVEN SOME (4.4, "The order of calls"). Nothing but a claim's metered
+/// run may use those engines; a run on them that states no amount is not
+/// run on whatever the engine or an earlier run left in the store: it
+/// ends at once, a new instance and one that ran before alike.
+#[test]
+fn a_run_on_the_claim_engines_that_is_given_no_gas_has_none() {
+    let mut chain = Chain::new("claim-gas-none-given");
+    chain.set_privileged(true);
+    let plain = stored_checker(&mut chain, "", &nops(2));
+    let counting = Rc::new(SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::for_claims(16, None).unwrap(),
+    ));
+    let bc = BlockContext::new(
+        &counting,
+        chain.revision.clone(),
+        chain.writer.clone(),
+        true,
+    )
+    .unwrap();
+    bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let action = || Action {
+        sender: AccountNumber::default(),
+        service: AccountNumber::new(plain),
+        method: MethodNumber::from("verifySys"),
+        rawData: Vec::new(),
+    };
+    // No amount stated: the run ends before the code's first operator.
+    assert_eq!(tc.fuel.get(), None);
+    let no_gas = tc.exec_non_trx_action(0, action()).map_err(|e| e.what());
+    println!("given no gas: {no_gas:?}");
+    assert!(no_gas.is_err());
+    drop(tc);
+    // Given what it uses and ten more, it runs and leaves the ten...
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    tc.fuel.set(Some(6 + 10));
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...and a second run on the instance it made (the same 6: this code
+    // has no `start`) leaves what it does not use...
+    assert_eq!(
+        tc.exec_again(6 + 10, action()).map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...none of which is there for a run on that instance that states no
+    // amount.
+    tc.fuel.set(None);
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        no_gas
+    );
+}

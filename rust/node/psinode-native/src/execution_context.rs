@@ -317,6 +317,19 @@ impl ExecutionContext {
         // context is the instance's while it does.
         let args: Vec<u8> = ac.action.rawData.to_vec();
         let index_service = tc.db_mode.get().index.is_some();
+        // What the instance is given for this entry: what the run has left,
+        // where it is counted. ON THE ENGINES THAT COUNT A CLAIM'S GAS A RUN
+        // THAT STATES NO AMOUNT HAS NONE: not what an earlier run left in
+        // the instance (the engine makes an instance with none).
+        let given = || {
+            tc.fuel.get().or_else(|| {
+                tc.block_context
+                    .system_context
+                    .wasm_cache
+                    .is_for_claims()
+                    .then_some(0)
+            })
+        };
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
             None => {
@@ -376,7 +389,7 @@ impl ExecutionContext {
             // suspended. In a run that is counted its gas went with that
             // call (`call_impl`): it is given what the run has left, and
             // what it leaves is the run's.
-            if let Some(fuel) = tc.fuel.get() {
+            if let Some(fuel) = given() {
                 cx.set_fuel(fuel);
             }
             let outcome = cx.run(stack, |cx| match name {
@@ -417,7 +430,7 @@ impl ExecutionContext {
             match guard.as_mut() {
                 Some(instance) => {
                     instance.host_mut().act_stack.push(ac);
-                    if let Some(fuel) = tc.fuel.get() {
+                    if let Some(fuel) = given() {
                         instance.set_fuel(fuel);
                     }
                     let outcome = instance.run(stack, enter_instance);
@@ -462,7 +475,7 @@ impl ExecutionContext {
                             // when the gas is used. What the engine counted
                             // while it made the instance is thrown away
                             // here: it is in no count.
-                            if let Some(fuel) = tc.fuel.get() {
+                            if let Some(fuel) = given() {
                                 instance.set_fuel(fuel);
                             }
                             instance.host_mut().act_stack.push(ac);

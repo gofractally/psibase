@@ -2411,6 +2411,16 @@ they are bounded by the module's size and by the limits for proofs, and they are
 `setup` stands for (4.1, "The numbers": what the largest instance the limits allow takes
 is not measured yet).
 
+**An instance has no gas until step 3** (BUILT). On the engines that count a claim's gas
+the instance step 2 makes HAS NONE: what the engine was given to make it is taken away
+again, and a run that states no amount is not run on what an engine or an earlier run left
+in a store. Such a run ends before its first operator, in the function of a start section
+too, on a new instance and on one that ran before alike. So step 3 cannot be left out
+unseen: a path that forgets it runs nothing, where before it ran without a limit (an
+instance of these engines was made holding the largest amount there is, and kept it unless
+the node set another; found by the second reading). The engines of the index threads are
+as they were.
+
 **A start section runs, and is counted. DECIDED** (the simpler of two: the other was to
 refuse code that has a start section where it is entered for a claim). It is step 4, and
 nothing else is said of it: no refusal with a text of its own, no rule for telling code
@@ -2543,6 +2553,10 @@ changes in both or the tests fail.
 3a. `code_that_never_ends_stops_when_its_gas_is_used`: the three modules of `no_end`
     (a loop in the start section's function, in the export `start`, in the call), each
     with four amounts: it fails and nothing is left.
+3d. `the_cost_of_every_operator_is_written_out`: the table the engine is given, whole,
+    against `vectors/claim-gas-costs.json` byte for byte, and against the rule (every
+    operator 1, `else` and `end` 0; by size 1, the two grows 0). (Seen failing with one
+    entry of the file changed.)
 
 BUILT, the order of calls (4.4; the Rust node, `tests/native_functions.rs`; each run as a
 claim's code is run, on the engines that count a claim's gas, the counts by hand):
@@ -2556,6 +2570,13 @@ claim's code is run, on the engines that count a claim's gas, the counts by hand
     its own id; a limit of the whole run, with the gas running out in the callee; a callee
     that loops for ever in each of the three places stops the whole run with nothing left.
     (Seen failing before the gas went with the call: 14 counted for 24.)
+3e. `a_run_on_the_claim_engines_that_is_given_no_gas_has_none`, and in the engine crate
+    (`tests/engine.rs`) `an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some`:
+    an instance of the engines that count a claim's gas has none when it is made, with and
+    without a pool; a call on it fails; a start section that loops for ever fails at once;
+    given 10 it runs and leaves 8. In the node: a run that states no amount fails on a new
+    instance and on one an earlier run left gas in. (Seen failing: the instance held the
+    largest amount there is, less what the engine had counted while it made it.)
 
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
@@ -2563,10 +2584,6 @@ BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
    checker under the count, pinned (4.1, "Measured"); and what the library has a signer
    state for a check by each of the four covers the largest seen, with its call.
 
-3d. `the_cost_of_every_operator_is_written_out`: the table the engine is given, whole,
-    against `vectors/claim-gas-costs.json` byte for byte, and against the rule (every
-    operator 1, `else` and `end` 0; by size 1, the two grows 0). (Seen failing with one
-    entry of the file changed.)
 BUILT, what a signer states (4.1, "The numbers"). The library:
 
 4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the four
