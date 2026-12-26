@@ -1389,6 +1389,126 @@ TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
    }
 }
 
+// A QUESTION THE SERVICE DOES NOT ANSWER IS REFUSED IN AN ANSWER, as a list
+// asked by another than its partner is: the request is not aborted, the
+// field is null and is named as failed, in words. These are the two other
+// refusals a query of this service can meet (every other abort a query can
+// reach is a fault: bytes of a row that are no row):
+//   accWithKey          a text that is no public key
+//   requestsForPartner  the null account as the partner
+// Fails when either aborts the request, is answered in other words or is
+// answered with a list; and when a text that is a public key, of a key no
+// account has, is not answered with a list of no account.
+TEST_CASE("auth-sig refuses a question it does not answer in an answer, not by aborting")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   auto schema = f.schema();
+
+   // What the service answers `request`, asked by nobody, read as the JSON
+   // of a GraphQL response: the request is answered.
+   const auto answered = [&](const std::vector<char>&   request,
+                             const pql::compiled_query& compiled) -> psio::json_value
+   {
+      auto reply = f.t.post(AuthService::service, "/pql", OctetBody{request});
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/octet-stream");
+      REQUIRE(!reply.body.empty());
+      REQUIRE(reply.body[0] == 0);
+      return f.read(schema, compiled, reply.body);
+   };
+   // `field` is null in `response`, and one field is named as failed, in
+   // `words`.
+   const auto failedWith = [&](const psio::json_value& response,
+                               std::string_view        field,
+                               std::string_view        words)
+   {
+      CHECK(at(response, {"data", field}).is_null());
+      auto errors = at(response, {"errors"}).as_array();
+      REQUIRE(errors != nullptr);
+      REQUIRE(errors->size() == 1);
+      auto message = at((*errors)[0], {"message"}).as_string();
+      REQUIRE(message != nullptr);
+      CHECK(*message == words);
+   };
+
+   SECTION("accWithKey: a text that is no public key")
+   {
+      // `text` as a string of a query's text: in quotes, with a quote, a
+      // backslash and the end of a line escaped.
+      const auto literal = [](std::string_view text)
+      {
+         std::string out = "\"";
+         for (char c : text)
+         {
+            if (c == '"' || c == '\\')
+            {
+               out += '\\';
+               out += c;
+            }
+            else if (c == '\n')
+               out += "\\n";
+            else
+               out += c;
+         }
+         out += '"';
+         return out;
+      };
+      const auto withKey = [&](std::string_view pem, pql::compiled_query& compiled)
+      {
+         return f.request(schema,
+                          "query { accWithKey(pubkeyPem: " + literal(pem) +
+                              ", first: 10) { edges { node { account } } } }",
+                          compiled);
+      };
+
+      // PEM armor around bytes that are no SubjectPublicKeyInfo
+      const std::vector<unsigned char> notAKey{1, 2, 3};
+      const std::string                armored = psibase::pemEncode(notAKey, "PUBLIC KEY");
+      const std::pair<std::string, std::string_view> refused[] = {
+          {"not a key", "Expected public key"},
+          {"-----BEGIN PUBLIC KEY-----", "Pem->SPKI: Expected a PEM encoded PUBLIC KEY"},
+          {armored, "Pem->SPKI: not a SubjectPublicKeyInfo"},
+      };
+      for (const auto& [pem, words] : refused)
+      {
+         INFO(pem);
+         pql::compiled_query compiled;
+         auto                request = withKey(pem, compiled);
+         failedWith(answered(request, compiled), "accWithKey", words);
+      }
+
+      // A text that is a public key is answered: of a key no account has,
+      // with a list of no account.
+      pql::compiled_query compiled;
+      auto                request  = withKey(pemOf(someKey(0x77, 0x78)), compiled);
+      auto                response = answered(request, compiled);
+      CHECK(!hasErrors(response));
+      auto edges = at(response, {"data", "accWithKey", "edges"}).as_array();
+      REQUIRE(edges != nullptr);
+      CHECK(edges->empty());
+   }
+   SECTION("requestsForPartner: the null account as the partner")
+   {
+      const std::string query =
+          "query ($partner: AccountNumber!, $first: Int!) { requestsForPartner(partner: "
+          "$partner, first: $first) { edges { node { account } } } }";
+      pql::compiled_query compiled;
+      auto                request =
+          f.preparedRequest(schema, query, "{\"partner\":\"bob\",\"first\":10}", compiled);
+      REQUIRE(compiled.parameters.size() == 2);
+      // The request ends with the two values: the partner's number, 8
+      // bytes, and the size of a page, 4. The null account is the number
+      // 0: the partner's 8 bytes are made 0.
+      REQUIRE(request.size() >= 12);
+      REQUIRE(hex(std::span<const char>(request).subspan(request.size() - 12, 8)) ==
+              hex(numberOf(f.bob)));
+      std::fill(request.end() - 12, request.end() - 4, char{0});
+      failedWith(answered(request, compiled), "requestsForPartner", "partner required");
+   }
+}
+
 // The pages that read the record are on another origin (the supervisor's)
 // and may have no session. Fails when the schema or an answer of the pql
 // door, a refusal there, or the answer to a request the service does not

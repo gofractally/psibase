@@ -285,15 +285,24 @@ namespace SystemService
                                        "' only, signed in to auth-sig");
          }
 
-         /// The accounts whose active key is this key
+         /// The accounts whose active key is this key. A text that is no
+         /// public key is answered so: the field fails, in words.
+         //
+         // The text is the asker's, so what it is not is an ANSWER, as a
+         // list refused to who is not its partner is (`partnerOnly`): the
+         // request is not aborted. The words are the ones
+         // `parseSubjectPublicKeyInfo` aborts with for the same text
+         // (`readSubjectPublicKeyInfo` says them for both).
          auto accWithKey(string                                  pubkeyPem,
                          psio::graphql::key_range<AccountNumber> range,
-                         psio::graphql::page_args                page) const
+                         psio::graphql::page_args                page) const -> Accounts
          {
-            return accounts(
-                authTable().getIndex<1>().subindex<AccountNumber>(
-                    keyFingerprint(SubjectPublicKeyInfo{parseSubjectPublicKeyInfo(pubkeyPem)})),
-                range, page);
+            auto key = readSubjectPublicKeyInfo(pubkeyPem);
+            if (!key.der.has_value())
+               return psio::graphql::fail(std::string{key.why});
+            return accounts(authTable().getIndex<1>().subindex<AccountNumber>(
+                                keyFingerprint(SubjectPublicKeyInfo{std::move(*key.der)})),
+                            range, page);
          }
 
          /// The account as of the current block
@@ -341,8 +350,11 @@ namespace SystemService
                                  psio::graphql::key_range<AccountNumber> range,
                                  psio::graphql::page_args                page) const -> Accounts
          {
-            // The null account is where the accounts that wait for nobody are indexed.
-            check(partner != AccountNumber{}, "partner required");
+            // The null account is where the accounts that wait for nobody are
+            // indexed: it is nobody's to ask for, and asking for it is answered
+            // so (the field fails, in these words), not aborted.
+            if (partner == AccountNumber{})
+               return psio::graphql::fail("partner required");
             if (auto refused = partnerOnly(partner))
                return std::move(*refused);
             return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
