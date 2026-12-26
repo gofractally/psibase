@@ -1933,6 +1933,14 @@ impl ForkDb {
         match status.and_then(|s| s.head) {
             None => {
                 // Initialize new chain state
+                // (A store with no head is not asked for its deployment
+                // tree: there is no header to hold its state to. No road
+                // of this node leaves a row of the tree in such a store;
+                // one that holds a root row is damaged, and the end of
+                // the first block stops on it with the store's failure
+                // (`deployments::finish`: its tree is not the tree with no
+                // leaf). A store whose head lost its status row comes
+                // here too, and is taken for one with no chain.)
                 let mut state = BlockHeaderState::initial();
                 state.revision = Some(head_revision);
                 this.head = *state.block_id();
