@@ -716,6 +716,181 @@ mod tests {
         );
     }
 
+    /// BY THE TYPES OF ITS KEYS a signer states what the verifiers of
+    /// those types need. Through the entry points that take the keys, a
+    /// K1 key and a P-384 key state what [`signature_budget`] states for
+    /// verify-k1 and verify-384, under the pair that is given or that the
+    /// head carries. (The fault: one figure for every claim, 50,000,000,
+    /// whatever key signs. The check of a P-384 signature is over it, and
+    /// a node refuses the transaction.)
+    #[test]
+    fn a_signer_states_by_the_types_of_its_keys_what_their_checks_need() {
+        use crate::claim_gas::{self, Pair, Refusal};
+        let k1 = spki(KeyType::Secp256k1, &[2; 33]);
+        let r1 = spki(KeyType::Secp256r1, &[2; 33]);
+        let p384 = spki(KeyType::Secp384r1, &[2; 49]);
+        let head_under = |pair: Pair| {
+            crate::SigningHead::of_block(
+                77,
+                &[7; 32],
+                crate::TimePointSec::from_ticks(1_700_000_000),
+                pair,
+            )
+        };
+        // (not the default pair alone: the budget is counted in the pair
+        // that is given, and a head's in the pair it carries)
+        let another = Pair {
+            limit: 1 << 34,
+            setup: 2_500_000,
+        };
+        for pair in [claim_gas::DEFAULT_PAIR, another] {
+            let head = head_under(pair);
+            for (keys, verifiers) in [
+                (vec![&k1], vec![VERIFY_K1]),
+                (vec![&p384], vec![VERIFY_384]),
+                (vec![&r1], vec![VERIFY_R1]),
+                (
+                    vec![&k1, &p384, &r1, &p384],
+                    vec![VERIFY_K1, VERIFY_384, VERIFY_R1, VERIFY_384],
+                ),
+                (vec![], vec![]),
+            ] {
+                let stated = signature_budget(pair, &verifiers);
+                assert!(stated.is_ok(), "{verifiers:?}");
+                assert_eq!(key_check_needs(&keys), check_needs(&verifiers));
+                assert_eq!(key_signature_budget(pair, &keys), stated, "{verifiers:?}");
+                assert_eq!(head.key_signature_budget(&keys), stated, "{verifiers:?}");
+                // The header: the head's own, with that budget.
+                assert_eq!(
+                    head.hash_tapos_for_keys(&keys),
+                    Ok(crate::Tapos {
+                        claimBudget: stated.unwrap(),
+                        ..head.hash_tapos()
+                    }),
+                    "{verifiers:?}"
+                );
+            }
+        }
+        // (the two pairs do not state the same pattern for the same keys)
+        assert_ne!(
+            head_under(claim_gas::DEFAULT_PAIR).key_signature_budget([&p384]),
+            head_under(another).key_signature_budget([&p384])
+        );
+
+        // WHAT THE COUNT DOES NOT HOLD. Stated by count, one P-384 claim
+        // gets the one figure and its check is over it; stated by the
+        // key's type it is within, and by no pattern less. A K1 claim is
+        // within either, and by its type states less.
+        let pair = claim_gas::DEFAULT_PAIR;
+        let head = head_under(pair);
+        let by_count = head.signature_budget(1).unwrap();
+        let by_type = head.key_signature_budget([&p384]).unwrap();
+        assert_eq!(
+            claim_gas::settle(pair, by_count, &[VERIFY_384_NEED]),
+            Err(Refusal::RunOver)
+        );
+        assert!(claim_gas::settle(pair, by_type, &[VERIFY_384_NEED]).is_ok());
+        assert!(claim_gas::settle(pair, by_type - 1, &[VERIFY_384_NEED]).is_err());
+        let k1_by_type = head.key_signature_budget([&k1]).unwrap();
+        assert!(k1_by_type < by_count);
+        assert!(claim_gas::settle(pair, k1_by_type, &[VERIFY_K1_NEED]).is_ok());
+        assert!(claim_gas::settle(pair, by_count, &[VERIFY_K1_NEED]).is_ok());
+
+        // REFUSED, AND NO HEADER IS MADE TO SIGN: bytes that are no key
+        // of a type the table names, wherever among the keys they are
+        // (the last is a BLS key's size: it is no SubjectPublicKeyInfo);
+        for no_key in [&b""[..], &k1[..k1.len() - 1], b"verify-k1", &[0x80; 48]] {
+            let refusal = NoSignatureBudget::Need(NoCheckNeed::NoKeyType);
+            for keys in [vec![no_key], vec![&k1[..], no_key], vec![no_key, &p384[..]]] {
+                assert_eq!(key_check_needs(&keys), Err(NoCheckNeed::NoKeyType));
+                assert_eq!(key_signature_budget(pair, &keys), Err(refusal));
+                assert_eq!(head.key_signature_budget(&keys), Err(refusal));
+                assert_eq!(head.hash_tapos_for_keys(&keys), Err(refusal));
+            }
+        }
+        // and more checks than the chain's whole limit holds: 32 of a
+        // P-384 signature are within the default limit, 33 are not.
+        assert!(head.hash_tapos_for_keys(vec![&p384; 32]).is_ok());
+        let over = head.hash_tapos_for_keys(vec![&p384; 33]).unwrap_err();
+        assert_eq!(over, NoSignatureBudget::OverTheLimit(33));
+        assert_eq!(
+            head.key_signature_budget(vec![&p384; 33]),
+            Err(NoSignatureBudget::OverTheLimit(33))
+        );
+        // (by count the same 33 are given a budget, which their checks
+        // together are over)
+        let counted = head.hash_tapos_for(33).unwrap();
+        assert_eq!(
+            claim_gas::settle(pair, counted.claimBudget, &[VERIFY_384_NEED; 33]),
+            Err(Refusal::TogetherOver)
+        );
+    }
+
+    /// A KEY OF A TYPE WHOSE CHECK IS NOT MEASURED IS REFUSED IN WORDS
+    /// THAT NAME THE TYPE: whoever signs holds a key and knows its type,
+    /// not the account of a verifier. (The fault: the refusal names the
+    /// verifier, or names nothing.)
+    ///
+    /// NO TYPE THE TABLE HAS IS WITHOUT A NEED TODAY: the default verifier
+    /// of each of the three is measured, so no key meets this refusal
+    /// yet. It is shown with every verifier the table allows a type in
+    /// the place of the type's own: one of them, verify-br1 for R1, is
+    /// not measured.
+    #[test]
+    fn a_type_of_key_whose_check_is_not_measured_is_refused_by_its_name() {
+        assert_eq!(KeyType::Secp256k1.name(), "K1");
+        assert_eq!(KeyType::Secp256r1.name(), "R1");
+        assert_eq!(KeyType::Secp384r1.name(), "P-384");
+        // The need of a type is the need of its default verifier.
+        for key_type in KEY_TYPES {
+            assert_eq!(key_type.check_need(), check_need(key_type.verifier()));
+            assert!(key_type.check_need().is_ok(), "{key_type:?}");
+        }
+        assert_eq!(KeyType::Secp256k1.check_need(), Ok(7_000_000));
+        assert_eq!(KeyType::Secp256r1.check_need(), Ok(13_000_000));
+        assert_eq!(KeyType::Secp384r1.check_need(), Ok(131_000_000));
+
+        let mut refused = vec![];
+        for key_type in KEY_TYPES {
+            for verifier in key_type.allowed_verifiers() {
+                let by_type = need_of_type(key_type, *verifier);
+                match check_need(*verifier) {
+                    Ok(need) => assert_eq!(by_type, Ok(need), "{verifier}"),
+                    Err(_) => {
+                        assert_eq!(
+                            by_type,
+                            Err(NoCheckNeed::TypeNotMeasured(key_type)),
+                            "{verifier}"
+                        );
+                        let words = by_type.unwrap_err().to_string();
+                        assert_eq!(
+                            words,
+                            format!(
+                                "what the check of a key of type {} needs is not measured yet",
+                                key_type.name()
+                            )
+                        );
+                        // (the type, and not the verifier's account)
+                        assert!(!words.contains(&verifier.to_string()), "{words}");
+                        refused.push((key_type, *verifier));
+                    }
+                }
+            }
+        }
+        assert_eq!(refused, [(KeyType::Secp256r1, VERIFY_BR1)]);
+        assert_eq!(
+            need_of_type(KeyType::Secp256r1, VERIFY_BR1)
+                .unwrap_err()
+                .to_string(),
+            "what the check of a key of type R1 needs is not measured yet"
+        );
+        // A signer that asks for a budget is told the same words.
+        assert_eq!(
+            NoSignatureBudget::Need(NoCheckNeed::TypeNotMeasured(KeyType::Secp384r1)).to_string(),
+            "what the check of a key of type P-384 needs is not measured yet"
+        );
+    }
+
     /// HOW MANY CLAIMS OF EACH VERIFIER THE DEFAULT LIMIT HOLDS, each
     /// stated as a signer states it and with its setup: the numbers the
     /// text gives (doc/consensus/claims-build.md, 4.1, "The numbers"). One
