@@ -563,7 +563,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
-| `auth-multi`: `propose` and `approve` | which keys brought an approval (one number for each claim, `claim_number`), so that two members' approvals by one key count once; not who approved | none asked, and none in the number: it is over the key's bytes alone ("one key is one approver", below) |
+| `auth-multi`: `propose` and `approve` | which keys brought an approval: one number for each claim of its transaction (`claim_number`, over the key's bytes alone); not who approved | none asked, and none in the number. NOT CLOSED YET: the count of a proposal's approvals is not held to one key, one approver ("on a proposal", below) |
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
@@ -767,32 +767,56 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   is refused WHOLE: it does not become the record (`setDefiner` aborts, as for every
   answer `validate` refuses), and while the definer is named no claims meet it, also not
   those of its other members (`claims_meet`: the answer is no, not an abort, so an
-  account that has this one as a member is still decided by its other members). The
-  approvals of a proposal are of members that are accounts: next.
-- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER. A member is met only by its
-  own whole claim, the id and the key; what is COUNTED is keys, told apart by their
-  bytes alone (two keys taken for one would be fewer approvals, never more).
-  - In a transaction of the account the claims are taken key by key (`claims_meet`): the
-    claims with the same key bytes are one thing a member is paired with, and a member
-    is met by a key where one of that key's claims is the member's. So no claim that is
-    rightly there is dropped, wherever in the list it stands.
-  - The approvals of a proposal are counted over the keys that brought them: each claim
-    of the transaction that brought an approval is kept as a number over its key's bytes
-    alone (`claim_number`), and two members' approvals by one key count once.
+  account that has this one as a member is still decided by its other members).
+  NOT CLOSED YET: that STOPS THE ACCOUNT for every transaction of its own until its
+  definer answers otherwise, so a definer that builds its answer from what others
+  register must not let one party repeat another's key. The approvals of a proposal are
+  of members that are accounts: next.
+- "ONE KEY" IN THESE RULES IS THE SAME KEY BYTES. NOT CLOSED YET: a key has two forms
+  that the checkers take, the compressed and the uncompressed point, and they are two
+  keys to `validate`, to the pairing in `claims_meet` and to `claim_number` today. Two
+  members that hold one key, one in each form (as two members that are keys, or as two
+  accounts' own keys), are two approvals by its one holder.
+- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER: the rule. It is BUILT FOR
+  A TRANSACTION OF THE ACCOUNT (the direct path) and NOT YET FOR A PROPOSAL. A member is
+  met only by its own whole claim, the id and the key; what is COUNTED is keys, told
+  apart by their bytes alone (two keys taken for one would be fewer approvals, never
+  more).
+  - In a transaction of the account, ONE KEY IS ONE MEMBER. The claims are taken key by
+    key (`claims_meet`): the claims with the same key bytes are one thing a member is
+    paired with, and a member is met by a key where one of that key's claims is the
+    member's. So no claim that is rightly there is dropped, wherever in the list it
+    stands.
+  - ON A PROPOSAL the count is NOT held to one key, one approver: NOT CLOSED YET. Each
+    claim of the transaction that brought an approval is kept with it as a number over
+    its key's bytes alone (`claim_number`), and approvals are paired with distinct
+    numbers. That counts two approvals once only where the two transactions carried the
+    same keys. Two ways around it, found by the second reading of this part:
+    (a) an approval keeps the numbers of ALL claims of its transaction, so an approver
+    that adds a claim of any other key (a key of nobody's; any bytes under code that
+    accepts everything) has a number of its own, and is a second approval by the one
+    key it shares;
+    (b) an approval brought with no key counts on its own, and a member that is itself
+    an account under this service approves through its own proposal with no key kept:
+    a key that is one member's, and also the sole approver's of such a member, is two
+    approvals.
 
-  It closes two faults, both FOUND while the mend above was built:
+  On the direct path it closes two faults, both FOUND while the mend above was built:
   - A CLAIM A TRANSACTION LISTS TWICE. Nothing refuses such a transaction (the node
     checks each claim with its proof, and the one proof serves both), and the service
     paired the claims with the members as they were listed. Where two members that are
-    accounts answer to one key (or one member is the key and another an account with
-    that key), its one holder listed the claim twice and was two approvals, for a send
-    and for the control rule. By reading this was there before this set. Test 15.
+    accounts answer to one key, its one holder listed the claim twice and was two
+    approvals, for a send and for the control rule. By reading this was there before
+    this set. Test 15, whose three members are accounts; the same holds by reading where
+    one member is the key and another an account with that key, which no test shows.
   - ONE KEY UNDER TWO IDS. Two members that are accounts, whose own auth service has the
     same key stored under two ids (of two checkers of its type; or one settled before
     the checker's account was given other code and one after), were two approvals by
     that key's one holder: in a transaction of the account that lists both claims, and
     as two approvals of a proposal. Both told claims apart by the 8 bytes and the key
-    together. Test 16.
+    together. Test 16: closed for a transaction of the account; for a proposal closed
+    only where each approver's transaction carries that key's claim and no other, which
+    is the test's case (not closed yet: "on a proposal", above).
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -1003,7 +1027,8 @@ one set of members to every `authSet`).
     same key, one stored under each checker's id; each is met by its own claim and not
     by the other's. In a transaction of the team that key's two claims (the node takes
     both proofs) are one approval, for an ordinary action and for a change of the
-    record; with the third member's key they are two. As approvals of a proposal: the
+    record; with the third member's key they are two. As approvals of a proposal, each
+    brought by a transaction that carries that key's claim and no other: the
     first member proposes, the second approves by the same key, and a member's send is
     refused with `proposal is not approved: 1 of 2 approvals`; the third approves by
     another key and it is sent. Then the first member leaves the record: the second's

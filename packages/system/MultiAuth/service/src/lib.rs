@@ -59,13 +59,13 @@
 //!   that satisfy enough Approve members. A key member is satisfied by
 //!   its own claim. An account member is satisfied by one claim its own
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
-//!   two members share does not count twice. (ONE KEY IS ONE APPROVER,
-//!   WHATEVER IDS IT IS CLAIMED UNDER: the transaction's claims are taken
-//!   key by key, by the key's bytes alone. A member is still met only by
-//!   its own whole claim, the id and the key; what is counted is keys. So
-//!   a claim the transaction carries twice, and one key claimed under two
-//!   ids that are each the stored claim of another member, are one
-//!   approval.)
+//!   two members share does not count twice. (ON THIS PATH ONE KEY IS ONE
+//!   MEMBER, WHATEVER IDS IT IS CLAIMED UNDER: the claims are taken key by
+//!   key, by the key's bytes. A member is still met only by its own whole
+//!   claim, the id and the key. So a claim carried twice, and one key under
+//!   two ids that are each another member's stored claim, are one approval.
+//!   NOT CLOSED YET: "one key" is the same BYTES; a key in its compressed
+//!   and in its uncompressed form is two keys here.)
 //!
 //! `checkAuthSys` says yes in exactly those two cases. A View or Propose
 //! member gets no. A transaction with no sufficient claims is accepted
@@ -83,10 +83,10 @@
 //! read for the control rule). What a proposal does never depends on who
 //! paid for its send.
 //!
-//! Approvals of a proposal are counted the same way: over distinct
-//! Approve members that are accounts, and two approvals brought by
-//! transactions that carried the same one key count once (the key's
-//! bytes, whatever code its claim named: `claim_number`).
+//! Approvals of a proposal: over distinct Approve members that are
+//! accounts; two brought by transactions of the same one key count once.
+//! NOT CLOSED YET: an approver that adds a claim of any other key, or
+//! that approves with no key (a member team's own proposal), counts alone.
 //!
 //! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 //! (doc/consensus/claims-build.md, 3.3), in the action and in the record
@@ -110,9 +110,9 @@
 //!   keys have the same key bytes, whatever code each names. (A claim is
 //!   an id and a key: one key under two ids would be two claims, and its
 //!   one holder two approvals.) Such a list is refused as a record
-//!   (`validate`), and a definer's answer that is one is refused whole: it
-//!   does not become the record, and while the definer is named no claims
-//!   meet it (`claims_meet`).
+//!   (`validate`). A definer's answer that is one is refused whole: it is
+//!   not taken as the record, and while the definer is named no claims
+//!   meet it (`claims_meet`), which STOPS THE ACCOUNT (not closed yet).
 //!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`) or anything sent
