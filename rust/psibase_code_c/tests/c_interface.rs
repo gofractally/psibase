@@ -201,7 +201,7 @@ fn the_window_a_stream_states_is_the_one_the_vector_file_gives() {
     assert_eq!(windows, [16, 18, 19, 20, 21, 22, 23, 24]);
     let cases = file["cases"].as_array().unwrap();
     assert!(cases.len() >= 25, "{} cases", cases.len());
-    let (mut published, mut quick) = (0, 0);
+    let (mut published, mut quick, mut in_a_stream) = (0, 0, Vec::new());
     for case in cases {
         let number = |member: &str| case[member].as_u64().unwrap();
         let (len, bits) = (number("length") as usize, number("windowBits") as u8);
@@ -216,15 +216,18 @@ fn the_window_a_stream_states_is_the_one_the_vector_file_gives() {
         assert_eq!((header_bits, header), states, "{len} bytes");
         // The streams. The published setting is the slow one in a test
         // build: at the edges of 2^16 and of 2^18. The quick one: up to a
-        // module of 1 MiB.
+        // module of 1 MiB, and the first case of 2^22 and of 2^23, so
+        // that each window up to 2^23 is in a real stream. (2^24 is in
+        // none here: the least module of it is 8 MiB.)
         let mut settings = Vec::new();
         if len <= 70_000 || (262_128..=262_129).contains(&len) {
             settings.push(0);
             published += 1;
         }
-        if len <= 1_100_000 {
+        if len <= 1_100_000 || len == 2_097_137 || len == 4_194_289 {
             settings.push(1);
             quick += 1;
+            in_a_stream.push(bits);
         }
         if settings.is_empty() {
             continue;
@@ -257,7 +260,9 @@ fn the_window_a_stream_states_is_the_one_the_vector_file_gives() {
             assert_eq!(back.as_deref(), Some(&module[..]), "{len} bytes");
         }
     }
-    assert!(published >= 7 && quick >= 17, "{published} and {quick}");
+    assert!(published >= 7 && quick >= 19, "{published} and {quick}");
+    in_a_stream.dedup();
+    assert_eq!(in_a_stream, [16, 18, 19, 20, 21, 22, 23]);
     // (and past every case of the file)
     assert_eq!(psibase_code::code_window_bits(usize::MAX), 24);
 }
