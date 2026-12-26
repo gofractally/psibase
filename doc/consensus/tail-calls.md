@@ -76,11 +76,9 @@ stored, so that no block can lead to an account that verify mode cannot run:
   3. A row of the code table in a state delta: refused as every row of a delta is, with
      `state delta: native table 2: ` before the text. A record that puts such a row, and a
      record that changes bytes of a stored row so that it becomes one. (Held on the node's
-     function that applies a delta, with deltas the test makes. The test in which one node
-     joins another's chain by deltas, `the_fallback_case_both_nodes_run` of
-     `rust/node/psinode/tests/delta_join.rs`, does not pass on the branch this is built on,
-     for a reason that is not this rule, as section 9 says; so the refusal is not shown from
-     node to node.)
+     function that applies a delta, with deltas the test makes. It is NOT shown from node to
+     node: the tests in which a node joins another's chain by deltas,
+     `rust/node/psinode/tests/delta_join.rs`, join on chains that have no such row.)
   4. The verify services a header names. A header that changes the verify services
      (`newConsensus.services`, their code in `authCode`) makes the node write rows flagged for
      verify mode into the database that block signatures are checked with, before the block is
@@ -725,9 +723,12 @@ They fail there without this work as with it (run on that branch as it was befor
 four tests, with the same texts), and none is of this rule:
 
 - `psinode`, target `delta_join`: `the_fallback_case_both_nodes_run`, with
-  `state delta: native table 3: CodeByHashRow has invalid format`. This is the one test in
-  which a node joins another's chain by state deltas: the refusal of section 1, place 3, is
-  held on the function that applies a delta and not from node to node.
+  `state delta: native table 3: CodeByHashRow has invalid format`. It is the one join that
+  both programs run, from stored messages that a node of the program written in C++ gave. The
+  other seven tests of the target, joins by state deltas between nodes of the Rust program,
+  pass. None of the eight carries a row this rule refuses (a code row flagged for verify
+  mode under another version than 0 or 1), so the refusal of section 1, place 3, is not shown
+  from node to node by any of them, whether this one passes or not.
 - `psinode-difftest`, target `chain`: `native_rows_decode_as_their_tables`, with
   `not strictly valid: pssz: required record field missing` for a row of native table 3 of a
   stored snapshot.
