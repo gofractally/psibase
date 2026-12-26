@@ -1,4 +1,5 @@
 #include <catch2/catch_all.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -2410,6 +2411,136 @@ TEST_CASE("Where visitors must sign in, the refusal of an ended token says that 
    const auto good = fetch(t, whoHost, "/", {bearer(bobs)});
    CHECK(statusAndText(good) == "200 \"bob\"");
    CHECK(signOf(good) == "");
+}
+
+// (o) A GUEST'S TOKEN AND A CHANGE OF AN ACCOUNT'S KEYS. A guest's token
+// names no account: no account's number is compared for it, and a change
+// of any account's keys leaves it what it was. A guest signs in
+// (`POST /guest-login`), then alice's active key is replaced, which ends
+// alice's own sign-in. The guest's token, made before, is taken after
+// that at each of the three doors that set a host's session from a token
+// given as a VALUE, all from the sign-in page's origin: the entering
+// page's post (`/common/enter`), `/common/accept-session` and
+// `/common/set-host-cookie`. Each answers 200 and sets the host's session
+// cookie to the token. The lookup still names the guest, and nothing is
+// said of a token that was passed over, because none was.
+//
+// Passes before the rule and after it. It fails where a token is a
+// session only with the number of an account's row (the third door then
+// answers 403, "Not a session of this network", and the lookup names no
+// guest), and where the entering page's post or `/common/accept-session`
+// takes an account's session only.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester: the
+// guest and alice sign in by key (gofractally/psibase#3275).
+namespace
+{
+   // What POST /guest-login answers
+   struct GuestSignedIn
+   {
+      std::string  access_token;
+      std::string  token_type;
+      std::string  guest;
+      std::int64_t exp;
+   };
+   PSIO_REFLECT(GuestSignedIn,
+                attr(access_token, utf8),
+                attr(token_type, utf8),
+                attr(guest, utf8),
+                exp)
+
+   // A POST to one of the doors of `host` that set its session, as the
+   // sign-in page's origin sends it
+   HttpReply postFromSignInPage(TestChain&         t,
+                                const std::string& host,
+                                std::string        target,
+                                std::string        contentType,
+                                const std::string& body)
+   {
+      return t.http(HttpRequest{.host        = host,
+                                .method      = "POST",
+                                .target      = std::move(target),
+                                .contentType = std::move(contentType),
+                                .headers     = {{"Origin", "https://supervisor.psibase.io"}},
+                                .body        = std::vector<char>(body.begin(), body.end())});
+   }
+   // Whether a reply sets the host's session cookie to `token`
+   bool setsSessionTo(const HttpReply& reply, const std::string& token)
+   {
+      const auto cookies = valuesOf(reply, "Set-Cookie");
+      return std::ranges::any_of(cookies, [&](const std::string& cookie)
+                                 { return cookie.starts_with("__Host-SESSION=" + token + ";"); });
+   }
+}  // namespace
+
+TEST_CASE("A guest's token made before an account's key is replaced is taken at the three doors "
+          "that set a host's session")
+{
+   KeyHolder f;
+   auto&     t = f.t;
+
+   // A guest signs in, under a key no account has
+   const auto              guestKeys = newKeys();
+   const auto&             spki      = guestKeys.first.data;
+   const std::vector<char> key(spki.begin(), spki.end());
+   const auto              until   = tenMinutesOn() - 540;
+   const auto              message = "psibase guest login\npsibase.io\n" + std::to_string(until);
+   const auto              proof   = sign(guestKeys.second, sha256(message.data(), message.size()));
+   const auto              signedIn =
+       t.post(Transact::service, "/guest-login",
+              JsonBody{GuestSignIn{key, until, std::vector<char>(proof.begin(), proof.end())}});
+   INFO(replyText(signedIn));
+   REQUIRE(static_cast<int>(signedIn.status) == 200);
+   const auto guest = psio::from_json<GuestSignedIn>(replyText(signedIn));
+   REQUIRE(!guest.guest.empty());
+   REQUIRE(lookup(t, {bearer(guest.access_token)}).guest == guest.guest);
+
+   // alice signs in, and her owner key replaces her active key: her own
+   // sign-in ends
+   const auto alices = f.tokenOf(f.signIn(aliceKeys));
+   REQUIRE(f.who({bearer(alices)}) == "200 \"alice\"");
+   transactor<AuthSig::AuthSig> sig{f.alice, AuthSig::AuthSig::service};
+   REQUIRE(f.push(sig.setActive(AuthSig::KeySpec::of(bobKeys.first)), f.ownerKeys));
+   REQUIRE(f.who({bearer(alices)}) == "200 null");
+
+   // The guest's token is what it was: the guest, and nothing said
+   CHECK(lookup(t, {bearer(guest.access_token)}).guest == guest.guest);
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(guest.access_token)})) == "");
+
+   // ... and each of the three doors takes it
+   const std::string form = "token=" + guest.access_token + "&maxAge=3600&path=%2F";
+   {
+      const auto reply = postFromSignInPage(t, whoHost, "/common/enter",
+                                            "application/x-www-form-urlencoded", form);
+      INFO("the entering page's post: " << replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 200);
+      CHECK(setsSessionTo(reply, guest.access_token));
+   }
+   {
+      const auto reply = postFromSignInPage(t, whoHost, "/common/accept-session",
+                                            "application/x-www-form-urlencoded", form);
+      INFO("/common/accept-session: " << replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 200);
+      CHECK(setsSessionTo(reply, guest.access_token));
+   }
+   {
+      const auto reply =
+          postFromSignInPage(t, whoHost, "/common/set-host-cookie", "application/json",
+                             R"({"name":"SESSION","value":")" + guest.access_token +
+                                 R"(","maxAge":3600,"httpOnly":true})");
+      INFO("/common/set-host-cookie: " << replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 200);
+      CHECK(setsSessionTo(reply, guest.access_token));
+   }
+   // (the third door does judge the token: alice's, which has ended, is
+   // refused there in the door's own words)
+   {
+      const auto reply = postFromSignInPage(
+          t, whoHost, "/common/set-host-cookie", "application/json",
+          R"({"name":"SESSION","value":")" + alices + R"(","maxAge":3600,"httpOnly":true})");
+      CHECK(statusAndText(reply) == "403 Not a session of this network");
+      CHECK(!setsSessionTo(reply, alices));
+   }
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
