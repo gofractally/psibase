@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 
-const { NO_CHECKER, NO_CHECKERS_HERE, cannotCheckHere, checkerOf, fetchCheckers, readCheckers } = await import("../src/checkers.ts");
+const { NO_CHECKER, NO_CHECKERS_HERE, cannotCheckHere, checkerOf, fetchCheckers, fetchCheckersBytes, readCheckers } = await import("../src/checkers.ts");
 
 const file = JSON.parse(readFileSync(new URL("../../../../../../../doc/consensus/vectors/checkers.json", import.meta.url), "utf8"));
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -109,12 +109,15 @@ const host = (status, body, type = AS_BYTES, seen = []) => {
     return seen;
 };
 
+/** How the list is asked for: for bytes, and never out of a cache. Nothing else goes with the request. */
+const ASKED = { cache: "no-store", headers: { Accept: AS_BYTES } };
+
 test("the list is asked of the host as bytes, never out of a cache, and is the packed list it answers", async () => {
     const seen = host(200, bytesOf(SOME.packed));
-    assert.deepEqual([written(await fetchCheckers("https://net.example/")), seen], [SOME.entries, [["https://net.example/common/checkers", { cache: "no-store" }]]]);
+    assert.deepEqual([written(await fetchCheckers("https://net.example/")), seen], [SOME.entries, [["https://net.example/common/checkers", ASKED]]]);
     // (This page's own host where none is named.)
     const own = host(200, bytesOf(ONE.packed));
-    assert.deepEqual([written(await fetchCheckers()), own], [ONE.entries, [["/common/checkers", { cache: "no-store" }]]]);
+    assert.deepEqual([written(await fetchCheckers()), own], [ONE.entries, [["/common/checkers", ASKED]]]);
 });
 
 test("it is asked each time: an answer that changed is the one given, and nothing of the first is kept", async () => {
@@ -163,6 +166,39 @@ test("bytes that are no packed list, or a list that is refused, are no answer: t
     await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 16$/);
     host(200, listOf(ENTRY, ENTRY));
     await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: a checker account listed twice$/);
+});
+
+// THE BODY AS IT CAME (`fetchCheckersBytes`): the same one request and the same test of the answer, for a reader
+// that hands the bytes on UNREAD (the supervisor's host, to a client plugin that asks `key_checkers`).
+test("the body is handed on as the host gave it, unread: a list, bytes that are no list, a list this reader refuses, no bytes at all", async () => {
+    for (const body of [bytesOf(SOME.packed), bytesOf(ONE.packed).subarray(0, 15), listOf(ENTRY, ENTRY), bytesOf(EMPTY.packed)]) {
+        host(200, body);
+        assert.equal(hexOf(await fetchCheckersBytes("https://net.example")), hexOf(body));
+    }
+});
+
+test("what a host answered instead is carried as data beside the words: its status, its content type, and what its body said", async () => {
+    const failureOf = async () => {
+        try {
+            await fetchCheckersBytes();
+        } catch (e) {
+            return { words: e.message, status: e.status, type: e.type, said: e.said };
+        }
+        return assert.fail("the reading did not fail");
+    };
+    host(404, "Not found", "text/plain");
+    assert.deepEqual(await failureOf(), { words: NO_CHECKERS_HERE, status: 404, type: "text/plain", said: "Not found" });
+    host(503, "busy", "text/plain");
+    assert.deepEqual(await failureOf(), { words: "the network did not say which code checks a key (503)", status: 503, type: "text/plain", said: "busy" });
+    // (A 200 that is not bytes: what it is said to be is its content type, and its body is not read.)
+    host(200, "<!doctype html><p>", "text/html; charset=utf-8");
+    assert.deepEqual(await failureOf(), { words: "the network did not say which code checks a key: its answer is not bytes", status: 200, type: "text/html; charset=utf-8", said: "" });
+    // (A host that was not reached answered nothing: what the browser threw, as it is.)
+    const lost = new TypeError("Failed to fetch");
+    globalThis.fetch = async () => {
+        throw lost;
+    };
+    await assert.rejects(fetchCheckersBytes(), (e) => e === lost);
 });
 
 // WHAT A PAGE TELLS A PERSON OF A READING THAT FAILED hangs on which of two kinds it is: one that asking again cannot

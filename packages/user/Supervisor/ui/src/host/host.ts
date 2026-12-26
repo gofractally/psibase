@@ -372,6 +372,13 @@ export type HostDeps = {
      */
     headStamp(chain?: (id: string) => void): Promise<number>;
     /**
+     * WHICH CODE CHECKS A KEY, for a plugin's `key_checkers`: the body of `GET /common/checkers` as the node gave
+     * it, unread. Asked of the node at every call, as nobody, and kept nowhere. Rejects with a failure's text for
+     * every answer that is not the list as bytes, and where the node was not reached. None: this host has no
+     * such call, and a plugin that asks is answered "no such method".
+     */
+    keyCheckers?(): Promise<Uint8Array>;
+    /**
      * Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a
      * failure's text; and WITH `sent: true` ON THE ERROR where the signed transaction left for the node before it
      * failed (supervisor.ts `hostSubmit`; background.ts `leftThisBrowser`).
@@ -1745,6 +1752,10 @@ export class ClientHost {
         // A MODULE WHOSE APP HAS NO CLIENT PLUGIN ANY MORE (`gone`; the broker cannot end it): it is given nothing here.
         if (call.from !== "host" && this.files.get(call.app)?.runs === false)
             return call.notification || this.fail(id, failure("host", `${call.app} has no client plugin on the network any more`));
+        // WHICH CODE CHECKS A KEY (`keyCheckers`) HAS NO ARGUMENTS, AND NOTHING OF THE CALL'S BODY IS READ: so it is
+        // answered here, before the arguments are looked at. A body the broker has no shape for, or one that cannot
+        // be read at all, changes neither what is asked of the node nor what is answered.
+        if (call.method === "key_checkers") return this.keyCheckers(call);
         let args: any;
         try {
             args = JSON.parse(call.json);
@@ -2155,6 +2166,7 @@ export class ClientHost {
                 if (typeof args.spelling !== "string") return this.fail(id, failure("host", "account_of: unreadable arguments"));
                 return void settle(of(call.app, args.spelling, this.floorOf(this.pagesFor(call.app, call.root))).then((number) => (number === undefined ? null : number.toString())));
             }
+            // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
             case "table_get":
@@ -2827,17 +2839,47 @@ export class ClientHost {
         if (!failed || failed.count < 2) return 0;
         return Math.max(0, Math.min(10_000, 500 * 2 ** Math.min(failed.count - 2, 5)) - (this.deps.now() - failed.at));
     }
-    private async readFor(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
-        const wait = this.readWait(call.app);
+    /** ONE OF `app`'S READS: made after the wait its failures earned, and counted (answered: the count is over; failed: one more). */
+    private async counted<T>(app: string, read: () => Promise<T>): Promise<T> {
+        const wait = this.readWait(app);
         if (wait > 0) await new Promise<void>((resolve) => this.deps.setTimeout(resolve, wait));
         try {
-            const answer = await this.readNow(call, request, explicit);
-            this.failedReads.delete(call.app);
+            const answer = await read();
+            this.failedReads.delete(app);
             return answer;
         } catch (error) {
-            this.failedReads.set(call.app, { count: (this.failedReads.get(call.app)?.count ?? 0) + 1, at: this.deps.now() });
+            this.failedReads.set(app, { count: (this.failedReads.get(app)?.count ?? 0) + 1, at: this.deps.now() });
             throw error;
         }
+    }
+    private readFor(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
+        return this.counted(call.app, () => this.readNow(call, request, explicit));
+    }
+    /**
+     * WHICH CODE CHECKS A KEY (`psibase_client_plugin::host::key_checkers`; the rule is in hosts.md, "Which code
+     * checks a key"). A client plugin reads only its own service's query doors, so it cannot learn which checker
+     * account holds the code a key's claim names. The host hands it the node's own list: THE BODY OF
+     * `GET /common/checkers` AS THE NODE GAVE IT, as bytes (hex text, as the broker reads bytes). The plugin reads
+     * the list; this host does not.
+     *  - NOTHING OF THE CALL IS READ (`hostCall`): no argument chooses a host, a path or an account.
+     *  - ASKED OF THE NODE AT EVERY CALL, as nobody, and kept nowhere (deps.ts): the code an account holds may be
+     *    replaced at any block, so what was read for one asking answers no other.
+     *  - ANY CLIENT PLUGIN MAY ASK (it is what every host answers to anybody), and it is ONE OF ITS APP'S READS
+     *    (`counted`): an app whose reads keep failing waits for this one too.
+     *  - Every answer that is not the list, as bytes, FAILS the call in words; no bytes ARE an answer (the empty
+     *    list is the node's to say). Nothing ever stands in for a list that could not be read.
+     *  - It gives a plugin nothing to WRITE with: what a claim names is checked where a transaction leaves
+     *    (consent.ts), as before.
+     * Said with nobody to answer (a notification), nothing is read. A host made without it: "no such method".
+     */
+    private keyCheckers(call: HostCall) {
+        if (call.notification) return;
+        const read = this.deps.keyCheckers;
+        if (!read) return this.fail(call.id, `${UNKNOWN_METHOD}${call.method}`);
+        void this.counted(call.app, () => read()).then(
+            (bytes) => this.reply(call.id, "ok", toHex(bytes)),
+            (e) => this.fail(call.id, String((e as Error)?.message ?? e)),
+        );
     }
     private async readNow(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
         const body = fromHex(request.body);

@@ -34,6 +34,11 @@
 // way to write a list. It is held to doc/consensus/vectors/checkers.json
 // (test/checkers.test.mjs), the file the terminal's reader is held to. This
 // module imports nothing: a page that wants only this takes this file.
+//
+// ONE REQUEST PATH (`fetchCheckersBytes`): whoever asks a host for the list
+// asks through it. A page reads what comes (`fetchCheckers`); the
+// supervisor's host hands the same bytes on unread to a client plugin
+// (`key_checkers`), which reads them itself.
 
 /** One entry of the list: a checker account, by its number, and the id of the code it holds now (8 bytes, in order). */
 export type Checker = { account: bigint; codeId: Uint8Array };
@@ -86,20 +91,47 @@ export const CHECKERS_PATH = "/common/checkers";
 const BYTES = "application/octet-stream";
 
 /**
- * Asks the host at `baseUrl` (this page's own if empty) which code checks a key now. Never answered from a cache,
- * and asked anew for every signing. Throws `NO_CHECKERS_HERE` where the host has no such path (404); that the
- * network did not say, with the status, for any other answer but 200; and the same, with the reason, for a 200
- * that is not bytes (its content type), whose bytes are not the packed list, or whose list is refused. AN ANSWER
- * OF NO BYTES IS AN ANSWER, the empty list (this chain has no key checker): what tells it from an answer that did
- * not come is the status and the content type, so both are held. There is no other source of a checker's id, and
- * none is put in its place.
+ * What a host ANSWERED in place of the list, as data beside the words of the error that carries it: the answer's
+ * `status`; its content `type` as the host wrote it ("": it gave none); and what its body `said`, as text, where
+ * the status is not 200 (of a 200 that is not bytes the body is not read). An error without them (what `fetch`
+ * threw) is of a host that was not reached.
+ */
+export type NotTheCheckers = { status: number; type: string; said: string };
+
+/**
+ * THE ONE REQUEST FOR THE LIST, and the test of what came: `GET /common/checkers` of the host at `baseUrl` (this
+ * page's own if empty), asked for as bytes, never answered from a cache, with nothing of the asker in it. Gives
+ * THE BODY AS THE HOST GAVE IT, UNREAD, and only for status 200 with the content type of bytes. AN ANSWER OF NO
+ * BYTES IS AN ANSWER (the empty list): what tells it from an answer that did not come is the status and the
+ * content type, so both are held. Throws `NO_CHECKERS_HERE` where the host has no such path (404); that the
+ * network did not say, with the status, for any other answer but 200; and the same for a 200 that is not bytes:
+ * each with what the host answered (`NotTheCheckers`). Nothing is put in the place of an answer that did not come.
+ */
+export const fetchCheckersBytes = async (baseUrl = ""): Promise<Uint8Array> => {
+    const reply = await fetch(baseUrl.replace(/\/+$/, "") + CHECKERS_PATH, { cache: "no-store", headers: { Accept: BYTES } });
+    const type = reply.headers.get("Content-Type") ?? "";
+    const not = (words: string, said: string) => Object.assign(new Error(words), { status: reply.status, type, said } satisfies NotTheCheckers);
+    if (reply.status !== 200) {
+        let said = "";
+        try {
+            said = await reply.text();
+        } catch {
+            // (A body that cannot be read said nothing.)
+        }
+        throw not(reply.status === 404 ? NO_CHECKERS_HERE : `${NO_CHECKERS} (${reply.status})`, said);
+    }
+    if (type.split(";")[0].trim().toLowerCase() !== BYTES) throw not(`${NO_CHECKERS}: its answer is not bytes`, "");
+    return new Uint8Array(await reply.arrayBuffer());
+};
+
+/**
+ * Asks the host at `baseUrl` (this page's own if empty) which code checks a key now: that one request
+ * (`fetchCheckersBytes`), asked anew for every signing, and its bytes read as the packed list. Throws what the
+ * request throws; and that the network did not say, with the reason, for bytes that are not the packed list or
+ * a list that is refused. There is no other source of a checker's id, and none is put in its place.
  */
 export const fetchCheckers = async (baseUrl = ""): Promise<Checker[]> => {
-    const reply = await fetch(baseUrl.replace(/\/+$/, "") + CHECKERS_PATH, { cache: "no-store" });
-    if (reply.status === 404) throw new Error(NO_CHECKERS_HERE);
-    if (reply.status !== 200) throw new Error(`${NO_CHECKERS} (${reply.status})`);
-    if ((reply.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() !== BYTES) throw new Error(`${NO_CHECKERS}: its answer is not bytes`);
-    const packed = new Uint8Array(await reply.arrayBuffer());
+    const packed = await fetchCheckersBytes(baseUrl);
     try {
         return readCheckers(packed);
     } catch (e) {

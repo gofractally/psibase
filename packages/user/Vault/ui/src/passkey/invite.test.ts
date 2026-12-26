@@ -129,8 +129,8 @@ describe("the new account's first transaction", () => {
         expect([ids, asked]).toEqual([
             [toHex(idOfCode("the code verify-k1 holds")), toHex(idOfCode("the code verify-k1 holds after it was replaced"))],
             [
-                ["/common/checkers", { cache: "no-store" }],
-                ["/common/checkers", { cache: "no-store" }],
+                ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],
+                ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],
             ],
         ]);
     });

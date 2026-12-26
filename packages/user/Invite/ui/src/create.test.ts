@@ -180,11 +180,11 @@ describe("which code checks a key now, asked by the page", () => {
             return new Response(bytes, { status, headers: { "Content-Type": "application/octet-stream" } });
         });
 
-    it("reads the host's list, entry by entry in its order, from the bytes it answers; asked of this page's own host, once, and never a cache", async () => {
+    it("reads the host's list, entry by entry in its order, from the bytes it answers; asked of this page's own host, once, as bytes, and never a cache", async () => {
         const asked: unknown[][] = [];
         answering(packCheckers(HOST_CHECKERS), 200, asked);
         expect((await askCheckers()).map((c) => [c.account, toHex(c.codeId)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeId)]));
-        expect(asked).toEqual([["/common/checkers", { cache: "no-store" }]]);
+        expect(asked).toEqual([["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
     });
 
     it("says in the library's words that the host has no such path (404)", async () => {
