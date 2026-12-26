@@ -14,6 +14,12 @@
 // The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
 // directory is named with TOKENS_E2E: the account that sends a transfer
 // first accepts the network's token and claims its welcome, in the wallet.
+//
+// LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
+// counted from 1 in the order they are run), as it ends after its last, and
+// says in a line that it was stopped there: no step after it is run, and
+// none of them is counted as passed.
+// PLAYWRIGHT_CORE and PSIBASE_CA: as signin-lib.mjs takes them.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -27,12 +33,15 @@ import {
     T,
     accounts,
     app,
+    browser,
     buttonSays,
     carryOn,
     chainId,
     check,
     done,
+    equip,
     newAccount,
+    passkeys,
     person,
     prompts,
     readableName,
@@ -42,12 +51,33 @@ import {
     signOutEverywhere,
     signUp,
     snap,
-    step,
+    step as oneStep,
     vaultKeys,
     visible,
     wallet,
     welcome,
 } from "./signin-lib.mjs";
+
+/** The step the walk ends after (LAST_STEP); undefined: its last. */
+const lastStep = process.env.LAST_STEP === undefined ? undefined : Number(process.env.LAST_STEP);
+if (lastStep !== undefined && !(Number.isInteger(lastStep) && lastStep >= 1)) {
+    console.error(`manage-keys.mjs: LAST_STEP is ${JSON.stringify(process.env.LAST_STEP)}: it is the number of the step the walk ends after, 1 or more. No step was run.`);
+    await browser.close();
+    process.exit(2);
+}
+/** How many of the walk's steps have passed. */
+let passed = 0;
+/**
+ * One step of the walk (signin-lib.mjs's `step`: a step that fails ends the run there). After the step LAST_STEP
+ * names the walk ends as it does after its last, and says that it was stopped: what comes after is not run.
+ */
+const step = async (p, label, fn) => {
+    await oneStep(p, label, fn);
+    passed += 1;
+    if (passed !== lastStep) return;
+    await done(`stopped after step ${lastStep} by LAST_STEP: EVERY STEP AFTER IT WAS NOT RUN.`);
+    process.exit(0);
+};
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
@@ -56,6 +86,14 @@ const A = readableName("ma1");
 const B = readableName("mb1");
 accounts({ A, B });
 const a = await newAccount("A", A);
+// THE WALK'S DEVICE IS NOT A PERSON'S IN ONE THING: a passkey of Chromium's virtual device is one window's, and a
+// passkey copied to another window no longer gives its secret (signup-steps.mjs `openVault`; sign-out-kept-apart.mjs
+// keeps two windows for the same reason). The vault's page then asks for "your passkey's password", which this
+// passkey never had. ${A}'s passkey was made in the window its sign-up ended in: THAT WINDOW IS KEPT. The second
+// account's sign-up is started in a tab of its own, and what ${A} does with its passkey once ${B} is made is done in
+// ${A}'s window again. The browser is one all along, and so is what it keeps (the list of accounts, the vault). A
+// person's device has no such limit.
+const windowOfA = { page: a.page, cdp: a.cdp, authenticatorId: a.authenticatorId };
 
 const manage = async (page, name) => {
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${name}`);
@@ -81,13 +119,52 @@ const hopped = (p) => ({
     hops: p.visited.filter((u) => u.includes("/passkey.html")).length,
     ...prompts(p),
 });
+/**
+ * A LOOK, NOT A CHECK: the passkey the vault's page was opened for in this step (the first 8 characters of its id,
+ * from that page's address), and whose passkey the device of the window at hand says that is. A passkey says whose
+ * it is as `<account>@<the chain>`.
+ */
+const passkeyAsked = async (p) => {
+    const hop = p.visited.find((u) => u.includes("/passkey.html"));
+    const asked = hop ? new URL(hop).searchParams.get("credential") : null;
+    if (!asked) return "the vault's page was not opened for a passkey named by its id";
+    const held = (await passkeys(p)).map((c) => ({ id: Buffer.from(c.credentialId, "base64").toString("base64url"), whose: c.says.split("@")[0] }));
+    const one = held.find((c) => c.id === asked);
+    return `the passkey asked for is ${asked.slice(0, 8)}…, ${one ? `${one.whose}'s on this window's device` : "which this window's device does NOT hold"} (it holds: ${held.map((c) => `${c.id.slice(0, 8)}… of ${c.whose}`).join(", ") || "none"})`;
+};
+/**
+ * A LOOK, NOT A CHECK: what the chain's own record says of `name` now (auth-sig, asked as `record` asks it): its
+ * state, its recovery partner, and the change that waits with it, if one does.
+ */
+const chainSays = async (p, name) => {
+    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `{ account(name: "${name}") { state partner pending { kind partner } } }`,
+    });
+    if (!r.ok()) return `its record could not be read (${r.status()})`;
+    const { data, errors } = await r.json();
+    const got = data?.account;
+    if (!got) return errors ? `its record could not be read (${JSON.stringify(errors).slice(0, 140)})` : "it has no record";
+    const waits = got.pending ? `a change waits (${String(got.pending.kind).toLowerCase()}) that names ${got.pending.partner ?? "NO partner"}` : "no change waits";
+    return `${String(got.state).toLowerCase()}, partner ${got.partner ?? "nobody"}, ${waits}`;
+};
+/** A LOOK, NOT A CHECK: what the page at hand says to the person: where it is, the headings it shows and its notices. */
+const pageSays = (page) =>
+    page
+        .evaluate(() => {
+            const shown = (el) => !el.hidden && el.getClientRects().length > 0 && (el.textContent ?? "").trim() !== "";
+            const words = (selector) => [...document.querySelectorAll(selector)].filter(shown).map((el) => `"${el.textContent.replace(/\s+/g, " ").trim().slice(0, 140)}"`);
+            return `${location.host.split(".")[0]}${location.pathname}: ${[...words("h1, h2"), ...words(".si-notice, #notice")].join(" | ") || "no heading and no notice"}`;
+        })
+        .catch(() => "a page on its way");
 const state = async (p, name) => String((await record(p, name))?.state ?? "").toLowerCase();
 /**
  * The sign-up service, as an account's recovery partner, is asked for
  * something: the visitor signs in with the provider as they did when they
  * made the account, and `settled` says when the chain shows the result.
+ * `pressed`: told what was pressed here, right after each press.
  */
-const throughProvider = async (p, name, settled) => {
+const throughProvider = async (p, name, settled, pressed = async () => {}) => {
     const { page } = p;
     const did = new Set();
     for (const end = Date.now() + 120000; ; ) {
@@ -96,10 +173,12 @@ const throughProvider = async (p, name, settled) => {
         if (!did.has("provider") && (await visible(page, "#acct-providers button"))) {
             did.add("provider");
             await page.click("#acct-providers button >> nth=0");
+            await pressed("the provider's button");
         } else if (!did.has("provider-page") && (await visible(page, "#login"))) {
             did.add("provider-page");
             await page.fill("#login", name);
             await page.click("#approve");
+            await pressed("the provider's own page");
         }
         await page.waitForTimeout(400);
     }
@@ -275,9 +354,13 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
 // with a recovery partner of the visitor's own" (the supervisor's create-from-account screen: an account is not made
 // from another account). What stands in its place: a second account of the same visitor, made through the sign-up
 // service as every account is, with its own passkey and the service as its recovery partner.
-await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
-    await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
+await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async () => {
+    // (In a tab of its own, with the passkeys the visitor has: a sign-up closes the tab it was started in on its way,
+    // and ${A}'s window is to stay. See `windowOfA`.)
+    const tab = await a.context.newPage();
+    Object.assign(a, { page: tab }, await equip(a, tab, a.hasPrf, windowOfA));
+    await tab.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await tab.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
     a.handle = B;
     await carryOn(a, B);
     const made = await record(a, B);
@@ -324,25 +407,81 @@ await step(a, `for the frozen ${B}, whose recovery partner is the sign-up servic
     return `offered: ${offered.join(" | ")}`;
 });
 
+// (What ${B} had to do with its passkey is done. The tab it was made in is closed, and the visitor is in ${A}'s
+// window again, where ${A}'s passkey gives its secret: see `windowOfA`.)
+await a.page.close();
+Object.assign(a, windowOfA);
+
 await step(a, `change recovery partner: the name typed is carried through the vault's page, and ${A} waits for its present partner`, async (page) => {
     await manage(page, A);
     await security(page);
     a.log.length = 0;
     a.visited.length = 0;
-    await page.fill('#view-manage input[placeholder="new partner\'s account"]', B);
+    // (The field is found by what it is called, "New recovery partner": the page gives it that as its accessible name
+    // (sign-in/name-fields.ts, set by common-lib's quiet-field as `aria-label`). Never by the example drawn in it.)
+    await page.locator("#view-manage").getByRole("textbox", { name: "New recovery partner", exact: true }).fill(B);
     await page.click('#view-manage button:has-text("Change recovery partner")');
-    const said = await mgNotice(page, "Requested.");
+    // (Where the notice does not come, the failure says which passkey was asked for: see `windowOfA`.)
+    const said = await mgNotice(page, "Requested.").catch(async (e) => {
+        throw new Error(`${e.message.split("\n")[0]}; ${await passkeyAsked(a).catch(() => "what the device holds could not be read")}`);
+    });
     const did = hopped(a);
     check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
     check((await state(a, A)) === "paused", `${A} is ${await state(a, A)}`);
-    return `"${said}"`;
+    // (And a look at what the chain holds for it: the page's notice does not name the partner asked for.)
+    return `"${said}"; ${await passkeyAsked(a)}; the chain's record of ${A}: ${await chainSays(a, A)}`;
 });
 
 await step(a, `the sign-up service, still ${A}'s partner, approves the change after a provider sign-in: ${B} is ${A}'s recovery partner`, async (page) => {
     await manage(page, A);
-    await act(page, "Approve now");
-    const did = await throughProvider(a, A, async () => (await record(a, A))?.partner === B);
-    return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}`;
+    // LOOKS, NOT CHECKS, said in the step's line and in its failure. The step's end is the chain's, and a page that
+    // says it is done proves nothing of it; so, with the seconds since the first look: what the chain's record said
+    // of ${A} and what the page said to the person, at each press and each time either changed, and what the browser
+    // asked the sign-up service (its provider and partner paths) and the chain (a push) for, with each answer's
+    // status. A request's body is not looked at; of an answer only a refusal's words.
+    const began = Date.now();
+    const when = () => `${((Date.now() - began) / 1000).toFixed(1)} s`;
+    const seen = { chain: [], page: [], asked: [] };
+    const note = (list, what, at) => {
+        if (!at && list.at(-1)?.what === what) return;
+        list.push({ what, said: `${when()}${at ? ` (${at})` : ""}: ${what}` });
+    };
+    const look = async (at) => {
+        note(seen.chain, await chainSays(a, A).catch((e) => `its record could not be read (${e.message.split("\n")[0].slice(0, 100)})`), at);
+        note(seen.page, await pageSays(a.page), at);
+    };
+    const hear = async (answer) => {
+        const to = new URL(answer.url());
+        const service = to.host.split(".")[0];
+        if (!(service === "x-signup" && /^\/(oauth|partner)\//.test(to.pathname)) && !to.pathname.endsWith("/push_transaction")) return;
+        const line = `${when()}: ${answer.request().method()} ${service}${to.pathname} answered ${answer.status()}`;
+        const why = answer.status() < 400 ? "" : await answer.text().then((text) => `, "${text.replace(/\s+/g, " ").slice(0, 140)}"`, () => "");
+        seen.asked.push(line + why);
+    };
+    // (A long list is said by its first ten and its last six: the end is what the failure is about.)
+    const told = (list) => (list.length <= 16 ? list : [...list.slice(0, 10), { said: `(${list.length - 16} more left out here)` }, ...list.slice(-6)]).map((one) => one.said).join("; ");
+    const story = () => `THE CHAIN'S RECORD of ${A}: ${told(seen.chain)}. THE PAGE SAID: ${told(seen.page)}. ASKED FOR, as the browser's events showed it: ${seen.asked.join("; ") || "nothing on those paths"}`;
+    a.context.on("response", hear);
+    try {
+        await look("before the press");
+        await act(page, "Approve now");
+        await look('"Approve now" pressed');
+        const did = await throughProvider(
+            a,
+            A,
+            async () => {
+                await look();
+                return (await record(a, A))?.partner === B;
+            },
+            (what) => look(`${what} pressed`),
+        );
+        return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}. ${story()}`;
+    } catch (e) {
+        await look("at the failure").catch(() => {});
+        throw new Error(`${e.message.split("\n")[0]}. ${story()}`);
+    } finally {
+        a.context.off("response", hear);
+    }
 });
 
 await step(a, "a signature with a key the caller passes (sign-explicit) is made for it and is valid; nothing of the key is kept", async (page) => {
@@ -650,4 +789,5 @@ await step(a, "signing out of the browser removes every key the vault kept for i
     return `${before.length} key(s) before, none after`;
 });
 
-await done(`accounts: ${A}, ${B}`);
+// (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
+await done(`accounts: ${A}, ${B}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk has ${passed} steps, and all were run.` : ""}`);
