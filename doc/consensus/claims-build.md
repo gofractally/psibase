@@ -531,7 +531,11 @@ NOT moved (below); its own tests in the tester are mended, compiled and not run.
 WRITTEN IN C++ AND NOT BUILT OR RUN YET (the whole build is their first check):
 `verify-br1` (it has a C++ build only), the C++ builds of `verify-k1`, `verify-r1` and
 `verify-bls`, and the C++ callers that have a checker's account check something
-(below). Not built: the relay (below, with step 5), and every other move of a service
+(below). Where a checker ABORTS instead of answering, the two builds of one checker use
+other words (a method that is not `verifySys`: `Unknown action` in C++,
+`unknown service action: <name>` in Rust; arguments that do not unpack: each codec's own
+words); the outcome is the same, an abort, and no caller may decide by an abort's words.
+Not built: the relay (below, with step 5), and every other move of a service
 in C++. (Names: the
 package `Credentials` is the account `credential`, and `AuthRecover` is the account
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.)
@@ -1018,7 +1022,8 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   them no key can be made a member, and nothing wrong is stored, until they move with
   3.4. (The service's own tests in the tester are mended: "shown by no test yet".)
 
-**The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
+**The library (Rust; of it the C++ library has `checkerCode` and `checkerId`, in
+`psibase/checker.hpp`, written and not built or run yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
 `native`, which every service may read. `checker_id(account)`: the id of that code.
 `is_current_checker(id, key)`: whether an account the table allows for the key's type
@@ -1394,8 +1399,8 @@ that.
 The stored modules were rebuilt in the commits that changed their sources (each
 `build.sh`). With the checkers' part: `verify-k1` 108,902 bytes (was 108,042),
 `verify-r1` 97,955 (97,102), `verify-bls` 137,427 (137,041). With this part: `setcode`
-168,565 (was 162,869), `auth-sig` 229,548 (228,039 before the services moved; 229,711 since a claim holds every
-role its key has in the record, gofractally/psibase#3322),
+168,565 (was 162,869), `auth-sig` 229,548 (228,039 before the services moved; 229,711
+since a claim holds every role its key has in the record, gofractally/psibase#3322),
 `producers` 207,397 (207,002 before the services moved), `verify-bls` 137,711 (its
 `verifyPop` answers `true`), and `credentials` 172,851, new among the stored modules
 (`packages/system/Credentials/service/build.sh`). With the stored size read from the
@@ -1589,7 +1594,8 @@ The readers of the two are held to one vector file.
   since chosen another auth service is read like any other.
 
 **What the chain offers for this:** the auth service's record with the stored pair (built
-in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (written in C++, not built or run yet);
+in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (written in
+C++, not built or run yet);
 the holds of rule 4 (built in Rust; their query not built).
 
 Tests (hosts): a transaction signed for a stored key whose checker's account has since
@@ -1765,7 +1771,8 @@ new) up to all the room that is left. After a call that was
 answered, the asker's next new service or new id can therefore be refused, and its
 transaction fails; the asker cannot see how many places a call took and cannot bound it.
 
-**The library's function (Rust; the C++ library has none yet).**
+**The library's function (Rust; its C++ twin is `checkerAccepts`, in `psibase/checker.hpp`
+and `service/src/callInto.cpp`, written and not built or run yet).**
 `checker_accepts(id, signed_hash, key, proof) -> bool` (`rust/psibase`, beside the rules
 for verifiers) is the one way the library makes this call. It forms the claim of the key
 with the id, packs `VerifyArgs`, calls `verifySys` of the code with the flag value 3 as
