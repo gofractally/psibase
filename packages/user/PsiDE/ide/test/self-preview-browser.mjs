@@ -17,6 +17,21 @@ async function assets(app) {
   for(const path of await readdir(folder)){
     if(/^[a-z0-9_-]+\.(?:m?js|css|svg)$/.test(path)||path==="index.html")await add(path);
   }
+  if (!root && app!=="pside") {
+    // Direct source previews have no build products. Mirror the local React
+    // imports with the pinned runtime. The preview broker has no live carrier.
+    // HOSTED_APPS exercises the actual generated modules without any fallback.
+    const imports = new Set(["react", "react-dom-client"]);
+    for (const name of imports) {
+      const code = await readFile(join(home, "sdk/deps", name+".js"), "utf8");
+      const local = code.replace(/\.\/(chunk-[A-Z0-9]+)\.js/g, (_, id) => {
+        imports.add(id);
+        return "./" + id.toLowerCase() + ".mjs";
+      });
+      files.set("site/"+name.toLowerCase()+".mjs", Buffer.from(local).toString("base64"));
+    }
+    files.set("site/live-query.mjs", Buffer.from("export const query=null;").toString("base64"));
+  }
   if(app==="git"&&!root){
     for(const file of ["git.mjs","git-store.mjs","git-diff.mjs","git-exchange.mjs","files.mjs"])await add(file,home);
   }
