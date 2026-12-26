@@ -6,7 +6,7 @@ import AppKit
 private final class NetworkPicker: NSObject, NSComboBoxDelegate {
     private let dialog = NSAlert()
     private let local = NSButton(radioButtonWithTitle: "Local development", target: nil, action: nil)
-    private let hosted = NSButton(radioButtonWithTitle: "Hosted network", target: nil, action: nil)
+    private let hosted = NSButton(radioButtonWithTitle: "Verified hosted network", target: nil, action: nil)
     private let address = NSComboBox()
     private let models = NSButton(checkboxWithTitle: "Allow this network to request local AI", target: nil, action: nil)
     private let remember = NSButton(checkboxWithTitle: "Use this choice at startup", target: nil, action: nil)
@@ -56,17 +56,21 @@ private final class NetworkPicker: NSObject, NSComboBoxDelegate {
         add(local, 235)
         note("Open the editor and start a private node on this Mac.", 200)
         add(hosted, 176)
-        note("Open Home over HTTPS without running a node. You rely on the provider to serve the right chain and apps.", 140)
+        note("Verify app files before opening Home. Requires a trusted deployment checkpoint and a live independent observer.", 140)
         address.placeholderString = "Network domain or HTTPS address"
         address.completes = false
-        address.addItems(withObjectValues: config["recent"] as? [String] ?? [])
-        address.stringValue = config["endpoint"] as? String ?? ""
+        let bundled = (Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: "verified") ?? [])
+            .map { $0.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: ":") }
+            .sorted()
+        let recent = config["recent"] as? [String] ?? []
+        address.addItems(withObjectValues: recent + bundled.filter { !recent.contains($0) })
+        address.stringValue = config["endpoint"] as? String ?? bundled.first ?? ""
         address.delegate = self
         add(address, 106, indent: 20, height: 28)
         add(models, 80, indent: 20)
         note("Only enable this for a network you trust. This Mac asks before model use or access to a local server.", 45)
         add(remember, 5)
-        let remote = config["mode"] as? String == "hosted"
+        let remote = config["mode"] as? String == "hosted" || (config["mode"] == nil && bundled.count == 1)
         local.state = remote ? .off : .on
         hosted.state = remote ? .on : .off
         if config["ai"] as? Bool == true {

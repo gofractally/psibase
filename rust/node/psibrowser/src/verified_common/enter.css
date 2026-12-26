@@ -1,0 +1,28 @@
+:root { color-scheme: light dark; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: #fafafa; color: #18181b;
+  display: flex; align-items: center; justify-content: center;
+}
+main { max-width: 26rem; padding: 1.5rem; text-align: center; }
+#status { margin: 0; font-size: 1.0625rem; }
+#status:empty { display: none; }
+#ways { margin: 1rem 0 0; font-size: 0.9375rem; color: #52525b; }
+a { color: #2563eb; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+a:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; border-radius: 2px; }
+.mark {
+  width: 1.75rem; height: 1.75rem; margin: 0 auto 1rem; border-radius: 50%;
+  border: 3px solid #d4d4d8; border-top-color: #2563eb;
+  animation: turn 0.9s linear infinite;
+}
+main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: none; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mark { animation-duration: 3s; } }
+@media (prefers-color-scheme: dark) {
+  body { background: #09090b; color: #fafafa; }
+  #ways { color: #a1a1aa; }
+  a { color: #60a5fa; }
+  a:focus-visible { outline-color: #60a5fa; }
+  .mark { border-color: #3f3f46; border-top-color: #60a5fa; }
+}

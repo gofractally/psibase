@@ -1,0 +1,18 @@
+[package]
+name = "psibrowser-receipts"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Use the network's exact verifier without pulling the service build's workspace into the desktop app.
+[lib]
+name = "merkle_core"
+path = "../../../../../packages/user/Merkle/core/src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+psibase = { path = "../../../../psibase" }
+psio = { path = "../../../../../external/psio/rust/psio" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

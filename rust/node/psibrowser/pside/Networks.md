@@ -5,13 +5,19 @@ Open PsiDE and choose a network. The choice happens before any local node, devel
 | Mode | What opens | Who supplies the apps |
 |---|---|---|
 | Local development | The desktop editor and a private node on this Mac | The signed bundle and projects installed in this workspace |
-| Hosted network | The selected provider’s Home in WebKit | The HTTPS provider. It is trusted to serve the correct chain, app code and data. |
+| Verified hosted network | The selected network’s Home through a private WebKit origin | PsiDE verifies deployed files against a trusted checkpoint and checks their current versions with an observer. |
 
-For Hosted, enter the network domain or its Home URL. For example, `https://home.tix31.localhost:9657/` opens a network already running on this Mac. Other networks need working HTTPS for their app subdomains. API-only endpoints, plain HTTP, credentials in URLs, paths and the private development domain are rejected.
+For Hosted, enter the network domain or its Home URL. For example, `https://home.tix31.localhost:9657/` opens a network already running on this Mac. Each hosted network needs HTTPS for its app subdomains, an installed checkpoint and a reachable trusted observer. API-only endpoints, plain HTTP, credentials in URLs, paths and the private development domain are rejected.
 
 Choose **Use this choice at startup** to skip the picker next time. **PsiDE → Change Network…** (⌘,) restarts the app on another network. Local development uses its normal editor shutdown and node stop. Each hosted HTTPS domain and port has a distinct WebKit website store and a separate namespace for Vault passkeys. Changing the endpoint changes that identity. Local development keeps a separate workspace. The last eight addresses are remembered on this Mac.
 
-**Hosted trusts that provider.** Use only networks you trust with your account. Hosted performs no header, package or state verification. Someone who takes over the domain could supply different software at the same address. There is no automatic fallback to local development when TLS or a remote load fails.
+**What the verification indicator covers**
+
+PsiDE checks deployed files before handing them to WebKit. The installer supplies the chain ID and deployment receipts. The observer supplies current deployment information independently of the website. A historical Merkle proof alone cannot establish that an app is still current. If the observer is unreachable, a deployment changes, or a proof or file fails its check, the requested files stay blocked. Ask the network operator for an updated checkpoint after a release. Use ⌘, to change networks.
+
+The title bar shows the network. Pages see an isolated name ending in `.pside.test`. A new deployment set uses a new WebKit profile to isolate cached executable content. Save local projects before switching. This preview has no automatic migration of browser storage between deployment sets. Hosted requires connectivity and disables service workers. Local development is independent.
+
+The operator and observer are trusted. A network with unsigned blocks such as the tix31 test chain cannot prove finality from producer signatures. The Mac can check the website against the operator's socket, but a compromise of the whole operator invalidates that freshness assumption. Live API data, user content and transaction execution still require their own security checks. See [verification and deployment operations](verified/README.md).
 
 ## Local AI
 

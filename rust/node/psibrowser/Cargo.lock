@@ -4145,6 +4145,7 @@ name = "psibase_vault"
 version = "0.29.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "hmac",
  "k256",
  "p256",
@@ -4164,6 +4165,7 @@ dependencies = [
  "block2",
  "fontdue",
  "hmac",
+ "httparse",
  "libc",
  "log",
  "muda",
@@ -4172,18 +4174,32 @@ dependencies = [
  "objc2-local-authentication",
  "p256",
  "psibase",
+ "psibrowser-receipts",
  "psinode",
  "psinode-storage",
  "psio",
  "rand_core 0.6.4",
  "rcgen",
+ "reqwest",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "softbuffer",
  "tao",
+ "tokio",
  "wry",
+]
+
+[[package]]
+name = "psibrowser-receipts"
+version = "0.1.0"
+dependencies = [
+ "psibase",
+ "psio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

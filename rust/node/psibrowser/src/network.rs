@@ -158,6 +158,19 @@ pub fn choose(dir: &Path, restart: bool) -> Result<Option<Mode>, String> {
     }
 }
 
+#[cfg(feature = "pside-webkit-test")]
+pub fn startup(_dir: &Path) -> Result<Option<Mode>, String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--network") || std::env::var_os("PSIDE_DATA_DIR").is_none() {
+        return Err("Isolated WebKit tests require PSIDE_DATA_DIR and --network DOMAIN".into());
+    }
+    Ok(Some(Mode::Hosted {
+        authority: authority(&args.next().ok_or(INVALID)?)?,
+        ai: false,
+    }))
+}
+
+#[cfg(not(feature = "pside-webkit-test"))]
 pub fn startup(dir: &Path) -> Result<Option<Mode>, String> {
     let state = saved(dir);
     let mut args = std::env::args().skip(1);
@@ -196,19 +209,37 @@ pub fn hosted(
     authority: String,
     ai: bool,
 ) -> Result<WindowEvents, String> {
-    let home = format!("https://home.{authority}/");
-    let root = format!("https://{authority}");
-    let title = format!("Home  •  {authority}  •  Hosted");
+    #[cfg(feature = "pside-webkit-test")]
+    let ai = {
+        let _ = ai;
+        false
+    };
+    let verified = verified::open(&authority, &dir);
+    let (network, profile) = match &verified {
+        Ok(v) => (v.root.clone(), v.fingerprint.as_str()),
+        Err(_) => ("blocked.pside.test".to_owned(), "blocked"),
+    };
+    let home = format!("https://home.{network}/");
+    let root = format!("https://{network}");
+    let title = format!("Home  •  {authority}  •  File verification on");
     let window = WindowBuilder::new()
         .with_title(&format!("Connecting to {authority}…"))
         .with_inner_size(tao::dpi::LogicalSize::new(1420., 920.))
         .build(events)
         .map_err(|e| e.to_string())?;
     let _menu = menu(proxy.clone(), true);
-    let nav = authority.clone();
+    let nav = network.clone();
     let updates = proxy.clone();
-    let builder = WebViewBuilder::new()
-        .with_data_store_identifier(store(&dir, &format!("hosted/{root}")))
+    let builder = WebViewBuilder::new();
+    #[cfg(not(feature = "pside-webkit-test"))]
+    let builder =
+        builder.with_data_store_identifier(store(&dir, &format!("verified/{root}/{profile}")));
+    #[cfg(feature = "pside-webkit-test")]
+    let builder = {
+        let _ = profile;
+        builder.with_incognito(true)
+    };
+    let builder = builder
         .with_navigation_handler(move |url| allowed_on(&url, &nav))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |event, url| {
@@ -219,15 +250,31 @@ pub fn hosted(
     // Use Home's frame host for the native channel. A SharedWorker has no WK handler.
     let builder = if ai {
         builder.with_initialization_script_for_main_only(format!(
-        "if(location.origin==='https://supervisor.{authority}'&&location.pathname==='/host.html'){{const u=new URL(location.href);u.searchParams.set('host','frame');history.replaceState(history.state,'',u);}}"
+        "if(location.origin==='https://supervisor.{network}'&&location.pathname==='/host.html'){{const u=new URL(location.href);u.searchParams.set('host','frame');history.replaceState(history.state,'',u);}}"
     ),false)
     } else {
         builder
     };
-    let view = hosted_passkeys::configure(builder, proxy.clone(), &authority)
-        .build(&window)
-        .map_err(|e| e.to_string())?;
-    if ai {
+    #[cfg(not(feature = "pside-webkit-test"))]
+    let builder = hosted_passkeys::configure(builder, proxy.clone(), &network);
+    let view = builder.build(&window).map_err(|e| e.to_string())?;
+    let attached = verified
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|v| v.transport.attach(&view.webview()));
+    // WebKit otherwise tries to reopen an application-scoped WebCrypto
+    // Keychain entry on each ad hoc rebuild. This test binary has neither
+    // persistent storage nor the native passkey handler. Never use a disk key.
+    #[cfg(feature = "pside-webkit-test")]
+    let attached = attached.and_then(|()| {
+        use rand_core::RngCore;
+        let mut key = vec![0u8; 16];
+        rand_core::OsRng.fill_bytes(&mut key);
+        webcrypto::install(&view.webview(), key, true)
+            .then_some(())
+            .ok_or_else(|| "Cannot isolate the WebKit test key".to_string())
+    });
+    if ai && attached.is_ok() {
         unsafe extern "C" {
             fn pside_install_hosted_ai(
                 view: *const objc2::runtime::AnyObject,
@@ -240,9 +287,7 @@ pub fn hosted(
         // SAFETY: the view is retained, and the bridge copies the selected HTTPS origin.
         unsafe { pside_install_hosted_ai(object, origin.as_ptr()) };
     }
-    // Intentionally use system trust and WebKit's own keychain wrapping here.
-    // No proxy, local TLS, automatic sign-in, privileged editor IPC or service process.
-    let mut loading = true;
+    let mut loading = attached.is_ok();
     let mut attempt = 0usize;
     let connect = |id: usize, view: &WebView, proxy: &EventLoopProxy<Msg>, home: &str| {
         let timer = proxy.clone();
@@ -252,8 +297,17 @@ pub fn hosted(
             let _ = timer.send_event(Msg::HostedTimeout(id));
         });
     };
-    connect(attempt, &view, &proxy, &home);
+    if let Err(e) = &attached {
+        eprintln!("PsiDE verification stopped: {e}");
+        window.set_title(&format!("Verification stopped  •  {authority}"));
+        let _ = view.load_html(&page(&format!(
+            "Could not verify {authority}. {e} Press ⌘, to change networks."
+        )));
+    } else {
+        connect(attempt, &view, &proxy, &home);
+    }
     Ok(Box::new(move |event, _, flow| {
+        let _keep_transport = &verified;
         let _keep_menu = &_menu;
         *flow = ControlFlow::Wait;
         match event {
@@ -262,18 +316,21 @@ pub fn hosted(
                 ..
             } => *flow = ControlFlow::Exit,
             Event::UserEvent(Msg::Loaded(url)) => {
-                if let Some(origin) = site(&url, &authority) {
+                if let Some(origin) = site(&url, &network) {
                     loading = false;
-                    if origin == format!("home.{authority}") {
+                    if origin == format!("home.{network}") {
                         window.set_title(&title)
                     } else {
-                        window.set_title(&format!("{origin}  •  Hosted"))
+                        window.set_title(&format!(
+                            "{}  •  File verification on",
+                            origin.replace(&network, &authority)
+                        ))
                     }
                 }
             }
             Event::UserEvent(Msg::HostedTimeout(id)) if loading && id == attempt => {
                 window.set_title(&format!("Cannot connect  •  {authority}"));
-                let _=view.load_html(&page(&format!("Could not open {home} with a trusted HTTPS connection. Check the network address and certificate. Press ⌘R to retry or ⌘, to change networks.")));
+                let _=view.load_html(&page(&format!("Could not verify {authority}. Check the observer and network connection. Press ⌘R to retry or ⌘, to change networks.")));
             }
             Event::UserEvent(Msg::Passkey(req)) => {
                 hosted_passkeys::handle(&view, proxy.clone(), req)
@@ -289,6 +346,7 @@ pub fn hosted(
                     Err(e) => eprintln!("Cannot select network: {e}"),
                     _ => (),
                 },
+                "reload" | "show-home" if attached.is_err() => (),
                 "reload" if !loading => {
                     let _ = view.evaluate_script("location.reload()");
                 }

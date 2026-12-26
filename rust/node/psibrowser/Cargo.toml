@@ -30,7 +30,9 @@ path = "src/main.rs"
 
 # The Mac IDE is opt-in. Normal node and browser builds stay unchanged.
 [features]
-pside = ["wry/devtools"]
+# Dedicated fixture binary. No saved sessions, passkeys or native AI.
+pside-webkit-test = ["pside"]
+pside = ["wry/devtools", "dep:merkle-core", "dep:rustls", "dep:httparse", "dep:tokio", "dep:reqwest"]
 
 [[bin]]
 name = "pside"
@@ -38,6 +40,11 @@ path = "src/bin/pside.rs"
 required-features = ["pside"]
 
 [dependencies]
+merkle-core = { package = "psibrowser-receipts", path = "pside/receipt", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring","std"], optional = true }
+httparse = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread","time","net"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls","json","gzip"], optional = true }
 psibase = { path = "../../psibase" }
 # `embedding`: what only a program that links the node may ask of it
 # (light mode, the transactions it is given). The node is built without it.

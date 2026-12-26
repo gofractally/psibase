@@ -13,6 +13,18 @@ mod tls;
 #[path = "../webcrypto.rs"]
 mod webcrypto;
 
+#[path = "../deployments.rs"]
+mod deployments;
+#[path = "../verified.rs"]
+mod verified;
+#[path = "../verified_common.rs"]
+mod verified_common;
+#[path = "../verified_fetch.rs"]
+mod verified_fetch;
+#[path = "../verified_site.rs"]
+mod verified_site;
+#[path = "../verified_transport.rs"]
+mod verified_transport;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -326,7 +338,7 @@ fn run() -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join("Library/Application Support/PsiDE AI Preview")
+                .join("Library/Application Support/PsiDE Verified Preview")
         });
     if !dir.is_absolute() {
         return Err("Use an absolute application data path".into());
