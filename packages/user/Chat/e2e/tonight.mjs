@@ -31,10 +31,11 @@
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
 //       node packages/user/Chat/e2e/tonight.mjs <https-port>
 //
-// WHAT HAS BEEN RUN: in Chromium, at both sizes, on a production-mode chain made for the run (11 steps at each
-// size). NOT RUN: in WebKit. It was written from the pages' sources and from the walks it is modelled on
-// (Supervisor ui/e2e/two-accounts.mjs, Home ui/e2e/safari-walk.mjs): where a page of Home or of the App Store is
-// not what those sources say, the step that meets it fails with what the page shows.
+// WHAT HAS BEEN RUN: in Chromium and in Playwright's WebKit (there on an lvh.me-shaped name, with WALK_PROXY), at
+// both sizes, on a production-mode chain made for the run (11 steps at each size). NOT RUN: in Safari itself. It
+// was written from the pages' sources and from the walks it is modelled on (Supervisor ui/e2e/two-accounts.mjs,
+// Home ui/e2e/safari-walk.mjs): where a page of Home or of the App Store is not what those sources say, the step
+// that meets it fails with what the page shows.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
