@@ -372,7 +372,10 @@ is removed, which is 0; `row`: the bytes of one row), which
 one write over a code row in `stored_code_count_tests`
 (`rust/node/psinode-native/src/native_functions.rs`); the library in
 `rust/psibase/tests/claims_vectors.rs`. The native node program written in
-C++ has no rule for stored code yet.
+C++ counts the same way (`storedRowCost` and `countedChange`,
+`libraries/psibase/native/src/NativeFunctions.cpp`); it runs the file in
+`StoredCodeVectorsTests.cpp` and a row put through a transaction, and put
+again, in `PsizamTests.cpp`.
 
 Each node runs them: Rust in
 `rust/node/psinode-native/tests/native_functions.rs`
