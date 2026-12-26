@@ -118,16 +118,14 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// and never the large-window extension. What is stated with it is the
 /// module's own length.
 ///
-/// Every Rust tool and plugin compresses with this. THAT DOES NOT YET
-/// MAKE THE SAME MODULE THE SAME CODE FROM EACH OF THEM: at this quality
-/// the encoder weighs its choices in floating point, with the platform's
-/// logarithm and power in a native build and Rust's own in a wasm, and
-/// one input is recorded that came out as other bytes in a browser than
-/// natively (packages/user/Ipfs/FORMAT.md, "Measured"). One build of one
-/// tool gives the same bytes each time. Another encoder, or another
-/// version of this one, may give other bytes for the same module too,
-/// and so another hash and another id: to compare deployed code with a
-/// build, inflate and compare the modules, never the ids.
+/// Every Rust tool and plugin compresses with this. An id names these
+/// compressed bytes, not the module: the same module compressed in
+/// another place (another encoder, another version of this one, or
+/// another build of it: at this quality the encoder weighs its choices in
+/// floating point, with the platform's arithmetic in a native build and
+/// Rust's own in a wasm) or at another setting can have other bytes, and
+/// so another hash and another id. That is accepted. To compare deployed
+/// code with a build, inflate and compare the modules, never the ids.
 pub fn compress_code(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 11)
 }

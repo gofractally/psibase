@@ -1308,20 +1308,16 @@ mod tests {
         PackagedService::new(out.finish().unwrap()).unwrap()
     }
 
-    /// A BOOT STORES ONE CODE FOR A MODULE. A code's id is the hash of its
-    /// compressed bytes, and a key is stored with the id of its checker's
-    /// code (doc/consensus/claims-build.md, 3.3). So the code a chain's
-    /// first block stores for an account is, byte for byte, the code an
-    /// install of the same package stores for it: with the upload staged
-    /// first, without, and in the boot's own step for the packages after
-    /// the first block.
-    /// (What this shows is inside one build of this library, the one the
-    /// test runs in. It does not show the same bytes from a wasm build and
-    /// a native one: doc/consensus/claims.md, "Who compresses".)
+    /// A BOOT'S FIRST BLOCK STORES THE CODE AN INSTALL STORES. The code a
+    /// chain's first block stores for an account is, byte for byte, the
+    /// code an install of the same package by the same tool stores for it:
+    /// with the upload staged first, without, and in the boot's own step
+    /// for the packages after the first block. So the same package
+    /// installed again by the same tool stores nothing twice.
     /// (The fault: the first block's code made by the quick compressor and
     /// an install's by the one for published code. The first install of a
-    /// checker's package then gave its account code of another id for
-    /// nothing.)
+    /// first-block package on the running chain then stored each of its
+    /// modules a second time, as other bytes.)
     #[test]
     fn the_first_block_and_an_install_store_the_same_code_for_a_module() {
         use crate::services::setcode;
