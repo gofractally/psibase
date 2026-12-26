@@ -2271,6 +2271,42 @@ fn the_floor_comes_down_only_to_a_line_that_is_held_and_came_in_its_turn() {
     );
 }
 
+#[test]
+fn a_line_outside_what_was_asked_brings_no_floor_down_and_the_page_still_says_what_is_missing() {
+    let alice = who(1);
+    let by = reads(&alice, 0);
+    let l = |n: u16, after: &[Id]| line(&alice, n, THEN + n as u64 * S, after);
+    let (thirty, fifty, unheld) = (l(30, &[]), l(50, &[]), l(55, &[]));
+    let sixty = l(60, &[id(&unheld)]);
+    // The device holds line 50, where its floor is, and line 60, which names a line it does not hold: a gap.
+    // Line 30 came for its id and stands apart below the floor: nothing between it and line 50 was asked for.
+    let mut device = Device::new(8, false);
+    device.line(&fifty, &by, History, NOW);
+    device.line(&sixty, &by, History, NOW);
+    let apart = RoomAnswer {
+        lines: vec![thirty.clone()],
+        ..nothing(false)
+    };
+    device.answer(&asks(&[id(&thirty)], None, 10), &apart, 0);
+    // THE GAP'S ASK, and a peer that answers it with line 30, which stands outside what was asked. The line is
+    // not taken again, and the floor stays at line 50: a page is still told that something is missing before it.
+    let gap = asks(&[id(&unheld)], Some((Some(key(&fifty)), key(&sixty))), 10);
+    assert_eq!(
+        (
+            device.ask(1),
+            device.answer(&gap, &apart, 0),
+            device.head().floor,
+            device.gaps(NOW)
+        ),
+        (
+            Some(gap.clone()),
+            (vec![], vec![Outcome::Left(Why::NotAsked)]),
+            Some(key(&fifty)),
+            vec![50, 60]
+        )
+    );
+}
+
 // --------------------------------- the ceiling, and the notes made since
 
 /// Above every place: where a round's first ask ends.

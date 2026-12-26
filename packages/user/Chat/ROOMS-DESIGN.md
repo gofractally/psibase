@@ -381,8 +381,11 @@ row), which step 1 replaces.
   knows nothing of yet: it reads of the writer and hands the answer in again, and only then is the answer
   counted and does the floor come down. In their turn are the lines inside a range that does not begin under
   the floor (an answer gives a range from its newest end) that were not asked for by their ids and, of a first
-  answer, are not the line its pin note names: the floor comes down to the lowest of them that is held. An
-  answer taken twice changes nothing the second time.
+  answer, are not the line its pin note names: the floor comes down to the lowest of them that is held. A line
+  outside what was asked brings no floor down, though the device holds it (CHANGED: until now any peer could
+  answer a gap's ask with a line the device held apart below the floor, and the device then read everything
+  between as filled in order and no longer asked for it). An answer taken twice changes nothing the second
+  time.
 - **The notes made since** (`HeldRoom::ask_notes`). A note is dated when it is made, not where its line stands:
   a delete made today of last week's line is dated today, where no gap is and nothing below the floor reaches.
   A device that was there took it as it was written. One that was away asks for it by the note's own date, of

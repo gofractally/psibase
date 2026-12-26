@@ -108,7 +108,10 @@
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
 //! first answer not the line its pin note names: the floor comes down to
-//! the lowest of them that is held.
+//! the lowest of them that is held. A line OUTSIDE what was asked brings
+//! no floor down, though the value holds it: any peer could else answer
+//! a gap's ask with a line that stands apart, and what lies between it
+//! and the floor, which nobody asked for, would be read as filled.
 //! A LIMIT: lines in a gap that an answer filled from its newest end are
 //! asked on only while the lowest that came names another.
 //!
@@ -1607,7 +1610,9 @@ impl HeldRoom {
         // IN THEIR TURN: the lines inside such a range that were not asked
         // for by their ids, and of a first answer not the one its pin note
         // names. The floor comes down to the lowest of them that is held.
-        // (A line outside the range stands above the floor.)
+        // A line outside the range was not asked for and brings no floor
+        // down, though the value holds it: one that stands apart, given
+        // for a gap's ask, would else be read as filled in order.
         if let Some(range) = from_floor.filter(|_| !unknown) {
             let first = range == RoomRange::ALL;
             let pinned = |id: &Id| {
@@ -1622,7 +1627,7 @@ impl HeldRoom {
                     at_ms: line.line.at_ms,
                     id,
                 };
-                let its_turn = !wanted(&id) && !pinned(&id);
+                let its_turn = range.holds(&key) && !wanted(&id) && !pinned(&id);
                 if its_turn && self.ids.get(&id) == Some(&key) {
                     self.reached(key);
                 }
