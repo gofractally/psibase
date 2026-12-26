@@ -3371,8 +3371,9 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     (`a_booted_chain_holds_the_default_limits_of_each_table`, which is RED with the
     stored module of that build until the stored modules are rebuilt, and passes with
     a module built from this tree and named by `PROOF_LIMITS_TRANSACT_WASM`). Its C++
-    build, which is the one the packages hold, writes the defaults of the type into
-    both tables: until it writes the proofs' own, is compiled and is packaged, a chain
+    build, which is the one the packages hold, has the same lines WRITTEN AND NOT
+    COMPILED (`WasmConfigRow::defaultFor` beside the C++ row type, asked by
+    `Transact.cpp` for each table): until they are compiled and packaged, a chain
     booted from the packages announces 8 pages in its first block and KEEPS 512 PAGES
     for proofs from `finishBoot` on. The native node program written in C++ has
     neither the default of the proofs' table for a missing row nor the ceiling of 512
