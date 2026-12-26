@@ -119,17 +119,39 @@ fn levels(chain: &Chain) -> AccountNumber {
 // FAULT: a query answers somebody it is not for: an account's members
 // or proposals to a stranger or to nobody, what waits for a person to
 // another person, a member list of a public account to the public; or
-// a refusal tells whether there was anything to refuse.
+// two of the states a read of an account is refused in are said as one
+// (nobody signed in, no record, not one of its people: each has its own
+// sentence, and `standing` answers which it is as a word); or somebody
+// who is not signed in is told which accounts have a record; or anybody
+// is told whether a proposal they are not shown exists.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let open = levels(&chain);
     let id = propose(&chain, BOB, BOARD, vec![mint(BOARD, 901)]);
     let member_only = "only a member of the account";
     let self_only = "a person is answered about itself";
+    let no_session = "sign in to be answered about an account";
+    let no_record = "auth-multi has no record of the account";
+    // (The three sentences are the declared ones, and none holds another.)
+    assert!(auth_multi_core::NOT_MEMBER.ends_with(member_only));
+    assert!(auth_multi_core::NO_SESSION.ends_with(no_session));
+    assert_eq!(auth_multi_core::NO_RECORD, no_record);
+    let standing = |who: Option<AccountNumber>, account: &str| {
+        data(
+            &ask(&chain, who, &format!(r#"standing(account: "{account}")"#)),
+            "standing",
+        )
+    };
+    let proposal_standing = |who: Option<AccountNumber>, id: u64| {
+        data(
+            &ask(&chain, who, &format!("proposalStanding(id: {id})")),
+            "proposalStanding",
+        )
+    };
 
     // record, proposalsOf, proposal, history: every member, whatever its
-    // level, and the account; nobody else, and in the same words for an
-    // account that has no record.
+    // level, and the account; nobody else. A stranger is refused as no
+    // member, and whoever is not signed in as that.
     for field in [
         format!(
             r#"record(account: "{BOARD}") {{ account approvalsNeeded members {{ account level }} }}"#
@@ -145,16 +167,51 @@ fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), 
             assert!(reply["errors"].is_null(), "{who}: {reply}");
         }
         denied(&ask(&chain, Some(DAVE), &field), member_only);
-        denied(&ask(&chain, None, &field), member_only);
+        denied(&ask(&chain, None, &field), no_session);
     }
+    // An account that has no record is said to have none, to whoever is
+    // signed in; whoever is not is told that they are not, and nothing of
+    // the account.
     for field in [
-        r#"record(account: "dave") { account }"#.to_string(),
-        r#"proposalsOf(account: "dave") { id }"#.to_string(),
-        r#"proposal(id: 999) { id }"#.to_string(),
-        r#"history(account: "nobody") { id }"#.to_string(),
+        r#"record(account: "dave") { account }"#,
+        r#"proposalsOf(account: "dave") { id }"#,
+        r#"history(account: "nobody") { id }"#,
     ] {
-        denied(&ask(&chain, Some(ALICE), &field), member_only);
+        denied(&ask(&chain, Some(ALICE), field), no_record);
+        denied(&ask(&chain, None, field), no_session);
     }
+    // A proposal that is not open: in the words for one that is not the
+    // asker's to see, and to nobody signed in the same as an open one.
+    denied(
+        &ask(&chain, Some(ALICE), r#"proposal(id: 999) { id }"#),
+        member_only,
+    );
+    denied(
+        &ask(&chain, None, r#"proposal(id: 999) { id }"#),
+        no_session,
+    );
+
+    // `standing`: which of the states it is, as a word, and never a
+    // refusal. Nobody signed in: that, of every account.
+    for who in [ALICE, BOB, CAROL] {
+        assert_eq!(standing(Some(who), "board"), "member", "{who}");
+    }
+    assert_eq!(standing(Some(DAVE), "board"), "not-member");
+    assert_eq!(standing(Some(ALICE), "dave"), "no-record");
+    assert_eq!(standing(Some(ALICE), "nobody"), "no-record");
+    let open_name = open.to_string();
+    assert_eq!(standing(Some(ALICE), &open_name), "member");
+    assert_eq!(standing(Some(DAVE), &open_name), "public");
+    for account in ["board", "dave", "nobody", open_name.as_str()] {
+        assert_eq!(standing(None, account), "no-session", "{account}");
+    }
+    for who in [ALICE, BOB, CAROL] {
+        assert_eq!(proposal_standing(Some(who), id), "member", "{who}");
+    }
+    assert_eq!(proposal_standing(Some(DAVE), id), "not-member");
+    assert_eq!(proposal_standing(Some(ALICE), 999), "not-member");
+    assert_eq!(proposal_standing(None, id), "no-session");
+    assert_eq!(proposal_standing(None, 999), "no-session");
 
     // A public account: anybody reads that it is public and what it
     // takes, and nobody but a member reads who its members are.

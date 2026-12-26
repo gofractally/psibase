@@ -4,8 +4,7 @@
 //! One GraphQL schema, served as pql and nothing else
 //! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
 //!
-//! WHO IS ANSWERED (default deny; a refusal is the field's error, in the
-//! same words whether or not there is anything to refuse):
+//! WHO IS ANSWERED (default deny; a refusal is the field's error):
 //!
 //! - `mayAct(role, person)`: the person about itself; a member of the
 //!   role, and the role, about anybody.
@@ -14,6 +13,24 @@
 //!   WITHOUT the member list (`membersHidden`).
 //! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
+//! - `standing(account)`, `proposalStanding(id)`: anybody, and never
+//!   refused: how whoever asks stands to the account, as one word.
+//!
+//! A READ OF AN ACCOUNT IS REFUSED IN THREE STATES, AND EACH IS SAID AS
+//! WHAT IT IS (`auth_multi_core::Standing`): nobody is signed in; the
+//! service has no record of the account; whoever asks is not one of its
+//! people. Each has its own sentence. They were one sentence, and a reader
+//! that went by it told a member whose session had not been sent "this is
+//! not shown to you" and nothing more. A READER IS NOT TO GO BY THE
+//! SENTENCES: `standing` answers the state as a value, which a run that
+//! failed cannot give, whatever its words are.
+//!
+//! WHAT IS STILL NOT TOLD. Whoever is not signed in is told that and
+//! nothing else: no standing and no refusal says which accounts have a
+//! record (a public record is answered to anybody). And nobody is told
+//! whether a proposal they are not shown exists: `proposal(id)` refuses one
+//! that is not open in the words for one whose account the asker is no
+//! member of, and `proposalStanding` has one word for both.
 //! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
 //!   `sendOutcome`, `sharedOf`, `invitesTo`: the person about itself.
 //!   (`invitesTo` says the members of an account to a person who is
@@ -47,9 +64,10 @@ mod service {
     use psibase::services::{http_server, transact};
     use psibase::*;
 
+    use auth_multi_core::{Standing, NOT_MEMBER, NO_RECORD, NO_SESSION};
+
     const SIGN_IN: &str = "not authorized: sign in to be answered about yourself";
     const ONLY_SELF: &str = "not authorized: a person is answered about itself";
-    const NOT_MEMBER: &str = "not authorized: only a member of the account";
 
     type Answer<T> = Result<T, String>;
 
@@ -517,17 +535,37 @@ mod service {
             Ok(())
         }
 
+        /// HOW WHOEVER ASKS STANDS TO `account`, with what the service
+        /// holds of it where it holds a record: the record, its members
+        /// and the asker's level among them. The one place that works a
+        /// standing out: `standing`, `record` and everything that is for
+        /// an account's people go by it.
+        fn seen(&self, account: AccountNumber) -> (Standing, Option<(Record, MemberSet, u8)>) {
+            let held = read::controlling(account).map(|record| {
+                let set = read::set_of(&record);
+                let level = self.user.map_or(NONE, |user| set.level_of(user));
+                (record, set, level)
+            });
+            let standing = Standing::of(
+                self.user.is_some(),
+                held.as_ref().map(|(record, _, level)| {
+                    (record.public, *level != NONE || self.user == Some(account))
+                }),
+            );
+            (standing, held)
+        }
+
         /// The record and members of `account`, for one of its members
-        /// or the account itself.
+        /// or the account itself. Everybody else is refused in the
+        /// sentence of their own state (`Standing::people_only`); whoever
+        /// is not signed in before anything of the account is read.
         fn as_member(&self, account: AccountNumber) -> Answer<(Record, MemberSet, u8)> {
-            let user = self.user.ok_or_else(|| NOT_MEMBER.to_string())?;
-            let record = read::controlling(account).ok_or_else(|| NOT_MEMBER.to_string())?;
-            let set = read::set_of(&record);
-            let level = set.level_of(user);
-            if level == NONE && user != account {
-                return Err(NOT_MEMBER.into());
+            if self.user.is_none() {
+                return Err(NO_SESSION.into());
             }
-            Ok((record, set, level))
+            let (standing, held) = self.seen(account);
+            standing.people_only()?;
+            held.ok_or_else(|| NO_RECORD.to_string())
         }
     }
 
@@ -549,15 +587,50 @@ mod service {
             Ok(level_word(if level == NONE && public { VIEW } else { level }).to_string())
         }
 
+        /// HOW WHOEVER ASKS STANDS TO `account`, as one word:
+        /// `no-session` (nobody is signed in: said before anything of the
+        /// account is looked at), `no-record` (this service holds no
+        /// record of it), `not-member` (it has one, which is not public,
+        /// and whoever asks is not one of its people), `public` (it is
+        /// public and whoever asks is not one of its people: `record`
+        /// answers without them), `member` (one of its people, or the
+        /// account: `record` answers in full).
+        ///
+        /// Never refused. It is how a reader tells WHY `record`, or what
+        /// is for an account's people, was refused or came without the
+        /// people: by this value, and not by the words of a refusal.
+        fn standing(&self, account: AccountNumber) -> Answer<String> {
+            let standing = match self.user {
+                None => Standing::NoSession,
+                Some(_) => self.seen(account).0,
+            };
+            Ok(standing.word().to_string())
+        }
+
+        /// How whoever asks stands to the open proposal `id`: `no-session`,
+        /// `member` (one of the people of its account, or the account:
+        /// `proposal` answers), or `not-member`, which is said of a
+        /// proposal that is not open as well: nobody is told whether a
+        /// proposal they are not shown exists. Never refused.
+        fn proposalStanding(&self, id: u64) -> Answer<String> {
+            let standing = match (self.user, read::proposal(id)) {
+                (None, _) => Standing::NoSession,
+                (Some(_), Some(proposal)) if self.seen(proposal.account).0 == Standing::Member => {
+                    Standing::Member
+                }
+                (Some(_), _) => Standing::NotMember,
+            };
+            Ok(standing.word().to_string())
+        }
+
         /// Who controls `account`.
         fn record(&self, account: AccountNumber) -> Answer<RecordView> {
-            let record = read::controlling(account).ok_or_else(|| NOT_MEMBER.to_string())?;
-            let set = read::set_of(&record);
-            let level = self.user.map_or(NONE, |user| set.level_of(user));
-            let member = level != NONE || self.user == Some(account);
-            if !member && !record.public {
-                return Err(NOT_MEMBER.into());
-            }
+            let (standing, held) = self.seen(account);
+            // In full to its people; without them where it is public, to
+            // anybody; otherwise refused, in the sentence of the state.
+            let member =
+                standing.record(held.as_ref().is_some_and(|(record, ..)| record.public))?;
+            let (record, set, level) = held.ok_or_else(|| NO_RECORD.to_string())?;
             Ok(RecordView {
                 account,
                 status: "ok".into(),
@@ -659,10 +732,17 @@ mod service {
                 .collect())
         }
 
-        /// One open proposal, for a member of its account.
+        /// One open proposal, for a member of its account. Nobody else
+        /// is told whether there is one: whoever is not signed in is
+        /// refused first, and a proposal that is not open is refused in
+        /// the words for one whose account the asker is no member of.
         fn proposal(&self, id: u64) -> Answer<ProposalView> {
+            if self.user.is_none() {
+                return Err(NO_SESSION.into());
+            }
             let proposal = read::proposal(id).ok_or_else(|| NOT_MEMBER.to_string())?;
-            self.as_member(proposal.account)?;
+            self.as_member(proposal.account)
+                .map_err(|_| NOT_MEMBER.to_string())?;
             Ok(proposal_view(&proposal, now()))
         }
 
