@@ -1302,8 +1302,7 @@ mod service {
             "permission denied: serveSys only callable by http-server service",
         );
 
-        None.or_else(|| serve_graphql(&request, crate::rpc::Query { user }))
-            .or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_pql(&request, &crate::rpc::Query { user }))
             // The service's page, kept in Files (`site-store = "files"`):
             // asked of `r-ipfs` where that is installed.
             .or_else(|| {
