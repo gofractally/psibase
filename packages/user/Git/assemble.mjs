@@ -1,15 +1,16 @@
 // Assemble the Git site, native client plugin and both on-chain components.
+import { createHash } from "node:crypto";
 import {
-  cp,
   copyFile,
-  readFile,
+  cp,
   mkdir,
+  readFile,
   readdir,
   writeFile,
 } from "node:fs/promises";
-import { createHash } from "node:crypto";
-import { resolve, dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
 const base = dirname(fileURLToPath(import.meta.url));
 const [plugin, services, dest] = process.argv.slice(2);
 if (!plugin || !services || !dest)
@@ -17,39 +18,65 @@ if (!plugin || !services || !dest)
     "node assemble.mjs git_client_plugin.wasm SERVICE_BUILD NEW_DIRECTORY",
   );
 const out = resolve(dest);
-await mkdir(out, { recursive: true });
-if ((await readdir(out)).length) throw Error("Use an empty output directory.");
-for (const p of [
-  "psibase.json",
-  "profile.json",
-  "site",
-  "appstore",
-  "terms-of-service.md",
-])
-  await cp(join(base, p), join(out, p), { recursive: true });
-for (const p of ["client", "server", "schema"]) await mkdir(join(out, p));
-for (const [src, dst] of [
-  [plugin, "client/client-plugin.wasm"],
-  [join(services, "git.wasm"), "server/git.wasm"],
-  [join(services, "r-git.wasm"), "server/git+1.wasm"],
-]) {
-  // Service modules target psinode, including its wide arithmetic instructions.
-  // The client plugin must additionally validate in an ordinary browser.
+const config = JSON.parse(await readFile(join(base, "psibase.json"), "utf8"));
+const roles = [
+  ["git", "service", "", ["registerKey", "revokeKey", "getKey", "getKeys"]],
+  ["r-git", "query", "+1", ["serveSys"]],
+];
+const encoded = (value) => JSON.stringify(value) + "\n";
+const record = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+if (
+  config.account !== "git" ||
+  !record(config.code) ||
+  Object.keys(config.code).length !== roles.length
+)
+  throw Error("Expected Git service and query roles in psibase.json.");
+
+// Read each input once. The bytes checked here are the bytes we publish.
+async function wasm(src, client = false) {
   const bytes = await readFile(src);
+  // Services target psinode's wide arithmetic instructions. The client
+  // must additionally validate in an ordinary browser.
   if (
     !bytes.subarray(0, 8).equals(Buffer.from("0061736d01000000", "hex")) ||
-    (dst.startsWith("client/") && !WebAssembly.validate(bytes))
+    (client && !WebAssembly.validate(bytes))
   )
     throw Error("Invalid Wasm input " + src);
-  await copyFile(src, join(out, dst));
+  return bytes;
 }
-for (const [src, dst] of [
-  ["git.schema.json", "git.json"],
-  ["r-git.schema.json", "git+1.json"],
-  ["r-git.query.graphql", "schema.graphql"],
-])
-  await copyFile(join(services, src), join(out, "schema", dst));
-const config = JSON.parse(await readFile(join(base, "psibase.json"), "utf8"));
+const artifacts = new Map([
+  ["client/client-plugin.wasm", await wasm(plugin, true)],
+  [
+    "schema/schema.graphql",
+    await readFile(join(services, "r-git.query.graphql")),
+  ],
+]);
+for (const [crate, role, suffix, actions] of roles) {
+  const account = config.account + suffix;
+  const path = "server/" + role;
+  if (config.code[path + ".wasm"] !== suffix)
+    throw Error("Invalid Git account mapping for " + role);
+  const raw = await readFile(join(services, crate + ".schema.json"));
+  const schema = JSON.parse(raw.toString("utf8"));
+  if (schema?.service !== account || !record(schema.actions))
+    throw Error("Expected the service schema for " + account);
+  for (const action of actions)
+    if (!record(schema.actions[action]?.params))
+      throw Error("Missing or invalid " + account + " action " + action);
+  // Files deploys each server role with its adjacent compact schema. Keep
+  // the compiler's original account-named schemas for API discovery too.
+  artifacts.set(path + ".wasm", await wasm(join(services, crate + ".wasm")));
+  artifacts.set(path + ".schema.json", encoded(schema));
+  artifacts.set("schema/" + account + ".json", raw);
+}
+await mkdir(out, { recursive: true });
+if ((await readdir(out)).length) throw Error("Use an empty output directory.");
+for (const p of ["profile.json", "site", "appstore", "terms-of-service.md"])
+  await cp(join(base, p), join(out, p), { recursive: true });
+await writeFile(join(out, "psibase.json"), encoded(config));
+for (const p of ["client", "server", "schema"]) await mkdir(join(out, p));
+for (const [path, bytes] of artifacts) await writeFile(join(out, path), bytes);
 await writeFile(join(out, "site/_csp"), config.site["content-policy"]);
 await copyFile(join(base, "appstore/img/icon.svg"), join(out, "site/icon.svg"));
 for (const module of ["files", "git", "git-diff", "git-exchange", "git-store"])

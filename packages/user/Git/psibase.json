@@ -7,5 +7,9 @@
   "dependencies": {
     "vault": {"reason":"Review and sign a Git commit or tag with a dedicated account key."},
     "home": {"reason":"Bind local repositories and grants to your signed-in account."}
+  },
+  "code": {
+    "server/service.wasm": "",
+    "server/query.wasm": "+1"
   }
 }

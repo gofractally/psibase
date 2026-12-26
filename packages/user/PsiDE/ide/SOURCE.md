@@ -139,3 +139,21 @@ git diff -- source-setup.json
 ```
 
 For a native-only refresh, expect only the `bin/clpsi` length and digest to change. Review any other differences before including the manifest in the release. Keep native tools and development SDKs containing absolute build paths private.
+
+## Reproduce the hosted PsiDE folder
+
+With the matching runtime inputs installed, use Node 22.22.2 with Brotli 1.2.0.
+Choose a new directory outside the checkout and run the command from this folder.
+
+```sh
+node assemble.mjs /path/to/new/pside --release
+```
+
+This checks the Web, C++, Rust and Cargo profiles, includes both toolchains, builds
+the offline manifest from the decoded files, and then encodes the larger SDK assets
+for Files. Compare the resulting folder ID with the version in the App Store. Discard
+the output if assembly fails. The uncompressed development option is `--with-tools`.
+
+This step reproduces the hosted package from pinned inputs. The compiler binaries,
+libraries, CLI and client plugin remain bootstrap inputs. Rebuilding them from
+their sources is a separate requirement for a self-hosting SDK.

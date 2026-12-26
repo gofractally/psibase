@@ -77,10 +77,13 @@ cargo build --locked --release --target wasm32-wasip1 -p git-client-plugin -p gi
 WASM="$CARGO_TARGET_DIR/wasm32-wasip1/release"
 node Git/assemble.mjs "$WASM/git_client_plugin.wasm" "$WASM" /path/to/new/git
 node Github/assemble.mjs "$WASM/github_client_plugin.wasm" /path/to/new/github
+node --test Git/test/assemble.mjs
 node Git/service/test-chain.mjs
 node Git/test/exchange.mjs /path/to/clpsi /path/to/new/git /path/to/pside
 node Git/test/offline.mjs /path/to/new/git
 node Git/test/home-offline.mjs /path/to/new/git Home/ui/dist
 ```
+
+The Git assembler writes a Files-ready folder. The manifest maps `server/service.wasm` to `git` and `server/query.wasm` to `git+1`. Each module has an adjacent `.schema.json` file. The original compiler schemas and GraphQL document remain in `schema/` for API discovery.
 
 Release the updated Home, Supervisor and Vault together with the two apps and the PsiDE plugin. Include Vault's Git signing page, its content policy, and the updated native Vault Wasm. Git and GitHub need Home listings for normal launch and permission management. Local development tests use an isolated account and do not enroll a GitHub key. For the optional browser test pass the release directory containing both git and pside and a one-commit P-256 SSH-signed checkout on branch `vault-interop` with a README.md. See [test/browser.mjs](test/browser.mjs).

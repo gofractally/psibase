@@ -218,3 +218,21 @@ footer {
     flex-basis: 130px;
   }
 }
+dialog {
+  width: min(27rem, 92vw);
+  padding: 1.4rem;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 20px 64px #12284030;
+}
+dialog::backdrop {
+  background: #12284073;
+}
+dialog p {
+  margin: 0.75rem 0 1.4rem;
+}
+dialog .actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

@@ -74,6 +74,24 @@ async function run(ctx, fn) {
     }
   }
 }
+// Home sandboxes the app without native modal permission. Keep review
+// outside the inert content and bind it to the current account session.
+const review = $("review");
+$("cancel").onclick = () => review.close("cancel");
+$("proceed").onclick = () => review.close("approve");
+async function confirmChange(ctx, action, repo, detail) {
+  check(ctx);
+  $("review-title").textContent = action + (action === "Disconnect" ? " " : " for ") + repo + "?";
+  $("review-detail").textContent = detail;
+  $("proceed").textContent = action;
+  review.returnValue = "";
+  review.showModal();
+  await new Promise((resolve) =>
+    review.addEventListener("close", resolve, { once: true }),
+  );
+  check(ctx);
+  return review.returnValue === "approve";
+}
 function button(ctx, label, action, cls) {
   const b = element("button", label, cls);
   b.onclick = () => run(ctx, action);
@@ -146,11 +164,12 @@ async function list(ctx) {
         "Disconnect",
         async () => {
           if (
-            !confirm(
-              "Remove " +
-                repo +
-                " from Vault on this device and revoke all app access? The token will remain valid on GitHub.",
-            )
+            !(await confirmChange(
+              ctx,
+              "Disconnect",
+              repo,
+              "Remove this credential from Vault on this device and revoke access for all apps. The token will stay valid on GitHub.",
+            ))
           )
             return;
           await call(ctx, "disconnect", { repo });
@@ -228,9 +247,12 @@ $("connect").onclick = () =>
     if (!repo) return;
     if (
       ctx.repos.some((r) => r.repo === repo) &&
-      !confirm(
-        "Replacing this repository’s token removes all app grants. Continue?",
-      )
+      !(await confirmChange(
+        ctx,
+        "Replace token",
+        repo,
+        "Replacing this token removes every app’s access to the repository. You can grant access again after saving the new token.",
+      ))
     )
       return;
     say("Enter your fine-grained token only in Vault.");
@@ -261,6 +283,8 @@ plugin.onState((state) => {
   )
     return;
   current = undefined;
+  if (review.open) review.close("cancel");
+  $("review-title").textContent = $("review-detail").textContent = "";
   $("content").hidden = $("back").hidden = $("approval").hidden = true;
   $("connection").hidden =
     $("scope-select").disabled =

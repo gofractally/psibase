@@ -56,7 +56,10 @@ for (const engine of ["chromium", "webkit"]) {
     });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    page.on("dialog", (d) => d.accept());
+    page.on("dialog", (d) => {
+      errors.push("Native dialogs are unavailable in Home");
+      void d.dismiss();
+    });
     page.setDefaultTimeout(5000);
     await page.route("**/*", async (r) => {
       const { origin, pathname } = new URL(r.request().url());
@@ -106,8 +109,24 @@ for (const engine of ["chromium", "webkit"]) {
     await card.getByText("Revoke").click();
     await card.locator(".grant").waitFor({ state: "detached" });
     await card.getByText("Disconnect").click();
+    await el("review").waitFor();
+    assert.match(await el("review-title").innerText(), /studio\/tickets/);
+    await el("cancel").click();
+    await el("review").waitFor({ state: "hidden" });
+    assert(await card.isVisible());
+    await card.getByText("Disconnect").click();
+    await el("proceed").click();
     await card.waitFor({ state: "detached" });
+    await el("repo").fill("studio/maps");
+    await el("connect").click();
+    await el("review").waitFor();
+    assert.match(await el("review-title").innerText(), /studio\/maps/);
+    await page.keyboard.press("Escape");
+    await el("review").waitFor({ state: "hidden" });
+    await el("connect").click();
+    await el("review").waitFor();
     await page.evaluate(() => window.switchAccount());
+    await el("review").waitFor({ state: "hidden" });
     await el("empty").waitFor();
     assert.equal(await page.locator("article").count(), 0);
     assert.deepEqual(errors, []);
