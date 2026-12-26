@@ -164,6 +164,29 @@ namespace
       return {};
    }
 
+   // The trace of `verifySys` of `service`, wherever it is in the trace.
+   const ActionTrace* verifyTrace(const ActionTrace& action, AccountNumber service)
+   {
+      if (action.action.service == service && action.action.method == MethodNumber{"verifySys"})
+         return &action;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = verifyTrace(*below, service))
+               return found;
+      return nullptr;
+   }
+   // What `verifySys` of `service` returned, as hex; "<not run>" if the
+   // trace has no such action.
+   std::string answerOf(const TransactionTrace& trace, AccountNumber service)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* found = verifyTrace(action, service))
+            return toHex(std::span<const unsigned char>{
+                reinterpret_cast<const unsigned char*>(found->rawRetval.data()),
+                found->rawRetval.size()});
+      return "<not run>";
+   }
+
    struct Tally
    {
       std::size_t cases        = 0;
@@ -212,7 +235,14 @@ namespace
              .rawData = psio::to_pssz(args),
          }}));
          if (!trace.error)
+         {
+            // A verifier accepts by answering `true`, the one byte 01, and by
+            // nothing else: one that returned nothing, or anything else, has
+            // not accepted, and whoever asked it does not go on
+            // (doc/consensus/claims-build.md, 3.2 and 3.3).
+            REQUIRE(answerOf(trace, service) == "01");
             return {};
+         }
          REQUIRE(!trace.error->empty());
          // Anything but the verifier's own refusal is a fault of this test:
          // a service's abort (cause 0), and of this verifier.

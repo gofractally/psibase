@@ -7,12 +7,13 @@
 using namespace psibase;
 using namespace TestService;
 
-void VerifyMirror::verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof)
+bool VerifyMirror::verifySys(Checksum256 transactionHash, Claim claim, std::vector<char> proof)
 {
    check(!claim.rawData.empty(), "VerifyMirror: an empty claim proves nothing");
    check(proof.size() == claim.rawData.size() &&
              std::equal(proof.begin(), proof.end(), claim.rawData.rbegin()),
          "VerifyMirror: the proof is not the claim's bytes in reverse order");
+   return true;
 }
 
 #ifndef PSIBASE_GENERATE_SCHEMA
