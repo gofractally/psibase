@@ -85,13 +85,19 @@ stored, so that no block can lead to an account that verify mode cannot run:
      version than 0 or 1 is refused with the text. So is a state whose consensus names one,
      where the node builds that database from a state.
 
-- A SNAPSHOT is the one way rows come into a node that are not looked at one by one: its rows
-  are stored as the file has them. What holds them there: the rows must hash to the state
-  checksum the producers signed; the code rows of the state that have the flag must be exactly
-  the verify services its consensus names (`Auth services in chain state do not match block
-  header`); and those services go through place 4. So a snapshot that holds a flagged row of
-  another version than 0 or 1 is refused when it is loaded. This is read from the code of the
-  loader; no test loads such a snapshot. Behind it stands the refusal of verify mode, below.
+- A SNAPSHOT brings rows into a node that are not looked at one by one: they are stored as
+  they come. What holds them:
+  - The rows must hash to the state checksum the producers signed, and the verify services
+    the state's consensus names go through place 4 where the node builds the database of the
+    verify services (from the state, or header by header).
+  - A snapshot FILE is held further: the code rows of its state that have the flag must be
+    exactly the verify services its consensus names (`Auth services in chain state do not
+    match block header`). So a file that holds a flagged row of another version than 0 or 1
+    is refused when it is loaded.
+  - A snapshot from a PEER has no such comparison. A flagged row that the consensus does not
+    name is stored, if the signed checksum covers it, and for that row the refusal of verify
+    mode, below, is the lock that is live.
+  - This is read from the code of the two loaders; no test loads such a snapshot.
 - IS A HEADER'S LIST OF VERIFY SERVICES CHECKED AGAINST THE STORED CODE WHEN ITS BLOCK IS RUN?
   Yes, through the block's id. A node that runs a block takes no list from the header: it makes
   the list from the code rows of its own state that have the flag, and the id of the block it
@@ -108,9 +114,9 @@ stored, so that no block can lead to an account that verify mode cannot run:
 - VERIFY MODE itself still refuses to run an account whose code row is of version 2, with
   `service account NAME cannot be used in verify mode: its code version admits tail calls`
   (after the check that the account is flagged for verify mode, which has the text it had). No
-  block, header or delta leads there, nor a snapshot the loader takes. It is the last lock, and
-  the one that is live for a row that came into a database in any other way; the test reaches
-  it by writing the row into the database directly. The check is on the account's row, which is
+  block, header or delta leads there, nor a snapshot file that is taken. It is the last lock,
+  and the one that is live for a row that came into a database in any other way (a snapshot
+  from a peer, above); the test reaches it by writing the row into the database directly. The check is on the account's row, which is
   where the node finds the code to run. A way to pick the code that checks a claim by anything
   else than that row (there is none in this tree) has to hold the same there.
 
