@@ -194,10 +194,12 @@ pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
     )
 }
 
-/// WHETHER CODE NAMED BY ITS ID CAN BE ADMITTED UNDER A SET OF LIMITS AT
-/// ALL: the first stage of admission, which reads the limits and no byte
-/// of any module (`psizam::admission::check_configuration`), by the rules
-/// of code version 0, which every code named by its id is judged by. It
+/// WHAT THE FIRST STAGE OF ADMISSION SAYS OF A SET OF LIMITS, FOR CODE
+/// NAMED BY ITS ID: the stage that reads the limits and no byte of any
+/// module (`psizam::admission::check_configuration`), by the rules of
+/// code version 0, which every code named by its id is judged by. (It is
+/// not all that limits can refuse a code for: the later stages hold a
+/// module's declarations to the limits, and read the module.) It
 /// says that `max_pages` is at most the 65,536 pages a memory of 32-bit
 /// addresses has, and that `max_stack_bytes` fits a signed 32-bit number
 /// (which [`check_stack_setting`] says already, and more). A block's write

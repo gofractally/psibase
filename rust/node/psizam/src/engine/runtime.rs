@@ -1546,6 +1546,37 @@ mod tests {
 
     const PAGE: usize = 65536;
 
+    /// THE ENGINE'S ENTRY POINTS ARE ADMISSION'S, WITH THE SAME TYPES. An
+    /// entry point's type is written twice: here ([`EntryPoint::params`],
+    /// what the engine enters a module with) and in admission's table
+    /// (what a module's export of that name is held to, and what the
+    /// least stack of an entry is derived from:
+    /// `admission::least_stack_of_entry`). Admission's is the definition;
+    /// this holds the engine's to it, name by name, so that the stack an
+    /// entry is said to cost is that of the function the engine enters.
+    #[test]
+    fn the_engines_entry_points_are_admissions() {
+        const I32: u8 = 0x7f;
+        const I64: u8 = 0x7e;
+        for entry in EntryPoint::ALL {
+            let name = entry.name();
+            let (params, results) =
+                crate::admission::entry_type(name).unwrap_or_else(|| panic!("{name}"));
+            let own: Vec<u8> = entry
+                .params()
+                .iter()
+                .map(|wide| if *wide { I64 } else { I32 })
+                .collect();
+            assert_eq!(params, own, "{name}");
+            let returns: &[u8] = if entry.returns() { &[I32] } else { &[] };
+            assert_eq!(results, returns, "{name}");
+            assert!(
+                crate::admission::least_stack_of_entry(name).is_some(),
+                "{name}"
+            );
+        }
+    }
+
     /// A GRANT THE HOST THEN DOES NOT MAP IS NOT OWED
     /// (doc/consensus/claims-build.md, 4.1, "Memory", "At the grow
     /// itself"). The gate takes the price of a grow when it grants it,

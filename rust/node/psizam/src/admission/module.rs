@@ -54,6 +54,25 @@ pub(crate) fn size_for_type(ty: u8) -> u32 {
     }
 }
 
+/// `max_func_local_bytes_checker` over a function's parameters
+/// (parser.hpp:112): the bytes they take of the stack, held to `limit` as
+/// each is added. What the count of a body's locals and operands starts
+/// from.
+pub(crate) fn param_bytes(params: &[u8], limit: u32) -> R<u32> {
+    let mut local_bytes: u32 = 0;
+    if policy::COUNT_PARAMS {
+        for &param in params {
+            let bytes = size_for_type(param);
+            local_bytes = local_bytes.wrapping_add(bytes);
+            check(
+                local_bytes <= limit && local_bytes >= bytes,
+                "local variable limit exceeded",
+            )?;
+        }
+    }
+    Ok(local_bytes)
+}
+
 /// The value types the parser accepts in a function type's parameters, a
 /// global and a local: exnref only with exception handling, which is off.
 fn is_value_type(ty: u8) -> bool {
@@ -1142,17 +1161,7 @@ impl<'a, 'o> Parser<'a, 'o> {
             .ok_or_else(|| Fail::Other("vector".into()))?;
         // `max_func_local_bytes_checker` (parser.hpp:112)
         let limit = self.options.max_func_local_bytes;
-        let mut local_bytes: u32 = 0;
-        if policy::COUNT_PARAMS {
-            for &param in &ft.params {
-                let bytes = size_for_type(param);
-                local_bytes = local_bytes.wrapping_add(bytes);
-                check(
-                    local_bytes <= limit && local_bytes >= bytes,
-                    "local variable limit exceeded",
-                )?;
-            }
-        }
+        let mut local_bytes = param_bytes(&ft.params, limit)?;
         let mut locals = Vec::new();
         for _ in 0..local_cnt {
             let count = code.varuint32()?;

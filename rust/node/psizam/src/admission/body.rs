@@ -245,9 +245,40 @@ struct Validator<'a, 'm, 'w> {
     results: &'m [u8],
 }
 
+/// THE FIXED PART OF A FUNCTION'S COST OF THE STACK: what
+/// `byte_stack_usage` adds to the bytes of the function's parameters,
+/// locals and operands (parser.hpp:3331). Every function costs it,
+/// whatever it holds. The one place the figure is written.
+const FRAME_BYTES: u32 = 16;
+
+/// `byte_stack_usage` (parser.hpp:3331) of a function whose parameters,
+/// locals and operands take `most` bytes at their most: that, and the
+/// fixed part.
+fn byte_stack_usage(most: u32) -> R<u32> {
+    let usage = u64::from(most);
+    check(
+        usage <= u64::from(u32::MAX - FRAME_BYTES),
+        "function stack usage exceeds byte metadata limit",
+    )?;
+    Ok((usage + u64::from(FRAME_BYTES)) as u32)
+}
+
+/// THE LEAST A FUNCTION WITH THESE PARAMETERS COSTS OF THE STACK: the
+/// `byte_stack_usage` of one with no local and no operand, by the steps
+/// the accounting of every body goes through. The parameters are counted
+/// as `parse_function_body` counts them; the count of a body's operands
+/// starts from there and its most is never under it ([`OpStack::new`]);
+/// the fixed part is added. So no function of this type costs less,
+/// whatever its body is.
+pub(crate) fn least_stack_cost(params: &[u8]) -> R<u32> {
+    let counted = super::module::param_bytes(params, u32::MAX)?;
+    byte_stack_usage(OpStack::new(counted, u32::MAX).max)
+}
+
 /// Validates `body` (of a function of type `ft`) and returns its
 /// `byte_stack_usage`: the most bytes its parameters, locals and operand
-/// stack take, plus 16. The caller calls the writer's `emit_epilogue`.
+/// stack take, plus the fixed part of every function ([`FRAME_BYTES`]).
+/// The caller calls the writer's `emit_epilogue`.
 pub(crate) fn validate<'a, 'm>(
     module: &'m Module<'a>,
     options: &'m VmOptions,
@@ -288,14 +319,9 @@ pub(crate) fn validate<'a, 'm>(
     };
     validator.run(body.size as usize)?;
 
-    // parser.hpp:3331
-    let usage = u64::from(validator.op_stack.max);
-    check(
-        usage <= u64::from(u32::MAX) - 16,
-        "function stack usage exceeds byte metadata limit",
-    )?;
+    let usage = byte_stack_usage(validator.op_stack.max)?;
     check(validator.pc_stack.is_empty(), "function body too long")?;
-    Ok((usage + 16) as u32)
+    Ok(usage)
 }
 
 impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {

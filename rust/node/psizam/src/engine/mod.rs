@@ -47,7 +47,7 @@ pub use config::{
     SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
     WASMTIME_REVISION,
 };
-pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
+pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind, STACK_OVERFLOW};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};
 pub use native_stack::{in_wasm_call, run_on_native_stack};
 pub use runtime::{

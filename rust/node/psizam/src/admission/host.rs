@@ -243,6 +243,30 @@ const KNOWN: &[EntryPoint] = &[
     },
 ];
 
+/// THE LEAST AN ENTRY POINT COSTS OF THE STACK, by the stack rule: what a
+/// function of its type costs with no local and no operand
+/// (`body::least_stack_cost`). The type is the one [`KNOWN`] gives the
+/// name, which a module's export of that name is held to
+/// ([`entry_points`]): THE ONE DEFINITION OF AN ENTRY POINT'S TYPE that
+/// the stack rule reads. The node enters code by these functions, with
+/// the parameters it fixes, so with less stack than this no code is
+/// entered by that entry point, whatever the code is. `None`: no entry
+/// point has this name.
+pub fn least_stack_of_entry(name: &str) -> Option<u32> {
+    let (params, _) = entry_type(name)?;
+    super::body::least_stack_cost(params).ok()
+}
+
+/// The type of an entry point as [`KNOWN`] has it: its parameters and its
+/// results, each the byte of a value type (0x7f an `i32`, 0x7e an `i64`).
+/// `None`: no entry point has this name.
+pub fn entry_type(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+    KNOWN
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| (entry.params, entry.results))
+}
+
 /// `nativeEntryPoints(module)`
 pub(crate) fn entry_points(module: &Module<'_>) -> Result<EntryPoints, String> {
     let mut result = EntryPoints::default();

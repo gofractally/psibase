@@ -752,7 +752,7 @@ pub fn validate_delta_commit_signature(
 /// Such a node loads no code of a claim and runs none. Every rule that
 /// reads only the transaction and the chain's rows
 /// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a, B2 and B2a to
-/// B2c, then V1 to V3 of each claim) is asked of each transaction there
+/// B2d, then V1 to V3 of each claim) is asked of each transaction there
 /// too, by `check_before_runs`; what loading a claim's code says (V4, the
 /// pages it is made with) and what a run of it says are not. For a block with
 /// its proofs section the count of a transaction's proofs against its
@@ -807,12 +807,13 @@ pub fn validate_transaction_signatures(
         // OF A CLAIM AND RUNS NONE. What reads only the transaction and
         // the chain's rows is asked as on every node, of every transaction
         // of the block (the next is not let off by this one passing): the
-        // budget the transaction states, the block it names, what the
-        // chain's limits for proofs refuse whatever the code is (the
+        // budget the transaction states, the block it names, the
+        // refusals that read only the chain's limits for proofs (the
         // stack setting, the room for a code, the first stage of
-        // admission) and that each claim names code the chain holds. What
-        // loading the code says (V4, the pages it is made with) and what
-        // a run of it says are the producers' word here.
+        // admission, the stack of the entry) and that each claim names
+        // code the chain holds. What loading the code says (V4, the pages
+        // it is made with) and what a run of it says are the producers'
+        // word here.
         if !system_context.verifies_transaction_proofs() {
             verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;

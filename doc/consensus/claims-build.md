@@ -4082,9 +4082,10 @@ one with no claim. In this order, the first that fails refusing the transaction:
 | B0 | every other: the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
 | B0a | it has as many proofs as claims | `proofs and claims must have same size` |
 | B2 | `n * setup` is at most `gas`, with `n` the number of claims and `gas` the stated gas under the pair of 4.2 (`run_limit`; the product is taken in more than 64 bits) | `the budget is under the setup of its claims` |
-| B2a | the chain's limits for proofs hold a stack the engine allows: `max_stack_bytes` is at most 16 MiB (below, "B2a to B2c") | `max_stack_bytes is larger than the wasmtime engine's native stack allows` |
+| B2a | the chain's limits for proofs hold a stack the engine allows: `max_stack_bytes` is at most 16 MiB (below, "B2a to B2d") | `max_stack_bytes is larger than the wasmtime engine's native stack allows` |
 | B2b | the chain's limits for proofs have room for the code a claim names: `numExecutionMemories` is at least 1 | `exceeded maximum number of running services` |
-| B2c | code can be admitted under the chain's limits for proofs at all: `max_pages` is at most 65,536 | `native WASM policy exceeds memory32 page limit` |
+| B2c | the first stage of admission takes the chain's limits for proofs: `max_pages` is at most 65,536 | `native WASM policy exceeds memory32 page limit` |
+| B2d | the chain's limits for proofs hold the stack the entry of a claim's code costs at the least: `max_stack_bytes` is at least 48 | `stack overflow` |
 | B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
 | B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
 
@@ -4118,19 +4119,23 @@ node asks them is below ("What a check costs a node").
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
-- **B2a to B2c are of the chain's limits for proofs, not of the transaction** (BUILT in
+- **B2a to B2d are of the chain's limits for proofs, not of the transaction** (BUILT in
   the Rust node, asked in `before_runs`: `execution_context::check_stack_setting`,
   `transaction_context::check_room_for_claimed_code`,
-  `execution_context::check_limits_admit_code_by_id`; the rows `a stack over the
-  ceiling`, `room for no code` and `more pages than a memory has` of 25a). They are what
-  the path that loads and runs a claim's code refuses FOR THOSE LIMITS ALONE, whatever
-  the code is. Each reads one row (the limits for proofs; the default where there is
-  none) and constants of the node, and no byte of any code. They are asked once for a
-  transaction with claims, after B2 and before V1 of its first claim, in this order, by
-  every kind of node, each by the function the loading path asks with and so in its
-  words; a transaction with no claim is not asked them (B1 ends the check). A row that
-  does not decode refuses where it is read, as `row does not decode:` and the reader's
-  words (`limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`).
+  `execution_context::check_limits_admit_code_by_id`,
+  `transaction_context::check_stack_enters_claimed_code`; the rows `a stack over the
+  ceiling`, `room for no code`, `more pages than a memory has`, `no stack` and `a stack
+  one byte short of the entry` of 25a). They are the refusals of the path that loads and
+  runs a claim's code that READ ONLY THOSE LIMITS: one row (the limits for proofs; the
+  default where there is none) and constants of the node, and no byte of any code. They
+  are asked once for a transaction with claims, after B2 and before V1 of its first
+  claim, IN THE ORDER B2a, B2b, B2c, B2d, by every kind of node; a transaction with no
+  claim is not asked them (B1 ends the check). B2a to B2c are asked by the function the
+  loading path asks with and so in its words; B2d, which that path asks in the code the
+  engine compiles, by the accounting that code's figure comes from, in the words a run
+  ends with. A row that does not decode refuses where it is read, as `row does not
+  decode:` and the reader's words
+  (`limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`).
   - B2a. The engine's native stack is made for a `max_stack_bytes` of at most 16 MiB
     (`tail-calls.md`, section 5).
   - B2b. The check of a claim is an execution of its own, whose count of codes starts
@@ -4142,51 +4147,125 @@ node asks them is below ("What a check costs a node").
     addresses has at most 65,536 pages. (It also says that `max_stack_bytes` fits a
     signed 32-bit number, which B2a says already, and that the code version is known,
     which for code named by its id is always 0.)
-  - A block's write of a chain's limits is held to all three: the ceiling of
-    `max_stack_bytes`, the floor 1 of `numExecutionMemories`, the 65,536 pages
-    (`verify_wasm_config_row`, for a service's put and for a row of a state delta). So
-    B2a to B2c refuse only on a state that came in without that check, as one loaded
-    from a snapshot.
-  - As first built the node asked each of them only on the path that loads a code: the
-    stack setting where a code is about to be loaded (`ExecutionContext::new`), the room
-    where the run counts the code it enters (`TransactionContext::count_call`), the
+  - B2d. THE STACK RULE: a function costs of `max_stack_bytes` the bytes of its
+    parameters, locals and operands at their most, and a fixed part more that every
+    function costs (`byte_stack_usage`, in admission's accounting:
+    `psizam/src/admission/body.rs`; the fixed part is 16 bytes, `FRAME_BYTES`, written
+    there and nowhere else). It is entered only where the run has that much left; the
+    check is in the code the engine compiles, with the cost admission gave the
+    function, and its failure ends the run as `stack overflow`. THE ENTRY: the node
+    enters the code a claim names by `called`, with five parameters that the node
+    fixes, three of 64 bits and two of 32: 32 bytes. So no function of that type costs
+    less than 16 + 32 = 48, whatever its body is, and under limits for proofs with less
+    stack no claim's entry is entered: no claim is accepted, whatever its code.
+    - THE FLOOR IS THE LEAST COST OF A FUNCTION A RUN UNDER THE TABLE IS ENTERED BY AND
+      CAN END WELL THROUGH. It is derived, not written
+      (`transaction_context::stack_floor`): the entry points of the runs that read the
+      table, each asked of admission's accounting for what a function of its type costs
+      with no local and no operand (`psizam::admission::least_stack_of_entry`), the
+      least of them. The type of an entry point is taken from admission's table of
+      entry points (`psizam/src/admission/host.rs`, `KNOWN`), which a module's export
+      of that name is held to: THE ONE DEFINITION. (The engine has the types a second
+      time, to enter with; `the_engines_entry_points_are_admissions` holds them to
+      admission's, name by name.) No figure of the floor is written in the node.
+    - What the node enters BESIDES the entry does not lower the floor: the function a
+      module's start section names (16 at the least), its export `start` (24),
+      `psibase_alloc` for the entry's arguments (20). A run that enters them still has
+      to enter `called`.
+    - THE FLOOR IS EXACT, SEEN IN A RUN. Under limits for proofs with a stack of exactly
+      48 a claim is ACCEPTED, by a node that checks as by one that loads no code, where
+      its code costs no more: it accepts in the function its start section names (the
+      claim's action is the current one while a module starts, so `setRetval` there is
+      the claim's answer; 24), returns a constant from `psibase_alloc` (24), and has a
+      `called` with nothing but its parameters (48). With 47 the same claim is refused
+      by all (the rows `the stack of the entry and no more: a claim of the least code`
+      and `a stack one byte short of the entry: a claim of the least code` of 25a). So
+      the floor is neither too low nor too high, and FROM THE FLOOR UP EVERYTHING IS
+      THE CODE'S DOING: a code one of whose functions costs more than the limits hold is
+      refused by its run, where that function is entered, which is kind (iii) of the
+      list below and the producers' word on a node that loads no code.
+    - Under the floor, what the run of a claim would end with depends on the code: a
+      stack overflow where `called` is entered or before it, or, for a module with no
+      `psibase_alloc`, the words of line 25 of the list, or what a function that runs
+      before `called` aborts with. B2d is asked before any of it and says `stack
+      overflow` for all.
+  - A block's write of a chain's limits is held to all four: the ceiling of
+    `max_stack_bytes`, the floor 1 of `numExecutionMemories`, the 65,536 pages, the
+    floor of the stack (`verify_wasm_config_row`, for a service's put and for a row of a
+    state delta; the last in words of its own, `wasm configuration: max_stack_bytes is
+    N, under its floor of F`, by the function B2d asks with:
+    `transaction_context::check_stack_floor`). So B2a to B2d refuse only on a state that
+    came in without that check, as one loaded from a snapshot.
+  - THE FLOOR IS A FIGURE OF EACH TABLE, by the same function, and the write of either
+    row is held to its own (`limits_are_not_written_with_less_stack_than_an_entry_costs`,
+    and the rows of the wasm configuration in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`):
+    - the limits for PROOFS: 48. Every run under them is the check of a claim or a
+      service's question in the run mode `verify`, and is entered by `called`;
+    - the limits for SERVICES: 24. A transaction is entered by `processTransaction`,
+      which has two parameters of 32 bits: 16 + 8. `serve`, `recv` and `close` have the
+      same type, and `called`, by which an action outside a transaction and every call
+      of a service is entered, costs 48. Under limits for services with a stack of less
+      than 24 no transaction is entered, so none could run to mend them. With 24 to 47
+      a transaction's entry can be entered and no `called` can: the transaction service
+      runs as far as it calls no other service. What such a chain can still do is its
+      code's doing, kind (iii), and nothing is built for it.
+    No B2d is asked of the limits for services where a transaction is run: every kind
+    of node runs the transactions, so no two kinds part there.
+  - As first built the node asked each of B2a to B2c only on the path that loads a code:
+    the stack setting where a code is about to be loaded (`ExecutionContext::new`), the
+    room where the run counts the code it enters (`TransactionContext::count_call`), the
     pages where the code is admitted. So a node that loads no code of a claim asked
     none: on such a state a block with a claim was executed by that node, with the
     proofs section and without, and refused by a node that checks (SEEN SO for each, by
     the rows `a stack over the ceiling: a claim within its budget`, `room for no code:
     a claim within its budget`, `more pages than a memory has: a claim within its
     budget`). B2a was found by one reading, B2b by the next, and B2c by the listing
-    below, which was made so that no fourth is found the same way.
-  - The loading path asks all three still, by the same functions, of whatever limits a
-    code is loaded under. For the code a claim names they are the limits B2a to B2c
-    read, so none of the three refuses there: the count can refuse only a code that
-    code calls.
+    below, which was made so that no fourth is found the same way. The listing found
+    the fourth: B2d was asked by no function at all, and NO FLOOR HELD THE WRITE, so a
+    block could write limits for proofs with a stack under the floor, and from then on
+    a node that checks refused every transaction with a claim and a node that loads no
+    code executed it (SEEN SO, by the rows `no stack: a claim within its budget` and `a
+    stack one byte short of the entry: a claim within its budget`: applied, applied,
+    `stack overflow`). The floor at the write closes it for a state that blocks made,
+    and B2d for a state that came in unchecked.
+  - The loading path asks B2a to B2c still, by the same functions, of whatever limits a
+    code is loaded under, and the compiled code checks the stack at every function. For
+    the code a claim names they are the limits B2a to B2d read, so none of the four
+    refuses there for the limits alone: the count can refuse only a code that code
+    calls, and the stack only a function that costs more than the entry's least.
   - What moved with them, for a node that checks, on such a state:
     - a transaction whose claim names no code, or code the chain does not hold, is
-      refused by B2a, B2b or B2c, where it was refused by V1 to V3: the loading path
-      asks all three after V1 to V3 of the claim it loads;
-    - the order among the three is B2a, B2b, B2c. The loading path asks the room first,
-      then the stack, then the pages. So limits that fail B2a and B2b refuse in B2a's
-      words where they refused in B2b's (the row `all three`); the other pairs keep
-      their order;
+      refused by B2a to B2d, where it was refused by V1 to V3: the loading path asks
+      them after V1 to V3 of the claim it loads;
+    - the order is B2a, B2b, B2c, B2d. The loading path asks the room first, then the
+      stack setting, then the pages, and the stack of a function where the code runs.
+      So limits that fail B2a and B2b refuse in B2a's words where they refused in B2b's
+      (the row `all three`); the other pairs keep their order (limits that fail B2c and
+      B2d refuse in B2c's words: the row `more pages than a memory has and no stack`;
+      B2a and B2d cannot both fail);
     - B2c is asked before the stored bytes of a code are read. The loading path inflates
       them first, so a code whose stored bytes do not inflate (which no block can store)
       was refused in the inflating's words;
+    - under a stack below the floor a claim whose code would have said something of its
+      own before `called` (no `psibase_alloc`; an abort in a function that runs while
+      the module starts; a run over its budget there) is refused as `stack overflow`;
     - a transaction whose claims are all taken by their tokens (4.5), which loads no
-      code, is asked the three too. THIS HOLDS BY THE ORDER ONLY AND CANNOT BE SEEN IN A
+      code, is asked the four too. THIS HOLDS BY THE ORDER ONLY AND CANNOT BE SEEN IN A
       RUN: a token stands for a run only where this process made that run under these
       same limits (the token is made from the bytes of their row) and the run accepted,
-      and under limits that fail B2a, B2b or B2c the pre-check's run fails where the
-      code is counted or loaded. So no such token exists on such a state.
+      and under limits that fail B2a to B2d the pre-check's run fails where the code is
+      counted, loaded or entered. So no such token exists on such a state.
 - **What a node that checks can refuse before a claim's code runs: the whole list**
   (the Rust node; read from the code, top to bottom, from where `before_runs` returns to
   the first instruction of the code a claim names). Each line says what the refusal
   READS, which is what decides who asks it: (i) only the transaction and the chain's
   rows; (ii) a byte of the claim's code, or what loading it says; (iii) a run. EVERY (i)
-  IS ASKED BY EVERY KIND OF NODE, by the same function: in `before_runs`, or as V1 to
-  V3 of each claim. (ii) and (iii) are the producers' word on a node that loads no code
-  of a claim: the declared difference. Two more marks: NEVER, for a refusal the code
-  keeps and that cannot be reached after what was asked before it, with the reason;
+  IS ASKED BY EVERY KIND OF NODE: B2a to B2d and the read of the limits in
+  `before_runs`, V1 to V3 of each claim. (ii) and (iii) are the producers' word on a
+  node that loads no code of a claim: the declared difference. Two more marks: NEVER,
+  for a refusal the code keeps and that cannot be reached after what was asked before
+  it, with the reason;
   NODE, for one that is of the node and not of the chain (its threads, its memory, a
   failure of its database), which decides no block.
 
@@ -4197,7 +4276,7 @@ node asks them is below ("What a check costs a node").
   | 3 | the same: the check's context has applied a transaction | `Internal error: a block context used to verify signatures should not have any transactions applied.` | the context | NEVER on a context at the state of the start of the block, which every caller makes the check on |
   | 4 | the same: a remembered run used more than is left | `a run is over the budget`, `the runs together are over the budget` | what a run of this process used | (iii) |
   | 5 | `prepare`: the chain's settings (native table 7, `ConfigRow`) do not decode | `row does not decode:` and the reader's words | a row | NEVER: the check's context was started on this state (`check_active` asks that it was), and starting it reads that row by the same call. On such a state both kinds of node refuse the block there, before any transaction is looked at |
-  | 6 | `prepare`: the limits for proofs do not decode | the same | a row | (i): the read of B2a to B2c, in `before_runs` |
+  | 6 | `prepare`: the limits for proofs do not decode | the same | a row | (i): the read of B2a to B2d, in `before_runs` |
   | 7 | `exec_root_called`: V1 to V3 of the claim | 3.2's texts | the rows an id is bound by | (i): V1 to V3 |
   | 8 | `count_call`: no room for the code | `exceeded maximum number of running services` | the limits for proofs | (i): B2b. NEVER here for the code a claim names |
   | 9 | `get_execution_context`: the context has timed out | a timeout | the node's clock | NODE: a time limit of the node's own (a producer's `proof-timeout-ms`, the time a thread that answers requests is given); a block that is applied has none |
@@ -4217,7 +4296,8 @@ node asks them is below ("What a check costs a node").
   | 23 | the instance is made: a data or element segment lies outside its memory or table | the engine's words | the code | (ii) |
   | 24 | the same: the system gives the node no memory for it | (the node ends) | the host | NODE |
   | 25 | the code has no `psibase_alloc` for the claim's arguments | `no callable export named psibase_alloc` | the code | (ii) where the module has no start function and no export `start`; after one of those ran, (iii) |
-  | 26 | from here the module's code runs: the function its start section names, its export `start`, `psibase_alloc`, `called`. The first function entered costs more stack than `max_stack_bytes`; the first operator costs more than the gas the run was given | `stack overflow`; `a run is over the budget` | the code as it runs | (iii) |
+  | 26a | from here the module's code runs: the function its start section names, its export `start`, `psibase_alloc`, `called`. The limits for proofs hold less stack than `called` costs at the least, so the run cannot end well whatever the code is | `stack overflow`, or what the code says before `called` is reached | the limits for proofs | (i): B2d. NEVER here |
+  | 26b | the same, with the stack at that floor or above: a function that is entered costs more stack than the run has left; an operator costs more than the gas the run has left | `stack overflow`; `a run is over the budget` | the code as it runs | (iii) |
 
   - A failure of the node's database may come from any read above. It is NODE.
   - Lines 2 to 4 are entered only where a pre-check of this node left a token (4.5).
@@ -4230,18 +4310,20 @@ node asks them is below ("What a check costs a node").
     claim after `before_runs`. Both ask them of every claim they reach, so both refuse
     the block; the words differ where an earlier claim's run refuses first ("A block
     that both refuse may be refused in different WORDS", below).
-  - Line 26 and the stack. No floor holds a write of `max_stack_bytes`, and every
-    function costs at least 16 bytes of it. So limits for proofs with a stack under 16
-    are limits a block may write, and under them every claim is refused by a node that
-    checks, as `stack overflow`, whatever its code is. It is listed as (iii) all the
-    same, by what it reads: the refusal is made where the code's first function is
-    entered, with that function's own cost, and the same words refuse a code whose
-    first function costs more than a larger limit leaves. A node that loads no code
-    executes such a block (the row `no stack: a claim within its budget` of 25a). A
-    floor for the stack of the limits for proofs would be a rule of its own; none is
-    made here.
-  - What the list is for. Three times a rule that reads only the chain's rows was found
-    on the loading path, asked by no node that loads no code (B2a, B2b, B2c). The
+  - Lines 26a and 26b, and the stack. The check of a function's cost of the stack is
+    made where the function is entered, in the code the engine compiles, with that
+    function's own cost: by what it READS it is of the code as it runs, (iii). One part
+    of it reads the limits alone: the node enters a claim's code by `called`, whose
+    parameters it fixes, so the least that entry costs is a figure of the node, and
+    under limits that hold less the run of every claim fails whatever its code is.
+    That part is 26a, kind (i), asked by every kind of node as B2d and held at the
+    write of the limits ("B2a to B2d", above, with the derivation of the figure). What
+    is left is 26b: with the stack at the floor or above, whether a claim's functions
+    fit is its code's, and at exactly the floor one claim is accepted and another
+    refused (the rows `the stack of the entry and no more` of 25a).
+  - What the list is for. Four times a rule that reads only the chain's rows was found
+    on the path that loads and enters a code, asked by no node that loads no code (B2a,
+    B2b, B2c, and B2d, which no function of the node asked at all). The
     sentence "every rule that reads only the transaction and the chain's rows is asked
     by both" is to be checked against this list, line by line, and a change to the
     path that loads or enters a claim's code adds its line here.
@@ -4343,7 +4425,7 @@ node asks them is below ("What a check costs a node").
   is not run on to find out; the library's `claim_gas::settle`, which is handed what
   every run used, says `a run is over the budget` there). A claim its code refuses
   within what is left: that claim's refusal. The traces are of the claims whose code was
-  run, in their order; a refusal that is no run's (B0 to B2c, a claim a remembered run is
+  run, in their order; a refusal that is no run's (B0 to B2d, a claim a remembered run is
   over for) is a trace of its own with the text and no action.
 
 **A node that runs no code of a claim** (BUILT in the Rust node: `check_before_runs`,
@@ -4358,8 +4440,8 @@ node that joins from state deltas or from a snapshot runs no transaction of the 
 behind the state it starts from, and asks this of them as little as it asks anything
 else of them.) Those rules read no proof and no byte of a claim's code:
 
-- B1, or B0, B2 and B2a to B2c, with the table's texts, by the same function a node
-  that checks asks them with (`before_runs`). (B2a to B2c read the chain's limits for
+- B1, or B0, B2 and B2a to B2d, with the table's texts, by the same function a node
+  that checks asks them with (`before_runs`). (B2a to B2d read the chain's limits for
   proofs and constants of the node: a row, and no code);
 - B0a, where the block came with its proofs section. Of a transaction of such a block
   BOTH kinds of node ask it at the door, before B1 and B0
@@ -4396,14 +4478,14 @@ among what only a run can say. That said too much: the two things loading says n
 run, but they need the code LOADED, and such a node loads none. Found by the reading
 after. It then counted a third thing among what loading says, the stack setting of the
 limits for proofs, because the node looked at it where a code is loaded. That one reads
-a row and no code: it is B2a, asked by every kind. Found by the reading after that. Two
-more of the same kind were on the path that loads and enters a code, and are B2b and
-B2c: "What a node that checks can refuse before a claim's code runs", above, lists that
-path whole.)
+a row and no code: it is B2a, asked by every kind. Found by the reading after that.
+Three more of the same kind were on the path that loads and enters a code, and are B2b,
+B2c and B2d: "What a node that checks can refuse before a claim's code runs", above,
+lists that path whole.)
 
 - Such a node also takes a block that comes WITHOUT its proofs section. It then has the
   claims and nothing to count against them: a transaction with no claim is taken as one
-  with no proof (B1), and of a transaction with claims B0, B2, B2a to B2c and V1 to V3
+  with no proof (B1), and of a transaction with claims B0, B2, B2a to B2d and V1 to V3
   are asked and B0a is not.
 - So, given the same block with its proofs section, THE TWO KINDS OF NODE DIFFER IN
   WHAT LOADING A CLAIM'S CODE SAYS AND IN WHAT A RUN OF IT SAYS: a claim whose code is
@@ -4412,8 +4494,8 @@ path whole.)
   rule of the check that reads only the transaction and the chain's rows is asked by
   both: the list above ("What a node that checks can refuse before a claim's code
   runs") has every refusal of the checking node's path with what it reads, and each one
-  marked (i) there is B2a, B2b, B2c, the read of the limits, or V1 to V3. (B2a, B2b and
-  B2c were left out, one after the other, and are asked.) (A block without its proofs
+  marked (i) there is B2a, B2b, B2c, B2d, the read of the limits, or V1 to V3. (B2a to
+  B2d were left out, one after the other, and are asked.) (A block without its proofs
   section a node that checks does not take at all.)
   NO BLOCK THAT A NODE THAT CHECKS APPLIES IS REFUSED BY THIS ONE: each of its
   questions is one the checking node asks of the same transaction on the same state,
@@ -4424,7 +4506,8 @@ path whole.)
   version 2, and a block whose claim's code is made with more pages than its budget
   leaves, are REFUSED by a node that checks, with nothing of the code run, and EXECUTED
   by this node, with the section and without. So is a block with a claim on a chain
-  whose limits for proofs give a run no stack (line 26 of the list). A change that made
+  whose limits for proofs hold the stack of the entry and no more, where the claim's
+  code has a function that costs more (line 26b of the list). A change that made
   such a node load a claim's code, or a checking node stop refusing there, fails that
   test.
 - A block that both refuse may be refused in different WORDS. A node that checks stops
@@ -4647,7 +4730,7 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   code of a claim and loads none, so it asks neither B3 nor B4: it takes the
   producers' word for what loading a claim's code says (V4, the pages the code is made
   with) and for what a run of it says.
-  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, B2a to B2c, V1
+  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, B2a to B2d, V1
   to V3 of each claim, and of G6 what is asked without the runs) it asks of every block it
   executes, as every node does (4.3, "A node that runs no code of a claim").
 - **A producer** taking a transaction from its queue makes the same check. Its own time
@@ -5012,7 +5095,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): forty-three blocks, each made by a producer that did not check its
+    (4.3): fifty-three blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -5054,18 +5137,29 @@ pages of an instance not drawn, made with and grown by).
       the showing: "One reader decides".)
     - B2a, B2b AND B2c, TWELVE BLOCKS ON STATES THAT CAME IN UNCHECKED: the chains'
       limits for proofs are written by the node's own hand (a block's write of them is
-      held to the ceilings and the floor) and hold a stack of 16 MiB and 16 bytes, or
+      held to the ceilings and the floors) and hold a stack of 16 MiB and 16 bytes, or
       0 running services, or 65,537 pages. Under each: a claim within its budget is
       refused by all three, in the rule's words; a claim that names no code in the same
       words, so the rule comes before V1. Under the first two also: a claim and the
       budget 0 in B2's words, so the rule comes after B2; no claim, applied by all
       three. Under limits that fail all three, B2a's words; under limits that fail B2b
       and B2c, B2b's: the order among them.
-    - NO STACK, ONE BLOCK UNDER LIMITS A BLOCK MAY WRITE: `max_stack_bytes` 0 in the
-      limits for proofs. A claim within its budget: applied by the node that runs no
-      code, with the section and without, and refused by the node that checks as `stack
-      overflow`, where the first function of the claim's code is entered. A run's
-      refusal: the declared difference (4.3, line 26 of the list).
+    - B2d, EIGHT BLOCKS ON STATES THAT CAME IN UNCHECKED: the limits for proofs hold no
+      stack, or 47 bytes, one short of what `called` costs at the least. With no
+      stack: a claim within its budget and a claim that names no code are refused by
+      all three as `stack overflow` (before V1); a claim and the budget 0 in B2's words
+      (after B2); no claim, applied by all three. With 47: the same two claims, and a
+      claim of THE LEAST CODE (it accepts in the function its start section names, and
+      its `called` has nothing but its parameters: no accepted code costs less of the
+      stack), refused by all three as `stack overflow`. With 65,537 pages and no stack:
+      B2c's words, so B2c comes before B2d.
+    - THE STACK OF THE ENTRY AND NO MORE, THREE BLOCKS UNDER LIMITS A BLOCK MAY WRITE:
+      `max_stack_bytes` 48 in the limits for proofs. A claim of the least code:
+      APPLIED BY ALL THREE, so the floor is not too high. A claim within its budget
+      whose code's `called` has operands: applied by the node that runs no code, with
+      the section and without, and refused by the node that checks as `stack overflow`,
+      where that function is entered. A run's refusal: the declared difference (4.3,
+      line 26b of the list). A claim that names no code: V1's words from all three.
 
     (Seen failing with the node as it was, which asked only B0a there: the first four
     blocks applied, with the section and without. Then with the node that asked B1, B0,
@@ -5086,14 +5180,38 @@ pages of an instance not drawn, made with and grown by).
     code, with the section and without, and refused by the node that checks; and the
     claim that names no code refused by all three as V1. The same two blocks the same
     way for B2b, with the room asked only where a run counts the code it enters, and
-    for B2c, with the pages asked only where a code is admitted.)
+    for B2c, with the pages asked only where a code is admitted. With no floor of the
+    stack asked before the runs: under no stack and under 47 bytes the claim within
+    its budget and the claim of the least code applied by the node that runs no code
+    and refused by the node that checks, and the claim that names no code refused by
+    all three as V1. With the fixed part of a function's cost planted one byte larger:
+    the three blocks under 48 bytes refused by all three as `stack overflow`. With B2d
+    asked before B2c: the block under 65,537 pages and no stack refused in B2d's
+    words.)
 25a-2. `limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`
     (4.3, line 6 of the list): limits for proofs of one byte, put by the node's own
     hand. A transaction with a claim is refused by the check of a node that checks and
     by that of a node that loads no code, both as `row does not decode:` and the
     reader's words; one with no claim by neither. (Seen failing with the read of B2a
-    to B2c taking the default for a row that does not decode: accepted by the node that
+    to B2d taking the default for a row that does not decode: accepted by the node that
     loads no code, refused by the other.)
+25a-3. `limits_are_not_written_with_less_stack_than_an_entry_costs` (4.3, B2d): a
+    privileged service's put of the limits for proofs with a stack of 0, 1 or 47 and of
+    the limits for services with 0, 1 or 23 is refused as `wasm configuration:
+    max_stack_bytes is N, under its floor of F`, and the row stays as it was; with 48
+    and with 24 it is written, and the chain's next run, which enters a service by
+    `called`, ends as `stack overflow`. The same figures for a row of a state delta:
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`. (Seen failing
+    with no floor at the write: the put with no stack taken, the row of the delta not
+    refused.) The figures the floors are derived from:
+    `the_least_an_entry_point_costs_of_the_stack` in the admission crate (a `called`
+    with nothing costs what `least_stack_of_entry` says, a local or an operand more
+    costs more; 48, 24, 24, 20) and in the engine's tests (functions with nothing but
+    their parameters cost 16, 20, 48 and 24, and each is entered with exactly its cost
+    and not with one byte less, on every engine a node has and on the engine of a
+    claim's run); `the_engines_entry_points_are_admissions`. (Seen failing with the
+    fixed part planted one byte larger, each of them; and the last with the type of
+    `serve` planted different in admission's table.)
 25b. `a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_named`
     (4.2, 4.3: B2 under a changed pair): on chains whose last block changed the pair, a
     budget that covers one setup of the pair written and not of the pair before. Naming

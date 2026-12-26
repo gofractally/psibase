@@ -690,6 +690,14 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
     vm_options(&row.vmOptions)
         .check_ceilings()
         .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+    // The floor of the stack: what an entry of a run under this table
+    // costs at the least. Under limits with less no such run is entered,
+    // whatever the code is: no claim is accepted under such limits for
+    // proofs, and under such limits for services no transaction runs,
+    // not the one that would mend them
+    // (doc/consensus/claims-build.md, 4.3, B2d).
+    crate::transaction_context::check_stack_floor(table, &row.vmOptions)
+        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
     check_as(
         row.vmOptions.max_pages <= 65536,
         Cause::Argument,

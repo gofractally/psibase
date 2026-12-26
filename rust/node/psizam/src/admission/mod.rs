@@ -14,7 +14,7 @@
 //! and what the differential test against the C++ covers.
 //!
 //! ```
-//! use psizam::admission::{admit, VmOptions};
+//! use psizam::admission::{admit, least_stack_of_entry, VmOptions};
 //!
 //! // (module (func (export "called") (param i64 i64 i64 i32 i32)))
 //! let wasm = [
@@ -27,8 +27,10 @@
 //! let admitted = admit(&wasm, &VmOptions::default()).unwrap();
 //! assert_eq!(admitted.entry_points.start, None);
 //! assert_eq!(admitted.entry_points.called, Some(0));
-//! // The stack cost of each function: its parameters' bytes plus 16.
+//! // The stack cost of each function: its parameters' bytes plus 16. This
+//! // one has nothing else, so it is the least `called` can cost.
 //! assert_eq!(admitted.costs, [48]);
+//! assert_eq!(least_stack_of_entry("called"), Some(48));
 //!
 //! let refusal = admit(&wasm[..wasm.len() - 1], &VmOptions::default()).unwrap_err();
 //! assert_eq!(refusal.reason, "truncated native WASM declaration");
@@ -50,9 +52,10 @@ mod writer;
 use std::fmt;
 
 pub use self::host::{
-    EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
+    entry_type, least_stack_of_entry, EntryPoints, HostFunction, DEBUG_HOST_FUNCTION,
+    HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
 };
-pub use self::options::{AboveCeiling, Member, VmOptions};
+pub use self::options::{AboveCeiling, Member, UnderFloor, VmOptions};
 
 use self::reader::Fail;
 
@@ -355,6 +358,45 @@ mod tests {
         );
         // ref.null func, drop: a reference is 8 bytes
         assert_eq!(cost(0, &[0xd0, 0x70, 0x1a]), 16 + 8);
+    }
+
+    /// THE LEAST AN ENTRY POINT COSTS OF THE STACK IS WHAT THE ACCOUNTING
+    /// GIVES A FUNCTION OF ITS TYPE WITH NOTHING IN IT: the fixed part of
+    /// every function and the bytes of its parameters. Seen against a
+    /// module that is admitted: its `called`, with no local and an empty
+    /// body, costs what [`least_stack_of_entry`] says, and one local or
+    /// one operand more costs more. The figures are pinned: a chain's
+    /// limits are held to them (doc/consensus/claims-build.md, 4.3, B2d).
+    #[test]
+    fn the_least_an_entry_point_costs_of_the_stack() {
+        // (module (func (export "called") (param i64 i64 i64 i32 i32) BODY))
+        let called = |locals: &[u8], code: &[u8]| {
+            let body = [locals, code, &[0x0b]].concat();
+            let wasm = [
+                &[0, 97, 115, 109, 1, 0, 0, 0][..],
+                &[1, 9, 1, 0x60, 5, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0],
+                &[3, 2, 1, 0],
+                &[7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0],
+                &[10, body.len() as u8 + 2, 1, body.len() as u8],
+                &body,
+            ]
+            .concat();
+            admit(&wasm, &VmOptions::default()).expect("admitted").costs[0]
+        };
+        let least = least_stack_of_entry("called").expect("an entry point");
+        assert_eq!(called(&[0], &[]), least);
+        // one local of 32 bits; i32.const 0, drop
+        assert_eq!(called(&[1, 1, 0x7f], &[]), least + 4);
+        assert_eq!(called(&[0], &[0x41, 0, 0x1a]), least + 4);
+        assert_eq!(least, 48);
+        for name in ["processTransaction", "serve", "recv", "close"] {
+            assert_eq!(least_stack_of_entry(name), Some(24), "{name}");
+        }
+        assert_eq!(least_stack_of_entry("start"), Some(24));
+        assert_eq!(least_stack_of_entry("psibase_alloc"), Some(20));
+        assert_eq!(least_stack_of_entry("run"), None);
+        // (a function with no parameter: the fixed part alone)
+        assert_eq!(body::least_stack_cost(&[]).ok(), Some(cost(0, &[])));
     }
 
     /// Three properties of psizam's accounting around unreachable code that

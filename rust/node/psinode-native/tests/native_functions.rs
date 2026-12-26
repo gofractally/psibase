@@ -8690,11 +8690,10 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// entry costs at the least and no more, which a block may write: what
 /// refuses there is a function of the claim's own code that costs more,
 /// and a claim whose code costs no more is accepted by both (two of the
-/// last blocks). So the two kinds differ in
-/// the blocks that loading a code or running it refuses, and in the words
-/// for a block that a run refuses BEFORE the rule the other node stops at
-/// is reached (one case below: the first claim never ends and the second
-/// names no code).
+/// last blocks). So the two kinds differ in the blocks that loading a code
+/// or running it refuses, and in the words for a block that a run refuses
+/// BEFORE the rule the other node stops at is reached (one case below: the
+/// first claim never ends and the second names no code).
 ///
 /// Each block is made by a producer that checked none of its transactions
 /// (`Chain::take_block_unchecked`), on a chain built like the ones that
@@ -9507,7 +9506,7 @@ fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
 /// can refuse before a claim's code runs"). Preparing the run of a claim's
 /// code reads that row before anything of a code is looked for
 /// (`TransactionContext::prepare`), so a node that checks refuses there
-/// at the latest; B2a to B2c are asked of the row as the same read gives
+/// at the latest; B2a to B2d are asked of the row as the same read gives
 /// it, before any run, and so a node that loads no code of a claim
 /// refuses too. No block writes such a row: it is put here by the node's
 /// own hand. A transaction with no claim is not asked.

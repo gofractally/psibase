@@ -26,6 +26,7 @@ use psibase::{
     VerifyArgs, WasmConfigRow,
 };
 use psizam::admission::Scope;
+use psizam::engine::EntryPoint;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -142,6 +143,104 @@ pub fn check_room_for_claimed_code(limits: &WasmConfigRow) -> Result<()> {
         Cause::Node,
         NO_ROOM_FOR_CODE,
     )
+}
+
+/// THE ENTRY POINTS A RUN UNDER THE LIMITS OF A TABLE IS ENTERED BY: the
+/// functions through which such a run begins in a code and can end well.
+///
+/// Under the limits for proofs every run is the check of a claim or a
+/// service's question in the run mode `verify`, and enters its code by
+/// `called` ([`TransactionContext::exec_verify_proof`],
+/// [`TransactionContext::exec_non_trx_action`] of a check,
+/// `enter_verify_call`). Under the limits for services a transaction is
+/// entered by `processTransaction` (`exec_process_transaction`); an
+/// action outside a transaction and every call of a service by `called`;
+/// a request by `serve`; a socket's message and its end by `recv` and
+/// `close`.
+///
+/// What the node enters BESIDES the entry of a run does not belong here:
+/// the function a module's start section names, its export `start`,
+/// `psibase_alloc` for the entry's arguments. A run that enters them
+/// still has to enter its entry.
+fn entries_under(table: nt::NativeTable) -> &'static [EntryPoint] {
+    if table == nt::PROOF_WASM_CONFIG_TABLE {
+        &[EntryPoint::Called]
+    } else {
+        &[
+            EntryPoint::ProcessTransaction,
+            EntryPoint::Called,
+            EntryPoint::Serve,
+            EntryPoint::Recv,
+            EntryPoint::Close,
+        ]
+    }
+}
+
+/// THE FLOOR OF `max_stack_bytes` IN THE LIMITS OF A TABLE
+/// (doc/consensus/claims-build.md, 4.3, B2d): the least cost, by the
+/// stack rule, of a function a run under the table is entered by and can
+/// end well through. A function costs of the stack the fixed part of
+/// every function and the bytes of its parameters, locals and operands;
+/// an entry point's parameters are the node's, so one costs no less than
+/// admission's accounting gives a function of its type with nothing in
+/// it (`psizam::admission::least_stack_of_entry`). Under limits with
+/// less stack than the least of a table's entries no run under them is
+/// entered, whatever the code is: under the limits for proofs no claim
+/// is accepted, under the limits for services no transaction runs.
+///
+/// No figure is written here. With the entry points as they are the
+/// floor of the limits for proofs is that of `called`, and the floor of
+/// the limits for services that of `processTransaction`, which `serve`,
+/// `recv` and `close` share and `called` is above.
+pub fn stack_floor(table: nt::NativeTable) -> u32 {
+    entries_under(table)
+        .iter()
+        .map(|entry| {
+            // (`the_engines_entry_points_are_admissions`, in the engine)
+            psizam::admission::least_stack_of_entry(entry.name())
+                .expect("an entry point of the engine is one of admission's")
+        })
+        .min()
+        .expect("a run under a table has an entry")
+}
+
+/// WHETHER LIMITS OF A TABLE HOLD THE STACK AN ENTRY UNDER THEM COSTS AT
+/// THE LEAST ([`stack_floor`]). The one question, asked in two places,
+/// each in its own words: where a row of limits is written, of either
+/// table (`native_functions::verify_wasm_config_row`), and of the limits
+/// for proofs before any claim of a transaction is looked at
+/// ([`check_stack_enters_claimed_code`]).
+pub fn check_stack_floor(
+    table: nt::NativeTable,
+    options: &psibase::VMOptions,
+) -> std::result::Result<(), psizam::admission::UnderFloor> {
+    vm_options(options).check_stack_floor(stack_floor(table))
+}
+
+/// THE STACK THE ENTRY OF A CLAIM'S CODE COSTS AT THE LEAST, UNDER THE
+/// LIMITS FOR PROOFS (doc/consensus/claims-build.md, 4.3, B2d). The node
+/// enters the code a claim names by `called`, with the parameters it
+/// fixes. Where the limits for proofs hold less stack than a function of
+/// that type costs with nothing in it, the run of every claim ends where
+/// its entry is entered at the latest, as a stack overflow. That is said
+/// here in those words, from the limits and no byte of any code. Limits
+/// with exactly that much pass: what a code's own functions cost is the
+/// code's, and its run says it.
+///
+/// The check that the code makes where a function is entered is in the
+/// code the engine compiles, with the cost admission's accounting gave
+/// the function: no function of the node asks it, so this asks the same
+/// accounting. A block's write of the limits is held to the same floor
+/// by the same function ([`check_stack_floor`]), so this refuses only
+/// limits that came into the state without that check, as with a state
+/// loaded from a snapshot.
+///
+/// It is asked once for a transaction with claims before any code of a
+/// claim is looked for (`BlockContext::before_runs`), by every kind of
+/// node.
+pub fn check_stack_enters_claimed_code(limits: &WasmConfigRow) -> Result<()> {
+    check_stack_floor(nt::PROOF_WASM_CONFIG_TABLE, &limits.vmOptions)
+        .map_err(|_| Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW))
 }
 
 /// WHAT THE NODE KNOWS OF THE PROOFS OF THE TRANSACTION A CONTEXT RUNS,
