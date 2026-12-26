@@ -28,12 +28,19 @@ const bridge = `
   import {githubVault as create} from './github-vault.mjs';
   export { repository } from './github-vault.mjs';
   export function githubVault(onChange) {
+    const user = sessionStorage.getItem("mock-user") || "alice";
     const parent = {}, loc = {origin:"https://pside.test"};
     const frame = {parent,location:loc,document:{querySelector:()=>true},addEventListener(type,fn){
-      if(type==="message")fn({source:parent,origin:"https://home.test",data:{dock:1,type:"hello",account:"alice",supervisor:true}});
+      if(type==="message")fn({source:parent,origin:"https://home.test",data:{dock:1,type:"hello",account:user,supervisor:true}});
     }};
-    const state={service:"pside",session:1,user:"alice"};
-    const plugin={state:()=>state,onState(fn){window.endHomeSession=()=>{state.user=null;state.session++;fn()}},callAs:window.ghRPC};
+    const state={service:"pside",session:1,user};
+    const plugin={state:()=>state,
+      live(req, send) {
+        if (!req.github) throw Error("Wrong live provider");
+        window.changeRevision=revision=>send({answer:{kind:"data",data:{user,github:revision.repeat(64)},errors:[]}});
+        window.changeRevision("a");
+        return () => {delete window.changeRevision;};
+      },onState(fn){window.endHomeSession=()=>{state.user=null;state.session++;fn()}},callAs:window.ghRPC};
     return create(onChange,frame,async()=>({clientPlugin:()=>plugin,dock:{open(){}}}));
   }
 `;
@@ -43,11 +50,11 @@ async function run(engine) {
     const page = await browser.newPage({viewport:{width:1280,height:840}});
     page.setDefaultTimeout(7000);
     const errors = [], seen = [], direct = [];
-    let shared = false, pause = false;
+    let shared = false, pause = false, grant = "1".repeat(32), revokeAtClone = false;
     page.on("pageerror", e => errors.push(e.message));
     await page.exposeFunction("ghRPC", async (user, method, args) => {
       assert.equal(user, "alice");
-      const grant = "1".repeat(32);
+
       if (method === "github_authorize") {
         assert.equal(args.repo, "*"); assert.equal(args.write, false);
         return "2".repeat(32);
@@ -70,6 +77,7 @@ async function run(engine) {
         {name:"release/week",commit:{sha:source.head},protected:false}];
       else if (["commit","tree","blob"].includes(op.op)) data = describe(source.objects,op.sha);
       else throw Error("Unexpected operation " + op.op);
+      if (revokeAtClone && op.op === "blob") shared = false;
       if (pause) await new Promise(done => setTimeout(done, 300));
       return JSON.stringify({ status:200, body:JSON.stringify(data), headers:{} });
     });
@@ -78,6 +86,8 @@ async function run(engine) {
       if (url.origin !== origin) {
         direct.push(url.origin); return route.abort();
       }
+      if (url.pathname === "/live-query.mjs") return route.fulfill({contentType:"text/javascript",body:
+        "export const query = { request: obj=>obj, read: obj=>obj }"});
       if (url.pathname === "/github-panel.mjs") return route.fulfill({
         contentType:"text/javascript", body:panel.replace('from "./github-vault.mjs"', 'from "./mock-github.mjs"'),
       });
@@ -129,6 +139,51 @@ async function run(engine) {
       await idle();
       assert.match(await id("op-status").innerText(), /@orchard/);
       if (process.env.GITHUB_OPEN_SHOTS) await page.screenshot({path:resolve(process.env.GITHUB_OPEN_SHOTS,engine+"-open.png")});
+      const cleared = async () => {
+        await id("op-access").filter({hasText:"Check access again"}).waitFor();
+        for (const part of ["list", "branch", "target", "count", "bulk"])
+          assert.equal(await id("op-" + part).textContent(), "", part);
+        assert.equal(await id("op-filter").inputValue(), "");
+        assert(await id("op-catalog").isHidden());
+        assert(await id("op-confirm").isDisabled());
+        assert.equal(await id("project").inputValue(), old);
+      };
+      const reopen = async () => {
+        shared = true;
+        await click("op-access");
+        await idle();
+        await page.locator('#op-list [data-repo="org/orchard"]').click();
+        await idle();
+        await id("op-branch").selectOption("release/week");
+        await idle();
+        assert(await id("op-confirm").isEnabled());
+      };
+      const beforeFocus = seen.length;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page.waitForTimeout(40);
+      assert.equal(await id("op-branch").inputValue(),"release/week");
+      assert.equal(seen.length,beforeFocus);
+      grant = "3".repeat(32); // same account and scope, different approval
+      await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+      await cleared();
+      await reopen();
+      shared = false;
+      await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+      await cleared();
+      await reopen();
+      pause = true;
+      await click("op-scan");
+      grant = "4".repeat(32);
+      await page.evaluate(()=>window.changeRevision("b"));
+      await cleared();
+      pause = false;
+      await reopen();
+      revokeAtClone = true;
+      await click("op-confirm");
+      await cleared();
+      assert.equal(await id("source").inputValue(),edit);
+      revokeAtClone = false;
+      await reopen();
       await click("op-confirm");
       await id("op-dialog").waitFor({state:"hidden"});
       const copy = await id("project").inputValue();
@@ -144,6 +199,20 @@ async function run(engine) {
         return [git.head,git.branch,git.commits.size,git.upstreams.get(git.branch)];
       },copy);
       assert.deepEqual(actual,[other.head,"release/week",3,{repo:"org/orchard",branch:"release/week"}]);
+      // Switching the Home account with a dirty private checkout open hides the
+      // project, even on restart. Returning to the original owner restores edits.
+      await id("source").fill("branch with private edit");
+      await Promise.all([
+        page.waitForEvent("framenavigated", frame => frame === page.mainFrame()),
+        page.evaluate(()=>{sessionStorage.setItem("mock-user","bob");window.endHomeSession()}),
+      ]);
+      await page.waitForFunction(old=>document.getElementById("project")?.value === old &&
+        document.getElementById("source")?.value.length > 0,old);
+      assert(!(await id("project").innerText()).includes("org/orchard"));
+      assert.equal(await id("source").inputValue(),edit);
+      await page.evaluate(()=>sessionStorage.removeItem("mock-user"));
+      await page.reload();
+      await page.waitForFunction(()=>document.getElementById("source")?.value === "branch with private edit");
       await id("project").selectOption(old);
       await page.waitForFunction(edit=>document.getElementById("source").value===edit,edit);
       await page.setViewportSize({width:375,height:700});
@@ -161,6 +230,7 @@ async function run(engine) {
       assert.equal(await id("op-list").innerText(),"");
       assert(await id("op-confirm").isDisabled());
       await click("op-close");
+      assert(!(await id("project").innerText()).includes("org/orchard"));
       assert.equal(await id("source").inputValue(),edit);
       assert.deepEqual(errors,[]);
       assert.deepEqual(direct,[]);

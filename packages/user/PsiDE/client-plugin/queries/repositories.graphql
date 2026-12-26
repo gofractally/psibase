@@ -1,1 +1,1 @@
-query Shared { user repositories }
+query Shared($github: Boolean!) { user repositories github(watch: $github) }

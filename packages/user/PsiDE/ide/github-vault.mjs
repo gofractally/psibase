@@ -125,10 +125,13 @@ export async function githubVault(
     dock,
     hello,
     lastUser = null,
+    lastOwner = null,
     lastSession;
   let session = new AbortController();
   const versions = new Map();
-  function user() {
+  // Transient network state disables remote requests but keeps an
+  // authenticated Home user's already-downloaded projects available.
+  function localUser() {
     const state = plugin?.state();
     return hello?.supervisor === true &&
       !hello.level &&
@@ -138,11 +141,17 @@ export async function githubVault(
       ? state.user
       : null;
   }
+  function user() {
+    const status = plugin?.state().status;
+    return status === undefined || status === "live" ? localUser() : null;
+  }
   const refresh = () => {
     if (!plugin) return;
     const account = user(),
       serial = plugin.state().session;
-    if (account === lastUser && serial === lastSession) return;
+    const owner = localUser();
+    if (account === lastUser && owner === lastOwner && serial === lastSession) return;
+    lastOwner = owner;
     lastUser = account;
     lastSession = serial;
     session.abort();
@@ -295,9 +304,9 @@ export async function githubVault(
   }
   // Only this typed discovery operation accepts a wildcard. Git objects,
   // refs and branch changes always target an explicit repository.
-  async function repositories(page, signal) {
+  async function repositories(page, signal, read = bind) {
     if (!Number.isSafeInteger(page) || page < 1) throw Error("Invalid page");
-    const { send } = bind("*",signal);
+    const { send } = read("*",signal);
     const answer = await send({action:"status"});
     if (!state(answer).all) throw Error("Request access to all repositories first.");
     const reply = await send({action:"execute", grant:answer.grant, job:id(),
@@ -309,8 +318,8 @@ export async function githubVault(
       return rows.map(row => ({repo:repository(row.full_name), private:row.private === true}));
     } catch { throw Error(reconnect); }
   }
-  async function connection(input, signal) {
-    const { repo, send } = bind(repository(input), signal);
+  async function connection(input, signal, read = bind) {
+    const { repo, send } = read(repository(input), signal);
     const answer = await send({ action: "status" });
     const info = state(answer);
     if (!info.ready) {
@@ -354,7 +363,102 @@ export async function githubVault(
       },
     };
   }
-  return { user, status, setup, forget, connection, repositories };
+  // Open a prepared subscription only while a GitHub surface is visible.
+  // The revision is an invalidation hint. Authorization still comes from
+  // checking each effective grant, even on a host without live transport.
+  function watchAccess(changed, unavailable) {
+    const owner = user(), lifetime = session.signal;
+    if (!owner || !plugin.live) return () => {};
+    let stopped = false, stop, previous;
+    const close = () => {
+      if (stopped) return;
+      stopped = true;
+      lifetime.removeEventListener("abort", close);
+      stop?.();
+    };
+    const failed = () => {
+      if (stopped) return;
+      close();
+      unavailable();
+    };
+    lifetime.addEventListener("abort", close, { once: true });
+    import("./live-query.mjs").then(({ query }) => {
+      if (stopped) return;
+      stop = plugin.live(query.request({ github: true }), item => {
+        if (stopped) return;
+        try {
+          const { kind, data, errors } = query.read(item.answer);
+          if (kind !== "data" || errors.length || data.user !== owner || user() !== owner ||
+              !/^[a-f0-9]{64}$/.test(data.github)) return failed();
+          if (previous === data.github) return;
+          const first = previous === undefined;
+          previous = data.github;
+          changed(first);
+        } catch {
+          failed();
+        }
+      }, failed);
+      if (stopped) stop?.();
+    }).catch(failed);
+    return close;
+  }
+  // Pin the grants that supplied this picker. A named grant can override
+  // the all-repositories grant, so checking "*" alone is insufficient.
+  // IDs stay inside this closure and never enter the DOM or project storage.
+  function catalog(onLoss) {
+    const pinned = new Map();
+    let invalid = false;
+    function observe(repo, answer) {
+      const info = state(answer);
+      if (!info.ready || answer.pending || (answer.state && answer.state !== "ready") ||
+          (!info.all && answer.scope !== repo) ||
+          (repo === "*" && !info.all)) throw Error(reconnect);
+      const scope = info.all ? "*" : repo;
+      const revision = answer.grant + ":" + info.write;
+      if (pinned.has(repo) && pinned.get(repo).scope !== scope) throw Error(reconnect);
+      if (pinned.has(scope) && pinned.get(scope).revision !== revision) throw Error(reconnect);
+      pinned.set(repo, { scope, revision });
+    }
+    function read(input, signal) {
+      const { repo, send } = bind(input, signal);
+      return {
+        repo,
+        async send(cmd, operationSignal) {
+          if (invalid) throw Error(reconnect);
+          try {
+            const reply = await send(cmd, operationSignal);
+            if (invalid) throw Error(reconnect);
+            if (cmd.action === "status") observe(repo, reply);
+            if (reply?.status === 401 || reply?.status === 403) throw Error(reconnect);
+            return reply;
+          } catch (error) {
+            if (!invalid && !signal?.aborted && !operationSignal?.aborted) {
+              invalid = true;
+              pinned.clear();
+              onLoss();
+            }
+            throw error;
+          }
+        },
+      };
+    }
+    return {
+      repositories: (page, signal) => repositories(page, signal, read),
+      connection: (repo, signal) => connection(repo, signal, read),
+      async revalidate(signal, selected) {
+        // GitHub's plugin checks Vault status locally. One check covers all
+        // wildcard scan results. Also check the effective selected grant.
+        const scopes = new Set(["*", ...Array.from(pinned.values(), row => row.scope)]);
+        if (selected && pinned.has(selected)) scopes.add(selected);
+        for (const scope of scopes) {
+          signal?.throwIfAborted();
+          await read(scope, signal).send({ action: "status" });
+        }
+        if (invalid) throw Error(reconnect);
+      },
+    };
+  }
+  return { user, localUser, status, setup, forget, connection, repositories, catalog, watchAccess };
 }
 
 // The local editor and public reader use GitHub REST. Translate their exact

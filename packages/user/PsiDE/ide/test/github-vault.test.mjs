@@ -487,3 +487,44 @@ test("wildcard grants permit typed repository discovery only",async()=>{
   const link=await vault.connection("team/docs");
   await assert.rejects(link.request({repo:"team/code",path:"",method:"GET"}),/changed/);
 });
+
+test("a picker pins its wildcard grant and any exact overrides without listing again", async () => {
+  const f = fixture();
+  const vault = await f.start();
+  let broad = { ...grant(), scope: "*" };
+  const exact = { ...grant(), scope: repo, grant: "e".repeat(32) };
+  let override = exact;
+  f.plugin.answer = (cmd) => cmd.action === "status"
+    ? cmd.repo === repo ? override : broad
+    : { status: 200, body: "[]" };
+  let revoked = 0;
+  const catalog = vault.catalog(() => ++revoked);
+  await catalog.repositories(1);
+  await catalog.connection(repo);
+  await catalog.connection("other/first");
+  await catalog.connection("other/second");
+  f.calls.length = 0;
+  await catalog.revalidate();
+  assert.deepEqual(f.calls, [{action:"status",repo:"*"},{action:"status",repo}]);
+  assert.equal(revoked, 0);
+  override = broad;
+  await assert.rejects(catalog.revalidate(), /credential/);
+  assert.equal(revoked, 1);
+  await assert.rejects(catalog.repositories(1), /credential/);
+  assert.equal(revoked, 1);
+  for (const stale of [
+    { ...broad, grant: "f".repeat(32) },
+    { ...broad, write: true },
+    { ready: false, state: "exhausted" },
+    null,
+  ]) {
+    let invalid = false;
+    const fresh = vault.catalog(() => { invalid = true; });
+    await fresh.repositories(1);
+    const initial = broad;
+    broad = stale;
+    await assert.rejects(fresh.revalidate(), /credential/);
+    assert.equal(invalid, true);
+    broad = initial;
+  }
+});

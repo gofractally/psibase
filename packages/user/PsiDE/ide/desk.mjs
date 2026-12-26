@@ -114,6 +114,18 @@ async function readProject(key, migrate = true) {
       ? resolve(readProject(key, false)) : reject(storeError(transaction));
   });
 }
+// Keep GitHub checkouts and recent-project pointers scoped to the Home user.
+// The origin already identifies the network. This prevents accidental display
+// across accounts, not direct disk access by the browser profile's owner.
+const privatePrefix = "user-gh:";
+const ownerOf = key => key?.startsWith(privatePrefix) ? key.split(":")[1] : null;
+const listKey = owner => owner ? "github-projects/" + owner : "names";
+const lastKey = owner => owner ? "recent-project/" + owner : "lastProject";
+const currentOwner = () => github.vault()?.localUser() || null;
+function checkOwner(key) {
+  if (ownerOf(key) && ownerOf(key) !== currentOwner())
+    throw Error("Sign in to the Home account that cloned this project.");
+}
 const repoKey = (key) => "git/" + key;
 const branch = (dirty) => {
   $("branch").textContent = repo
@@ -137,13 +149,14 @@ async function saveCommit(key, next, previous, copy, sync, opening) {
     const tx = db.transaction("projects", "readwrite"),
       store = tx.objectStore("projects");
     const stamp = store.get(generationKey(key)),
-      names = opening && store.get("names"),
+      names = opening && store.get(listKey(opening.owner)),
       working = sync && store.get(key),
       remote = sync?.before && store.get(remoteKey(key, sync.before.localBranch)),
       prior = store.get(repoKey(key));
     let stale = false;
     prior.onsuccess = () => {
-      if (opening?.signal.aborted || stamp.result !== (editing ? fileGeneration : undefined) ||
+      if (opening?.signal?.aborted || (opening?.owner && opening.owner !== currentOwner()) ||
+          stamp.result !== (editing ? fileGeneration : undefined) ||
           (editing && (workspace !== key || currentRevision !== revision)) ||
           !sameRepo(prior.result,previous) || (sync && (
         sync.signal.aborted || revision !== sync.revision || workspace !== key ||
@@ -155,7 +168,7 @@ async function saveCommit(key, next, previous, copy, sync, opening) {
         return;
       }
       // A new GitHub checkout, its history and its name become visible together.
-      if (opening) store.put({ ...names.result, [key]: opening.name }, "names");
+      if (opening) store.put({ ...names.result, [key]: opening.name }, listKey(opening.owner));
       store.put(write, generationKey(key));
       store.put(copy, key);
       if (sync?.after) store.put(sync.after, remoteKey(key, sync.after.localBranch));
@@ -207,15 +220,18 @@ async function rememberRemote(key, before, next) {
     tx.onabort = () => reject(tx.error || Error("GitHub link changed in another tab. Reopen Git history."));
   });
 }
-async function addWorkspace(name, copy, imported, signal) {
-  const id = "user-" + crypto.randomUUID();
+async function addWorkspace(name, copy, imported, signal, owner) {
+  const id = (owner ? privatePrefix + owner + ":" : "user-") + crypto.randomUUID();
+  const opening = imported?.gitRepo && {name, signal, owner};
+  checkOwner(id);
   if (imported?.gitRepo) {
-    await saveCommit(id, imported.gitRepo, undefined, copy, undefined, signal && {name, signal});
+    await saveCommit(id, imported.gitRepo, undefined, copy, undefined, opening);
     if(imported.link)await rememberRemote(id, undefined, imported.link);
   } else await stored(id, copy);
-  if (!signal) await stored("names", { ...(await stored("names")), [id]: name });
+  if (!opening) await stored("names", { ...(await stored("names")), [id]: name });
   signal?.throwIfAborted();
-  select.add(new Option(name, id));
+  checkOwner(id);
+  if (![...select.options].some(o => o.value === id)) select.add(new Option(name, id));
   await activate(id, copy);
 }
 $("starter-type").onchange = () => {
@@ -326,7 +342,10 @@ async function persistGit(local,next,copy,signal){
 }
 const branchPanel=attachBranches({current:currentGit,persist:persistGit,status:gitStatus});
 const github = attachGitHub({
-  onVaultChange: () => openGitHub.changed(),
+  onVaultChange: () => {
+    openGitHub.changed();
+    if (libraryReady) void updateAccountProjects();
+  },
   current: currentGit,
   checkLocal,
   persistGit,
@@ -345,7 +364,7 @@ const github = attachGitHub({
   read: (key, branch) => stored(remoteKey(key, branch)),
   localHead: async (key) => (await stored(repoKey(key)))?.head,
   remember: rememberRemote,
-  create: addWorkspace,
+  create: (name, copy, imported) => addWorkspace(name, copy, imported, undefined, currentOwner()),
   async update(local, next, copy, sync) {
     clearTimeout(saveJob);
     await saveCommit(local.key, next, local.repo, copy, sync);
@@ -1482,6 +1501,7 @@ $("clear").onclick = () => {
   $("log").textContent = "";
 };
 async function activate(key, sourceFiles, reset = false, updatedRepo, deferBuild = false) {
+  checkOwner(key);
   const turn = ++loading;
   $("dependencies")?.close();
   document.querySelector(".api-writer")?.close();
@@ -1503,6 +1523,7 @@ async function activate(key, sourceFiles, reset = false, updatedRepo, deferBuild
   const added =
     !gitRepo && !pristine && !sourceFiles ? await upgradeExample(item, data) : 0;
   if (turn !== loading) return;
+  checkOwner(key);
   cancel();
   lab.end();
   repo = gitRepo ? normalizeRepo(gitRepo):null;
@@ -1530,8 +1551,13 @@ async function activate(key, sourceFiles, reset = false, updatedRepo, deferBuild
   if (!updatedRepo && (reset || added)) await save();
   else savedRevision = revision;
   await refreshBranch();
-  if (key.startsWith("user-")) await stored("lastProject", key).catch(() => {});
-  else await stored("lastProject", "examples").catch(() => {});
+  if (turn !== loading || key !== workspace) return;
+  if (ownerOf(key) && ownerOf(key) !== currentOwner()) return updateAccountProjects();
+  const recent = key.startsWith("user-") ? key : "examples";
+  // Do not move another account's pointer when the session changes mid-save.
+  const owner = currentOwner();
+  await stored(lastKey(owner), recent).catch(() => {});
+  if (!ownerOf(key) && currentOwner()) await stored("lastProject", recent).catch(() => {});
   if (deferBuild || updatedRepo || turn !== loading || revision !== opened) return;
   if (pristine && item?.folder === "headcount") run(false);
   if (item?.folder === "tickets") run(false);
@@ -1545,10 +1571,12 @@ const openGitHub = attachGitHubOpen({
   folder: () => $("directory").click(),
   report: say,
   async create(name, copy, imported, signal) {
+    const owner = currentOwner();
+    if (!owner) throw Error("Sign in to Home to open this GitHub project.");
     const before = currentGit();
     if (!(await save())) throw Error("Save this project's changes before opening another one.");
     await checkLocal(before, signal);
-    await addWorkspace(name, copy, imported, signal);
+    await addWorkspace(name, copy, imported, signal, owner);
   },
 });
 $("open").onclick = openGitHub.show;
@@ -1632,6 +1660,51 @@ window.addEventListener("pagehide", () => {
   if (saveJob) save();
 });
 let updateDeployment;
+let libraryReady = false, accountLoad = 0, locking = false, accountLock;
+async function updateAccountProjects() {
+  const owner = currentOwner();
+  const turn = ++accountLoad;
+  for (const o of [...select.options]) {
+    if (ownerOf(o.value) && ownerOf(o.value) !== owner) o.remove();
+  }
+  if (ownerOf(workspace) && ownerOf(workspace) !== owner) {
+    if (locking) return;
+    locking = true;
+    ++loading;
+    cancel();
+    lab.end();
+    for (const modal of document.querySelectorAll("dialog[open]")) modal.close();
+    // Also discard open diffs, output, agent context and preview workers.
+    // Keep an unsaved draft in memory if storage is full or a tab conflicts.
+    document.title = "PsiDE";
+    document.body.style.display = "none";
+    accountLock ??= node("p", "Saving your GitHub project…");
+    document.documentElement.append(accountLock);
+    if (await save()) {
+      // Finish the current browser event before replacing the document.
+      setTimeout(() => location.reload(), 0);
+      return;
+    }
+    accountLock.textContent = "The project could not be saved. Return to the original Home account to recover the draft.";
+    locking = false;
+    if (ownerOf(workspace) === currentOwner()) await updateAccountProjects();
+    return;
+  }
+  if (!owner || locking) return;
+  const entries = await stored(listKey(owner)).catch(() => null);
+  if (turn !== accountLoad || currentOwner() !== owner) return;
+  const existing = new Set([...select.options].map(o => o.value));
+  for (const [key, name] of Object.entries(entries || {})) {
+    if (ownerOf(key) === owner && !existing.has(key)) select.add(new Option(name, key));
+  }
+  if (ownerOf(workspace) === owner) select.value = workspace;
+  if (accountLock && ownerOf(workspace) === owner) {
+    accountLock.remove();
+    accountLock = undefined;
+    document.body.style.removeProperty("display");
+    document.title = projectName() + " · PsiDE";
+  }
+}
 const vaultReady = github.startVault();
 const bridge = await publisher({ onChange: () => updateDeployment?.() });
 await vaultReady;
@@ -1684,8 +1757,11 @@ for (const e of examples) select.add(new Option(e.name, e.folder));
 for (const [key, name] of Object.entries(
   (await stored("names").catch(() => null)) || {},
 ))
-  select.add(new Option(name, key));
-const recent = await stored("lastProject").catch(() => null);
+  if (!ownerOf(key)) select.add(new Option(name, key));
+libraryReady = true;
+await updateAccountProjects();
+const recent = await stored(lastKey(currentOwner())).catch(() => null)
+  ?? await stored("lastProject").catch(() => null);
 if (
   recent?.startsWith("user-") &&
   [...select.options].some((o) => o.value === recent)

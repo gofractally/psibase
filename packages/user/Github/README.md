@@ -41,6 +41,12 @@ Declare `github` as a dependency and import [github-client-api](client-plugin/ap
 3. `poll(id)` returns a JSON string containing `pending: true`, a denial, or a ready grant. Requests expire after ten minutes and are discarded at sign-in. The caller may also refresh via `status`. A ready reply includes `write` and an opaque app grant. Each grant is specific to this Home user, device, app, repository and Vault version. Replacing the credential invalidates all grants for it.
 4. `execute(repo, grant, job, operation)` takes a fresh 32-digit lowercase hexadecimal job id and a JSON-encoded operation. The result contains HTTP status, selected pagination headers and the successful response body as a string. Non-success response bodies are withheld. `cancel(repo, job)` targets only this caller’s pending job. `release(repo)` removes only its own grant.
 
+### Live access changes
+
+A client plugin can use `github_client_api::api::Proxy(psibase_client_plugin::Streaming::new("github")).access_revision()` to watch its own grants. The stream emits an initial revision and a new one when this caller’s grants change. It omits other apps’ permissions, credentials and repository contents. Recheck the effective scope through `status` before showing cached results. An event never authorizes a request.
+
+GitHub’s own view uses a prepared LiveQuery over its local connections. Grant changes update the page without GitHub API calls. Branches, files and remote history are fetched through the plugin when opened or refreshed. Choose **Refresh** after a push from another device.
+
 ### Repository discovery
 
 Request `authorize("*", false)` for read access across the connected repositories. After approval, call `execute` with that grant, `"*"` and the operation `{"op":"repositories","page":1}`. Use a concrete repository for file, history and branch operations. Use the exact repository name in the initial request when you need only one.

@@ -161,6 +161,7 @@ export function attachGitHub({
           "Cannot check GitHub access. Turn off Use GitHub for anonymous reads.";
     }
   }
+  let unwatch;
   function startVault() {
     return githubVault(() => {
       if (!vault) return;
@@ -334,6 +335,9 @@ export function attachGitHub({
         flag;
   }
   function reset() {
+    unwatch?.();
+    unwatch = undefined;
+    clearDiscovery();
     task?.abort();
     task = local = link = savedSnapshot = undefined;
     if (temporary) temporary.value = "";
@@ -463,6 +467,13 @@ export function attachGitHub({
     await run(async (signal) => {
       if (!el("github").hidden) return;
       tab(true);
+      const changed = () => {
+        if (!dialog.open || el("github").hidden || !grantedScope) return;
+        reset();
+        status("GitHub access changed. Reopen GitHub to check permissions.");
+      };
+      unwatch?.();
+      unwatch = vault?.watchAccess?.(first => { if (!first) changed(); }, changed);
       local = current();
       status("Reading local history…");
       const [saved, tree] = await Promise.all([

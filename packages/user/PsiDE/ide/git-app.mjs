@@ -164,7 +164,7 @@ export async function attachGitApp({
               client.state().user === session.user;
             try {
               stop = client.live(
-                query.request(),
+                query.request({ github: false }),
                 (item) => {
                   if (!valid()) return;
                   try {

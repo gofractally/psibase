@@ -6,6 +6,14 @@ Open **Git → This browser → Account repositories & signing**. Choose whether
 
 In the installed Home app you can open Git once online, choose **Keep offline**, and use the copy in airplane mode. Anyone with this browser profile can open it. When connected, use **Copy to my account** and then **Fetch branch** in PsiDE. An editor workspace has its own local history and also works offline.
 
+## Open an app from GitHub
+
+In Home, open **PsiDE → Open → Open from GitHub**. Approve read access in GitHub, then return to PsiDE. Search by owner or repository. Choose **Check for apps** for a small sample, or check the rest of the visible page. The checks read default-branch metadata. **Likely apps only** narrows the results. Choose a repository and branch to check its manifests, then **Open as new project** to copy that revision and its available history into a fresh workspace. Your previous project and edits stay intact.
+
+The picker subscribes to GitHub access changes through PsiDE’s client plugin. Revocation or a changed grant clears the affected selection. Reopening the picker fetches the latest remote state. A successful clone remains local after remote access ends. New GitHub projects created in Home appear under the account that cloned them on this device. Switching accounts saves an active clone and closes it. Previously saved device projects stay in the device library. These files use browser storage. Use separate browser profiles on a shared computer for disk-level separation.
+
+The Git app also supports **Clone to Git** from the GitHub repository view. Approve creation access in Git, then choose a branch. Use Git to share a local copy with other apps. Creating a local copy never pushes to GitHub or publishes an app.
+
 ## Connect to GitHub
 
 Open PsiDE in Home. Click **GitHub** in the footer to browse a linked project. **Git → GitHub** opens the connection and sync form. Public reads can go directly to `api.github.com`. For authenticated requests, the GitHub app grants PsiDE access to one repository. Supervisor uses a token stored in Vault. Synchronization runs in your browser without a companion, App Store service or Git proxy.

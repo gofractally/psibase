@@ -149,7 +149,7 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
   const el = name => document.getElementById("op-" + name);
   const dialog = el("dialog");
   const rows = new Map(), tips = new Map();
-  let task, owner, chosen, selected, requestAccess, page = 0, branchPage = 0;
+  let task, owner, catalog, unwatch, chosen, selected, requestAccess, page = 0, branchPage = 0;
   const status = (text, error = false) => {
     el("status").textContent = text;
     el("status").classList.toggle("failure", error);
@@ -159,26 +159,54 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
     branchPage = 0;
     tips.clear();
     el("branch").replaceChildren();
+    el("target").textContent = "";
     el("checkout").hidden = true;
     el("confirm").disabled = true;
     el("next-branches").hidden = true;
   }
   function clear() {
+    unwatch?.();
+    unwatch = undefined;
     task?.abort();
     task = undefined;
     el("controls").disabled = false;
     el("stop").hidden = true;
-    owner = undefined;
+    owner = catalog = undefined;
     rows.clear();
     page = 0;
     resetSelection();
     el("scope").textContent = "";
     el("list").replaceChildren();
+    el("count").textContent = el("bulk").textContent = el("scan").textContent = "";
+    el("more").hidden = true;
     el("filter").value = "";
     el("only").checked = false;
     el("access").hidden = el("catalog").hidden = true;
     status("");
   }
+  function lost(previous) {
+    if (!previous || previous !== catalog) return;
+    clear();
+    if (!dialog.open) return;
+    requestAccess = false;
+    el("access").hidden = false;
+    el("access").textContent = "Check access again";
+    status("GitHub access changed or could not be verified. Check access again to reload repositories.", true);
+  }
+  function checkAccess(event) {
+    const active = catalog;
+    if (!active || !dialog.open) return;
+    if (document.hidden && event?.type !== "pside-github-access-changed") return;
+    active.revalidate(undefined, chosen).catch(() => lost(active));
+  }
+  window.addEventListener("pside-github-access-changed", checkAccess);
+  window.addEventListener("focus", checkAccess);
+  document.addEventListener("visibilitychange", checkAccess);
+  // Home can switch frames without changing the top-level tab's visibility.
+  if (window.parent !== window && "IntersectionObserver" in window)
+    new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) checkAccess();
+    }).observe(dialog);
   const matching = () => {
     const needle = el("filter").value.trim().toLowerCase();
     return [...rows.values()].filter(row => row.repo.includes(needle));
@@ -236,7 +264,7 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
   }
   async function listPage(signal) {
     status("Reading repositories…");
-    const items = await connection().repositories(page + 1, signal);
+    const items = await catalog.repositories(page + 1, signal);
     signal.throwIfAborted();
     for (const item of items) if (!rows.has(item.repo)) rows.set(item.repo, item);
     ++page;
@@ -262,6 +290,13 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
       el("access").textContent = "Request read access";
       return status("Allow PsiDE to list and read repositories available to your token. You can revoke access in GitHub.");
     }
+    const active = vault.catalog(() => lost(active));
+    catalog = active;
+    unwatch?.();
+    unwatch = vault.watchAccess?.(
+      () => window.dispatchEvent(new Event("pside-github-access-changed")),
+      () => lost(active),
+    );
     el("access").textContent = "Retry listing";
     await listPage(signal);
   }
@@ -269,7 +304,7 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
     selected = undefined;
     el("confirm").disabled = true;
     status("Checking the selected app manifests…");
-    const result = await inspectBranch(connection(), chosen, tips.get(el("branch").value), signal);
+    const result = await inspectBranch(catalog, chosen, tips.get(el("branch").value), signal);
     signal.throwIfAborted();
     if (!result) return status("No PsiDE project on this branch. Choose another branch or repository.");
     selected = result;
@@ -284,7 +319,7 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
       paint();
     }
     status("Loading branches…");
-    const input = await connect(connection(), chosen, signal);
+    const input = await connect(catalog, chosen, signal);
     const list = await branches(input, branchPage + 1);
     signal.throwIfAborted();
     ++branchPage;
@@ -326,7 +361,7 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
       resetSelection();
       const batch = matching().filter(row => !row.state);
       status("Checking default branches…");
-      const found = await scanApps(connection(), batch, signal, (item, index, count) => {
+      const found = await scanApps(catalog, batch, signal, (item, index, count) => {
         Object.assign(rows.get(item.repo), item);
         paint();
         status("Checked " + index + " of " + count + " · " + item.repo);
@@ -342,9 +377,11 @@ export function attachGitHubOpen({ connection, create, folder, report }) {
   el("confirm").onclick = () => run(async signal => {
     if (!selected) return;
     status("Fetching history and checking Git objects…");
-    const result = await cloneApp(connection(), selected, signal, text => {
+    const result = await cloneApp(catalog, selected, signal, text => {
       if (!signal.aborted) status(text);
     });
+    signal.throwIfAborted();
+    await catalog.revalidate(signal, chosen);
     if (owner !== connection().user()) throw Error("The active account changed.");
     signal.throwIfAborted();
     await create(result.name, result.files, { gitRepo: result.gitRepo }, signal);
