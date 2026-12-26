@@ -450,7 +450,9 @@ pub async fn get_key_claims(
 /// What the node says of the ids the claims of `keys` (public keys) name:
 /// the one reading both functions above are made of. The records of
 /// `signs_for.accounts()` are asked, in that order; the list of checkers
-/// only where some key is in no record that decides for it.
+/// only where some key is in no record that decides for it. A list that
+/// is needed and cannot be read stops the signing, and the error says
+/// for which key it was asked and what makes it unneeded.
 async fn claim_ids<R: Readings>(
     node: &R,
     keys: &[Vec<u8>],
@@ -461,14 +463,25 @@ async fn claim_ids<R: Readings>(
     }
     let stored = node.stored_keys(&signs_for.accounts()).await?;
     let records = ClaimIds::of(signs_for, stored.clone(), Checkers::default());
-    let mut none_stored = false;
+    let mut in_no_record = Vec::new();
     for key in keys {
-        none_stored |= records.stored_checker(key)?.is_none();
+        if records.stored_checker(key)?.is_none() {
+            in_no_record.push(format!("`...{}`", crate::key_ending(key)));
+        }
     }
-    if !none_stored {
+    if in_no_record.is_empty() {
         return Ok(records);
     }
-    Ok(ClaimIds::of(signs_for, stored, node.checkers().await?))
+    let checkers = node.checkers().await.with_context(|| {
+        format!(
+            "The node's list of key checkers could not be read. It is asked for a key that \
+             is in no record that was read (ending in {}): if auth-sig holds the key for an \
+             account, naming that account as its holder (a tool's --key-of ACCOUNT) makes \
+             the list unneeded",
+            in_no_record.join(", ")
+        )
+    })?;
+    Ok(ClaimIds::of(signs_for, stored, checkers))
 }
 
 /// The value of a tool's option that gives the life of its hash-mode
@@ -718,6 +731,53 @@ where
         Some(failed) => refusal.context(failed),
         None => refusal,
     })
+}
+
+/// Reads, from the node a login is then sent to, the ids the claims of
+/// `keys` name ([`get_checked_keys`]; `signs_for` says whose records are
+/// read) and the chain's current pair, signs `login` for them
+/// ([`crate::sign_login`]: a login names no block) and has `send` post it
+/// to the same node. What `send` answers is the answer.
+///
+/// A refused login says, in one more line, which key signed as a key no
+/// account holds, if any did ([`crate::key_of_hint`]).
+pub async fn login_at_head<T, S, Fut>(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
+    login: Transaction,
+    send: S,
+) -> Result<T, anyhow::Error>
+where
+    S: FnOnce(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, anyhow::Error>>,
+{
+    sign_login_and_send(&Node { base_url, client }, keys, signs_for, login, send).await
+}
+
+/// [`login_at_head`], with the node's readings given: the ids, then the
+/// head, then `send`.
+async fn sign_login_and_send<R, T, S, Fut>(
+    node: &R,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
+    login: Transaction,
+    send: S,
+) -> Result<T, anyhow::Error>
+where
+    R: Readings,
+    S: FnOnce(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, anyhow::Error>>,
+{
+    let keys = checked_keys(node, keys, signs_for).await?;
+    let pair = node.head().await?.pair();
+    let packed = psio::to_pssz(&crate::sign_login(login, pair, &keys)?);
+    let answer = send(packed).await;
+    match crate::key_of_hint(&keys) {
+        Some(hint) => answer.context(format!("Failed to log in\n{hint}")),
+        None => answer,
+    }
 }
 
 /// A block named in a [`PushReply`].
@@ -1367,9 +1427,11 @@ mod claim_id_tests {
     }
 
     /// A node: the records it holds at each reading of them (the last one
-    /// from then on), and what it was asked, in order.
+    /// from then on), whether it answers the list of checkers, and what
+    /// it was asked, in order.
     struct Played {
         records: Vec<Vec<StoredKeys>>,
+        no_list: bool,
         asked: Mutex<Vec<String>>,
     }
 
@@ -1377,7 +1439,15 @@ mod claim_id_tests {
         fn holding(records: Vec<Vec<StoredKeys>>) -> Self {
             Self {
                 records,
+                no_list: false,
                 asked: Mutex::new(vec![]),
+            }
+        }
+        /// The same node, with no answer for the list of checkers.
+        fn without_the_list(records: Vec<StoredKeys>) -> Self {
+            Self {
+                no_list: true,
+                ..Self::holding(vec![records])
             }
         }
         fn asked(&self) -> Vec<String> {
@@ -1404,6 +1474,9 @@ mod claim_id_tests {
         }
         async fn checkers(&self) -> Result<Checkers, anyhow::Error> {
             self.asked.lock().unwrap().push("the list".into());
+            if self.no_list {
+                anyhow::bail!("404 Not Found: no such page");
+            }
             let entry = [VERIFY_K1.value.to_le_bytes(), NOW].concat();
             Ok(Checkers::of_bytes(&entry).unwrap())
         }
@@ -1586,9 +1659,131 @@ mod claim_id_tests {
 
         // Named: the id came from the producer's record, and a refusal
         // says nothing of the option.
-        let words = refused(records, prods, &["prod"]).await;
+        let words = refused(records.clone(), prods.clone(), &["prod"]).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
         assert!(words.contains("Failed to push transaction"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
+
+        // An account was named that does not hold the key: the line says
+        // so of that account, and does not ask for what was already given.
+        let words = refused(records, prods.clone(), &["alice"]).await;
+        assert!(words.contains("Authorization for root failed"), "{words}");
+        let line = words
+            .lines()
+            .find(|line| line.contains(&key_ending(&prods.public_key())))
+            .unwrap_or_else(|| panic!("no line names the key: {words}"));
+        assert!(
+            line.contains("`alice`, named with --key-of"),
+            "{line}: the account named is not said not to hold the key"
+        );
+        assert!(!words.contains("--key-of ACCOUNT"), "{words}");
+    }
+
+    #[tokio::test]
+    async fn a_list_that_cannot_be_read_names_the_key_and_what_makes_it_unneeded() {
+        let prods = a_key();
+        let records = vec![holds("prod", &prods, OLD)];
+        let actions = [sent_by("root")];
+
+        // `root` sends and has no record, so the list is asked for the
+        // key, and this node does not answer it. Nothing is signed; the
+        // node's reason is there, and the key and the option.
+        let node = Played::without_the_list(records.clone());
+        let unnamed = SignsFor::of_actions(&actions, &[]);
+        let stopped = checked_keys(&node, &[prods.clone()], &unnamed)
+            .await
+            .unwrap_err();
+        assert_eq!(node.asked(), ["keys of root", "the list"]);
+        let words = format!("{stopped:?}");
+        assert!(words.contains("404 Not Found: no such page"), "{words}");
+        let line = words
+            .lines()
+            .find(|line| line.contains("--key-of ACCOUNT"))
+            .unwrap_or_else(|| panic!("no line names the option: {words}"));
+        assert!(
+            line.contains(&key_ending(&prods.public_key())),
+            "{line}: the key is not named"
+        );
+
+        // What the line says is so: with the key's account named, the same
+        // node is enough, and the list is not asked.
+        let node = Played::without_the_list(records);
+        let named = SignsFor::of_actions(&actions, &[account("prod")]);
+        let keys = checked_keys(&node, &[prods], &named).await.unwrap();
+        assert_eq!(node.asked(), ["keys of prod root"]);
+        assert_eq!((keys[0].checker(), keys[0].from_the_list()), (OLD, false));
+    }
+
+    /// `alice`'s login, as a tool forms it before it reads the node.
+    fn a_login() -> Transaction {
+        Transaction {
+            tapos: Tapos {
+                expiration: crate::TimePointSec::from_ticks(1_800_000_010),
+                flags: Tapos::DO_NOT_BROADCAST_FLAG,
+                refBlockIndex: 0,
+                claimBudget: 0,
+            },
+            actions: vec![sent_by("alice")],
+            claims: vec![],
+        }
+    }
+
+    /// What a person reads when a node that holds `records` refuses
+    /// `alice`'s login, signed with `key`.
+    async fn refused_login(records: Vec<StoredKeys>, key: AnyPrivateKey) -> String {
+        let node = Played::holding(vec![records]);
+        let signs_for = SignsFor::of_actions(&a_login().actions, &[]);
+        let refusal = sign_login_and_send(&node, &[key], &signs_for, a_login(), |_| async {
+            Err::<(), _>(anyhow::anyhow!("Authorization for alice failed"))
+        })
+        .await
+        .unwrap_err();
+        format!("{refusal:?}")
+    }
+
+    #[tokio::test]
+    async fn a_login_names_the_ids_read_and_a_refused_one_the_key_no_account_holds() {
+        let (alices, anothers) = (a_key(), a_key());
+        let records = vec![holds("alice", &alices, OLD)];
+        let signs_for = SignsFor::of_actions(&a_login().actions, &[]);
+
+        // Taken: the login's claim names the id stored with the key, read
+        // before the head, and the node's answer is handed back.
+        let node = Played::holding(vec![records.clone()]);
+        let posted = Mutex::new(Vec::new());
+        let token = sign_login_and_send(
+            &node,
+            std::slice::from_ref(&alices),
+            &signs_for,
+            a_login(),
+            |packed| {
+                posted.lock().unwrap().push(packed);
+                async { Ok::<_, anyhow::Error>("a token") }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(token, "a token");
+        assert_eq!(node.asked(), ["keys of alice", "the head"]);
+        assert_eq!(pushed_ids(&posted), [[OLD]]);
+
+        // Refused, signed with a key `alice`'s record does not hold: the
+        // node's reason, and one line more with the key and the option.
+        let words = refused_login(records.clone(), anothers.clone()).await;
+        assert!(words.contains("Authorization for alice failed"), "{words}");
+        let line = words
+            .lines()
+            .find(|line| line.contains("--key-of ACCOUNT"))
+            .unwrap_or_else(|| panic!("no line names the option: {words}"));
+        assert!(
+            line.contains(&key_ending(&anothers.public_key())),
+            "{line}: the key is not named"
+        );
+
+        // Refused, the id from the account's record: the node's reason,
+        // and nothing of the option.
+        let words = refused_login(records, alices).await;
+        assert!(words.contains("Authorization for alice failed"), "{words}");
         assert!(!words.contains("--key-of"), "{words}");
     }
 }

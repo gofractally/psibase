@@ -5205,7 +5205,21 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
         run(&mut chain, &mut now, ordinary(), &[&other]),
         unauthorized("getAuthOf", "accounts")
     );
-    // And it is still a replaced owner key: it freezes the account
+    // And it is still a replaced owner key: it pauses the account
+    assert_eq!(
+        run(&mut chain, &mut now, sig("pause", Vec::new()), &[&first]),
+        ok
+    );
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!(r.state, AccountState::Paused);
+    // PAUSED: `freeze` alone, from the owner key or a replaced owner key.
+    // That the key is the active key too gives it nothing here: an
+    // ordinary action signed with it is refused
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&first]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    // ... and as a replaced owner key it freezes the paused account
     assert_eq!(
         run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&first]),
         ok

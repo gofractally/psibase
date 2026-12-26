@@ -122,7 +122,9 @@ impl core::fmt::Display for NoChecker {
             NoChecker::StoredWithTwoIds { first, second } => write!(
                 f,
                 "`{first}` and `{second}` hold this key with the ids of different checkers: \
-                 one signature cannot count for both; sign for each in a transaction of its own"
+                 one signature cannot count for both. Sign for each in a transaction of its \
+                 own, or name the one whose record is to decide, and no other, with --key-of \
+                 ACCOUNT"
             ),
         }
     }
@@ -363,6 +365,8 @@ impl SignsFor {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClaimIds {
     checkers: Checkers,
+    /// The accounts a person named, with a record or without one.
+    named_accounts: Vec<AccountNumber>,
     named: Vec<StoredKeys>,
     senders: Vec<StoredKeys>,
     order: RoleOrder,
@@ -393,6 +397,7 @@ impl ClaimIds {
         };
         Self {
             checkers,
+            named_accounts: signs_for.named.clone(),
             named: records_of(&signs_for.named),
             senders: records_of(&signs_for.senders),
             order: signs_for.order,
@@ -423,7 +428,8 @@ impl ClaimIds {
     }
 
     /// Each of `keys` as it signs a transaction: with the id its claim
-    /// names, and whether that id is the list's (no record holds the key).
+    /// names, and whether that id is the list's (no record holds the key;
+    /// such a key knows the accounts that were named for nothing).
     #[cfg(not(target_family = "wasm"))]
     pub fn keys(&self, keys: &[crate::AnyPrivateKey]) -> Result<Vec<crate::CheckedKey>, NoChecker> {
         keys.iter()
@@ -431,7 +437,8 @@ impl ClaimIds {
                 let public = key.public_key();
                 Ok(match self.stored_checker(&public)? {
                     Some(id) => key.checked_by(id),
-                    None => key.checked_by_the_list(self.checkers.for_key(&public)?),
+                    None => key
+                        .checked_by_the_list(self.checkers.for_key(&public)?, &self.named_accounts),
                 })
             })
             .collect()
