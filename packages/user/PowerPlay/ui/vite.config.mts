@@ -24,6 +24,7 @@ function serveMiner(server: ViteDevServer | PreviewServer) {
 }
 
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
         { name: "powerplay-miner", configureServer: serveMiner, configurePreviewServer: serveMiner },
         createSharedViteConfig({ manualChunks: { vendor: ["react", "react-dom"] } }),

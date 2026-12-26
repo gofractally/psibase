@@ -2,6 +2,7 @@
     "extends": "../../../packages/tsconfig.app.json",
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
+        "allowJs": false,
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
         "baseUrl": "./",
         // The shared page library is under packages/, so the paths the
@@ -12,5 +13,5 @@
             "@psibase/common-lib/*": ["../../../packages/user/CommonApi/common/packages/common-lib/src/*"]
         }
     },
-    "include": ["src"]
+    "include": ["src", "vendor-types.d.ts"]
 }

@@ -16,6 +16,16 @@ const SCHEMA = path.resolve(__dirname, "../client-plugin/api/schema.bin");
 export const pqlPrepared = (): Plugin => ({
     name: "contacts-pql-prepared",
     enforce: "pre",
+    // The SDK imports precompiled artifacts. In the workspace use the
+    // active PSIO runtime and compile the same queries against the live schema.
+    resolveId(id, from) {
+        if (!from || !id.startsWith(".")) return;
+        const file = path.resolve(path.dirname(from), id);
+        if (file === path.resolve(__dirname, "psio/pql-prepared.js"))
+            return path.resolve(__dirname, "../../../../external/psio/js/src/pql-prepared.ts");
+        if (path.dirname(file) === path.resolve(__dirname, "src/generated"))
+            return path.resolve(__dirname, "src/queries", path.basename(file) + ".graphql");
+    },
     load(id) {
         const file = id.split("?")[0];
         if (!file.endsWith(".graphql")) return null;

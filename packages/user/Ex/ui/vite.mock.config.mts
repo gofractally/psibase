@@ -77,7 +77,8 @@ export default defineConfig({
     base: "./",
     plugins: [mockEntry(), oneFile()],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
+        preserveSymlinks: true,
+        alias: [{ find: /^(#hooks|\.\/live)$/, replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
     },
     esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },

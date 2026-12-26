@@ -14,6 +14,19 @@ verifyViteCache(appDirectory);
 
 // https://vitejs.dev/config/
 export default defineConfig((config) => ({
+    // The same source uses offline vendor files in PsiDE. Here use the
+    // workspace packages so shared components see the same React contexts.
+    resolve: {
+        preserveSymlinks: true,
+        alias: [
+            { find: "./bdk-url", replacement: "@bitcoindevkit/bdk-wallet-web/bitcoindevkit_bg.wasm?url" },
+            { find: /^(?:\.\.\/)+shared\//, replacement: path.resolve(__dirname, "../../../packages/shared-ui") + "/" },
+            { find: /^(?:\.\.\/)+vendor\/bitcoindevkit--bdk-wallet-web--bitcoindevkit_bg\.mjs$/, replacement: "@bitcoindevkit/bdk-wallet-web/bitcoindevkit_bg.js" },
+            { find: /^(?:\.\.\/)+vendor\/(scure|noble)--([\w-]+?)--([\w-]+)\.mjs$/, replacement: "@$1/$2/$3" },
+            { find: /^(?:\.\.\/)+vendor\/(scure|tanstack)--([\w-]+)\.mjs$/, replacement: "@$1/$2" },
+            { find: /^(?:\.\.\/)+vendor\/([\w-]+)\.mjs$/, replacement: "$1" },
+        ],
+    },
     plugins: [
         createSharedViteConfig({
             manualChunks: {

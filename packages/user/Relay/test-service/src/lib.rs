@@ -1,1 +1,1 @@
-pub use rly_echo;
+../../app/platform/test-service/src/lib.rs

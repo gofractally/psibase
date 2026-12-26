@@ -1,0 +1,1 @@
+../../app/site/LUCIDE-LICENSE.txt

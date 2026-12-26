@@ -26,6 +26,7 @@ export default defineConfig((config) => ({
         createPsibaseConfig(config, { appDirectory }),
     ],
     resolve: {
+        preserveSymlinks: true,
         alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
     },
     build: {

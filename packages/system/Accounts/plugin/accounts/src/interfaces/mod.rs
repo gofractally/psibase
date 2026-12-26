@@ -1,2 +1,1 @@
-pub mod admin;
-pub mod api;
+../../../../app/native/legacy/accounts/src/interfaces/mod.rs

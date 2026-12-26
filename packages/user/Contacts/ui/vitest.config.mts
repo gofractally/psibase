@@ -1,3 +1,4 @@
+import { psiDeTests } from "../../../pside-vitest.mjs";
 import path from "path";
 import { defineConfig } from "vitest/config";
 
@@ -11,10 +12,10 @@ import { pqlPrepared } from "./pql-prepared.vite";
 // the plugin's own tests wrote: the lines below say where that library is
 // and prepare the queries as a build does.)
 export default defineConfig({
-    plugins: [pqlPrepared()],
+    plugins: [psiDeTests(__dirname), pqlPrepared()],
     resolve: {
+        preserveSymlinks: true,
         alias: [
-            { find: "@psibase/common-lib", replacement: path.resolve(__dirname, "../../CommonApi/common/packages/common-lib/src") },
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
             {
                 find: /^@shared\//,
@@ -23,7 +24,7 @@ export default defineConfig({
         ],
     },
     test: {
-        environment: "node",
+        environment: "happy-dom",
         include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     },
 });

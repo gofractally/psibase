@@ -1,4 +1,1 @@
-query($tokens: [Int!]!) {
-  user
-  ownNames(tokens: $tokens)
-}
+../../../app/ui/src/queries/ownNames.graphql

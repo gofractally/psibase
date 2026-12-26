@@ -14,6 +14,16 @@ verifyViteCache(appDirectory);
 
 // https://vitejs.dev/config/
 export default defineConfig((config) => ({
+    resolve: {
+        preserveSymlinks: true,
+        alias: [
+            { find: /^(?:\.\.\/)+shared\//, replacement: `${path.resolve(__dirname, "../../../shared-ui")}/` },
+            { find: /^(?:\.\.\/)+common\//, replacement: `${path.resolve(__dirname, "../../CommonApi/common/packages/common-lib/src")}/` },
+            { find: /^(?:\.\.\/)+vendor\/tanstack--react-query\.mjs$/, replacement: "@tanstack/react-query" },
+            { find: /^(?:\.\.\/)+vendor\/dayjs--plugin--localizedFormat\.mjs$/, replacement: "dayjs/plugin/localizedFormat" },
+            { find: /^(?:\.\.\/)+vendor\/([^/]+)\.mjs$/, replacement: "$1" },
+        ],
+    },
     plugins: [
         createSharedViteConfig({
             manualChunks: {

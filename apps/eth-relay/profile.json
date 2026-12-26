@@ -1,8 +1,1 @@
-{
-    "name": "Ethereum relay",
-    "summary": "What Ethereum has finalised, on this chain, each fact proven before it is believed.",
-    "category": "network",
-    "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/apps/eth-relay"
-    }
-}
+app/platform/profile.json

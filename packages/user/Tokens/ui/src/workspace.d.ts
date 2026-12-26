@@ -1,0 +1,1 @@
+../../app/platform/ui/workspace.d.ts.in

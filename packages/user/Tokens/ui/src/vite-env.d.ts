@@ -1,1 +1,1 @@
-/// <reference types="vite/client" />
+../../app/ui/src/vite-env.d.ts

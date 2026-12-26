@@ -371,6 +371,7 @@ def moved(top, name, folder):
             # (what the tests alone are built from is not what the module is built from)
             if any(kind.get('kind') != 'dev' for kind in dep.get('dep_kinds', [{}])):
                 todo.append(dep['pkg'])
+    from app_sources import WORKSPACE
     real_top = os.path.realpath(top)
     paths = set(['rust/cargo-psibase'])
     workspace = os.path.realpath(data['workspace_root'])
@@ -382,6 +383,9 @@ def moved(top, name, folder):
         local = os.path.relpath(os.path.dirname(manifest), real_top)
         if local.startswith('..'):
             continue
+        for directory in WORKSPACE.values():
+            if local == directory or local.startswith(directory + '/'):
+                paths.add(directory + '/app')
         # external/psio is a checkout of its own; the tree holds its pin.
         paths.add('cmake/PsibaseDependencies.cmake' if local.startswith('external/psio') else local)
     counts = []

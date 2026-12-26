@@ -1,1 +1,1 @@
-pub use btcrelay;
+../app/platform/src/lib.rs

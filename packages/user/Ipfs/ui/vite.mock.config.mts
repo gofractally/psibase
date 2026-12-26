@@ -28,7 +28,9 @@ export default ((env) =>
                 },
                 config: () => ({
                     server: { host: "127.0.0.1", port, strictPort: true },
-                    resolve: { alias: [{ find: /^@shared\/(components\/account-menu|hooks\/use-connect-account)$/, replacement: played }] },
+                    resolve: {
+                        alias: [{ find: /^(?:@shared|\.\.\/shared)\/(components\/account-menu|hooks\/use-connect-account)$/, replacement: played }],
+                    },
                 }),
             },
         ],

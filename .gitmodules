@@ -16,3 +16,66 @@
 [submodule "packages/user/Mail/app"]
 	path = packages/user/Mail/app
 	url = https://github.com/gofractally/mail.git
+[submodule "packages/system/Accounts/app"]
+	path = packages/system/Accounts/app
+	url = https://github.com/gofractally/accounts.git
+[submodule "packages/user/AppStore/app"]
+	path = packages/user/AppStore/app
+	url = https://github.com/gofractally/appstore.git
+[submodule "apps/bitcoin/app"]
+	path = apps/bitcoin/app
+	url = https://github.com/gofractally/bitcoin.git
+[submodule "packages/user/Bridge/app"]
+	path = packages/user/Bridge/app
+	url = https://github.com/gofractally/bridge.git
+[submodule "apps/btc-relay/app"]
+	path = apps/btc-relay/app
+	url = https://github.com/gofractally/btc-relay.git
+[submodule "packages/user/Contacts/app"]
+	path = packages/user/Contacts/app
+	url = https://github.com/gofractally/contacts.git
+[submodule "apps/eth-relay/app"]
+	path = apps/eth-relay/app
+	url = https://github.com/gofractally/eth-relay.git
+[submodule "apps/ethereum/app"]
+	path = apps/ethereum/app
+	url = https://github.com/gofractally/ethereum.git
+[submodule "packages/user/Ex/app"]
+	path = packages/user/Ex/app
+	url = https://github.com/gofractally/exchange.git
+[submodule "packages/user/Favor/app"]
+	path = packages/user/Favor/app
+	url = https://github.com/gofractally/favor.git
+[submodule "standalone/git"]
+	path = standalone/git
+	url = https://github.com/gofractally/git.git
+[submodule "standalone/github"]
+	path = standalone/github
+	url = https://github.com/gofractally/github.git
+[submodule "packages/user/Ipfs/app"]
+	path = packages/user/Ipfs/app
+	url = https://github.com/gofractally/ipfs.git
+[submodule "packages/user/PowerPlay/app"]
+	path = packages/user/PowerPlay/app
+	url = https://github.com/gofractally/powerplay.git
+[submodule "packages/user/Profiles/app"]
+	path = packages/user/Profiles/app
+	url = https://github.com/gofractally/profiles.git
+[submodule "packages/user/Psi/app"]
+	path = packages/user/Psi/app
+	url = https://github.com/gofractally/psi.git
+[submodule "standalone/pside"]
+	path = standalone/pside
+	url = https://github.com/gofractally/pside.git
+[submodule "packages/user/Relay/app"]
+	path = packages/user/Relay/app
+	url = https://github.com/gofractally/relay.git
+[submodule "packages/user/Teams/app"]
+	path = packages/user/Teams/app
+	url = https://github.com/gofractally/teams.git
+[submodule "standalone/tickets"]
+	path = standalone/tickets
+	url = https://github.com/gofractally/tickets.git
+[submodule "packages/user/Tokens/app"]
+	path = packages/user/Tokens/app
+	url = https://github.com/gofractally/tokens.git

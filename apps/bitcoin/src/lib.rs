@@ -1,2 +1,1 @@
-pub use btcbridge;
-pub use btcbridge_query;
+../app/platform/src/lib.rs

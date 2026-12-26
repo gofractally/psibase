@@ -16,13 +16,29 @@
 // `code`: "" is the account's own code, "+N" its sub-account's. Code under
 // server/ is the module as compiled; the plugin is compressed with Brotli.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
 const [packageFile, folder] = process.argv.slice(2);
-const app = JSON.parse(readFileSync("psibase.json", "utf8"));
+
+// Copy the checkout's file contents. Node 22's cpSync fast path can leave
+// absolute links in the published folder even with dereference enabled.
+const checkout = realpathSync("app") + sep;
+function publishedFile(file) {
+    const source = realpathSync(file);
+    if (!source.startsWith(checkout) || !lstatSync(source).isFile())
+        throw new Error("Expected a file in the app checkout: " + file);
+    return source;
+}
+function siteEntry(file) {
+    if (lstatSync(file).isSymbolicLink()) throw new Error("Unexpected link in site build: " + file);
+    return true;
+}
+
+const app = JSON.parse(readFileSync(publishedFile("psibase.json"), "utf8"));
 for (const part of ["server", "client"]) mkdirSync(join(folder, part), { recursive: true });
 
 const unpacked = mkdtempSync(join(tmpdir(), "app-package-"));
@@ -44,6 +60,13 @@ writeFileSync(
     }),
 );
 
-for (const file of ["psibase.json", "profile.json", "terms-of-service.md"]) copyFileSync(file, join(folder, file));
-cpSync("appstore", join(folder, "appstore"), { recursive: true });
-if (existsSync("site")) cpSync("site", join(folder, "site"), { recursive: true });
+for (const file of ["psibase.json", "profile.json", "terms-of-service.md"]) copyFileSync(publishedFile(file), join(folder, file));
+await cp("appstore", join(folder, "appstore"), {
+    recursive: true,
+    dereference: true,
+    filter(file) {
+        if (!lstatSync(file).isDirectory()) publishedFile(file);
+        return true;
+    },
+});
+if (existsSync("site")) await cp("site", join(folder, "site"), { recursive: true, filter: siteEntry });

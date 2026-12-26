@@ -28,7 +28,8 @@ export default defineConfig((config) => ({
         ...getSharedUIPlugins(),
     ],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
+        preserveSymlinks: true,
+        alias: [{ find: /^(#hooks|\.\/live)$/, replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
     },
     build: {
         minify: true,

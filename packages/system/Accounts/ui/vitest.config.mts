@@ -11,6 +11,7 @@ export default defineConfig({
     // (The live hooks' queries are prepared as a build prepares them.)
     plugins: [pqlPrepared()],
     resolve: {
+        preserveSymlinks: true,
         alias: [{ find: "@psibase/common-lib", replacement: path.resolve(__dirname, "../../../user/CommonApi/common/packages/common-lib/src") }],
     },
     test: {

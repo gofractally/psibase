@@ -1,1 +1,1 @@
-query($id: String!) { request(id: $id) { id app origin account why askedAt } }
+../../../app/ui/src/queries/request.graphql

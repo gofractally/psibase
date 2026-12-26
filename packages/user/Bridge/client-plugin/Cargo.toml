@@ -18,7 +18,7 @@ bridge-client-api = { path = "api", version = "0.29.0" }
 bridge-core = { path = "../core", version = "0.29.0" }
 tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
 # The wallet's plugin, which adds the user's own transfers: its types only.
-tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+local-tokens-client-api = { package = "tokens-client-api", path = "../../Tokens/client-plugin/api", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true
 # The relay app's plugin: the carrying interface and its words.

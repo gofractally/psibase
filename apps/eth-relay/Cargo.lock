@@ -2174,6 +2174,8 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_checker_list",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psio",
@@ -2238,11 +2240,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 
 [[package]]
+name = "psibase_checker_list"
+version = "0.29.0"
+
+[[package]]
 name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
  "paste",
  "psio",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
 ]
 
 [[package]]

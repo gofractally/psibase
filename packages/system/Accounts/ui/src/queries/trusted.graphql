@@ -1,1 +1,1 @@
-{ trusted { account app since } }
+../../../app/ui/src/queries/trusted.graphql

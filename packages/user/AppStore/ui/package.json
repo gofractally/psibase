@@ -5,7 +5,7 @@
     "scripts": {
         "dev": "vite",
         "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
-        "lint": "eslint .",
+        "lint": "eslint . 'src/**/*.{ts,tsx}'",
         "preview": "vite preview",
         "test": "vitest run"
     },

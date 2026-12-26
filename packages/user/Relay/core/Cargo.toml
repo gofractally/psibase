@@ -16,3 +16,7 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+[features]
+default = ["deployment-root"]
+deployment-root = []

@@ -1,18 +1,22 @@
-import path from "path";
+import path from "node:path";
 import { defineConfig } from "vitest/config";
 
-// The tests are of the page as it is drawn (happy-dom, asked for by each
-// file that draws) from the bytes the plugin's own tests wrote
-// (src/fixtures, kept by ../client-plugin/tests/page_queries.rs), read with
-// the queries the build prepared (src/generated). No browser, no plugin, no
-// node. main.test.ts plays its own window and names the page library by
-// where it is.
+// Reuse the app's browser assertions and the PSSZ fixtures from the Rust plugin.
+// The native entry test also loads the real CommonApi through the workspace.
 export default defineConfig({
+    esbuild: { jsx: "automatic" },
     resolve: {
-        alias: [{ find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` }],
+        preserveSymlinks: true,
+        alias: [
+            { find: /^@\//, replacement: path.join(__dirname, "src/") },
+            { find: /^(?:\.\.\/)+ui\//, replacement: path.join(__dirname, "./") },
+            { find: /^(?:\.\.?\/)+(spec|fixtures|act|environment)$/, replacement: path.join(__dirname, "vitest-adapter.mts") },
+        ],
     },
     test: {
         environment: "node",
-        include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+        environmentMatchGlobs: [["**/screens.test.tsx", "happy-dom"]],
+        include: ["src/main.test.ts", "tests/**/*.test.ts", "tests/**/*.test.tsx"],
+        exclude: ["tests/main.test.ts"],
     },
 });

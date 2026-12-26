@@ -1,3 +1,1 @@
-{
-    permissions { app what since }
-}
+../../../app/ui/src/queries/permissions.graphql

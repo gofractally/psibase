@@ -1,1 +1,1 @@
-query($token: Int) { hasPermission(token: $token) { read deposit } }
+../../../app/ui/src/queries/has-permission.graphql

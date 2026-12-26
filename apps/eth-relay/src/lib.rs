@@ -1,2 +1,1 @@
-pub use ethrelay;
-pub use ethrelay_validate;
+../app/platform/src/lib.rs

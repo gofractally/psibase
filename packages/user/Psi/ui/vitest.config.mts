@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 // (src/generated). No browser, no plugin, no node.
 export default defineConfig({
     resolve: {
+        preserveSymlinks: true,
         alias: [{ find: "@psibase/common-lib", replacement: path.resolve(__dirname, "../../CommonApi/common/packages/common-lib/src") }],
     },
     test: {

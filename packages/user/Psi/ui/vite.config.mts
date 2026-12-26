@@ -16,6 +16,7 @@ verifyViteCache(appDirectory);
 // queries are prepared by the build step before this one
 // (`psibase_page_queries` in web-apps.cmake: src/queries to src/generated).
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),

@@ -1,0 +1,1 @@
+../../../app/platform/ui/src/hooks/worker.ts.in

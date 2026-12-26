@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 // (/common/common-lib.js), as for every psibase page.
 export default defineConfig({
     resolve: {
+        preserveSymlinks: true,
         alias: { "@psibase/common-lib": "/common/common-lib.js" },
         dedupe: ["react", "react-dom"],
     },

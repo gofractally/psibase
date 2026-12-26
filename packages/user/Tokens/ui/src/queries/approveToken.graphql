@@ -1,5 +1,1 @@
-query($tokens: [Int!]!) {
-  user
-  balancesOf(tokens: $tokens) { units text }
-  tokens(ids: $tokens) { id precision label issuer unrecallable unfreezable }
-}
+../../../app/ui/src/queries/approveToken.graphql

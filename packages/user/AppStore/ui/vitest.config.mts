@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 // without a browser, a node or a chain.
 export default defineConfig({
     resolve: {
+        preserveSymlinks: true,
         alias: [
             // The page's prepared queries (`src/generated`, made when the page is built) are PLAYED in these tests:
             // the plugin is played at the level of what a query answers (src/test/fake-plugin.ts), so each

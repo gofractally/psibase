@@ -47,6 +47,7 @@ export default defineConfig({
     base: "./",
     plugins: [oneFile()],
     resolve: {
+        preserveSymlinks: true,
         alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
     },
     build: {

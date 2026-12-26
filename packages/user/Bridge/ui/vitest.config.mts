@@ -1,3 +1,4 @@
+import { psiDeTests } from "../../../pside-vitest.mjs";
 import path from "path";
 import { defineConfig } from "vitest/config";
 
@@ -6,7 +7,9 @@ import { defineConfig } from "vitest/config";
 // its API: src/test/fake-plugin.ts), and the plugin call each button
 // makes: without a browser, a node or a chain.
 export default defineConfig({
+    plugins: [psiDeTests(__dirname)],
     resolve: {
+        preserveSymlinks: true,
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
             // (The page takes `needsUser` and `dock` from the library, which the node serves at run time: here, its source.)
@@ -18,7 +21,7 @@ export default defineConfig({
         ],
     },
     test: {
-        environment: "node",
+        environment: "happy-dom",
         include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     },
 });

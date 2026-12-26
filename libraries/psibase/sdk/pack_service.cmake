@@ -364,12 +364,14 @@ function(psibase_package)
                     list(LENGTH last n)
                     if(n GREATER 0)
                         string(JOIN " " current_group ${current_group})
+                        # Resolve explicit inputs from standalone checkouts before
+                        # staging them. Keep nested links inside directories untouched.
                         if(is_glob)
-                            list(APPEND commands COMMAND bash -c "cp -r ${hardlink-opt} ${current_group} ${dest}")
+                            list(APPEND commands COMMAND bash -c "cp -RH ${hardlink-opt} ${current_group} ${dest}")
                             list(APPEND dirs ${dest})
                         else()
                             string(REGEX REPLACE "/$" "" dest ${dest})
-                            list(APPEND commands COMMAND cp -r ${hardlink-opt} ${current_group} ${dest})
+                            list(APPEND commands COMMAND cp -RH ${hardlink-opt} ${current_group} ${dest})
                             list(APPEND zip-deps ${current_group})
                             string(REGEX REPLACE "/[^/]+$" "" parent ${dest})
                             list(APPEND dirs ${parent})
@@ -447,7 +449,7 @@ function(psibase_package)
         list(APPEND copy-contents
             COMMAND ${CMAKE_COMMAND} -E make_directory ${outdir}/script
             COMMAND ${CMAKE_COMMAND} -E rm -f ${outdir}/script/postinstall.json
-            COMMAND ln ${_POSTINSTALL} ${outdir}/script/postinstall.json)
+            COMMAND ${CMAKE_COMMAND} -E copy ${_POSTINSTALL} ${outdir}/script/postinstall.json)
         list(APPEND contents script/postinstall.json)
         list(APPEND zip-deps ${_POSTINSTALL})
     endif()
@@ -455,7 +457,7 @@ function(psibase_package)
         list(APPEND copy-contents
             COMMAND ${CMAKE_COMMAND} -E make_directory ${outdir}/script
             COMMAND ${CMAKE_COMMAND} -E rm -f ${outdir}/script/postboot.json
-            COMMAND ln ${_POSTBOOT} ${outdir}/script/postboot.json)
+            COMMAND ${CMAKE_COMMAND} -E copy ${_POSTBOOT} ${outdir}/script/postboot.json)
         list(APPEND contents script/postboot.json)
         list(APPEND zip-deps ${_POSTBOOT})
     endif()
@@ -656,6 +658,10 @@ function(_psibase_crate_files DIR OUT)
         foreach(entry IN LISTS entries)
             if(NOT IS_DIRECTORY ${DIR}/${entry})
                 list(APPEND files ${DIR}/${entry})
+            elseif(entry STREQUAL "app" AND EXISTS "${DIR}/app/.git")
+                # The workspace paths above already expose the crate's sources.
+                # Do not recursively add the whole PsiDE checkout as dependencies.
+                continue()
             elseif(NOT entry MATCHES "^(target|dist|node_modules|\\.vite-cache|ui)$")
                 _psibase_crate_files(${DIR}/${entry} below)
                 list(APPEND files ${below})

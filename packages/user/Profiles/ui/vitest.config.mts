@@ -1,4 +1,4 @@
-import path from "path";
+import { psiDeTests } from "../../../pside-vitest.mjs";
 import { defineConfig } from "vitest/config";
 
 import { pqlPrepared } from "./pql-prepared.vite";
@@ -8,9 +8,9 @@ import { pqlPrepared } from "./pql-prepared.vite";
 // answers the plugin's own tests wrote: the lines below say where that library is and prepare the queries as a
 // build does.)
 export default defineConfig({
-    plugins: [pqlPrepared()],
+    plugins: [psiDeTests(__dirname), pqlPrepared()],
     resolve: {
-        alias: [{ find: "@psibase/common-lib", replacement: path.resolve(__dirname, "../../CommonApi/common/packages/common-lib/src") }],
+        preserveSymlinks: true,
     },
     test: {
         environment: "happy-dom",

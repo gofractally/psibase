@@ -76,10 +76,11 @@ Other notes:
 
 ### Standalone apps
 
-[Chat](https://github.com/gofractally/chat), [Forum](https://github.com/gofractally/forum)
-and [Mail](https://github.com/gofractally/mail) live in their own repositories.
-The platform pins a Git commit for each. The recursive checkout below includes them.
-For app-only work see [fetching, editing and updating app pins](doc/standalone-apps.md).
+Develop and test each [standalone app](doc/standalone-apps.md) in its own
+repository. Psibase records exact commits. A recursive clone checks out all
+public projects. For one app, run `tools/fetch-apps.py tokens` or clone
+[gofractally/tokens](https://github.com/gofractally/tokens) directly in PsiDE.
+CMake initializes missing native workspace dependencies on first configure.
 
 ### Build
 

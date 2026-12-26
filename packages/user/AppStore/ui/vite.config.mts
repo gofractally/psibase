@@ -14,6 +14,7 @@ verifyViteCache(appDirectory);
 // The App Store's pages: a view of the appstore service's client plugin
 // (/client/client-plugin.wasm), drawn with the shared UI.
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
         createSharedViteConfig({
             manualChunks: {

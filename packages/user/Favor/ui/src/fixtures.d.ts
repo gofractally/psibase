@@ -1,0 +1,1 @@
+../../app/ui/src/fixtures.d.ts

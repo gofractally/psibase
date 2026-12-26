@@ -17,6 +17,7 @@ verifyViteCache(appDirectory);
 // THE QUERIES ARE PREPARED HERE (pql-prepared.vite.ts): a `*.graphql` file is
 // imported as the prepared query.
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
         pqlPrepared(),
         createSharedViteConfig({

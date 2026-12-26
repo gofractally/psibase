@@ -1,3 +1,1 @@
-query($app: String!, $first: Int!) {
-  reviews(app: $app, first: $first) { reviews { account name stars time text } hasNextPage }
-}
+../../../app/ui/src/queries/reviews.graphql

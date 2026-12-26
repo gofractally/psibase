@@ -54,8 +54,10 @@ done
 [ -n "$NAME" ] || { echo "usage: tools/check-app <name> [--build <build-dir>] [--port <port>] [--keep]" >&2; exit 2; }
 
 # The app's entry in APPS.toml.
-ENTRY=$(python3 - "$REPO/APPS.toml" "$NAME" <<'PY'
+ENTRY=$(python3 - "$REPO/APPS.toml" "$NAME" "$REPO/tools" <<'PY'
 import sys, tomllib, shlex
+sys.path.insert(0, sys.argv[3])
+from app_sources import APPS
 apps = tomllib.load(open(sys.argv[1], "rb"))
 app = apps.get(sys.argv[2])
 if app is None:
@@ -63,9 +65,15 @@ if app is None:
 for key in ("path", "account", "state"):
     print(f"APP_{key.upper()}={shlex.quote(str(app[key]))}")
 print(f"APP_NEEDS={shlex.quote(' '.join(app.get('needs', [])))}")
+# Other dependencies such as signing are part of the platform tree.
+print("APP_PINS=" + shlex.quote(' '.join(
+    name for name in [sys.argv[2], *app.get('needs', [])] if name in APPS)))
 PY
 ) || exit 2
 eval "$ENTRY"
+if [ -n "$APP_PINS" ]; then
+    python3 "$REPO/tools/fetch-apps.py" $APP_PINS || exit 2
+fi
 APP_DIR=$REPO/$APP_PATH
 FOLDER=$APP_DIR/$NAME.app
 

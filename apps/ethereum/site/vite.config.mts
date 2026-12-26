@@ -17,6 +17,15 @@ verifyViteCache(appDirectory);
 // decides whether the page may run here (src/main.tsx), and the page, which
 // the entry loads (src/start.tsx).
 export default defineConfig((config) => ({
+    // The same source uses offline vendor files in PsiDE. Here use the
+    // workspace packages so shared components see the same React contexts.
+    resolve: {
+        preserveSymlinks: true,
+        alias: [
+            { find: /^(?:\.\.\/)+vendor\/(scure|noble)--([\w-]+?)--([\w-]+)\.mjs$/, replacement: "@$1/$2/$3" },
+            { find: /^(?:\.\.\/)+vendor\/([\w-]+)\.mjs$/, replacement: "$1" },
+        ],
+    },
     plugins: [
         createSharedViteConfig({
             manualChunks: {

@@ -1,1 +1,1 @@
-{ requests { id app account codeHash size question always askedAt } }
+../../../app/ui/src/queries/requests.graphql

@@ -1,1 +1,1 @@
-pub struct AccountsPlugin;
+../../../app/native/legacy/accounts/src/plugin.rs

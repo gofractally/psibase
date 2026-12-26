@@ -1,18 +1,1 @@
-package tokens:plugin;
-
-world impl {
-    include host:accounts/imports;
-    include transact:plugin/imports;
-
-    export types;
-    export live;
-    export transfer;
-    export settings;
-    export issuer;
-    export queries;
-    export helpers;
-    export standing;
-    export authorized;
-    // For a home page: a card and notices, from the same view.
-    export host:home/view@0.1.0;
-}
+../../app/legacy/plugin/wit/impl.wit

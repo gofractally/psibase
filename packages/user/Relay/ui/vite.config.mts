@@ -14,6 +14,7 @@ verifyViteCache(appDirectory);
 // The relay app's page: the networks this one is connected to, and adding
 // one. A view of the relay app's client plugin (/client-plugin.wasm).
 export default defineConfig((config) => ({
+    resolve: { preserveSymlinks: true },
     plugins: [
         createSharedViteConfig({
             manualChunks: {

@@ -1,4 +1,1 @@
-query($token: Int!, $first: Int!, $after: UInt64) {
-  user
-  history(token: $token, first: $first, after: $after) { edges { cursor node { kind tokenId fromHolder fromOwner toHolder toOwner effect amount memo time fromKind toKind waitingTag sentMemo by } } pageInfo { hasNextPage endCursor } }
-}
+../../../app/ui/src/queries/history.graphql

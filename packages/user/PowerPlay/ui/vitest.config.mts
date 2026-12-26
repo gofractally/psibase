@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
     resolve: {
+        preserveSymlinks: true,
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
             { find: /^@shared\//, replacement: `${path.resolve(__dirname, "../../../shared-ui")}/` },
