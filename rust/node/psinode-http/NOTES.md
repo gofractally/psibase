@@ -728,8 +728,13 @@ A close from the execution side goes out when the outbox is empty.
 
 **Stopping**: `Node::closing` refuses `socketOpen` from the moment the node
 begins to stop (x-peers dials a peer again in its close handler); a
-WebSocket sends a close frame (code 1000, as the C++ always does) and waits
-up to a second for the peer's, so that what the peer was writing is taken.
+WebSocket sends a close frame and waits up to a second for the peer's, so
+that what the peer was writing is taken. The stop gives the close no code
+of its own, so the frame is what any close of that socket carries, the same
+in both node programs: the code and reason its service kept for it
+(`socketSend` with the close flag, gofractally/psibase#2817), else 1000 and
+no reason; and where a close of the event hub's is already being written
+(1008, 1013), the hub's code and reason, not the service's.
 
 **Tests**: `send_request::tests` (the request's bytes, the handshake check,
 where a request goes, replies read against a small server: length, chunks,
