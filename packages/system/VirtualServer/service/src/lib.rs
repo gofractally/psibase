@@ -225,9 +225,22 @@ mod tx_cache;
 ///   the same root action removed of its own (`Disk::settle_root_action`),
 ///   and it gets nothing back for the code: what a payer gets back is what
 ///   the node counted as removed.
-/// - `DEPLOYMENT_TABLE` (33): the node maintains the deployment tree at
-///   block end. N nonempty deployments need N leaves, N-1 branches and
-///   one root. The code and file rows remain subject to normal billing.
+/// - `DEPLOYMENT_TABLE` (33): the deployment tree, whose rows the node puts
+///   and removes at the end of a block
+///   (rust/node/psinode-native/src/deployments.rs `finish`; the node program
+///   written in C++ does not have it yet). No service can put or remove
+///   there. A LEAF EXISTS ONLY WHILE A COUNTED ROW DOES: an account has a
+///   leaf exactly while it has a code row with a hash (table 2) or a row of
+///   code entries (table 34), and a service's action writes both through
+///   the counted write. For each such account the tree holds at most two
+///   rows, each of a fixed largest size: the leaf's row (a key of 12 bytes;
+///   a value of 66 bytes and 33 more for each entry of a kind above 1, so
+///   at most 66 + 254 * 33 = 8,448) and a fork (a key of 12 bytes, a value
+///   of 82): N leaves have N - 1 forks. And the chain has one root row (a
+///   key of 3 bytes, a value of 41). So what the tree holds is bounded by
+///   the counted rows that give it its leaves, and a leaf goes at the end
+///   of the block in which the last of its account's two rows goes. The
+///   code rows and the rows of code entries themselves stay in "consumed".
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
