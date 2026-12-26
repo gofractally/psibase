@@ -33,6 +33,28 @@ namespace
       auto packed = psio::to_pssz(UiSubscription{std::move(filters)});
       return socketSubscribe(socket, packed) == 0;
    }
+
+   // What the node takes `token` for, checked as the same token on a
+   // request to `host` would be. The token is a session, an account's or
+   // a guest's, where the answer is `identified()`.
+   SessionInfo sessionOf(const std::string& host, const std::string& token)
+   {
+      return to<RTransact>().getSession(HttpRequest{
+          .host    = host,
+          .method  = "GET",
+          .target  = "/",
+          .headers = {{"authorization", "Bearer " + token}},
+      });
+   }
+
+   // Closes a socket whose token the node does not take, and says so in
+   // the close frame (XEvents.hpp, tokenNotTakenCode). The caller returns
+   // at once: nothing else is said on the socket.
+   void closeTokenNotTaken(std::int32_t socket)
+   {
+      to<XHttp>().send(socket, closePayload(tokenNotTakenCode, tokenNotTakenReason),
+                       WebSocketFlags::close);
+   }
 }  // namespace
 
 auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> socket)
@@ -127,17 +149,13 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
    else if (request.token)
    {
       // Checked as the same token on a request to this host would be
-      auto session = to<RTransact>().getSession(HttpRequest{
-          .host    = row->host,
-          .method  = "GET",
-          .target  = "/",
-          .headers = {{"authorization", "Bearer " + *request.token}},
-      });
-      if (!session.user && session.guest.empty())
+      auto session = sessionOf(row->host, *request.token);
+      if (!session.identified())
       {
          // Not "nobody instead": the client believes it is reading as an
-         // account, and would wait for events that never come.
-         to<XHttp>().asyncClose(socket);
+         // account, and would wait for events that never come. Told why,
+         // and before anything else of this message is looked at.
+         closeTokenNotTaken(socket);
          return;
       }
       // What follows is read as this account (a guest's token: as nobody,
@@ -146,6 +164,24 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       row->user  = session.user.value_or(AccountNumber{});
       row->guest = !session.user;
       row->token = *request.token;
+   }
+   else if (request.query && !row->token.empty())
+   {
+      // A SIGN-IN CAN END WHILE ITS SOCKET IS OPEN (gofractally/psibase#2817):
+      // the account's keys change, or the token is given up. So the token
+      // the socket is signed in with is looked at again each time the
+      // socket asks a query, as it is on every request that carries one.
+      // (A message that brings a token itself has just had it looked at,
+      // above.) A token that is no longer a session closes the socket, as
+      // a refused token message does, before anything else of this
+      // message is looked at. The query is not answered as nobody instead:
+      // the client believes it reads as the account, and could not tell
+      // that answer from the account's own.
+      if (!sessionOf(row->host, row->token).identified())
+      {
+         closeTokenNotTaken(socket);
+         return;
+      }
    }
    // On a node that answers only whom it can bill (the identity gate,
    // gofractally/psibase#2285) the socket is held to what a request would

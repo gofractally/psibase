@@ -69,6 +69,20 @@ namespace LocalService
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
+   /// HOW A SOCKET IS CLOSED WHOSE TOKEN THE NODE DOES NOT TAKE: the close
+   /// frame's code and reason. One code of this service's own, so that a
+   /// client can tell this close from every other and signs in again; the
+   /// reason is the word a request is told the same thing with
+   /// (`WWW-Authenticate: Bearer error="invalid_token"`).
+   ///
+   /// It is the close for a `token` message whose value is no session, and
+   /// for a query on a socket whose token was a session and no longer is
+   /// (gofractally/psibase#2817): the token is looked at again each time
+   /// the socket asks a query. In both cases nothing else is said on the
+   /// socket first.
+   inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
+   inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
+
    /// A message from the client: binary, this record packed (pssz), with
    /// one or more of the members. They are applied in the order listed
    /// here. Both ends have the types and nothing on this socket is JSON:
@@ -82,7 +96,7 @@ namespace LocalService
       /// under: being signed in is per app, and one socket serves every
       /// app, so the token is sent again whenever the next app's user is a
       /// different one. An empty token: nobody (signed out). A token that
-      /// does not check out closes the socket.
+      /// does not check out closes the socket (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
@@ -93,6 +107,8 @@ namespace LocalService
       std::optional<std::vector<EventFilterRequest>> subscribe;
       /// A query, and with it the subscription to what changes its answer.
       /// It replaces what the socket had subscribed to of that service.
+      /// If the socket's token is no longer a session the query is not
+      /// answered: the socket is closed (`tokenNotTakenCode`).
       std::optional<EventQueryRequest> query;
       PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe, query)
    };
