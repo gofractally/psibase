@@ -441,8 +441,9 @@ namespace
 
    // A sign-in of `claims` as a signer makes it, without its proofs: the
    // header states the budget for one check of a signature for each claim
-   // (psibase/claims.hpp, claim_gas; a sign-in is held to the pair in force
-   // now, which is the default pair).
+   // (psibase/claims.hpp, claim_gas). A sign-in names no block: the door
+   // that checks it goes by the pair of its node's signing head
+   // (doc/consensus/claims-build.md, 3.5), which here is the default pair.
    SignedTransaction signInWith(const Tapos& tapos, Action action, std::vector<Claim> claims)
    {
       Transaction trx{.tapos = tapos, .actions = {std::move(action)}, .claims = std::move(claims)};
