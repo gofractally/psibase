@@ -63,7 +63,7 @@ const dock = aWindow();
 const idb = fakeIndexedDb();
 /** The switches as another context of this origin writes them (the host in its worker; the dock's frame). */
 const switches = idbBackground(idb.idb, () => undefined);
-const submits: { origin: string; user: string; transaction: Record<string, unknown>; checked?: unknown }[] = [];
+const submits: { origin: string; user: string; transaction: Record<string, unknown>; told?: unknown; checked?: unknown }[] = [];
 /** What the key store's side fails its next transactions with, in turn. None: it signs and sends, and the node applies. */
 const keyStoreFails: unknown[] = [];
 /** What the key store's side says the transaction's actions answered, where a test has it say so. */
@@ -89,9 +89,9 @@ beforeAll(async () => {
                 createClientPluginHost(
                     {
                         identity: async () => ({ user: "alice", token: "t" }),
-                        submit: async (from: string, user: string, transaction: unknown, _told: unknown, checked: unknown) => {
+                        submit: async (from: string, user: string, transaction: unknown, told: unknown, checked: unknown) => {
                             if (keyStoreFails.length > 0) throw keyStoreFails.shift();
-                            submits.push({ origin: from, user, transaction: transaction as Record<string, unknown>, checked });
+                            submits.push({ origin: from, user, transaction: transaction as Record<string, unknown>, told, checked });
                             return { block: 5, floor: 5, ...(keyStoreSays.answers ? { answers: keyStoreSays.answers } : {}) };
                         },
                         // (The chain, for a role: alice's own sign-in service, and the account `team`, whose own is `guild` and says alice may approve.)
@@ -281,6 +281,33 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
         const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
         await hostOf(page).deps.submit({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
         expect(submits.at(-1)!.checked).toMatchObject({ branch: "own", actions: actionsOf(packTransaction([{ sender: "alice", ...save }])) });
+    });
+
+    // (A page adds another app's action with nobody's word: the broker then says the person is to be asked, and the door refuses.)
+    // THE FAULTS: the transaction is handed on before the door has answered, or whatever it answered: in a role the dock would
+    // be posted an action nobody allowed. And: the page's own send is not handed on as told the role.
+    it("WHAT THE DOOR REFUSES IS HANDED ON TO NOBODY while a role is in use: a page's transaction with an action of another app that nobody allowed", async () => {
+        // (A channel of the dock's own, opened here: this test leans on no other's.)
+        await opened(DOCK, dock.window, "dock:2");
+        const roles = (id: number) => vi.waitFor(() => expect(dock.got.find((g) => g.message.payload?.kind === "roles" && g.message.payload.id === id)?.message.payload.ok).toBe(true));
+        say(DOCK, dock.window, { channel: "dock:2", action: "roles-use", id: 802, as: "alice", account: "team", stack: ["team"] });
+        await roles(802);
+        try {
+            // (Opened while the role is in use: its plugin is told the role from its start.)
+            const page = await opened(DOCK, dock.window, "notes:4:main", { view: "notes" });
+            const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
+            const own = (): SubmitRequest => ({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
+            const unasked = (): SubmitRequest => ({ ...own(), actions: [save, { service: "tokens", method: "credit", data: new Uint8Array([2]) }], confirm: true });
+            const before = submits.length;
+            // In a role indeed: the page's own send is handed on as told the role.
+            await hostOf(page).deps.submit(own());
+            expect(submits.at(-1)!.told).toBe("team");
+            await expect(hostOf(page).deps.submit(unasked())).rejects.toThrow("this needs your confirmation, which this client cannot ask for yet");
+            expect(submits).toHaveLength(before + 1);
+        } finally {
+            say(DOCK, dock.window, { channel: "dock:2", action: "roles-use", id: 803, as: "alice" });
+            await roles(803);
+        }
     });
 });
 
