@@ -284,6 +284,36 @@ namespace psibase
    /// Throws std::runtime_error naming the member and its ceiling if a member
    /// of `options` is above its ceiling.
    void checkVMOptionCeilings(const VMOptions& options);
+
+   /// The floor of max_stack_bytes in a row of limits: the least cost, by
+   /// the stack rule, of a function a run under the row is entered by and
+   /// can end well through (doc/consensus/claims-build.md, 4.3, B2d). A
+   /// function costs of the stack the bytes of its parameters, locals and
+   /// operands and 16 more (psizam's byte_stack_usage). The node enters
+   /// code with parameters it fixes (nativeEntryPoints), so an entry costs
+   /// no less than the 16 and its parameters' bytes, and under limits with
+   /// less stack it is not entered, whatever the code is.
+   ///
+   /// THE RULE'S DEFINITION IS THE RUST NODE'S, which derives both figures
+   /// from its admission's accounting and its table of entry points and
+   /// writes neither (stack_floor in
+   /// rust/node/psinode-native/src/transaction_context.rs;
+   /// least_stack_of_entry in rust/node/psizam/src/admission/host.rs).
+   /// psizam's parser gives the cost of a body it has parsed and has no
+   /// function for the least cost of a type, so here they are the two
+   /// numbers. A change of the entry points' types or of psizam's
+   /// accounting is a change of these.
+   ///
+   /// Under the limits for proofs every run is entered by called,
+   /// (i64, i64, i64, i32, i32): 16 + 32.
+   inline constexpr std::uint32_t proofStackFloor = 48;
+   /// Under the limits for services a transaction is entered by
+   /// processTransaction, (i32, i32): 16 + 8. serve, recv and close have
+   /// the same type; called costs more.
+   inline constexpr std::uint32_t serviceStackFloor = 24;
+   /// Throws as checkVMOptionCeilings does if max_stack_bytes of `options`
+   /// is under `floor`, naming both.
+   void checkStackFloor(const VMOptions& options, std::uint32_t floor);
    /// Every member at its ceiling.
    VMOptions vmOptionsAtCeiling();
 
