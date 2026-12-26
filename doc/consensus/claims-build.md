@@ -4522,6 +4522,14 @@ which `useCpuSys` read and wrote already. The arithmetic is ONE function of the 
 `claim_gas::billed_time`: the product in 128 bits, a sum that does not fit 64 bits held at
 the largest 64-bit number.
 
+THAT CAP IS THE FUNCTION'S; THE SERVICE BILLS NOTHING AT IT. The service keeps a
+transaction's time as a signed 64-bit number of nanoseconds, so a sum above 2^63 - 1 ns
+(some 292 years) makes `useCpuSys` fail, and the transaction with it, at its end:
+`Consumed CPU overflow`, or before that `CPU usage overflow` where the price of that many
+billable units does not fit 64 bits. ONLY A CHAIN'S OWN SETTINGS REACH IT: under the
+default pair the most a transaction can state is billed as 343,597,384 ns, at the default
+rate no limit reaches it, and a limit of 2^64 - 1 does at a rate of 500 ps a unit or more.
+
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
 is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the service's `init`
@@ -4551,15 +4559,17 @@ BUILT, and what holds it:
    third argument, the rate's field and its action, and the service's view in the library
    (`rust/psibase/src/services/virtual_server.rs`). Its tests are the package's
    (`service/src/tests/proof_gas.rs`):
-   `stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept` and
-   `the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing`. THESE TWO HAVE NOT
-   RUN. They were compiled with the service for the wasm target where they were written,
-   and not run there: the package's tests need a set of packages built from this tree.
-   They call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not 0, for
-   the reason below; so they do not show that a real transaction with a claim is billed
-   on a packaged chain. The library's own `services::virtual_server::verify_schema` holds
-   the view to the packaged service, and fails against any set built before this change
-   (`the number of fields differs (2 / 3)`): it too waits for such a set.
+   `stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept`,
+   `the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing` and
+   `a_time_over_the_largest_the_service_bills_fails_the_transaction` (2^64 - 1 units: at
+   499 ps a unit the charge reaches the payer, at 500 it fails for its size). THESE THREE
+   HAVE NOT RUN. They were compiled with the service for the wasm target where they were
+   written, and not run there: the package's tests need a set of packages built from this
+   tree. They call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not
+   0, for the reason below; so they do not show that a real transaction with a claim is
+   billed on a packaged chain. The library's own `services::virtual_server::verify_schema`
+   holds the view to the packaged service, and fails against any set built before this
+   change (`the number of fields differs (2 / 3)`): it too waits for such a set.
 
 NOT BUILT: THE C++ BUILD OF `Transact`, WHICH IS THE ONE IN THE PACKAGES
 (`packages/system/Transact/src/Transact.cpp`; the Rust build is in no package and runs as

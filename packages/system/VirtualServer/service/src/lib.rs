@@ -1006,6 +1006,12 @@ mod service {
     /// row is read or written and no call made that a transaction with no
     /// claim does not cause.
     ///
+    /// A sum above 2^63 - 1 ns is NOT billed at a cap: this action fails
+    /// (`Consumed CPU overflow`; `CPU usage overflow` where the price of
+    /// that many billable units does not fit 64 bits), and the transaction
+    /// with it. Only a chain's own settings reach that: no stated gas does
+    /// at the default rate.
+    ///
     /// If billing is enabled, the user will be billed for the consumption of
     /// this resource.
     #[action]

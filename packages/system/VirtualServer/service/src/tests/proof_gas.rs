@@ -9,8 +9,9 @@
 //! (`psibase::claim_gas::billed_time`), held by the library's own test
 //! (`stated_proof_gas_is_billed_as_time_rounded_up_and_clamped`). These
 //! tests hold what THIS SERVICE does with it: which rate it bills at, who
-//! sets the rate, and that the time is priced as the rest of the
-//! transaction's time is.
+//! sets the rate, that the time is priced as the rest of the
+//! transaction's time is, and that a time too large for the service to
+//! keep fails the transaction.
 //!
 //! WHAT THEY SHOW AND WHAT THEY DO NOT. A chain booted from the packages
 //! runs the C++ build of `Transact`, which hands `useCpuSys` 0 for the
@@ -186,5 +187,52 @@ fn the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing(
         charge(&chain, 1, GAS),
         "alice has insufficient resource balance",
     );
+    Ok(())
+}
+
+// A TIME THAT DOES NOT FIT IS NOT BILLED AT A CAP: THE TRANSACTION FAILS.
+// The service keeps a transaction's time as a signed 64-bit number of
+// nanoseconds (it is what the payer's billing event says): the largest is
+// 2^63 - 1, some 292 years. The library's `billed_time` holds a sum that
+// passes 64 bits at 2^64 - 1; the service bills neither that nor anything
+// else above 2^63 - 1: `useCpuSys` fails with `Consumed CPU overflow`, and
+// the transaction with it, at its end
+// (doc/consensus/claims-build.md, 4.7).
+// THE REACH IS A CHAIN'S OWN SETTINGS. At the default rate no stated gas
+// comes near it, whatever the chain's limit, and the whole default limit
+// is 343,597,384 ns. A chain whose limit is 2^64 - 1 reaches it at a rate
+// of 500 picoseconds a unit and not at 499: the two charges here. At 499
+// the time fits, so the charge reaches the payer, who holds nothing; at
+// 500 it is one nanosecond over, and nobody is charged.
+// FAULT THIS CATCHES: a sum over the largest billed at a cap, or wrapped
+// (the charge at 500 would reach alice as the one at 499 does, and be
+// refused for her fuel, not for its size); the largest moved without the
+// text saying so.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_time_over_the_largest_the_service_bills_fails_the_transaction(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    chain_that_bills(&chain)?;
+    const LARGEST: u64 = i64::MAX as u64;
+    assert_eq!(
+        billed_time(
+            0,
+            psibase::claim_gas::DEFAULT_PAIR.limit,
+            DEFAULT_PICOSECONDS_A_UNIT
+        ),
+        343_597_384
+    );
+    assert!(billed_time(0, u64::MAX, DEFAULT_PICOSECONDS_A_UNIT) < LARGEST);
+
+    assert!(billed_time(0, u64::MAX, 499) < LARGEST);
+    set_rate(&chain, 499).get()?;
+    assert_error(
+        charge(&chain, 0, u64::MAX),
+        "alice has insufficient resource balance",
+    );
+
+    assert_eq!(billed_time(0, u64::MAX, 500), LARGEST + 1);
+    set_rate(&chain, 500).get()?;
+    assert_error(charge(&chain, 0, u64::MAX), "Consumed CPU overflow");
     Ok(())
 }
