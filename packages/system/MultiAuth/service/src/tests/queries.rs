@@ -274,7 +274,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             &format!(
                 r#"record(account: "{BOARD}") {{ account status definedBy approvalsNeeded approvers
                    public controlNeeded lifetime changes yourLevel membersHidden
-                   members {{ account keyService key level label }} }}"#
+                   members {{ account checker key level label }} }}"#
             ),
         ),
         "record",
@@ -287,10 +287,10 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             // (set with its first key, four accepted, set as it is: `role_over`)
             "changes": 6, "yourLevel": "view", "membersHidden": false,
             "members": [
-                {"account": "alice", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "erin", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "bob", "keyService": null, "key": null, "level": "propose", "label": ""},
-                {"account": "carol", "keyService": null, "key": null, "level": "view", "label": ""},
+                {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "erin", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "bob", "checker": null, "key": null, "level": "propose", "label": ""},
+                {"account": "carol", "checker": null, "key": null, "level": "view", "label": ""},
             ]
         })
     );
