@@ -46,12 +46,19 @@ pub const BACKTRACE_FRAMES: u32 = 128;
 pub const STACK_USAGE_FOR_CALL: u32 = 4096;
 
 /// What the node asks of an engine (`engineOptions`,
-/// `ExecutionContextWasmtime.cpp:71`). The proposal set is not an option: it
-/// is `wasmFeatures`, fixed, and [`engine_config`] states it.
+/// `ExecutionContextWasmtime.cpp:71`). The proposal set is `wasmFeatures`,
+/// fixed, and [`engine_config`] states it; the one proposal that is an
+/// option is tail calls, which code version 2 has and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineOptions {
-    /// Strict (code version 0) or performance (code version 1).
+    /// Strict (code version 0) or performance (code versions 1 and 2).
     pub profile: FloatProfile,
+    /// The tail-call proposal: on for the engines of code version 2
+    /// (`doc/consensus/tail-calls.md`), off for every other, whose
+    /// configuration and artifacts are as they were. wasmtime takes its
+    /// proposals for an engine, not for a module, so the version has
+    /// engines of its own.
+    pub tail_calls: bool,
     /// Service debugging (`vm::serviceDebugging()`): backtraces with source
     /// positions and native debug information. Changes the code that is
     /// compiled, never what it computes.
@@ -76,6 +83,7 @@ impl EngineOptions {
     pub fn unpooled(profile: FloatProfile, debug: bool) -> EngineOptions {
         EngineOptions {
             profile,
+            tail_calls: false,
             debug,
             pool_instances: 0,
             pool_table_elements: 0,
@@ -98,6 +106,14 @@ impl EngineOptions {
         EngineOptions { fuel: true, ..self }
     }
 
+    /// The same engine with the tail-call proposal on: code version 2's.
+    pub fn with_tail_calls(self) -> EngineOptions {
+        EngineOptions {
+            tail_calls: true,
+            ..self
+        }
+    }
+
     /// `max_wasm_stack` as the C++ wrapper derives it
     /// (`wasmtime_backend.hpp:600`): half of the native stack.
     pub fn max_wasm_stack(&self) -> u64 {
@@ -110,6 +126,19 @@ impl EngineOptions {
     /// artifact keys here; [`engine_config`] states each proposal itself.
     pub const FEATURE_BITS: u32 =
         1 << 0 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 8;
+
+    /// The shim's bit for tail calls, which `wasmFeatures` does not have.
+    pub const TAIL_CALL_BIT: u32 = 1 << 6;
+
+    /// The proposal set of this engine as the shim numbers it:
+    /// [`Self::FEATURE_BITS`], and the tail-call bit where it is on.
+    pub fn feature_bits(&self) -> u32 {
+        if self.tail_calls {
+            Self::FEATURE_BITS | Self::TAIL_CALL_BIT
+        } else {
+            Self::FEATURE_BITS
+        }
+    }
 }
 
 /// The wasmtime `Config` of a node engine. One statement per statement of
@@ -176,7 +205,8 @@ pub fn engine_config(options: &EngineOptions) -> Config {
     c.wasm_features(WasmFeatures::REFERENCE_TYPES, true);
     c.wasm_multi_value(true);
     c.wasm_threads(true);
-    c.wasm_tail_call(false);
+    // Off, as wasmFeatures has it, but for the engines of code version 2.
+    c.wasm_tail_call(options.tail_calls);
     c.wasm_features(WasmFeatures::SIGN_EXTENSION, true);
     c.wasm_features(WasmFeatures::SATURATING_FLOAT_TO_INT, true);
     c.wasm_features(WasmFeatures::MUTABLE_GLOBAL, true);

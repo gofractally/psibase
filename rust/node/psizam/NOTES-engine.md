@@ -187,7 +187,7 @@ assembles every file. The repository's `.gitignore` ignores `*.wat`;
 | `cranelift_nan_canonicalization` | true | shim:294 |
 | `relaxed_simd_deterministic` | true | shim:295 |
 | `wasm_simd`, `wasm_relaxed_simd`, `wasm_bulk_memory`, `REFERENCE_TYPES`, `wasm_multi_value`, `wasm_threads`, `SIGN_EXTENSION`, `SATURATING_FLOAT_TO_INT` | on | shim:299-310; WH:37-42 |
-| `wasm_tail_call` | off (not in `wasmFeatures`) | shim:305 |
+| `wasm_tail_call` | off (not in `wasmFeatures`); on for the engines of code version 2, which the native node program written in C++ does not have yet (`doc/consensus/tail-calls.md`) | shim:305 |
 | `MUTABLE_GLOBAL`, `FLOATS`, `wasm_wide_arithmetic` | on | shim:311, :312, :318 |
 | `shared_memory`, `wasm_multi_memory`, `wasm_memory64`, `wasm_extended_const`, `wasm_custom_page_sizes`, `FUNCTION_REFERENCES`, `wasm_gc`, `EXCEPTIONS`, `LEGACY_EXCEPTIONS`, `wasm_stack_switching`, `wasm_shared_everything_threads`, `wasm_branch_hinting`, `wasm_compact_imports` | off | shim:313-327 |
 | `collector` | `Null` | shim:321 |
@@ -208,9 +208,13 @@ the costs appended as `psizam.stack-costs`, then an empty `psizam.defer-start`;
 `CodeBuilder` with an optional `CompileCancel`; the four entry points looked
 up and their signatures checked (shim:391-411).
 
-The four engines of one debugging mode (`Runtimes`; ECW:118-138, :795-838):
-pooled and unpooled, strict and performance. A pooled engine that cannot be
-made falls back to an unpooled one (ECW:102-114).
+The six engines of one debugging mode (`Runtimes`; ECW:118-138, :795-838):
+pooled and unpooled for each code version: 0 (strict), 1 (performance) and 2
+(performance with tail calls). The C++ `Runtimes` has the four of versions 0
+and 1. wasmtime takes its proposals for an engine, not for a module, so
+version 2 cannot share the engines of version 1, and the engines of versions
+0 and 1 are configured as they were. A pooled engine that cannot be made
+falls back to an unpooled one (ECW:102-114).
 
 ## 5. Calling convention, limits, outcomes
 

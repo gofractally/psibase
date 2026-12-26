@@ -11,8 +11,9 @@
 //! What a node does with it, in order:
 //!
 //! 1. [`host_imports`] for its implementation of [`Host`] (the 42 host
-//!    functions), and [`Runtimes::new`]: four engines, strict and performance
-//!    floats, each with and without an instance pool.
+//!    functions), and [`Runtimes::new`]: six engines, for each code version
+//!    (0: strict floats; 1: performance floats; 2: version 1 with tail
+//!    calls) one with and one without an instance pool.
 //! 2. For a service's code: [`ModuleCache::get`], or [`ModuleCache::obtain`],
 //!    which admits it (`psizam::admission`), compiles it with the stack cost
 //!    admission computed for each function, and keeps the artifact.
@@ -50,4 +51,4 @@ pub use runtime::{
     InstanceLimits, Interrupter, Module, Ptr, Runtime, Span, StoreData, Value,
 };
 
-pub use crate::admission::{FloatProfile, Scope, VmOptions};
+pub use crate::admission::{admits_tail_calls, FloatProfile, Scope, VmOptions};

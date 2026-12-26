@@ -1,0 +1,1388 @@
+//! Tail calls, which code version 2 has and versions 0 and 1 do not
+//! (`doc/consensus/tail-calls.md`).
+//!
+//! The cases are stated here, by hand. `doc/consensus/vectors/tail-calls.json`
+//! is this file's cases with the modules' bytes, for a second implementation:
+//! the first test holds the file to what the cases say
+//! (`PSIBASE_WRITE_VECTORS=1` writes it), and the tests of admission and of
+//! the runs read the file and nothing else, so the file is enough.
+//!
+//! Below the vectors: what the corpora say about version 2 against the
+//! WebAssembly validator, and what can only be asked of this engine (the
+//! native stack, the engine configuration, fuel).
+
+mod support;
+
+use psizam::admission::{admit_with, Scope, VmOptions};
+use psizam::engine::testing::{run_scenario, Double};
+use psizam::engine::{
+    artifact_key, host_imports, stack_meter, CodeKey, EngineHandle, EngineOptions, FloatProfile,
+    Host, HostContext, HostError, HostResult, InstanceLimits, Module, ModuleCache, ObtainError,
+    Ptr, Runtime, Runtimes, Span, Value, NATIVE_BYTES_PER_BUDGET,
+};
+use std::path::PathBuf;
+use support::{mutate, read_pack, Case};
+use wasmparser::{Validator, WasmFeatures};
+
+const NOT_ENABLED: &str = "tail calls not enabled: tail calls not enabled";
+const OVERFLOW: &str = "trap:stack_overflow\tstack overflow";
+
+fn vectors_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors")
+}
+
+/// The modules of the vectors, in the file's order: `tail-calls/NAME.wat`.
+const MODULES: [&str; 20] = [
+    "recursion",
+    "frames",
+    "indirect",
+    "signatures",
+    "results",
+    "traps",
+    "host",
+    "dead-code",
+    "plain",
+    "bad-function-index",
+    "bad-result",
+    "bad-result-type",
+    "bad-argument",
+    "missing-argument",
+    "indirect-bad-type-index",
+    "indirect-bad-result",
+    "indirect-no-table",
+    "indirect-missing-index",
+    "indirect-bad-table-index",
+    "indirect-externref-table",
+];
+
+fn assemble(name: &str) -> Vec<u8> {
+    let path = vectors_dir().join("tail-calls").join(format!("{name}.wat"));
+    wat::parse_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// What admission says of a module under a code version: the stack cost of
+/// each function it defines, or the refusal's text.
+type Verdict = Result<&'static [u32], &'static str>;
+
+/// Admitted under version 2, with these costs (each is derived in the
+/// module's `.wat`); refused under versions 0 and 1.
+const ADMITTED: [(&str, &[u32]); 8] = [
+    ("recursion", &[28, 28]),
+    ("frames", &[280, 28, 24, 24, 284]),
+    ("indirect", &[28, 280, 32, 32, 32]),
+    ("signatures", &[120, 128]),
+    ("results", &[48, 80]),
+    ("traps", &[24, 32, 28, 32, 40, 20]),
+    ("host", &[56, 20, 128, 128]),
+    ("dead-code", &[48, 16]),
+];
+
+/// Refused under version 2 with this text, said twice as every refusal of
+/// the parser is; refused under versions 0 and 1 for the tail call itself.
+const REFUSED: [(&str, &str); 10] = [
+    (
+        "bad-function-index",
+        "return_call function index out of range",
+    ),
+    ("bad-result", "return_call type mismatch"),
+    ("bad-result-type", "return_call type mismatch"),
+    ("bad-argument", "wrong type"),
+    ("missing-argument", "wrong type"),
+    (
+        "indirect-bad-type-index",
+        "return_call_indirect type index out of range",
+    ),
+    ("indirect-bad-result", "return_call_indirect type mismatch"),
+    ("indirect-no-table", "return_call_indirect requires a table"),
+    ("indirect-missing-index", "wrong type"),
+    (
+        "indirect-bad-table-index",
+        "return_call_indirect table index out of range",
+    ),
+];
+
+/// A table that does not hold `funcref` is refused under every version by
+/// the first pass over the declarations, before the parser reads a function:
+/// the parser's own `return_call_indirect requires funcref table` (and
+/// `call_indirect requires funcref table`) is never the text.
+const NO_FUNCREF_TABLE: &str = "native WASM requires a funcref table";
+
+/// `plain` holds no tail call: the same under every version.
+const PLAIN_COSTS: &[u32] = &[32, 28];
+
+fn twice(text: &'static str) -> &'static str {
+    Box::leak(format!("{text}: {text}").into_boxed_str())
+}
+
+fn admission_cases() -> Vec<(&'static str, u8, Verdict)> {
+    let mut cases = Vec::new();
+    for (module, costs) in ADMITTED {
+        cases.push((module, 0, Err(NOT_ENABLED)));
+        cases.push((module, 1, Err(NOT_ENABLED)));
+        cases.push((module, 2, Ok(costs)));
+    }
+    for (module, text) in REFUSED {
+        cases.push((module, 0, Err(NOT_ENABLED)));
+        cases.push((module, 1, Err(NOT_ENABLED)));
+        cases.push((module, 2, Err(twice(text))));
+    }
+    for version in [0, 1, 2] {
+        cases.push(("indirect-externref-table", version, Err(NO_FUNCREF_TABLE)));
+    }
+    for version in [0, 1, 2] {
+        cases.push(("plain", version, Ok(PLAIN_COSTS)));
+    }
+    cases
+}
+
+struct Run {
+    module: &'static str,
+    version: u8,
+    /// `module`, or `service`: admitted as a service and run with the test
+    /// double of the host functions.
+    mode: &'static str,
+    steps: &'static [&'static str],
+    /// What each call prints after ` -> `, in order.
+    outcomes: &'static [&'static str],
+}
+
+const fn run(
+    module: &'static str,
+    steps: &'static [&'static str],
+    outcomes: &'static [&'static str],
+) -> Run {
+    Run {
+        module,
+        version: 2,
+        mode: "module",
+        steps,
+        outcomes,
+    }
+}
+
+fn runs() -> Vec<Run> {
+    vec![
+        // A million tail calls in the budget of one function (28), to the
+        // byte; the same recursion by `call` needs 28 a level.
+        run(
+            "recursion",
+            &[
+                "stack=28",
+                "call:down:i32:1000000",
+                "stack=27",
+                "call:down:i32:0",
+            ],
+            &["ok i32:7", OVERFLOW],
+        ),
+        run(
+            "recursion",
+            &[
+                "stack=55",
+                "call:down_call:i32:1",
+                "stack=56",
+                "call:down_call:i32:1",
+                "stack=1048576",
+                "call:down_call:i32:1000000",
+            ],
+            &[OVERFLOW, "ok i32:7", OVERFLOW],
+        ),
+        // Into a larger frame: the caller's own cost (28) must fit, then
+        // the callee's (280), and not their sum. By `call` it is the sum.
+        run(
+            "frames",
+            &[
+                "stack=27",
+                "call:small_to_big:i32:5",
+                "stack=279",
+                "call:small_to_big:i32:5",
+                "stack=280",
+                "call:small_to_big:i32:5",
+            ],
+            &[OVERFLOW, OVERFLOW, "ok i32:5"],
+        ),
+        run(
+            "frames",
+            &[
+                "stack=303",
+                "call:small_calls_big:i32:5",
+                "stack=304",
+                "call:small_calls_big:i32:5",
+            ],
+            &[OVERFLOW, "ok i32:5"],
+        ),
+        // Out of a larger frame: its cost (284) is the whole of it.
+        run(
+            "frames",
+            &[
+                "stack=283",
+                "call:big_to_small:i32:5",
+                "stack=284",
+                "call:big_to_small:i32:5",
+            ],
+            &[OVERFLOW, "ok i32:5"],
+        ),
+        // return_call_indirect: via costs 32 and $inc 28; by call_indirect
+        // 32 + 28.
+        run(
+            "indirect",
+            &[
+                "stack=31",
+                "call:via:i32:0,i32:41",
+                "stack=32",
+                "call:via:i32:0,i32:41",
+                "stack=59",
+                "call:via_call:i32:0,i32:41",
+                "stack=60",
+                "call:via_call:i32:0,i32:41",
+            ],
+            &[OVERFLOW, "ok i32:42", OVERFLOW, "ok i32:42"],
+        ),
+        // To the function with the larger frame (280), through the table.
+        run(
+            "indirect",
+            &[
+                "stack=279",
+                "call:via:i32:1,i32:41",
+                "stack=280",
+                "call:via:i32:1,i32:41",
+            ],
+            &[OVERFLOW, "ok i32:41"],
+        ),
+        // A function of another type, an empty slot, past the table's end;
+        // the instance goes on afterwards.
+        run(
+            "indirect",
+            &[
+                "call:via:i32:2,i32:41",
+                "call:via:i32:3,i32:41",
+                "call:via:i32:4,i32:41",
+                "call:via:i32:0,i32:1",
+            ],
+            &[
+                "trap:bad_signature\twasm trap: indirect call type mismatch",
+                "trap:indirect_call_to_null\twasm trap: uninitialized element",
+                "trap:table_out_of_bounds\twasm trap: undefined element: out of bounds table access",
+                "ok i32:2",
+            ],
+        ),
+        // Functions with different parameter lists tail-calling each other
+        // a million times in the budget of the larger (128).
+        run(
+            "signatures",
+            &[
+                "stack=128",
+                "call:narrow:i64:1000001",
+                "call:narrow:i64:1000000",
+            ],
+            &["ok i64:66", "ok i64:0"],
+        ),
+        // One byte less: $wide (128) does not fit, $narrow alone (120) does.
+        run(
+            "signatures",
+            &[
+                "stack=127",
+                "call:narrow:i64:1",
+                "call:narrow:i64:0",
+                "stack=119",
+                "call:narrow:i64:0",
+            ],
+            &[OVERFLOW, "ok i64:0", OVERFLOW],
+        ),
+        run(
+            "results",
+            &["stack=79", "call:four_tail", "stack=80", "call:four_tail"],
+            &[OVERFLOW, "ok i64:1 i64:2 i64:3 i64:4"],
+        ),
+        // Traps in code reached by a tail call.
+        run(
+            "traps",
+            &[
+                "call:tail_unreachable:i32:1",
+                "call:seven",
+                "call:tail_div:i32:7,i32:0",
+                "call:tail_div:i32:7,i32:2",
+            ],
+            &[
+                "trap:unreachable\twasm trap: wasm `unreachable` instruction executed",
+                "ok i32:7",
+                "trap:integer_division_by_zero\twasm trap: integer divide by zero",
+                "ok i32:3",
+            ],
+        ),
+        // An endless chain of tail calls in the budget of one function:
+        // only the time limit ends it.
+        run(
+            "traps",
+            &["stack=40", "interrupt=50", "call:spin:i64:0"],
+            &["timeout\ttrap:interrupt\twasm trap: interrupt"],
+        ),
+        // The host function `call` needs 4,096 of what remains and the
+        // service it enters (`called`, 56) gets the rest. Reached by a
+        // tail call it sees the whole budget of the function that made it;
+        // by a call, that budget less the function's cost (128).
+        Run {
+            mode: "service",
+            ..run(
+                "host",
+                &[
+                    "stack=4095",
+                    "call:by_tail_call",
+                    "call:entered",
+                    "stack=4151",
+                    "call:by_tail_call",
+                    "call:entered",
+                    "stack=4152",
+                    "call:by_tail_call",
+                    "call:entered",
+                ],
+                &[
+                    "host\tstack overflow",
+                    "ok i32:0",
+                    OVERFLOW,
+                    "ok i32:0",
+                    "ok i64:0",
+                    "ok i32:1",
+                ],
+            )
+        },
+        Run {
+            mode: "service",
+            ..run(
+                "host",
+                &[
+                    "stack=4223",
+                    "call:by_call",
+                    "call:entered",
+                    "stack=4279",
+                    "call:by_call",
+                    "call:entered",
+                    "stack=4280",
+                    "call:by_call",
+                    "call:entered",
+                ],
+                &[
+                    "host\tstack overflow",
+                    "ok i32:0",
+                    OVERFLOW,
+                    "ok i32:0",
+                    "ok i64:0",
+                    "ok i32:1",
+                ],
+            )
+        },
+        run(
+            "dead-code",
+            &["call:never"],
+            &["trap:unreachable\twasm trap: wasm `unreachable` instruction executed"],
+        ),
+        // No tail call: the same under every version.
+        Run {
+            version: 0,
+            ..run("plain", &["call:twice:i32:21"], &["ok i32:42"])
+        },
+        Run {
+            version: 1,
+            ..run("plain", &["call:twice:i32:21"], &["ok i32:42"])
+        },
+        run("plain", &["call:twice:i32:21"], &["ok i32:42"]),
+    ]
+}
+
+// The vectors file: one JSON value, every entry of an array on a line of
+// its own, so that the reader below is a line scanner and the crate needs
+// no JSON library.
+
+#[derive(Debug, Clone, PartialEq)]
+enum Field {
+    Text(String),
+    Number(u64),
+    Texts(Vec<String>),
+    Numbers(Vec<u64>),
+}
+
+type Entry = Vec<(&'static str, Field)>;
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out += "\\\"",
+            '\\' => out += "\\\\",
+            '\t' => out += "\\t",
+            '\n' => out += "\\n",
+            c => {
+                assert!(c >= ' ', "a control character in the vectors");
+                out.push(c)
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn entry_line(entry: &Entry) -> String {
+    let members: Vec<String> = entry
+        .iter()
+        .map(|(name, field)| {
+            let value = match field {
+                Field::Text(text) => quoted(text),
+                Field::Number(n) => n.to_string(),
+                Field::Texts(texts) => {
+                    let items: Vec<String> = texts.iter().map(|t| quoted(t)).collect();
+                    format!("[{}]", items.join(", "))
+                }
+                Field::Numbers(numbers) => {
+                    let items: Vec<String> = numbers.iter().map(u64::to_string).collect();
+                    format!("[{}]", items.join(", "))
+                }
+            };
+            format!("{}: {value}", quoted(name))
+        })
+        .collect();
+    format!("{{{}}}", members.join(", "))
+}
+
+const WHAT: &str = "Tail calls under code version 2 (doc/consensus/tail-calls.md, which says how \
+to read this file). Written by rust/node/psizam/tests/tail_calls.rs with PSIBASE_WRITE_VECTORS=1 \
+from the cases stated there and the modules in tail-calls/*.wat: do not edit. modules: the bytes \
+of each module in lower-case hex. admission: what admission without the rules for a service says \
+of a module under a code version: accept with the stack cost of each function it defines, or \
+refuse with the text. runs: the steps of the engine's scenario runner on a new instance of the \
+module under the version, and the line each call prints.";
+
+/// The file as the cases of this source say it.
+fn vectors_text() -> String {
+    let text = |t: &str| Field::Text(t.to_string());
+    let mut out = format!("{{\n \"what\": {},\n \"modules\": [\n", quoted(WHAT));
+    let section = |out: &mut String, entries: Vec<Entry>, last: bool| {
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| format!("  {}", entry_line(e)))
+            .collect();
+        *out += &lines.join(",\n");
+        *out += if last { "\n ]\n" } else { "\n ],\n" };
+    };
+    let modules = MODULES
+        .iter()
+        .map(|name| {
+            let hex: String = assemble(name).iter().map(|b| format!("{b:02x}")).collect();
+            vec![("name", text(name)), ("wasm", Field::Text(hex))]
+        })
+        .collect();
+    section(&mut out, modules, false);
+    out += " \"admission\": [\n";
+    let admission = admission_cases()
+        .into_iter()
+        .map(|(module, version, verdict)| {
+            let mut entry = vec![
+                ("module", text(module)),
+                ("version", Field::Number(version.into())),
+            ];
+            match verdict {
+                Ok(costs) => {
+                    entry.push(("verdict", text("accept")));
+                    entry.push((
+                        "costs",
+                        Field::Numbers(costs.iter().map(|&c| c.into()).collect()),
+                    ));
+                }
+                Err(refusal) => {
+                    entry.push(("verdict", text("refuse")));
+                    entry.push(("text", text(refusal)));
+                }
+            }
+            entry
+        })
+        .collect();
+    section(&mut out, admission, false);
+    out += " \"runs\": [\n";
+    let runs = runs()
+        .into_iter()
+        .map(|run| {
+            let calls: Vec<&str> = run
+                .steps
+                .iter()
+                .copied()
+                .filter(|step| step.starts_with("call:"))
+                .collect();
+            assert_eq!(calls.len(), run.outcomes.len(), "{}", run.module);
+            let expect = calls
+                .iter()
+                .zip(run.outcomes)
+                .map(|(call, outcome)| format!("{call} -> {outcome}"))
+                .collect();
+            vec![
+                ("module", text(run.module)),
+                ("version", Field::Number(run.version.into())),
+                ("mode", text(run.mode)),
+                (
+                    "steps",
+                    Field::Texts(run.steps.iter().map(|s| s.to_string()).collect()),
+                ),
+                ("expect", Field::Texts(expect)),
+            ]
+        })
+        .collect();
+    section(&mut out, runs, true);
+    out += "}\n";
+    out
+}
+
+/// One entry of the file: `{"name": value, ...}` where a value is a string,
+/// a number, or an array of strings or of numbers.
+struct Scanner<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Scanner<'a> {
+    fn skip(&mut self, what: &str) -> bool {
+        self.rest = self.rest.trim_start();
+        match self.rest.strip_prefix(what) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn expect(&mut self, what: &str) {
+        assert!(self.skip(what), "expected {what} before: {}", self.rest);
+    }
+
+    fn string(&mut self) -> String {
+        self.expect("\"");
+        let mut out = String::new();
+        let mut chars = self.rest.char_indices();
+        loop {
+            let (at, c) = chars.next().expect("the end of a string");
+            match c {
+                '"' => {
+                    self.rest = &self.rest[at + 1..];
+                    return out;
+                }
+                '\\' => match chars.next().expect("an escape").1 {
+                    't' => out.push('\t'),
+                    'n' => out.push('\n'),
+                    c @ ('"' | '\\') => out.push(c),
+                    c => panic!("escape \\{c}"),
+                },
+                c => out.push(c),
+            }
+        }
+    }
+
+    fn number(&mut self) -> u64 {
+        self.rest = self.rest.trim_start();
+        let digits = self.rest.len()
+            - self
+                .rest
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let (number, rest) = self.rest.split_at(digits);
+        self.rest = rest;
+        number.parse().expect("a number")
+    }
+
+    fn value(&mut self) -> Field {
+        self.rest = self.rest.trim_start();
+        if self.rest.starts_with('"') {
+            return Field::Text(self.string());
+        }
+        if !self.skip("[") {
+            return Field::Number(self.number());
+        }
+        let (mut texts, mut numbers) = (Vec::new(), Vec::new());
+        while !self.skip("]") {
+            if self.rest.trim_start().starts_with('"') {
+                texts.push(self.string());
+            } else {
+                numbers.push(self.number());
+            }
+            self.skip(",");
+        }
+        assert!(texts.is_empty() || numbers.is_empty());
+        if numbers.is_empty() {
+            Field::Texts(texts)
+        } else {
+            Field::Numbers(numbers)
+        }
+    }
+
+    fn entry(line: &'a str) -> Vec<(String, Field)> {
+        let mut scanner = Scanner { rest: line };
+        scanner.expect("{");
+        let mut entry = Vec::new();
+        while !scanner.skip("}") {
+            let name = scanner.string();
+            scanner.expect(":");
+            entry.push((name, scanner.value()));
+            scanner.skip(",");
+        }
+        entry
+    }
+}
+
+struct Vectors {
+    modules: Vec<(String, Vec<u8>)>,
+    admission: Vec<Vec<(String, Field)>>,
+    runs: Vec<Vec<(String, Field)>>,
+}
+
+fn member<'e>(entry: &'e [(String, Field)], name: &str) -> &'e Field {
+    &entry
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no member {name}"))
+        .1
+}
+
+fn text_of<'e>(entry: &'e [(String, Field)], name: &str) -> &'e str {
+    match member(entry, name) {
+        Field::Text(text) => text,
+        other => panic!("{name} is {other:?}"),
+    }
+}
+
+fn number_of(entry: &[(String, Field)], name: &str) -> u64 {
+    match member(entry, name) {
+        Field::Number(n) => *n,
+        other => panic!("{name} is {other:?}"),
+    }
+}
+
+fn texts_of<'e>(entry: &'e [(String, Field)], name: &str) -> &'e [String] {
+    match member(entry, name) {
+        Field::Texts(texts) => texts,
+        other => panic!("{name} is {other:?}"),
+    }
+}
+
+/// The file itself, read as a second implementation reads it.
+fn read_vectors() -> Vectors {
+    let path = vectors_dir().join("tail-calls.json");
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut vectors = Vectors {
+        modules: Vec::new(),
+        admission: Vec::new(),
+        runs: Vec::new(),
+    };
+    let mut section = "";
+    for line in file.lines() {
+        if let Some(name) = line
+            .strip_prefix(" \"")
+            .and_then(|l| l.strip_suffix("\": ["))
+        {
+            section = name;
+        } else if line.starts_with("  {") {
+            let entry = Scanner::entry(line.trim_end_matches(','));
+            match section {
+                "modules" => {
+                    let hex = text_of(&entry, "wasm");
+                    let bytes = (0..hex.len() / 2)
+                        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
+                        .collect();
+                    vectors
+                        .modules
+                        .push((text_of(&entry, "name").to_string(), bytes));
+                }
+                "admission" => vectors.admission.push(entry),
+                "runs" => vectors.runs.push(entry),
+                other => panic!("an entry in section {other:?}"),
+            }
+        }
+    }
+    vectors
+}
+
+impl Vectors {
+    fn wasm(&self, name: &str) -> &[u8] {
+        &self
+            .modules
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no module {name}"))
+            .1
+    }
+}
+
+#[test]
+fn the_vectors_file_is_what_the_cases_say() {
+    let text = vectors_text();
+    let path = vectors_dir().join("tail-calls.json");
+    if std::env::var_os("PSIBASE_WRITE_VECTORS").is_some() {
+        std::fs::write(&path, &text).expect("written");
+    }
+    let file = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        file == text,
+        "{} is not what the cases of this test say: PSIBASE_WRITE_VECTORS=1 writes it",
+        path.display()
+    );
+    // And the reader reads all of it.
+    let vectors = read_vectors();
+    assert_eq!(vectors.modules.len(), MODULES.len());
+    assert_eq!(vectors.admission.len(), admission_cases().len());
+    assert_eq!(vectors.runs.len(), runs().len());
+    assert_eq!(vectors.admission.len(), 8 * 3 + 10 * 3 + 3 + 3);
+}
+
+/// Versions 0 and 1 refuse a tail call with the text they had; version 2
+/// admits it, with the costs the rule gives, or refuses it with the text of
+/// the first check that fails.
+#[test]
+fn admission_follows_the_vectors() {
+    let vectors = read_vectors();
+    assert!(!vectors.admission.is_empty());
+    for entry in &vectors.admission {
+        let (module, version) = (text_of(entry, "module"), number_of(entry, "version") as u8);
+        let outcome = admit_with(
+            vectors.wasm(module),
+            &VmOptions::default(),
+            version,
+            Scope::Module,
+        );
+        let name = format!("{module} under version {version}");
+        match text_of(entry, "verdict") {
+            "accept" => {
+                let Field::Numbers(costs) = member(entry, "costs") else {
+                    panic!("{name}: costs");
+                };
+                let admitted = outcome.unwrap_or_else(|r| panic!("{name}: refused: {r}"));
+                let found: Vec<u64> = admitted.costs.iter().map(|&c| c.into()).collect();
+                assert_eq!(&found, costs, "{name}: costs");
+            }
+            "refuse" => {
+                let refusal = match outcome {
+                    Err(refusal) => refusal,
+                    Ok(admitted) => panic!("{name}: admitted, costs {:?}", admitted.costs),
+                };
+                assert_eq!(refusal.reason, text_of(entry, "text"), "{name}");
+            }
+            other => panic!("{name}: verdict {other}"),
+        }
+    }
+}
+
+/// The budget at a tail call, at the exact byte: deep recursion in the
+/// budget of one function, a callee with a larger frame, through a table,
+/// into a host function; traps and the time limit in code reached by a
+/// tail call.
+#[test]
+fn runs_follow_the_vectors() {
+    let vectors = read_vectors();
+    assert!(!vectors.runs.is_empty());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tail-calls");
+    std::fs::create_dir_all(&dir).expect("a directory for the modules");
+    for (name, wasm) in &vectors.modules {
+        std::fs::write(dir.join(format!("{name}.wasm")), wasm).expect("written");
+    }
+    for entry in &vectors.runs {
+        let module = text_of(entry, "module");
+        let mut args = vec![
+            "--version".to_string(),
+            number_of(entry, "version").to_string(),
+            "--mode".to_string(),
+            text_of(entry, "mode").to_string(),
+            dir.join(format!("{module}.wasm")).display().to_string(),
+        ];
+        args.extend(texts_of(entry, "steps").iter().cloned());
+        let name = args[..4].join(" ") + " " + module + " " + &texts_of(entry, "steps").join(" ");
+        let output = run_scenario(&args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let calls: Vec<&str> = output.lines().filter(|l| l.contains(" -> ")).collect();
+        assert_eq!(
+            calls,
+            texts_of(entry, "expect"),
+            "{name}\nthe whole output:\n{output}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The proposals the node's engines have for every version (the list of
+/// `tests/admission_wasmparser_differences.rs`), as wasmparser names them.
+fn node_features() -> WasmFeatures {
+    WasmFeatures::MUTABLE_GLOBAL
+        | WasmFeatures::SATURATING_FLOAT_TO_INT
+        | WasmFeatures::SIGN_EXTENSION
+        | WasmFeatures::REFERENCE_TYPES
+        | WasmFeatures::GC_TYPES
+        | WasmFeatures::CALL_INDIRECT_OVERLONG
+        | WasmFeatures::MULTI_VALUE
+        | WasmFeatures::BULK_MEMORY
+        | WasmFeatures::BULK_MEMORY_OPT
+        | WasmFeatures::SIMD
+        | WasmFeatures::RELAXED_SIMD
+        | WasmFeatures::THREADS
+        | WasmFeatures::FLOATS
+        | WasmFeatures::WIDE_ARITHMETIC
+}
+
+/// Over the corpora (the specification's tests, its tail-call tests among
+/// them, and mutations of every module):
+///
+/// 1. Where version 1 does not stop at a tail call, version 2 says exactly
+///    what version 1 says: the same costs or the same refusal.
+/// 2. Where version 1 stops at a tail call, version 2 admits nothing that
+///    the WebAssembly validator, with the tail-call proposal on, refuses:
+///    such a module would be stored and then fail to compile.
+#[test]
+fn version_2_is_version_1_with_tail_calls_over_the_corpora() {
+    const MUTATIONS_PER_SEED: u32 = 14;
+    let mut seeds = read_pack("structured.pack");
+    seeds.extend(read_pack("spec.pack"));
+    let features = node_features() | WasmFeatures::TAIL_CALL;
+    let (mut same, mut both, mut neither) = (0usize, 0usize, 0usize);
+    let mut admitted_and_invalid = Vec::new();
+    let mut refused_and_valid = Vec::new();
+    let mut look = |case: &Case| {
+        let options = case.options();
+        let one = admit_with(&case.bytes, &options, 1, Scope::Module);
+        let two = admit_with(&case.bytes, &options, 2, Scope::Module);
+        if !matches!(&one, Err(refusal) if refusal.reason == NOT_ENABLED) {
+            assert_eq!(two, one, "{}", case.id);
+            same += 1;
+            return;
+        }
+        let valid = Validator::new_with_features(features).validate_all(&case.bytes);
+        match (two, valid) {
+            (Ok(_), Ok(_)) => both += 1,
+            (Err(_), Err(_)) => neither += 1,
+            (Ok(_), Err(error)) => {
+                admitted_and_invalid.push(format!("{}\t{}", case.id, error.message()))
+            }
+            (Err(refusal), Ok(_)) => {
+                refused_and_valid.push(format!("{}\t{}", case.id, refusal.reason))
+            }
+        }
+    };
+    for seed in &seeds {
+        look(seed);
+        for i in 0..MUTATIONS_PER_SEED {
+            look(&Case::new(
+                format!("{}#{i}", seed.id),
+                mutate(&seed.bytes, i),
+            ));
+        }
+    }
+    println!(
+        "{same} inputs without a tail call first; with one: {both} admitted and valid, \
+         {neither} refused and invalid, {} admitted and invalid, {} refused and valid",
+        admitted_and_invalid.len(),
+        refused_and_valid.len()
+    );
+    for line in admitted_and_invalid.iter().chain(&refused_and_valid) {
+        println!("{line}");
+    }
+    assert!(
+        admitted_and_invalid.is_empty(),
+        "admitted under version 2 and refused by the validator:\n{}",
+        admitted_and_invalid.join("\n")
+    );
+    assert!(
+        refused_and_valid.is_empty(),
+        "refused under version 2 and accepted by the validator:\n{}",
+        refused_and_valid.join("\n")
+    );
+    // (not vacuous: the specification's tail-call tests are in the corpus)
+    assert!(both >= 20 && neither >= 20, "{both} {neither}");
+}
+
+// What can only be asked of this engine: the machine's stack, the engine
+// configuration, the module cache, fuel.
+
+/// A host whose `getSequence` notes where the machine's stack is and what
+/// budget remains. Two notes taken at the same depth of host code differ by
+/// what the wasm between them put on the stack.
+#[derive(Default)]
+struct Probe {
+    notes: Vec<(usize, u32)>,
+}
+
+macro_rules! refuse {
+    ($( $rust:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty; )*) => {
+        $( fn $rust(_: &mut HostContext<'_, Self>, $($arg: $ty),*) -> HostResult<$ret> {
+            $( let _ = $arg; )*
+            Err(HostError::msg("not a function of this test"))
+        } )*
+    };
+}
+
+impl Host for Probe {
+    #[inline(never)]
+    fn get_sequence(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+        let here = 0u8;
+        let address = std::hint::black_box(&here) as *const u8 as usize;
+        let remaining = cx.stack_remaining();
+        cx.host_mut().notes.push((address, remaining));
+        Ok(0)
+    }
+
+    refuse! {
+        abort_message(text: Span) -> ();
+        call(sender: u64, service: u64, method: u64, args: Span, flags: u64, dest: u32, dest_size: i32) -> i64;
+        get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
+        write_console(text: Span) -> ();
+        clock_time_get(id: u32, time: Ptr<u64>) -> i32;
+        get_random(dest: Span) -> ();
+        set_max_cpu_time(nanoseconds: u64) -> ();
+        set_retval(data: Span) -> ();
+        kv_open(db: u32, prefix: Span, mode: u32) -> u32;
+        kv_open_at(handle: u32, prefix: Span, mode: u32) -> u32;
+        kv_close(handle: u32) -> ();
+        export_handles(data: Span) -> ();
+        import_handles(dest: u32, dest_size: i32) -> i64;
+        kv_put(handle: u32, key: Span, value: Span, flags: u32) -> i64;
+        kv_remove(handle: u32, key: Span) -> ();
+        kv_remove_range(handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+        kv_get(handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
+        kv_scan(handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+        kv_get_storage_usage(dest: u32, dest_size: i32) -> i64;
+        checkout_subjective() -> ();
+        commit_subjective() -> bool;
+        abort_subjective() -> ();
+        socket_open(args: Span) -> i32;
+        socket_send(fd: i32, message: Span, flags: u32) -> i32;
+        socket_set_flags(fd: i32, mask: u32, value: u32) -> i32;
+        read_file(path: Span, dest: u32, dest_size: i32) -> i64;
+        emit_event(kind: u32, event: Span) -> ();
+        file_append(name: Span, data: Span) -> i32;
+        file_commit(pending: Span, name: Span) -> i32;
+        file_remove(name: Span, pending: u32) -> i32;
+        file_size(name: Span, pending: u32) -> i64;
+        file_read(name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
+        socket_subscribe(fd: i32, subscription: Span) -> i32;
+        events_region(region: Span) -> u32;
+        events_wait(region: Span, consumed: u32) -> u32;
+        vault(request: Span) -> u32;
+        index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+        index_set_root(root: Span) -> ();
+        index_gas_stated() -> u64;
+        sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
+    }
+}
+
+fn i64s(count: usize, what: &str) -> String {
+    vec![what; count].join(" ")
+}
+
+/// Every export notes the stack (`$note`), then reaches a function that
+/// notes it again: through tail calls, or through calls for comparison.
+fn probe_wat() -> String {
+    format!(
+        r#"(module
+  (import "env" "getSequence" (func $note (result i64)))
+
+  ;; Counts down by a tail call, by a call; notes at the bottom.
+  (func $down (param $n i64) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then (call $note))
+      (else (return_call $down (i64.sub (local.get $n) (i64.const 1))))))
+  (func $down_call (param $n i64) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then (call $note))
+      (else (call $down_call (i64.sub (local.get $n) (i64.const 1))))))
+  (func (export "tail") (param $n i64) (result i64)
+    (drop (call $note))
+    (call $down (local.get $n)))
+  (func (export "calls") (param $n i64) (result i64)
+    (drop (call $note))
+    (call $down_call (local.get $n)))
+
+  ;; The same by two functions with different parameter lists.
+  (func $narrow (param $n i64) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then (call $note))
+      (else (return_call $wide (i64.sub (local.get $n) (i64.const 1)) {eleven}))))
+  (func $wide (param $n i64) (param {eleven_params}) (result i64)
+    (if (result i64) (i64.eqz (local.get $n))
+      (then (call $note))
+      (else (return_call $narrow (i64.sub (local.get $n) (i64.const 1))))))
+  (func (export "alternate") (param $n i64) (result i64)
+    (drop (call $note))
+    (call $narrow (local.get $n)))
+
+  ;; A function of 40 parameters, most of them passed on the stack: called,
+  ;; reached by a tail call from a function of one, and by a call from it.
+  (func $forty (param {forty_params}) (result i64)
+    (call $note))
+  (func $small_tail (param i64) (result i64)
+    (return_call $forty {forty}))
+  (func $small_call (param i64) (result i64)
+    (call $forty {forty}))
+  (func (export "direct") (result i64)
+    (drop (call $note))
+    (call $forty {forty}))
+  (func (export "by_tail") (result i64)
+    (drop (call $note))
+    (call $small_tail (i64.const 0)))
+  (func (export "by_call") (result i64)
+    (drop (call $note))
+    (call $small_call (i64.const 0))))"#,
+        eleven = i64s(11, "(i64.const 1)"),
+        eleven_params = i64s(11, "i64"),
+        forty = i64s(40, "(i64.const 1)"),
+        forty_params = i64s(40, "i64"),
+    )
+}
+
+/// The engine of code version 2 without a pool.
+fn version_2_engine() -> EngineOptions {
+    EngineOptions::unpooled(FloatProfile::Performance, false).with_tail_calls()
+}
+
+struct Measured {
+    /// Bytes of the machine's stack between the two notes.
+    native: u64,
+    /// Bytes of the stack budget between them.
+    budget: u64,
+}
+
+/// Calls an export of the probe module on a new instance and says what lay
+/// between its two notes.
+fn measure(runtime: &Runtime<Probe>, module: &Module, export: &str, args: &[Value]) -> Measured {
+    let options = VmOptions::default();
+    let mut instance = runtime
+        .instantiate(module, Probe::default(), InstanceLimits::of(&options))
+        .unwrap();
+    instance
+        .init_without_start(options.max_stack_bytes)
+        .unwrap();
+    instance
+        .run(options.max_stack_bytes, |i| i.call_dynamic(export, args))
+        .unwrap_or_else(|e| panic!("{export}: {e}"));
+    let notes = &instance.host().notes;
+    assert_eq!(notes.len(), 2, "{export}");
+    // The stack grows down, and the budget only goes down.
+    assert!(
+        notes[0].0 >= notes[1].0 && notes[0].1 >= notes[1].1,
+        "{export}"
+    );
+    let measured = Measured {
+        native: (notes[0].0 - notes[1].0) as u64,
+        budget: u64::from(notes[0].1 - notes[1].1),
+    };
+    println!(
+        "{export}{args:?}: {} bytes of the machine's stack, {} of the budget",
+        measured.native, measured.budget
+    );
+    measured
+}
+
+fn probe() -> (Runtime<Probe>, Module, Vec<u32>) {
+    let wasm = wat::parse_str(probe_wat()).unwrap();
+    let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+        .unwrap()
+        .costs;
+    let runtime = Runtime::new(version_2_engine(), &host_imports::<Probe>().unwrap()).unwrap();
+    let module = runtime
+        .engine()
+        .compile_metered(&wasm, &costs, None)
+        .unwrap();
+    (runtime, module, costs)
+}
+
+/// (N1) of the rule: a tail call leaves no frame behind. The machine's
+/// stack below a million tail calls is where it is below one; below a
+/// thousand calls it is lower by a frame for each.
+#[test]
+fn a_chain_of_tail_calls_uses_the_native_stack_of_one_function() {
+    let (runtime, module, costs) = probe();
+    // $down: 16, the parameter (8), and 16 of operands.
+    let (down, down_call) = (u64::from(costs[0]), u64::from(costs[1]));
+    assert_eq!((down, down_call), (40, 40));
+    let tail = |n: i64| measure(&runtime, &module, "tail", &[Value::I64(n)]);
+    let (one, million) = (tail(1), tail(1_000_000));
+    assert_eq!(one.native, million.native);
+    assert_eq!((one.budget, million.budget), (down, down));
+    assert!(one.native <= NATIVE_BYTES_PER_BUDGET * one.budget);
+
+    // The measure sees a frame where there is one: by `call`, both the
+    // budget and the machine's stack grow with the depth.
+    let calls = |n: i64| measure(&runtime, &module, "calls", &[Value::I64(n)]);
+    let (shallow, deep) = (calls(1), calls(1000));
+    assert_eq!(deep.budget, 1001 * down_call);
+    assert!(deep.native >= shallow.native + 999 * 16, "{}", deep.native);
+    assert!(deep.native <= NATIVE_BYTES_PER_BUDGET * deep.budget);
+
+    // Two functions with different parameter lists, in turn: the argument
+    // area of one does not pile on the other's. An even count ends in
+    // $narrow, an odd one in $wide.
+    let (narrow, wide) = (u64::from(costs[4]), u64::from(costs[5]));
+    assert_eq!((narrow, wide), (120, 128));
+    let alternate = |n: i64| measure(&runtime, &module, "alternate", &[Value::I64(n)]);
+    let (two, even) = (alternate(2), alternate(1_000_000));
+    assert_eq!(two.native, even.native);
+    assert_eq!((two.budget, even.budget), (narrow, narrow));
+    let (one, odd) = (alternate(1), alternate(999_999));
+    assert_eq!(one.native, odd.native);
+    assert_eq!((one.budget, odd.budget), (wide, wide));
+    assert!(even.native <= NATIVE_BYTES_PER_BUDGET * narrow);
+    assert!(odd.native <= NATIVE_BYTES_PER_BUDGET * wide);
+}
+
+/// (N2) and (N3) of the rule: what a tail call into a function with more
+/// stack-passed arguments adds is room for those arguments, at most twice
+/// their bytes as the cost counts them plus 16, and the caller's frame is
+/// gone.
+#[test]
+fn a_tail_call_into_a_larger_frame_adds_no_more_than_its_arguments() {
+    let (runtime, module, costs) = probe();
+    // $forty: 16, forty i64 (320), and its result (8). $small_tail and
+    // $small_call: 16, one i64, and the forty arguments as operands.
+    let (forty, small_tail, small_call) = (
+        u64::from(costs[7]),
+        u64::from(costs[8]),
+        u64::from(costs[9]),
+    );
+    assert_eq!((forty, small_tail, small_call), (344, 344, 344));
+    let direct = measure(&runtime, &module, "direct", &[]);
+    let by_tail = measure(&runtime, &module, "by_tail", &[]);
+    let by_call = measure(&runtime, &module, "by_call", &[]);
+
+    // The budget: the tail caller's cost is given back.
+    assert_eq!(direct.budget, forty);
+    assert_eq!(by_tail.budget, forty);
+    assert_eq!(by_call.budget, small_call + forty);
+
+    // The machine's stack: never less than called directly, and more by at
+    // most the room for forty arguments.
+    let arguments = 40 * 8;
+    assert!(by_tail.native >= direct.native, "{}", by_tail.native);
+    assert!(
+        by_tail.native - direct.native <= 2 * arguments + 16,
+        "{} {}",
+        by_tail.native,
+        direct.native
+    );
+    // (N3): that room is within twice the tail caller's own cost.
+    assert!(by_tail.native - direct.native <= 2 * small_tail - 16);
+    // By a call the caller's frame stays as well.
+    assert!(by_call.native >= direct.native + 16, "{}", by_call.native);
+    for measured in [&direct, &by_tail, &by_call] {
+        assert!(measured.native <= NATIVE_BYTES_PER_BUDGET * measured.budget);
+    }
+}
+
+/// The engines of versions 0 and 1 are configured without the proposal:
+/// they do not compile a tail call even where admission is not asked.
+#[test]
+fn only_the_engine_of_version_2_compiles_a_tail_call() {
+    let wasm = assemble("recursion");
+    let costs = [28, 28];
+    for profile in [FloatProfile::Strict, FloatProfile::Performance] {
+        for options in [
+            EngineOptions::unpooled(profile, false),
+            EngineOptions::unpooled(profile, true),
+            EngineOptions::unpooled(profile, false).metered(),
+            EngineOptions::pooled(profile, false, 2),
+        ] {
+            assert!(!options.tail_calls);
+            let engine = EngineHandle::new(options).unwrap();
+            let error = match engine.compile_metered(&wasm, &costs, None) {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("compiled by {options:?}"),
+            };
+            assert!(
+                error.contains("tail calls support is not enabled"),
+                "{error}"
+            );
+        }
+    }
+    let engine = EngineHandle::new(version_2_engine()).unwrap();
+    assert!(engine.compile_metered(&wasm, &costs, None).is_ok());
+}
+
+/// Not a rule, a measurement (tail-calls.md, section 7): a module that
+/// makes no tail call compiles to the same machine code with the proposal
+/// on as with it off, under either float profile, for the modules of the
+/// engine's corpus. (The performance profile with the proposal on is the
+/// engine of version 2; the strict profile with it on is no version's.)
+#[test]
+fn a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off() {
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let mut modules: Vec<(String, Vec<u8>)> = [
+        "stack.wat",
+        "float.wat",
+        "simd.wat",
+        "relaxed.wat",
+        "table.wat",
+        "loops.wat",
+        "traps.wat",
+        "host.wat",
+    ]
+    .iter()
+    .map(|name| {
+        (
+            name.to_string(),
+            wat::parse_file(corpus.join(name)).unwrap(),
+        )
+    })
+    .collect();
+    modules.push(("plain".into(), assemble("plain")));
+    for (version, profile) in [(0, FloatProfile::Strict), (1, FloatProfile::Performance)] {
+        let off = EngineHandle::new(EngineOptions::unpooled(profile, false)).unwrap();
+        let on =
+            EngineHandle::new(EngineOptions::unpooled(profile, false).with_tail_calls()).unwrap();
+        for (name, wasm) in &modules {
+            let options = VmOptions::default();
+            let costs = admit_with(wasm, &options, version, Scope::Module)
+                .unwrap()
+                .costs;
+            assert_eq!(
+                admit_with(wasm, &options, 2, Scope::Module).unwrap().costs,
+                costs,
+                "{name}"
+            );
+            let metered = stack_meter::with_costs(wasm, &costs).unwrap();
+            let text = |engine: &EngineHandle| {
+                wasmtime::Module::new(engine.engine(), &metered)
+                    .unwrap_or_else(|e| panic!("{name}: {e:#}"))
+                    .text()
+                    .to_vec()
+            };
+            let (off, on) = (text(&off), text(&on));
+            assert!(!off.is_empty());
+            assert!(
+                off == on,
+                "{name} under {profile:?}: the machine code differs"
+            );
+        }
+    }
+}
+
+/// The node's engines and its cache of compiled modules: version 2 has
+/// engines of its own, which differ from version 1's in the proposal alone,
+/// and the engines and keys of versions 0 and 1 are as they were.
+#[test]
+fn the_module_cache_keeps_version_2_on_engines_of_its_own() {
+    let runtimes = Runtimes::new(false, 4, &host_imports::<Double>().unwrap()).unwrap();
+    let options = VmOptions::default();
+    let engine_of = |version: u8| *runtimes.pooled(version).unwrap().engine().options();
+    assert_eq!(
+        engine_of(0),
+        EngineOptions::pooled(FloatProfile::Strict, false, 4)
+    );
+    assert_eq!(
+        engine_of(1),
+        EngineOptions::pooled(FloatProfile::Performance, false, 4)
+    );
+    assert_eq!(engine_of(2), engine_of(1).with_tail_calls());
+    for version in [0, 1, 2] {
+        let unpooled = *runtimes.unpooled(version).unwrap().engine().options();
+        assert_eq!(
+            EngineOptions {
+                pool_instances: 4,
+                pool_table_elements: engine_of(version).pool_table_elements,
+                ..unpooled
+            },
+            engine_of(version)
+        );
+    }
+    assert!(runtimes.pooled(3).is_none() && runtimes.unpooled(3).is_none());
+    let metered = Runtimes::metered(false, 2, &host_imports::<Double>().unwrap()).unwrap();
+    let fuel = *metered.pooled(2).unwrap().engine().options();
+    assert!(fuel.fuel && fuel.tail_calls);
+    assert!(!metered.pooled(1).unwrap().engine().options().tail_calls);
+
+    // The proposal set in the key of a stored artifact.
+    assert_eq!(engine_of(0).feature_bits(), EngineOptions::FEATURE_BITS);
+    assert_eq!(engine_of(1).feature_bits(), EngineOptions::FEATURE_BITS);
+    assert_eq!(
+        engine_of(2).feature_bits(),
+        EngineOptions::FEATURE_BITS | 1 << 6
+    );
+    let key = |version: u8| CodeKey::new([2; 32], &options, version);
+    assert_ne!(
+        artifact_key(&key(2), &engine_of(2)),
+        artifact_key(&key(2), &engine_of(1))
+    );
+    assert_ne!(
+        artifact_key(&key(2), &engine_of(2)),
+        artifact_key(&key(1), &engine_of(2))
+    );
+
+    // A service with a tail call: compiled and run under version 2, and
+    // refused under versions 0 and 1 before any engine sees it.
+    let cache = ModuleCache::new(&runtimes, 4, None);
+    let wasm = assemble("host");
+    let obtain = |version: u8| {
+        cache.obtain(
+            &key(version),
+            &options,
+            Scope::DebugChain,
+            || Ok::<_, String>(wasm.clone()),
+            None,
+        )
+    };
+    let compiled = match obtain(2) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("version 2: {error}"),
+    };
+    assert_eq!(cache.stats().compiled, 1);
+    let mut instance = cache
+        .instantiate(
+            &key(2),
+            &compiled,
+            Double::default,
+            InstanceLimits::of(&options),
+        )
+        .unwrap();
+    instance.init_without_start(1 << 20).unwrap();
+    let returned = instance
+        .run(4152, |i| i.call_dynamic("by_tail_call", &[]))
+        .unwrap();
+    assert!(matches!(returned[..], [Value::I64(0)]));
+    assert_eq!(instance.host().calls, 1);
+    for version in [0, 1] {
+        match obtain(version) {
+            Err(ObtainError::Refused(refusal)) => assert_eq!(refusal.reason, NOT_ENABLED),
+            Err(other) => panic!("version {version}: {other}"),
+            Ok(_) => panic!("version {version}: compiled"),
+        }
+    }
+    assert_eq!(cache.stats().compiled, 1);
+    assert!(matches!(obtain(3), Err(ObtainError::UnsupportedVersion)));
+}
+
+/// Where fuel is counted, a tail call counts one as a call does, and the
+/// count goes on in the function called: an endless chain of tail calls
+/// ends when the fuel does.
+#[test]
+fn fuel_is_counted_through_tail_calls() {
+    let runtime = Runtime::<()>::new(version_2_engine().metered(), &[]).unwrap();
+    let limits = InstanceLimits::of(&VmOptions::default());
+    let compile = |name: &str| {
+        let wasm = assemble(name);
+        let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+            .unwrap()
+            .costs;
+        runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap()
+    };
+    let recursion = compile("recursion");
+    const AMPLE: u64 = 1 << 40;
+    let used = |export: &str, n: i32| {
+        let mut instance = runtime.instantiate(&recursion, (), limits).unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        instance.set_fuel(AMPLE);
+        instance.call_dynamic(export, &[Value::I32(n)]).unwrap();
+        AMPLE - instance.fuel().unwrap()
+    };
+    // A level: one for entering the function (the engine counts one for
+    // every function entered, however it is entered) and seven
+    // instructions (local.get, i32.eqz, if, local.get, i32.const, i32.sub,
+    // and the call or tail call). The bottom: one and four (local.get,
+    // i32.eqz, if, i32.const). `else` and `end` count nothing.
+    assert_eq!(used("down", 1000), 8 * 1000 + 5);
+    assert_eq!(used("down_call", 1000), 8 * 1000 + 5);
+
+    let traps = compile("traps");
+    let mut instance = runtime.instantiate(&traps, (), limits).unwrap();
+    instance.init_without_start(1 << 20).unwrap();
+    instance.set_fuel(1_000_000);
+    let error = instance.call_dynamic("spin", &[Value::I64(0)]).unwrap_err();
+    assert!(error.to_string().contains("fuel"), "{error}");
+}

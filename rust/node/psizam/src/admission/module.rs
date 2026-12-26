@@ -291,10 +291,12 @@ pub(crate) struct Parser<'a, 'o> {
     normalized: bool,
     /// If set, the two pair limits are not applied (`nativeBranchLocalPairs`).
     measure_only: bool,
+    /// `enable_tail_calls`: the code version has the tail-call instructions.
+    tail_calls: bool,
 }
 
 impl<'a, 'o> Parser<'a, 'o> {
-    pub(crate) fn new(options: &'o VmOptions, measure_only: bool) -> Self {
+    pub(crate) fn new(options: &'o VmOptions, measure_only: bool, tail_calls: bool) -> Self {
         Parser {
             options,
             module: Module::default(),
@@ -302,6 +304,7 @@ impl<'a, 'o> Parser<'a, 'o> {
             bodies: Vec::new(),
             normalized: false,
             measure_only,
+            tail_calls,
         }
     }
 
@@ -1208,7 +1211,15 @@ impl<'a, 'o> Parser<'a, 'o> {
                 .types
                 .get(type_index as usize)
                 .ok_or_else(|| Fail::Other("vector".into()))?;
-            let cost = body::validate(&self.module, self.options, wasm, body, ft, &mut writer)?;
+            let cost = body::validate(
+                &self.module,
+                self.options,
+                self.tail_calls,
+                wasm,
+                body,
+                ft,
+                &mut writer,
+            )?;
             pairs.push(writer.emit_epilogue(i as u32)?);
             costs.push(cost);
         }
