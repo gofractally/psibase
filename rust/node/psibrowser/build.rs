@@ -11,6 +11,11 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-env-changed=PSIBROWSER_EMBED_PREFIX");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    if std::env::var_os("CARGO_FEATURE_PSIDE").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+    {
+        link_pside_ai(Path::new(&out));
+    }
     let mut text = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
     if let Ok(prefix) = std::env::var("PSIBROWSER_EMBED_PREFIX") {
         let share = Path::new(&prefix).join("share").join("psibase");
@@ -54,4 +59,61 @@ fn main() {
     }
     text.push_str("];\n");
     std::fs::write(Path::new(&out).join("embedded.rs"), text).expect("write embedded.rs");
+}
+
+// Compile into the editor process. No external runner or model socket.
+// FoundationModels is optional at runtime. Local HTTP still works on macOS 14.
+fn link_pside_ai(out: &Path) {
+    use std::process::Command;
+    const SOURCES: [&str; 5] = [
+        "../../../packages/user/Ai/apple/Engine.swift",
+        "pside/ai/Loopback.swift",
+        "pside/ai/ModelBridge.swift",
+        "pside/ai/PsiDELink.swift",
+        "pside/NetworkPicker.swift",
+    ];
+    for file in SOURCES {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .expect("Apple development tools are required for native PsiDE");
+    assert!(sdk.status.success(), "Missing macOS SDK");
+    let sdk = String::from_utf8(sdk.stdout).expect("macOS SDK path");
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => panic!("Unsupported macOS architecture"),
+    };
+    let object = out.join("PsiDEModels.o");
+    let result = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-parse-as-library",
+            "-O",
+            "-whole-module-optimization",
+            "-emit-object",
+            "-target",
+        ])
+        .arg(format!("{arch}-apple-macosx14.0"))
+        .args(SOURCES)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .expect("Cannot compile the native model bridge");
+    assert!(result.success(), "Building PsiDE requires a macOS 26 SDK");
+    // Match Info.plist so Swift concurrency resolves via /usr/lib/swift,
+    // including when rustc defaults to the older macOS 11 deployment target.
+    println!("cargo:rustc-link-arg-bin=pside=-mmacosx-version-min=14.0");
+    println!("cargo:rustc-link-arg-bin=pside={}", object.display());
+    println!(
+        "cargo:rustc-link-arg-bin=pside=-L{}/usr/lib/swift",
+        sdk.trim()
+    );
+    println!("cargo:rustc-link-arg-bin=pside=-Wl,-weak_framework,FoundationModels");
 }

@@ -1,5 +1,6 @@
 [package]
 name = "psibrowser"
+default-run = "psibrowser"
 version = "0.29.0"
 rust-version = "1.97"
 repository = "https://github.com/gofractally/psibase"
@@ -26,6 +27,15 @@ debug = false
 [[bin]]
 name = "psibrowser"
 path = "src/main.rs"
+
+# The Mac IDE is opt-in. Normal node and browser builds stay unchanged.
+[features]
+pside = ["wry/devtools"]
+
+[[bin]]
+name = "pside"
+path = "src/bin/pside.rs"
+required-features = ["pside"]
 
 [dependencies]
 psibase = { path = "../../psibase" }

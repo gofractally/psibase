@@ -1,0 +1,28 @@
+# PsiDE for Mac
+
+[Choosing a network](Networks.md) · [Assembling the desktop preview](ai/Packaging.md)
+
+The opt-in `pside` binary runs in two configurations. Hosted starts a dedicated WebKit profile for one network. Local development starts the packaged workspace, node and local Home. The native picker runs before either configuration. The regular `psibrowser` target stays independent.
+
+This directory contains the application shell and an overlay for the desktop distribution. The three host modules replace their peers in the base app. The base app supplies the remaining workspace, SDK, node runtime, host modules and packages. Avoid running `host/main.mjs` directly from an incomplete overlay.
+
+## Development
+
+Use an Apple silicon Mac with the macOS 26 SDK and Swift 6.2. Apple Intelligence requires macOS 26 and an available system model. The application targets macOS 14 and can use local HTTP models independently. From `rust/node/psibrowser` run
+
+```sh
+cargo test --locked --features pside --bin pside
+cargo build --release --locked --features pside --bin pside
+node --test pside/host/deploy.test.mjs
+node --test pside/ai/bridge.test.mjs
+```
+
+The WebKit test uses temporary fixtures and a mock HTTP provider. Set `PSIDE_TEST_APPLE=1` only when intentionally testing generation. The hosted policy test uses JavaScriptCore with a fake handler and exercises consent without inference.
+
+```sh
+swiftc -parse-as-library ../../../packages/user/Ai/apple/Engine.swift \
+    pside/ai/{Loopback,ModelBridge,HostedModelTest}.swift -o "$TMPDIR/pside-hosted-test"
+"$TMPDIR/pside-hosted-test"
+```
+
+The packaged development account has authority on its disposable node only. Hosted performs no automatic sign-in, opens no listener and uses system TLS validation. Native model access in Hosted requires an explicit choice of network and a native grant per window. The Supervisor host and outside frame have different operations. The native handler checks the actual frame and top-level origins independently of caller-supplied service names.
