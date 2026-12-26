@@ -4,6 +4,9 @@
 //
 //   the dock's own "Account & keys"      the sign-in page's manage step draws the account and its key controls
 //                                        there, and a control of it works
+//   the same, where the browser keeps    NOTHING is drawn in the dock's frame (what the sign-in pages kept is not
+//   the frame's storage apart            there): the tab goes to the sign-in page's own keys, with the place the
+//                                        person was at as the way back (gofractally/psibase#3338)
 //   an app's frame loads that same page  NOTHING of it is drawn: no account name, no control (the page draws only
 //                                        after the dock's `keys-open`, which the dock posts to the one frame it
 //                                        opened as its Keys view and to the supervisor's origin only)
@@ -31,10 +34,19 @@
 // library, which says to the dock only what this walk tells it to. Nothing of the chain is changed but the one
 // account the walk makes.
 //
-//   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node slot.mjs <port>
+//   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> [PLAYWRIGHT_CORE=<dir>] node slot.mjs <port>
 //
-// Run from a directory that holds lib.mjs and node_modules/playwright-core. Headless Chromium only.
+// AS A BROWSER THAT KEEPS A FRAMED ORIGIN'S STORAGE APART for each top-level page (WebKit's rule, and an installed
+// app's), with Vault e2e/partitioned.mjs loaded before this file. Only the step about the dock's own "Account & keys"
+// differs there (`APART`):
+//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 node --import <Vault e2e>/partitioned.mjs slot.mjs <port>
+//
+// PLAYWRIGHT_CORE: lib.mjs. Not set: run from a directory that holds lib.mjs and node_modules/playwright-core.
+// Headless Chromium only.
 import { HOME, T, carryOn, check, done, needsNewAccounts, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+
+/** This run plays a browser that keeps a framed origin's storage apart (Vault e2e/partitioned.mjs, loaded before this file). */
+const APART = process.env.FRAMES_PARTITIONED === "1";
 
 const A = `sl${rand()}`;
 const APP = process.env.SLOT_APP ?? "tokens";
@@ -187,11 +199,15 @@ const shown = (f) =>
             controls: [...document.querySelectorAll("button, input, select, textarea, a[href], [role=button], [tabindex], summary")].filter(seen).map((e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${(e.innerText || e.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 40)}"`),
         };
     });
+/** The dock's page is up as `A`, wherever the tab came from, with the store's answer for the account read. */
+const dockUp = async () => {
+    await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === A, 60000);
+    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+};
 /** The dock's page loaded anew at `place`, as `A`, with the store's answer for the account read. */
 const dockAt = async (place) => {
     await page.goto(`${HOME}${place}`);
-    await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === A, 60000);
-    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    await dockUp();
 };
 /** Every step after the first is run whatever the one before it showed: each holds something of its own. */
 const each = (label, fn) => step(p, label, fn, false);
@@ -211,7 +227,101 @@ await step(p, `${A} signs up; the test app's page (${APP}${at("plain")}) is open
 /** The keys view's own controls, by what they say (case as shown), found on the dock's own Keys view below. */
 let keysControls = [];
 
-await each(`THE DOCK'S OWN "Account & keys" (the account's panel): the sign-in page's manage step is drawn in the dock's Keys slot, names ${A}, shows its key controls, and one of them works (its Security tab shows other actions, its Account tab the first again)`, async () => {
+// WHERE THE FRAME'S STORAGE IS KEPT APART (gofractally/psibase#3338) the sign-in page framed by the dock sees none of
+// what the sign-in pages kept, or a copy of its own that nothing at the top keeps true. THE KEYS ARE NOT SHOWN IN THE
+// DOCK'S FRAME THERE: that page draws nothing and says so (`keys-not-here`), and the dock takes the tab to the page's
+// own keys, with the place the person was at as the way back.
+if (APART) await each(`THE DOCK'S OWN "Account & keys" WHERE THE FRAME IS KEPT APART (the account's panel): NOTHING is drawn in the dock's Keys slot at any look; the dock says it is opening it, with a bar; the tab goes to the sign-in page's own keys (step=manage, the place the person was at as the way back), which names ${A} and shows its key controls; Back from there is the place before, and the tab stays there; opened again, "Return to home" is the place before too`, async () => {
+    const before = new URL(page.url());
+    const place = `${before.pathname}${before.search}`;
+    const tab = () => {
+        try {
+            return new URL(page.url());
+        } catch {
+            return undefined;
+        }
+    };
+    const atKeys = () => tab()?.origin === SUPERVISOR && tab()?.pathname === "/sign-in.html";
+    const atPlace = () => tab()?.origin === HOME && `${tab().pathname}${tab().search}` === place;
+    const keysSlot = async () => (await slotOf("supervisor").catch(() => undefined))?.url() ?? "not there";
+    /**
+     * The account's panel and its "Account & keys", pressed as a person does; then every look until the tab is at the
+     * sign-in page. Answers the dock's own line over the stage, as the dock's page showed it meanwhile (none: undefined).
+     */
+    const open = async () => {
+        // (Read by the dock's page itself, from before the press: the line is gone with the page.)
+        const line = page
+            .waitForFunction(
+                () => {
+                    const e = document.getElementById("opening");
+                    return e && !e.hidden && e.getClientRects().length > 0 ? { said: (e.querySelector("p")?.textContent ?? "").trim(), bar: !!e.querySelector("progress") } : false;
+                },
+                null,
+                { timeout: T },
+            )
+            .then(
+                (found) => found.jsonValue(),
+                () => undefined,
+            );
+        await page.click("#me");
+        await page.waitForSelector("#panel-me.open", { timeout: T });
+        await page.locator('#panel-me.open [data-do="manage"]:visible').first().click({ timeout: T });
+        for (const end = Date.now() + T; !atKeys(); ) {
+            const f = await slotOf("supervisor").catch(() => undefined);
+            const s = f ? await shown(f).catch(() => undefined) : undefined;
+            // (What takes a press or a word. The page's shell, before its script has hidden the document, has neither: no text, and an empty link in its head.)
+            const takes = (s?.controls ?? []).filter((c) => /^(button|input|select|textarea)/.test(c));
+            // FAULT CAUGHT: the framed page draws from what this frame's own storage holds (the manage step from a copy of the account, or its first form where there is none).
+            check(!s || (s.text === "" && takes.length === 0), `the dock's Keys slot, kept apart, shows "${s?.text.slice(0, 160)}" and ${takes.length} controls (it is at ${f?.url()}); the tab is at ${page.url()}`);
+            // FAULT CAUGHT: the tab is not taken to the page's own keys (the page does not say its keys are not there, or the dock does not hear it).
+            check(Date.now() < end, `the tab did not go to the sign-in page's own keys: it is at ${page.url()}; the Keys slot is ${await keysSlot()}`);
+            await page.waitForTimeout(100);
+        }
+        // (Answered while the dock's page was there, or not at all: the wait for it is not carried into the next page.)
+        return Promise.race([line, new Promise((none) => setTimeout(none, 2000, undefined))]);
+    };
+    /** The sign-in page's own keys, in the tab: its manage step for the dock, with the place before as the way back. Answers what was pressed on the way, if that page asked anything first. */
+    const keysInTab = async (what) => {
+        const drawn = () => page.evaluate(() => !document.getElementById("view-manage")?.hidden && document.querySelectorAll("#mg-body button").length > 0);
+        // (A person whose session of the sign-in pages ran out is asked who they are there first: answered, and said below.)
+        const did = await carryOn(p, A, async () => atKeys() && (await drawn()), T);
+        const at = tab();
+        // FAULT CAUGHT: the way back the round carries is the view's own address (the tab would come back to the frame that sent it away), or the dock's first page.
+        check(at.searchParams.get("step") === "manage" && at.searchParams.get("app") === "home" && at.searchParams.get("path") === place && !at.searchParams.has("dock"), `${what}: the tab is at ${page.url()}, not at the sign-in page's manage step for home with ${place} as the way back`);
+        const s = await shown(page.mainFrame());
+        const buttons = await page.locator("#mg-body button:visible").count();
+        check(s.text.includes(A) && buttons > 0, `${what}: the sign-in page's keys do not name ${A} with its key controls (${buttons} buttons): "${s.text.slice(0, 200)}"`);
+        return { did, buttons };
+    };
+    /** Back at the dock, at the place before: the test app's page is up in its slot, no Keys slot is there, and the dock says nothing about one. */
+    const atPlaceBefore = async (what) => {
+        await dockUp();
+        await slotAt(APP, ready("plain"));
+        // FAULT CAUGHT: the view's own entry is left in the tab's history, or is the way back: the tab lands on the view, whose frame sends it away again.
+        check(atPlace() && (await keysSlot()) === "not there", `${what}: the tab is at ${page.url()} and the Keys slot is ${await keysSlot()}; the place before is ${place}`);
+        const line = page.locator("#opening:not([hidden])");
+        check(!(await line.isVisible().catch(() => false)), `${what}: the dock still says "${await line.innerText().catch(() => "")}"`);
+    };
+
+    const line = await open();
+    // FAULT CAUGHT: the stage is blank between the press and the sign-in page (no line of the dock's own, or one with no bar).
+    check(line && /^Opening /.test(line.said) && line.bar, `between the press and the sign-in page the dock's line was ${JSON.stringify(line)}`);
+    const first = await keysInTab(`after "Account & keys"`);
+    await shot("keys-apart");
+    await page.goBack();
+    await atPlaceBefore("Back from the sign-in page's keys");
+
+    await open();
+    const second = await keysInTab(`after "Account & keys", opened again`);
+    const home = page.locator("#mg-below button:visible", { hasText: "Return to home" });
+    check((await home.count()) === 1, `the sign-in page's keys offer no "Return to home": "${(await page.locator("#mg-below").innerText().catch(() => "")).replace(/\s+/g, " ").trim()}"`);
+    await home.click();
+    await atPlaceBefore(`"Return to home"`);
+    const pressed = [...first.did, ...second.did];
+    return `nothing drawn in the Keys slot; the dock said "${line.said}" with a bar; the tab at /sign-in.html?step=manage with ${place} as the way back names ${A} (${first.buttons} buttons); Back and "Return to home" both end at ${place}${pressed.length ? `; on the way the sign-in page asked, and the walk ${pressed.join(", ")}` : ""}`;
+});
+
+if (!APART) await each(`THE DOCK'S OWN "Account & keys" (the account's panel): the sign-in page's manage step is drawn in the dock's Keys slot, names ${A}, shows its key controls, and one of them works (its Security tab shows other actions, its Account tab the first again)`, async () => {
     await page.click("#me");
     await page.waitForSelector("#panel-me.open", { timeout: T });
     await page.locator('#panel-me.open [data-do="manage"]:visible').first().click({ timeout: T });
