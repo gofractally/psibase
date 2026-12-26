@@ -390,6 +390,10 @@ span.does{font-size:12.5px;line-height:1.25;white-space:normal}
 /* a select is as tall as every other control in every engine (WebKit's own menu button ignores a height) */
 .kind select,dialog select{appearance:none;-webkit-appearance:none;padding-right:34px;background-repeat:no-repeat;background-position:right 12px center;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238a93a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+/* ON A PHONE WebKit zooms the whole page in when a field whose text is under 16px takes the caret, a drop-down too:
+   where a finger presses, or the page is narrow, an order's drop-downs are 16px, as every typed field is at every
+   width. The desktop's 15px is kept, and zoom is limited nowhere. */
+@media (pointer:coarse),(max-width:700px){ .kind select{font-size:16px} }
 /* the word at the foot of the page never takes a press meant for what is under it (its link or its one button does) */
 #toast{pointer-events:none} #toast a,#toast button{pointer-events:auto}
 td.wrap{white-space:normal}
