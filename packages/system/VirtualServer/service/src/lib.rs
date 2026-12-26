@@ -567,7 +567,11 @@ mod service {
     /// * a share of the second for the system (`per_block_sys_cpu_ns`)
     ///   that leaves a block less than 1 ns of CPU after the division by
     ///   the replay factor (`per_block_sys_cpu_ns leaves the network no
-    ///   CPU time`): every block's start divides by that capacity.
+    ///   CPU time`): every block's start divides by that capacity;
+    /// * an objective and a subjective storage allotment that are
+    ///   together more than the server's storage, or whose sum passes 64
+    ///   bits (`Total storage allocation must not exceed available server
+    ///   storage`).
     #[action]
     fn set_network_variables(variables: NetworkVariables) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");

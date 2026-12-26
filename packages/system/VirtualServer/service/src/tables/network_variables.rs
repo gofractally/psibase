@@ -25,9 +25,17 @@ impl NetworkVariables {
             "obj_storage_bytes must be >= reserved offset",
         );
 
+        // (The sum is checked, never a plain one: the packages' release
+        // build would wrap it. Two allotments whose sum passes 64 bits
+        // are above any storage a server states in 64 bits, and are
+        // refused as that, not taken as the small figure left.)
         assert!(
-            new_vars.obj_storage_bytes + new_vars.subj_storage_bytes
-                <= ServerSpecs::get().unwrap_or_default().storage_bytes,
+            new_vars
+                .obj_storage_bytes
+                .checked_add(new_vars.subj_storage_bytes)
+                .is_some_and(
+                    |allotted| allotted <= ServerSpecs::get().unwrap_or_default().storage_bytes
+                ),
             "Total storage allocation must not exceed available server storage",
         );
 
