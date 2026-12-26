@@ -37,6 +37,7 @@ import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
+import { nodeOwn } from "./sign-in/node-own";
 import { markSigned, vaultSaid } from "./signed-mark";
 import { lifeOf } from "./token-life";
 import { vaultRequest } from "./vault-client";
@@ -139,13 +140,20 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     return "done";
 };
 
+/**
+ * WHETHER AN ACCOUNT ARRIVES AT `app`, the app of the page that holds this frame: an app's name, and not this host's,
+ * the vault's, or ONE OF THE NODE'S OWN SERVICES (sign-in/node-own.ts; gofractally/psibase#3386). At such a host no
+ * session is set, the plugins are not told that it is entered as anybody, and no arrival is noted.
+ */
+export const arrivesAt = (app: string | null | undefined): app is string => !!app && APP.test(app) && app !== "supervisor" && app !== "vault" && !nodeOwn(app);
+
 const answered = new Set<string>();
 
 window.addEventListener("message", (event: MessageEvent) => {
     if (window.parent === window || event.source !== window.parent || window.parent !== window.top) return;
     if (!ofThisNetwork(event.origin)) return;
     const app = serviceFromOrigin(event.origin);
-    if (!app || !APP.test(app) || app === "supervisor" || app === "vault") return;
+    if (!arrivesAt(app)) return;
     const above = window.location.ancestorOrigins;
     if (above && (above.length !== 1 || above[0] !== event.origin)) return;
     const message = event.data as { v?: unknown; id?: unknown; type?: unknown } | null;

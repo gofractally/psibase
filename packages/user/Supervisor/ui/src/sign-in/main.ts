@@ -51,7 +51,7 @@ import {
     noteMaking,
     readHandoverRequest,
 } from "./handover-request";
-import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { APP_NAME, nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt } from "./destination";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
@@ -596,15 +596,14 @@ const rememberApp = (app: string) => {
 
 /** Ends the session everywhere this browser holds it, and drops its keys. */
 const signOutEverywhere = async () => {
-    const apps: string[] = JSON.parse(
-        window.localStorage.getItem(APPS_KEY) ?? "[]",
-    );
+    const apps: unknown = JSON.parse(window.localStorage.getItem(APPS_KEY) ?? "[]");
     // Each app drops its own session, and with it the network-wide
     // identity that usage is counted under. The destination is included so
     // that identity goes even if no app was entered from this page.
-    const hosts = new Set([...apps.filter((app) => APP_NAME.test(app)), destination.app]);
+    // (One of the node's own services that is in the list is ended as any other: destination.ts `signedOutAt`.)
+    const hosts = signedOutAt(apps, destination.app);
     await Promise.allSettled(
-        [...hosts].map(async (app) =>
+        hosts.map(async (app) =>
             fetch(`${await resolveAppOrigin(app)}/common/end-session`, {
                 method: "POST",
                 credentials: "include",

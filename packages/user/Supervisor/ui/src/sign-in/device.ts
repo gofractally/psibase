@@ -8,6 +8,7 @@ import { accountName, accountNumberFromString } from "../../../../CommonApi/comm
 import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { nodeOwn } from "./node-own";
 import { forgetSignedOut } from "../left-list";
 import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
@@ -432,7 +433,15 @@ export const appsEnteredAs = (account: string): string[] => {
     return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
 };
 
+/**
+ * The choice made for `app` is recorded: `account`, or that the visitor left it (nothing given).
+ *
+ * NO ACCOUNT IS RECORDED FOR ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): no account is
+ * entered into one. THAT ONE WAS LEFT IS RECORDED AS FOR ANY APP: a browser that entered one before that was refused
+ * has the choice in its record, and leaving it is what takes it out.
+ */
 export const rememberChoice = (app: string, account: string | undefined) => {
+    if (account && nodeOwn(app)) return;
     const device = loadDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
