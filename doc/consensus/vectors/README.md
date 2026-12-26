@@ -33,6 +33,7 @@ suites read, so neither implementation can change a format alone.
 | `claim-gas.json` | not yet (`../claims.md`, section 7) | `rust/psibase/tests/claims_vectors.rs` (every member); written by `claim_vectors.py` |
 | `code-id.json` | not yet (`../claims.md`, section 5) | `rust/psibase/tests/claims_vectors.rs` (every member); written by `claim_vectors.py` |
 | `stored-code.json` | not yet (`../claims.md`, section 5) | `rust/psibase/tests/claims_vectors.rs` (every member but `rows`) and the node in `rust/node/psinode-native/tests/native_functions.rs` (`a_code_row_is_held_to_the_size_stated_for_it`: `streams`, `stated`, `rows`, `limit`, `row`; `a_code_row_is_counted_as_four_times_what_it_inflates_to`: `counted`, written and removed); the C interface in `rust/psibase_code_c/tests/c_interface.rs` (`streams`, `stated`, `limit`); written by `claim_vectors.py` |
+| `tail-calls.json`, `tail-calls/*.wat` | not yet (`../tail-calls.md`, section 10: the native node program written in C++ refuses code version 2 until its half is built) | `rust/node/psizam/tests/tail_calls.rs` (`admission_follows_the_vectors`, `runs_follow_the_vectors`; `the_vectors_file_is_what_the_cases_say` writes the file with `PSIBASE_WRITE_VECTORS=1` from the cases stated in the test and the `.wat` modules). Code version 2: which modules with a tail call are admitted and with which stack costs, the text of each refusal, and what the stack budget does at a tail call, to the byte (`../tail-calls.md`, section 9, says how to read it) |
 
 ## The rule
 
