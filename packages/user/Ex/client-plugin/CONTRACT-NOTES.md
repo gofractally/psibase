@@ -327,8 +327,10 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     POOL IS THE LIST'S (`markets { pool }`, open on every screen), not the
     open market's own answer, which is as of when its screen was left.
     Keys of a stop's row: Enter (`send_stop`) where it asks and is reached,
-    `c` (`cancel_stop`) while it waits, `d` (`dismiss_stop`) where its
-    result is not known.
+    `c` (`cancel_stop`) while it waits ON THIS DEVICE, `d` (`dismiss_stop`)
+    where its result is not known. A stop that waits on another device has
+    no key, and the last line under its row is "Cancel it on the device
+    that placed it".
   - THE ONE QUESTION: key `b`, "Send without asking" (`allow_auto`), in the
     stop form while the switch is off, and on the Orders screen where a row
     asks because it is off (a waiting stop of this device, an order with a
@@ -598,25 +600,67 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     ...?" button, and a sent stop's row says "Sent" and "On another
     device" (the words a waiting stop of another device has as its
     state) and has no button, whatever the record says of its result.
-  NOT BUILT, FOR WHOEVER BUILDS THE BUCKET: `cancel_stop` does not look
-  at the device. A Cancel pressed on another device writes `CANCELLED`
-  to the record while the placing device, which reads its stops once
-  when the app opens, still holds the stop `ARMED` in memory and would
-  fire it. Folding in a record that changed under an open app is the
-  bucket's own work.
+  - THE CANCEL (`cancel_stop`) of a waiting stop is taken on the stop's
+    own device only; another device's stop is refused `no stop`
+    (`auto::cancel`), and stays as it was. BEFORE, a Cancel pressed on
+    another device would have written `CANCELLED` to the record while the
+    placing device, which reads its stops once when the app opens, still
+    held the stop `ARMED` in memory and would have sent its order: a stop
+    said cancelled, and sold all the same. THE PAGE draws that row's
+    "Cancel" off, with "Cancel it on the device that placed it" under it;
+    THE TERMINAL has no `c` among that row's keys and says the same
+    sentence as the last line under the row.
+  WHAT IS NOT BUILT, AND WHAT IT COSTS (for whoever designs the shared
+  bucket; nothing of it is built here):
+  - (i) A STOP WHOSE DEVICE IS GONE (lost, erased, the app's data cleared
+    on it) STAYS LISTED as "On another device", and no device can put it
+    away: not cancelled, not dismissed, not "removed from this list". It
+    does nothing, and it does not leave. Today no device reads another's
+    records, so this begins with the bucket.
+  - (ii) THE WORSE ONE: A DEVICE THAT LOST ITS OWN NAME WHILE ITS STOPS
+    STAYED (the name is one row, `Device`, beside the stops; where it is
+    missing a new name is made) shows its own stops as "On another
+    device", WHILE NOTHING WATCHES THEM: the device they name is this one
+    under its old name, and no device answers to that name any more. The
+    person reads "On another device" and may count on a stop that no
+    device will ever send. Nothing on the row tells the two cases apart.
+    WHAT WOULD TELL THEM APART: (a) on this device alone, while the stops
+    are this device's own table: a name made anew while stops are already
+    in the store is this case and no other, and could be said as such
+    ("Not watched: place it again") and put away here; once stops come
+    from a shared bucket that no longer holds, for a new device finds the
+    others' stops too. (b) With the bucket: one shared row per device,
+    written by the device itself whenever Exchange opens on it (its name,
+    and when), so that a stop's row can say where and when its device was
+    last open, and a stop whose device is on no such row, or has not
+    opened since a time the design sets, is said as not watched and can
+    be put away from any device. A cancel from another device needs more
+    than that: the placing device must fold in a record that changed under
+    an open app before it sends, which is the bucket's own work.
   TESTS (`tests/auto.rs`):
   `on_another_device_a_sent_stop_is_not_one_whose_result_is_not_known_and_is_not_put_away_there`,
-  `a_stop_that_asks_is_not_sent_by_a_press_on_another_device`; another
-  device is played as in
+  `a_stop_that_asks_is_not_sent_by_a_press_on_another_device`,
+  `a_cancel_ends_a_waiting_stop_on_its_own_device_and_no_other_stop`
+  (the rule alone), `a_waiting_stop_is_not_cancelled_from_another_device`
+  (through the plugin, a stop that sends by itself and one that asks);
+  another device is played as in
   `a_stop_fires_only_on_the_device_that_armed_it_and_is_watched_whatever_page_is_open`:
   the same records under another device's name. The page
   (`ui/src/app.test.tsx`): "on another device a reached stop that asks
-  ...", "a stop sent from another device ...", and the test of a row's
-  words. PLANTED, each run and put back, each red at an assertion of
-  its own. In the plugin: `unknown` said for another device's stop;
-  `dismiss_stop` taken there; the press taken there. On the page: the
-  button that sends drawn there; "Dismiss" drawn there; the result's
-  words said there.
+  ...", "on its own device a stop that waits has its Cancel ...", "a stop
+  sent from another device ...", and the test of a row's words. The
+  terminal (`cli-view/tests/screen.rs`):
+  `a_stop_of_another_device_is_said_as_one_and_that_it_is_cancelled_on_the_device_that_placed_it`,
+  `this_device_offers_no_key_for_a_stop_that_waits_on_another_device`,
+  `c_pressed_on_a_stop_that_waits_on_another_device_cancels_nothing_and_says_nothing`.
+  PLANTED, each run and put back, each red at an assertion of its own.
+  In the plugin: `unknown` said for another device's stop; `dismiss_stop`
+  taken there; the press taken there; the cancel taken there. On the
+  page: the button that sends drawn there; "Dismiss" drawn there; the
+  result's words said there; "Cancel" not drawn off there; drawn off on
+  the stop's own device; the sentence under it missing there; said on
+  the stop's own device. On the terminal: the sentence not said; `c`
+  listed among that row's keys; `c` taken there.
 - RECORDS OF BEFORE STILL READ: `sends`, `collected` and `unread` are
   trailing optionals of `StopRec`, `sends` of `Expiry`.
 - TESTS of the three bullets above (`tests/auto.rs`): a stop sent by the

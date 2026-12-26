@@ -495,6 +495,22 @@ pub fn watching(stop: &StopRec, device: &str, live: bool) -> bool {
     stop.device == device && live && (stop.state == stop::ARMED || stop.state == stop::ASK)
 }
 
+/// THE PERSON CANCELS A WAITING STOP (ARMED or ASK), on `device`: true, and
+/// it ends CANCELLED. No other stop is cancelled, AND NONE ON A DEVICE OTHER
+/// THAN THE RECORD'S, as the press and the put-away are taken only there
+/// ([`press`], [`dismiss`]). The device that placed a stop holds it in
+/// memory and reads its records once, when the app opens: CANCELLED written
+/// to the record from another device would not keep that device from
+/// sending the stop's take, after the person was told it is cancelled.
+pub fn cancel(stop: &mut StopRec, device: &str, now: u32) -> bool {
+    if (stop.state != stop::ARMED && stop.state != stop::ASK) || stop.device != device {
+        return false;
+    }
+    stop.state = stop::CANCELLED.into();
+    stop.ended = now;
+    true
+}
+
 /// WHAT BECAME OF A SENT STOP'S TAKE IS NOT KNOWN, and nothing more will be
 /// heard of it by itself: the stop is SENT, it is THIS DEVICE'S (`device`:
 /// this device's name, against the record's), and its take is not out now

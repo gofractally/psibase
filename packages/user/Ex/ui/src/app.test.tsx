@@ -2619,10 +2619,22 @@ describe("a press that did not do its work is said in the page's own words, by w
         return placed()!;
     };
 
-    it("on another device a reached stop that asks has no press that sends it: its row says it is on another device, and it can be cancelled", async () => {
-        const doc = await page("stage2=on", onAnotherDevice), mock = mockOf(); // prettier-ignore
+    /** The row's Cancel: whether it is drawn off, and the line under it that says where the stop is cancelled (none: null). */
+    const cancelOf = (doc: Document, id: string) => [(doc.querySelector(`#acct [data-cstop="${id}"]`) as HTMLButtonElement | null)?.disabled, doc.querySelector(`#acct [data-cstop-where="${id}"]`)?.textContent ?? null];
+
+    // A WAITING STOP IS CANCELLED ON ITS OWN DEVICE ONLY, as it is pressed and put away only there (the plugin refuses
+    // the cancel anywhere else): on another device the row's Cancel is drawn off with the reason under it.
+    it("on another device a reached stop that asks has no press that sends it and none that cancels it: its row says it is on another device, its Cancel is drawn off with where to cancel it under it, and a press of it asks nothing", async () => {
+        const doc = await page("stage2=on", onAnotherDevice), mock = mockOf(), cancelled = vi.spyOn(mock, "cancel_stop"); // prettier-ignore
         const id = await askingStop(doc, mock), row = stopRow(doc, id);
-        expect([row[0], row[2], row[3]]).toEqual(["On another device", false, true]);
+        await press(doc, `#acct [data-cstop="${id}"]`);
+        expect([row[0], row[2], ...cancelOf(doc, id), cancelled.mock.calls.length, stopRow(doc, id)[0]]).toEqual(["On another device", false, true, "Cancel it on the device that placed it", 0, "On another device"]);
+    });
+
+    it("on its own device a stop that waits has its Cancel to press, and no line under it says where to cancel it", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(); // prettier-ignore
+        const id = await askingStop(doc, mock);
+        expect(cancelOf(doc, id)).toEqual([false, null]);
     });
 
     it("a stop sent from another device says so and no more: its row is Sent, On another device, and has no button, whatever that device knows of its result", async () => {

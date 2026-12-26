@@ -3476,16 +3476,17 @@ impl ApiHandler for Ex {
         signed_in()?;
         restore().await?;
         let w = world();
+        // A WAITING STOP, AND ONLY ON ITS OWN DEVICE (`auto::cancel`), as the press and the put-away: another
+        // device's stop is refused as one there is not, and its record is not written.
         let record = {
             let mut w = w.borrow_mut();
+            let device = w.device.clone();
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(Receipt::refused("no stop"));
             };
-            if stop.state != auto::stop::ARMED && stop.state != auto::stop::ASK {
+            if !auto::cancel(stop, &device, now_s()) {
                 return Ok(Receipt::refused("no stop"));
             }
-            stop.state = auto::stop::CANCELLED.into();
-            stop.ended = now_s();
             stop.clone()
         };
         Table::<StopRec>::new().put(&record).await?;

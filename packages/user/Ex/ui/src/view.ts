@@ -238,6 +238,12 @@ export const WHILE_THIS_DEVICE = "while Exchange is open on this device";
 /** A stop of another device of the person's: the state of one that waits there, and all that is said of one sent from there. */
 export const ON_ANOTHER_DEVICE = "On another device";
 /**
+ * A STOP THAT WAITS ON ANOTHER DEVICE IS CANCELLED THERE AND NOWHERE ELSE: that device holds it in memory and would
+ * send its order whatever this one wrote, so "Stop cancelled" would not be true here (the plugin refuses the cancel).
+ * Its "Cancel" is drawn off, with this under it.
+ */
+export const CANCEL_ON_ITS_DEVICE = "Cancel it on the device that placed it";
+/**
  * THE ONE QUESTION'S BUTTON, which stands only while the person's switch is off (`Page.sends` false), where a form or
  * a row says that something asks because of it. Pressed, the host puts its own question (`Page.allow`). After a
  * question answered no the button stays, and under it stands where the switch is changed, in the host's own name for

@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopReachedWords, stopSentWords, stopStateWord, stopWords, tokensAlike, usePage } from "../view";
+import { CANCEL_ON_ITS_DEVICE, FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopReachedWords, stopSentWords, stopStateWord, stopWords, tokensAlike, usePage } from "../view";
 import { Allow, Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
@@ -204,7 +204,9 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                                 <td className="hide-n wrap does" data-does={s.id}>{does ? <>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</> : <span className="dim">—</span>}</td>
                                 <td className="act">
                                     {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>{stopReachedWords(sell)}</button>}
-                                    {waits && <button className="mini" data-cstop={s.id} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
+                                    {/* ONE THAT WAITS ON ANOTHER DEVICE IS CANCELLED THERE (`CANCEL_ON_ITS_DEVICE`): the press is drawn off, with where under it. */}
+                                    {waits && <button className="mini" data-cstop={s.id} disabled={!s.here} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
+                                    {waits && !s.here && <span className="l2" data-cstop-where={s.id}>{CANCEL_ON_ITS_DEVICE}</span>}
                                     {/* SENT, and what became of its order is not known (the plugin says so, and never while the order is out): nothing sends it again, and the person puts the row away. */}
                                     {s.unknown && s.here && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}
                                 </td>

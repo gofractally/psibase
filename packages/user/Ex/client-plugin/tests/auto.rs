@@ -289,6 +289,31 @@ fn a_press_is_taken_on_a_stop_the_view_was_told_asks_an_armed_one_too_while_the_
     }
 }
 
+#[test]
+fn a_cancel_ends_a_waiting_stop_on_its_own_device_and_no_other_stop() {
+    // (the record's state, the device the cancel comes from: is it taken?)
+    for (state, device, taken) in [
+        (stop::ARMED, "here", true),
+        (stop::ASK, "here", true),
+        (stop::ARMED, "another", false),
+        (stop::ASK, "another", false),
+        (stop::SENT, "here", false),
+        (stop::DONE, "here", false),
+    ] {
+        let mut s = a_stop(1, state);
+        let became = (auto::cancel(&mut s, device, 77), s.state.clone(), s.ended);
+        let wanted = if taken {
+            (true, stop::CANCELLED.to_string(), 77)
+        } else {
+            (false, state.to_string(), 0)
+        };
+        assert_eq!(
+            became, wanted,
+            "a stop that is {state}, cancelled from {device}"
+        );
+    }
+}
+
 /// The person's press on `stop` while their switch is off, counted as every send is: who sent it.
 fn pressed(stop: &mut StopRec) -> By {
     let by = auto::press(stop, "here", false).expect("a stop that asks");
@@ -1987,6 +2012,26 @@ fn a_stop_that_asks_is_not_sent_by_a_press_on_another_device() {
         (Some("no stop"), 0, stop::ASK.to_string()),
         "no take leaves the other device, and the record still asks on its own"
     );
+}
+
+// A CANCEL IS TAKEN ON THE STOP'S OWN DEVICE ONLY, as the press and the put-away are. The device that placed a
+// waiting stop holds it in memory and reads its records once, when the app opens: CANCELLED written to the
+// record from another device would not keep that device from sending the stop's take, and the person would
+// have been told "Stop cancelled". So another device does not write it, and its views do not offer the cancel.
+#[test]
+fn a_waiting_stop_is_not_cancelled_from_another_device() {
+    // (placed with the permission: it waits armed; without: it waits asking)
+    for (auto, waiting) in [(true, stop::ARMED), (false, stop::ASK)] {
+        let mut host = Host::with_market();
+        let id = host.intent("place_stop", stop_input(auto)).id.unwrap();
+        on_another_device(&mut host);
+        let receipt = host.intent("cancel_stop", psio::to_pssz(&(id,)));
+        assert_eq!(
+            (receipt.refused.as_deref(), stop_on_device(&host).state),
+            (Some("no stop"), waiting.to_string()),
+            "the record of the device that placed it is not written over"
+        );
+    }
 }
 
 // ------------------------------------------------ an order's timed cancel

@@ -220,6 +220,9 @@ th:first-child,td:first-child{text-align:left;padding-left:12px}
 td.act{padding-right:4px;width:1%}
 #acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
 td.act .mini{padding:0 7px}
+/* A row's press that is drawn off (a stop that waits on another device: its Cancel), and why, under it. */
+td.act .mini:disabled{color:var(--ink3);cursor:not-allowed}
+td.act .l2{margin:0 7px 4px;font-size:11.5px;font-weight:400;color:var(--ink3)}
 .l2{display:block;margin-top:2px} .show-n{display:none}
 /* THE PAST TRADES' THREE COLUMNS ARE THE SAME IN EVERY ROW AND IN THE HEADING: each row is a grid of its own, and a
    column that gave way to its text (a share of the width at the least as wide as what it says) made that row's

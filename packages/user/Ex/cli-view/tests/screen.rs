@@ -1645,11 +1645,10 @@ fn in_a_narrow_terminal_a_stops_state_gives_way_and_is_said_under_its_row() {
     );
 }
 
-/// A STOP OF ANOTHER DEVICE OF THE PERSON'S is said as that device recorded it, and as another device's:
-/// this device sends nothing for it (no question, no key that sends), says nothing of it acting "on this
-/// device", and this device's switch says nothing of it.
-#[test]
-fn a_stop_of_another_device_is_said_as_one_and_this_device_neither_sends_it_nor_asks_for_it() {
+/// The person's OTHER device, on the Orders screen, holding two stops that wait on the device that placed
+/// them: one that sells by itself there (at 195.00), one that asks there (at 190.00). The price has fallen
+/// through both, and this device's own switch is off.
+fn two_stops_of_another_device() -> Open {
     let stop = |quote: u64, auto: bool| {
         psio::to_pssz(&(api::StopInput {
             market: 1,
@@ -1665,7 +1664,6 @@ fn a_stop_of_another_device_is_said_as_one_and_this_device_neither_sends_it_nor_
         },))
     };
     let mut host = Host::with_market();
-    // One that sells by itself there (at 195.00), one that asks there (at 190.00).
     host.intent("place_stop", stop(195, true));
     host.intent("place_stop", stop(190, false));
     // The person's other device, holding the same records; its own switch is off.
@@ -1677,34 +1675,73 @@ fn a_stop_of_another_device_is_said_as_one_and_this_device_neither_sends_it_nor_
     // The price falls through both.
     open.host.act("bob", take(1, 1, 800_000, 1, 1_000)).unwrap();
     open.block();
+    open
+}
+
+/// A STOP OF ANOTHER DEVICE OF THE PERSON'S is said as that device recorded it, and as another device's:
+/// this device says nothing of it acting "on this device", its switch says nothing of it, and it has no
+/// question for it though its price is reached. One that waits there is cancelled there: the line under what
+/// it does says so.
+#[test]
+fn a_stop_of_another_device_is_said_as_one_and_that_it_is_cancelled_on_the_device_that_placed_it() {
+    let open = two_stops_of_another_device();
     let stops = stops_shown(&open);
     let under = |price: &str| {
         let row = stops
             .iter()
             .position(|l| columns(l).get(2).map(String::as_str) == Some(price));
         let row = row.unwrap_or_else(|| panic!("no stop at {price}:\n{}", open.text()));
-        (columns(&stops[row])[4].clone(), stops[row + 1].clone())
+        let state = columns(&stops[row])[4].clone();
+        // (the two lines under the row; one that is not there is said as an empty one)
+        let line = |i: usize| stops.get(row + i).cloned().unwrap_or_default();
+        [state, line(1), line(2)]
     };
     assert_eq!(
         (under("195.00"), under("190.00"), stops.len()),
         (
-            (
+            [
                 "On another device".to_string(),
-                "    sells when the price reaches 195.00".to_string()
-            ),
-            (
+                "    sells when the price reaches 195.00".to_string(),
+                "    Cancel it on the device that placed it".to_string()
+            ],
+            [
                 "On another device".to_string(),
-                "    asks when the price reaches 190.00".to_string()
-            ),
-            5
+                "    asks when the price reaches 190.00".to_string(),
+                "    Cancel it on the device that placed it".to_string()
+            ],
+            7
         ),
         "{}",
         open.text()
     );
+}
+
+/// THIS DEVICE HAS NO KEY FOR A STOP THAT WAITS ON ANOTHER: none that sends it, none that asks for it, and
+/// none that cancels it (the device that placed it holds it and would send its order all the same).
+#[test]
+fn this_device_offers_no_key_for_a_stop_that_waits_on_another_device() {
+    let mut open = two_stops_of_another_device();
+    let mut offered = vec![keys_shown(&open)];
     open.press("Down");
+    offered.push(keys_shown(&open));
     assert_eq!(
-        (keys_shown(&open), open.sent().len()),
-        (vec!["c   Cancel".to_string()], 0)
+        (offered, open.sent().len()),
+        (vec![Vec::<String>::new(), Vec::new()], 0),
+        "{}",
+        open.text()
+    );
+}
+
+/// `c` PRESSED ON SUCH A ROW IS NO KEY: nothing is asked of the plugin, nothing is said, and the stop is
+/// listed as it was.
+#[test]
+fn c_pressed_on_a_stop_that_waits_on_another_device_cancels_nothing_and_says_nothing() {
+    let mut open = two_stops_of_another_device();
+    let before = (open.asked, open.model.message.clone(), stops_shown(&open));
+    open.press("c");
+    assert_eq!(
+        (open.asked, open.model.message.clone(), stops_shown(&open)),
+        before
     );
 }
 

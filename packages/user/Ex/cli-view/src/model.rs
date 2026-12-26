@@ -151,6 +151,10 @@ pub const RESULT_NOT_KNOWN: &str = "Sent. No answer came: check your orders and 
 /// A stop of another device of the person's: the state of one that waits there, and all that is said of one
 /// sent from there (the page's words).
 pub const ON_ANOTHER_DEVICE: &str = "On another device";
+/// A stop that WAITS on another device of the person's is cancelled there and nowhere else (the page's words):
+/// that device holds it in memory and would send its order whatever this one wrote, so this device has no key
+/// for it, and the plugin refuses the cancel.
+pub const CANCEL_ON_ITS_DEVICE: &str = "Cancel it on the device that placed it";
 /// THE ONE QUESTION's key (the page's button): the host asks the person whether the exchange may send by
 /// itself. Offered while the person's switch is off, and pressed by the person alone. And what stands under
 /// it once an ask was answered no: where the switch is changed from a terminal (the host may answer every
@@ -1696,7 +1700,8 @@ impl Model {
                     let ask = match key {
                         // Its price is reached and it asks: the person's own press sends its order.
                         "Enter" if self.stop_asks_now(s) => Ask::SendStop { id, sell },
-                        "c" if s.waits() => Ask::CancelStop(id),
+                        // (A stop of another device is cancelled there: no key of this device's.)
+                        "c" if s.waits() && s.here => Ask::CancelStop(id),
                         // Sent, and what became of it is not known: nothing sends it again; it is put away.
                         "d" if s.unknown && s.here => Ask::DismissStop(id),
                         _ => return Vec::new(),
@@ -2496,7 +2501,8 @@ pub fn lines(model: &Model) -> Vec<String> {
                     if model.stop_asks_now(s) {
                         keys.push(format!("  Enter   {}", side_word(&s.side)));
                     }
-                    if s.waits() {
+                    // (One that waits on another device is cancelled there: the line under its row says so.)
+                    if s.waits() && s.here {
                         keys.push("  c   Cancel".into());
                     }
                     // Sent, and what became of it is not known: nothing sends it again; it is put away.
@@ -3008,7 +3014,8 @@ fn question_lines(model: &Model, out: &mut Vec<String>) {
 /// - It is SENT: from another device, that and no more (only the device that sent it can say what became of
 ///   it); in a block and no more known, submitted, or that the result could not be read; no answer came, that
 ///   it may have gone through. Never a word of a thing sold or bought. Nothing while its order is still out.
-/// - It waits: what it does when its price is reached, and while what.
+/// - It waits: what it does when its price is reached, and while what. ON ANOTHER DEVICE: that, and under it
+///   where it is cancelled ([`CANCEL_ON_ITS_DEVICE`]): this device has no key for it.
 /// - Done, failed: its state says it all.
 fn stop_says(s: &StopRow, asks_now: bool, price: &str) -> Vec<String> {
     if asks_now {
@@ -3032,7 +3039,8 @@ fn stop_says(s: &StopRow, asks_now: bool, price: &str) -> Vec<String> {
         Some(limit) => format!("{says} {limit}"),
         None => says,
     });
-    does.into_iter().collect()
+    let there = (s.waits() && !s.here).then(|| CANCEL_ON_ITS_DEVICE.to_string());
+    does.into_iter().chain(there).collect()
 }
 
 /// A STOP'S WORST PRICE ON THE WRONG SIDE OF ITS TRIGGER: its order goes when the price is at its trigger or
