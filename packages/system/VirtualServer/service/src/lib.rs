@@ -84,7 +84,8 @@ mod tx_cache;
 ///    payer's credit is read and its CPU limit set.
 /// 2. `useNetSys`, after that check: the transaction's size is charged.
 /// 3. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
-/// 4. `useCpuSys`: the time the transaction ran is charged.
+/// 4. `useCpuSys`: the time the transaction ran is charged, and with it the time the gas
+///    it states for the checks of its claims stands for (`cpu_proof_rate`).
 /// 5. `finishTx(storage, system)`: THE SETTLEMENT, with what the transaction stored.
 /// 6. `sysStored`, only when something was stored after settlement, net (below).
 ///
@@ -350,8 +351,17 @@ mod service {
         Nft::call().setAutoDebit(Some(false));
 
         // Initialize network resource consumption tracking
-        RateLimitPricing::initialize(Net, 5, 600, 1800, 8);
-        RateLimitPricing::initialize(Cpu, 5, 600, 1800, 1_000_000);
+        // (The last figure is the rate stated proof gas is billed at, which
+        // only the CPU row has a use for.)
+        RateLimitPricing::initialize(Net, 5, 600, 1800, 8, 0);
+        RateLimitPricing::initialize(
+            Cpu,
+            5,
+            600,
+            1800,
+            1_000_000,
+            psibase::claim_gas::DEFAULT_PICOSECONDS_A_UNIT,
+        );
 
         Transact::call().resMonitoring(false);
 
@@ -815,6 +825,19 @@ mod service {
         RateLimitPricing::get_assert(Cpu).set_billable_unit(ns);
     }
 
+    /// Sets the processor time one unit of a transaction's stated proof gas
+    /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+    /// proofs. The service itself sends this, as it sends the other
+    /// settings of CPU pricing.
+    ///
+    /// Until it is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`,
+    /// which `init` writes.
+    #[action]
+    fn cpu_proof_rate(ps_per_unit: u64) {
+        assert_eq!(get_sender(), get_service(), "Unauthorized");
+        RateLimitPricing::get_assert(Cpu).set_proof_ps_per_unit(ps_per_unit);
+    }
+
     /// Returns the current cost (in billing tokens) of consuming the specified amount of
     /// CPU time
     #[action]
@@ -970,15 +993,31 @@ mod service {
     /// Called by the system to indicate that the specified user has consumed a
     /// given amount of CPU.
     ///
+    /// `amount_ns` is the time the transaction's own run took. `proof_gas`
+    /// is the gas the transaction STATES for the checks of its claims, in
+    /// the units a run is counted in, whatever the checks used; 0 for a
+    /// transaction with no claim (doc/consensus/claims-build.md, 4.7). The
+    /// node checks proofs outside the transaction's run, so their time is
+    /// in no `amount_ns`: the stated gas is billed for it, as processor
+    /// time at the rate of the CPU pricing row (`cpu_proof_rate`), ADDED
+    /// to `amount_ns` and priced with it (`claim_gas::billed_time`: the
+    /// product in 128 bits, up to a nanosecond). The sum counts as the
+    /// block's use of CPU and is what the payer's billing event says. No
+    /// row is read or written and no call made that a transaction with no
+    /// claim does not cause.
+    ///
     /// If billing is enabled, the user will be billed for the consumption of
     /// this resource.
     #[action]
-    fn useCpuSys(user: AccountNumber, amount_ns: u64) {
+    fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
         assert_eq!(get_sender(), Transact::SERVICE, "[useCpuSys] Unauthorized");
 
         let sub = tx_cache::billable::get_sub(user);
-        let raw_cost = RateLimitPricing::get_assert(Cpu).consume(amount_ns);
-        let amount = to_i64(amount_ns, "Consumed CPU");
+        let mut pricing = RateLimitPricing::get_assert(Cpu);
+        let billed_ns =
+            psibase::claim_gas::billed_time(amount_ns, proof_gas, pricing.proof_ps_per_unit);
+        let raw_cost = pricing.consume(billed_ns);
+        let amount = to_i64(billed_ns, "Consumed CPU");
         bill_rate_limited(Cpu, user, sub, amount, raw_cost);
     }
 

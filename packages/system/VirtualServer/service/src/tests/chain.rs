@@ -830,7 +830,7 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
 
         let charged = chain
             .propose::<Wrapper>(PRODUCER_ACCOUNT, services::transact::Wrapper::SERVICE)
-            .useCpuSys(alice, 1);
+            .useCpuSys(alice, 1, 0);
         charged.get()?;
         assert_eq!(fuel_of(&chain, alice).value, 0);
     }
@@ -839,7 +839,7 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
     assert_error(
         chain
             .propose::<Wrapper>(PRODUCER_ACCOUNT, services::transact::Wrapper::SERVICE)
-            .useCpuSys(alice, 1),
+            .useCpuSys(alice, 1, 0),
         "alice has insufficient resource balance",
     );
 

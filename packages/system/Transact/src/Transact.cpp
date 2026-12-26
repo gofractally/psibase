@@ -1471,7 +1471,8 @@ namespace SystemService
          if (enforceAuth)
          {
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count());
+            // The C++ build of Transact bills no proof gas yet.
+            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count(), uint64_t{0});
          }
          // ONE settlement of the transaction, storage included: each root
          // action's net is a use of disk or a free, in order, and the

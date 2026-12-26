@@ -696,6 +696,41 @@ fn save_event_merkle_root(indexer: AccountNumber) {
     kv_put(&native, &status_key(), &status);
 }
 
+/// THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the units
+/// a run is counted in: what its sender is billed for them, whatever the
+/// checks used (doc/consensus/claims-build.md, 4.7). It is the library's
+/// reading of the header's 16 bits (`claim_gas::gas`) under the pair the
+/// node held the transaction to, the one in force at the block it names
+/// (`claim_gas::in_force`, by that block's number: `psibase::named_block`,
+/// which reads no row). The record is read here, at the end of the
+/// transaction, and the node read it before the transaction ran: the two
+/// agree, because a transaction of the block that changes the pair names
+/// an earlier block and is held to the pair before by both (4.2).
+///
+/// A transaction with no claim states nothing: 0, and no row is read for
+/// it. (A node refuses one that states a budget: `claims.md`, section 7.)
+fn stated_proof_gas(trx: &Transaction) -> u64 {
+    if trx.claims.is_empty() {
+        return 0;
+    }
+    // (`check_tapos` has refused a transaction that names no block)
+    let named = status()
+        .head
+        .as_ref()
+        .and_then(|head| psibase::named_block(head.header.blockNum, trx.tapos.refBlockIndex));
+    let Some(named) = named else {
+        abort_message(NO_BLOCK)
+    };
+    let record = kv_get::<ClaimGasRow, _>(&native(KvMode::Read), &claim_gas_key())
+        .unwrap()
+        .unwrap_or_default()
+        .record();
+    claim_gas::gas(
+        claim_gas::in_force(&record, Some(named)).limit,
+        trx.tapos.claimBudget,
+    )
+}
+
 /// Runs a transaction: `bytes` is the packed transaction. What its actions
 /// returned, one entry per action in order; empty if none of them returned
 /// anything.
@@ -811,8 +846,10 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         window_end = kv_get_storage_usage();
         add(&mut system_stored, since(window_end, closed_at));
         if enforce_auth {
+            // (worked out first: reading it is part of the time billed)
+            let proof_gas = stated_proof_gas(&trx);
             let cpu = cpu_limit::Wrapper::rpc().getCpuTime();
-            vserver().useCpuSys(trx.actions[0].sender, cpu.ticks() as u64);
+            vserver().useCpuSys(trx.actions[0].sender, cpu.ticks() as u64, proof_gas);
         }
         // ONE settlement of the transaction, storage included.
         let by_action = unsafe { STORED_BY_ACTION.clone() };

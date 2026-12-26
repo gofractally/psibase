@@ -303,6 +303,11 @@ pub mod tables {
         /// The smallest unit of billable resource consumption. Consumed amount
         /// is rounded up to the nearest billable unit.
         pub billable_unit: u64,
+
+        /// The processor time one unit of a transaction's stated proof gas
+        /// is billed as, in picoseconds (`cpu_proof_rate`, `useCpuSys`).
+        /// Read on the CPU row only; 0 on the network row.
+        pub proof_ps_per_unit: u64,
     }
 
     /// Capacity-limited pricing state: the curve disk is bought from and

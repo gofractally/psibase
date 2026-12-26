@@ -112,6 +112,7 @@ impl RateLimitPricing {
         doubling_time_sec: u32,
         halving_time_sec: u32,
         billable_unit: u64,
+        proof_ps_per_unit: u64,
     ) {
         let row = RateLimitPricing {
             resource_id: resource.as_id(),
@@ -122,6 +123,7 @@ impl RateLimitPricing {
             doubling_time_sec,
             halving_time_sec,
             billable_unit,
+            proof_ps_per_unit,
         };
         crate::db::write::<RateLimitPricingTable, _>()
             .put(&row)
@@ -243,6 +245,11 @@ impl RateLimitPricing {
 
     pub fn get_billable_unit(&self) -> u64 {
         self.billable_unit
+    }
+
+    pub fn set_proof_ps_per_unit(&mut self, ps_per_unit: u64) {
+        self.proof_ps_per_unit = ps_per_unit;
+        self.save();
     }
 
     pub fn is_full(&self) -> bool {
