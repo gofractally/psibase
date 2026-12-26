@@ -4573,12 +4573,35 @@ more cases:
   account's bytes paid for and the sum of all accounts'; what a transaction's payer is
   told it moved; the count of what is stored when billing starts. Each fails so wherever
   it changes, and a line that cannot fail says by what bound. Most of them were held at
-  0 or at the largest number instead. (The pool's bytes and the bytes paid for change at
-  the start of a billed transaction too, where what the pool has accrued to the payer is
-  redeemed: on books that disagree such a transaction now fails there, in these words,
-  where it went on with a figure held at 0. BY READING, no sequence of actions makes the
-  books disagree; no test reaches these.) STILL HELD AT A BOUND, each saying so where it
-  is: the surge measure and an account's average of bytes taken (measures and no money;
+  0 or at the largest number instead. THAT IS FOR WHAT A TRANSACTION ASKS FOR: `buy_disk`,
+  `sell_disk`, and the settlement of the bytes its own actions stored or removed. ONE
+  MOVEMENT NO TRANSACTION ASKS FOR MAY NOT FAIL, AND IS NOT HELD AT A BOUND EITHER: the
+  redemption at the start of every billed transaction, where what the pool has accrued to
+  the payer becomes its reserved bytes. It moves the pool's bytes, the payer's bytes paid
+  for and the sum of all accounts', the payer's reserved bytes, and its cost basis by
+  their share of its cost in use; and where more is still accrued to the payer than it
+  has bytes paid for, and no other account has paid for a byte, the excess returns to
+  the curve, out of the pool and out of the bytes reserved in all. A failure there, on
+  books that disagree, would refuse
+  every transaction of every account with a claim, the one that mends the books among
+  them. So the service first tests what those lines would check, changing nothing
+  (`redemption_moves_exactly`), and WHERE A FIGURE COULD NOT MOVE EXACTLY NOTHING IS
+  REDEEMED in that transaction: nothing of the books is written, the claim stays, and the
+  transaction goes on. The return of an excess claim to the curve is held back the same
+  way where a settlement reaches it (after the account's bytes paid for fell): the pool
+  or the bytes reserved in all do not hold the excess, nothing of it moves, and the rest
+  of the settlement is done. A MOVEMENT HELD BACK IS NOT SILENT. The first one is kept,
+  the account and the block, in one row of the service's own (`HeldRedemption`, its table
+  14), written by the first and by no later one, and the service's query answers it
+  (`heldRedemption`; nothing while none was held back). No action removes the row. A
+  transaction whose redemption is made reads and writes nothing for it. BY READING, no
+  sequence of actions makes the books disagree; the tests make them disagree by writing
+  the pool's figures in the chain's state directly (`service/src/tests/redeem_held.rs`:
+  a billed transaction of the account goes through, its claim and the books are what
+  they were, the row is there and the query answers it, a second held redemption writes
+  nothing more; and once the books are set right the claim is redeemed).
+  STILL HELD AT A BOUND, each saying so where it is:
+  the surge measure and an account's average of bytes taken (measures and no money;
   the first is what moves the surge multiplier at a block's start, and at the cap of the
   second an account pays the most surge there is); the bytes accrued to an account from
   the pool (no more is ever redeemed than its bytes paid for); a transaction's storage in
@@ -4607,8 +4630,8 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   `set_network_variables`), for a stored row no setter wrote: `CPU capacity underflow`
   for a share above the second, and `CPU capacity must be greater than 0` for one that
   leaves nothing (both NEW);
-- `Block CPU capacity must be at least 10000000 ns` (NEW): A BLOCK'S CPU CAPACITY HAS A
-  LEAST, 10 ms (`NetworkSpecs::MIN_BLOCK_CPU_NS`). `set_network_variables` holds the
+- `Block CPU capacity must be at least 50000000 ns` (NEW): A BLOCK'S CPU CAPACITY HAS A
+  LEAST, 50 ms (`NetworkSpecs::MIN_BLOCK_CPU_NS`). `set_network_variables` holds the
   share and the replay factor it is handed to it, and the same figure is held in the same
   words where the capacity is derived. THE REASON IS A CHAIN THAT BILLS. With billing on,
   a transaction's time limit is what its payer's fuel affords and never more than the
@@ -4619,11 +4642,64 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   transaction runs on a node that makes blocks, the one that would set the capacity
   again among them: from the next transaction on, and whatever the price of CPU does,
   while blocks go on being made. Before the refusal a capacity down to 1 ns was taken.
-  THE FIGURE IS NOT MEASURED. It is to be many times what the transaction that sets the
-  variables takes; the test that runs billed transactions at exactly the least capacity
-  prints the times the service was told, to hold it against. The least keeps a chain
-  that bills open to its own settings. It is not a sensible capacity: use over a small
-  capacity still raises the price of CPU at every block's start;
+  EVERY WRITER OF THE CAPACITY CHECKS IT, AND NOTHING READS IT AGAINST THE LEAST AGAIN.
+  One function writes the capacity, `NetworkSpecs::update`, by its `derive_cpu`, which
+  checks it; `init`, `set_specs` and `set_network_variables` call that function. And
+  `NetworkVariables::set`, which `set_network_variables` calls first, checks the share
+  and the factor it is handed before it keeps them. Where the capacity is read
+  (`cpu_limit`, a block's start) it is taken as it is stored: no chain exists whose
+  capacity was stored before the least, so no code holds a stored one to it.
+  WHY 50 ms. The figure is to be many times what the transaction that sets the variables
+  takes, on a slow producer too. The tree's own notes record a billed transaction
+  stopped by the clock at a limit a few milliseconds over 5 ms, on a busy machine
+  (`service/src/tests/chain.rs`, at the test of a named reserve), and the transaction
+  that sets the variables is heavier than that one: a staged proposal that runs the
+  setter, which calls the producers' service. 50 ms is some six times that limit. It
+  refuses nothing that is set today (the default settings derive 196 ms), and it leaves
+  the replay factor room up to 19 at the default share of the second.
+  WHAT WAS MEASURED, AND WHAT WAS NOT. No test asserts a ratio of times. The test that
+  runs billed transactions at exactly the least capacity is on the clock only in that
+  each of its transactions must fit the least once; it prints the time the service was
+  told each took, in nanoseconds. Four runs printed these lines, all on one arm64 Mac
+  with the release build of the tester and wasmtime. At `46e2ac96f8`, where the test's
+  least was 10 ms and the service held none yet:
+  "the setter's transaction 429750 and 456875 at a capacity of 196000000, and
+  405042 at the least capacity, 10000000; another payer's transaction at the least
+  capacity 125709". At `f5fb2de3ff`, a least of 10 ms: "the setter's transaction 485084
+  and 470333 at a capacity of 196000000, and 473125 at the least capacity, 10000000;
+  another payer's transaction at the least capacity 134958". At `7375642349`, where
+  the least is 50 ms: "the setter's transaction 512833 and 732709 at a capacity of
+  196000000, and 667666 at the least capacity, 50000000; another payer's transaction at
+  the least capacity 153833". At `871d60a41d`, the same least: "the setter's
+  transaction 543166 and 864250 at a capacity of 196000000, and 579500 at the least
+  capacity, 50000000; another payer's transaction at the least capacity 165875". So the
+  setter's transaction took 0.41 to 0.86 ms there, and the least is 57 times the
+  largest of those. (Other builds ran on the machine at the same time; how many is not
+  recorded.)
+  WHAT THESE FIGURES DO NOT COVER: more than one sample of each in a run; any
+  other machine, x86-64 Linux among them; a debug build of the node, or an engine that
+  does not compile; the C++ build of `Transact`, which is the one in the packages (these
+  chains ran the Rust build, put into a copy of the package set); and all that the
+  node's clock counts against the limit, which runs to the transaction's end: the
+  figures are the time `Transact` read before it called `useCpuSys`, and the settlement
+  comes after that. So that a transaction fits the least on every producer is not
+  shown. Nor is the least a sensible capacity: use over a small capacity still raises
+  the price of CPU at every block's start;
+- `CPU billable unit must not be more than the block CPU capacity` (NEW): THE OTHER ROAD
+  TO A TIME LIMIT NO TRANSACTION FITS. A transaction's limit counts the WHOLE billable
+  units of CPU that fit a block's capacity (`cpu_limit`). With a unit over the capacity
+  none fits, and every payer's limit was the 5 ms of leeway, whatever fuel it had. It is
+  refused, in these words, at every place that moves either figure: by `cpu_min_unit`,
+  for a unit over the capacity as it is stored; by `set_network_variables`, for a share
+  or a replay factor that leaves a block less than the unit as it is stored
+  (`NetworkVariables::set`); and where the capacity is derived (`derive_cpu`, reached
+  from `init`, `set_specs` and `set_network_variables`), which holds for a stored row no
+  setter wrote. The replay factor has one setter, `set_network_variables`. A unit of
+  exactly the capacity is taken: one unit fits a block. NOTHING IS CORRECTED QUIETLY: the
+  limit is counted as it was, and a setting that would leave no unit in a block fails
+  the transaction that asks for it, which keeps nothing. Before the refusal each was
+  taken. A unit already stored over the capacity is not looked for where the limit is
+  counted: no chain exists that has one;
 - `Total storage allocation must not exceed available server storage`: as before, the
   objective and the subjective storage allotment that `set_network_variables` is handed
   are together more than the server's storage; now also two allotments whose sum passes
@@ -4691,19 +4767,45 @@ BUILT, and what holds it:
    `a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived` (a row the test
    writes in the chain's state directly, then `set_specs`),
    `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads),
-   `a_replay_factor_of_0_is_refused`, and the three of the least CPU capacity on a chain
+   `a_replay_factor_of_0_is_refused`, the three of the least CPU capacity on a chain
    that bills: `at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again`
    (ON THE CLOCK, and meant to be: red with `transaction timed out` on a machine where one
    of its transactions takes longer than the least capacity; it prints the times the
    service was told),
    `a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived` and
-   `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run`; and, of the sums
+   `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run`, and the three
+   of the CPU billable unit against the capacity, on a chain that bills, each reading
+   from a billed transaction's trace the time limit the service gave it:
+   `a_cpu_unit_over_the_block_cpu_capacity_is_refused_by_its_setter`,
+   `a_cpu_capacity_under_the_billable_unit_is_refused_where_it_is_set` (the replay
+   factor, then the share) and
+   `a_stored_capacity_under_the_billable_unit_fails_where_it_is_derived`; and, of the sums
    of money that pass 64 bits (`service/src/tests/price_sums.rs`),
    `a_disk_price_that_passes_64_bits_is_refused_not_told_as_the_largest_number` and
-   `the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept`. THESE
-   FOURTEEN HAVE NOT RUN. They were compiled with the
-   service for the wasm target where they were written, and not run there: the package's
-   tests need a set of packages built from this tree. The other refusals of the first
+   `the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept`; and, of a
+   redemption the books cannot carry (`service/src/tests/redeem_held.rs`),
+   `a_redemption_the_books_cannot_carry_is_held_back_and_shows`,
+   `an_excess_claim_that_cannot_return_to_the_curve_stays_and_the_free_goes_through` and
+   `a_redemption_is_held_back_exactly_where_a_figure_could_not_move` (the look itself,
+   figure by figure, and the row's shape).
+   WHAT RAN, AND WHERE. These twenty ran, all green, at `871d60a41d`, the last commit
+   that changes the package, on one arm64 Mac: the tester built from this tree in its
+   release build, services under wasmtime, the tests run as the package's own
+   (`cargo psibase test`). THE CHAIN OF THOSE RUNS RAN THE RUST BUILD OF `Transact`, NOT
+   THE C++ BUILD THAT IS IN THE PACKAGES. Its packages were a set built on Linux at an
+   earlier commit, with `VirtualServer` and `TestStorage` built from this tree in
+   their place; and in a copy of that set the Rust build of `Transact` (the stored
+   module of the node's tests) was put where the set's own was, because the set's C++
+   `Transact` calls `useCpuSys` with two arguments and this service takes three. Nine
+   of the twenty were seen red there before they were green, each as it was predicted:
+   three of the least capacity (all but the one on the clock), the three of the billable
+   unit and two of the held redemption, each at the commit that holds the test without
+   the change it tests; and the third of the held redemption by a fault planted in the
+   look and taken out again. THE OTHER ELEVEN WERE NOT SEEN RED BY ANY RUN: they were
+   written where the package's tests could not run. NOT SHOWN BY THESE RUNS: anything
+   on x86-64 Linux, or against a set built whole from this tree. Of the package's other
+   tests only the 22 of `service/src/tests/disk.rs` and the test of a named reserve in
+   `chain.rs` ran at that commit, green, in the same way. The other refusals of the first
    list above have no test of their own. The first three call `useCpuSys` AS `transact`
    THEMSELVES, with a third argument that is not 0, for the reason below; so they do not
    show that a real transaction with a claim is billed on a packaged chain. The library's
