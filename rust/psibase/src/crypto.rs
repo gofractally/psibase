@@ -1481,6 +1481,98 @@ mod tests {
         }
     }
 
+    /// The SubjectPublicKeyInfo of a key on the curve `params` with the
+    /// encoded point `point`, byte by byte. Nothing that is given one of
+    /// these looks at the point, which need not be on the curve.
+    fn spki_of(params: &[u8], point: &[u8]) -> Vec<u8> {
+        // id-ecPublicKey
+        const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+        let algorithm = EC_PUBLIC_KEY.len() + params.len();
+        let mut key = vec![0x30, (2 + algorithm + 3 + point.len()) as u8];
+        key.extend_from_slice(&[0x30, algorithm as u8]);
+        key.extend_from_slice(&EC_PUBLIC_KEY);
+        key.extend_from_slice(params);
+        key.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+        key.extend_from_slice(point);
+        key
+    }
+
+    /// The low-S rewrite for a P-384 key, with no token: the order it uses
+    /// is the curve's, and what it makes of a 96-byte signature is what the
+    /// `p384` crate makes of it. A signature of another curve's size is not
+    /// its to rewrite.
+    #[test]
+    fn normalize_signature_picks_the_low_s_form_for_p384() {
+        use p384::elliptic_curve::bigint::{Encoding, U384};
+        use p384::elliptic_curve::scalar::IsHigh;
+        use p384::elliptic_curve::Curve;
+
+        let n = p384::NistP384::ORDER;
+        assert_eq!(P384_ORDER, n.to_be_bytes());
+
+        // A key with a compressed point and one with an uncompressed point
+        let keys = [
+            spki_of(&P384_PARAMS, &[&[0x02][..], &[0x11; 48]].concat()),
+            spki_of(&P384_PARAMS, &[&[0x04][..], &[0x11; 96]].concat()),
+        ];
+        for key in &keys {
+            assert_eq!(crate::key_type(key), Some(crate::KeyType::Secp384r1));
+        }
+        let signature_with = |s: &U384| [[7u8; 48], s.to_be_bytes()].concat();
+
+        let one = U384::ONE;
+        // (n - 1) / 2, the largest low s, and (n + 1) / 2, the smallest high
+        let half = n.shr_vartime(1);
+        let above = half.wrapping_add(&one);
+        let last = n.wrapping_sub(&one);
+        for (s, low) in [(one, one), (half, half), (above, half), (last, one)] {
+            assert_eq!(
+                normalize_signature(signature_with(&s), &keys[0]),
+                signature_with(&low)
+            );
+        }
+
+        // Those and a few others (the last borrows in every byte), each
+        // with its other encoding, against the crate's own answer
+        let mut borrows = [0xffu8; 48];
+        borrows[0] = 0x80;
+        let others = [[0x5a; 48], [0xa5; 48], borrows].map(|s| U384::from_be_slice(&s));
+        for s in [one, half, above, last].into_iter().chain(others) {
+            let pair = [s, n.wrapping_sub(&s)]
+                .map(|s| p384::ecdsa::Signature::from_slice(&signature_with(&s)).unwrap());
+            // Exactly one of the two encodings is high.
+            assert_ne!(
+                bool::from(pair[0].s().is_high()),
+                bool::from(pair[1].s().is_high())
+            );
+            for signature in pair {
+                let low = signature.normalize_s().unwrap_or(signature);
+                for key in &keys {
+                    assert_eq!(
+                        normalize_signature(signature.to_bytes().to_vec(), key),
+                        low.to_bytes().to_vec()
+                    );
+                }
+            }
+        }
+
+        // A signature of the 256-bit curves' size under a P-384 key, and
+        // one of P-384's size under a key of those curves, come back as
+        // they are. (Their s would be a high one: a rewrite would show.)
+        for key in &keys {
+            assert_eq!(normalize_signature(vec![0xa5; 64], key), vec![0xa5; 64]);
+        }
+        let point = [&[0x04][..], &[0x11; 64]].concat();
+        for (params, key_type) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1),
+        ] {
+            let key = spki_of(params, &point);
+            assert_eq!(crate::key_type(&key), Some(key_type));
+            assert_eq!(normalize_signature(vec![0xa5; 96], &key), vec![0xa5; 96]);
+        }
+    }
+
     #[test]
     fn p256_key_file_signs_low_s() {
         let (_public, private) = generate_keypair().unwrap();
