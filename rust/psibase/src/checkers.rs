@@ -46,6 +46,16 @@
 //!   another auth service is read like any other. `auth-sig` removes no
 //!   record, and nothing here asks which service an account uses now.
 //!
+//! AS WHOM THE RECORDS ARE READ: as whoever the tool is to the node, which
+//! for a key holder with no sign-in is nobody. A node that makes its
+//! visitors sign in answers nobody 401 at `auth-sig`; the reading is then
+//! asked once more as a guest (`get_stored_keys` of this library: one
+//! guest login for a reading, with a key made for it and dropped, and a
+//! token that is the reading's alone). Such a node answers a guest this
+//! reading, so the record decides there as anywhere. A guest that is
+//! refused too stops the signing: a key whose record could not be read
+//! takes no id from the node's list.
+//!
 //! A BLOCK's claim (a producer's key in the consensus record) is not of
 //! this file: it names the account of a verify service.
 

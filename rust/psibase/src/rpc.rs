@@ -105,9 +105,10 @@ async fn unauthorized(response: reqwest::Response) -> anyhow::Error {
     answered(message, speaks_of_what_was_sent(status))
 }
 
-/// What to say of a request the node did not do (a 4xx; for
-/// [`as_bytes`], any status that is not a success): the address, the
-/// status, and the node's own reason when it gave one.
+/// What to say of a request the node did not do (a 4xx): the address, the
+/// status, and the node's own reason when it gave one. The reading of the
+/// stored keys says the same of any status that is neither a success nor
+/// 401 ([`stored_keys_reply`]).
 async fn refused(response: reqwest::Response) -> anyhow::Error {
     let (url, status) = (response.url().clone(), response.status());
     let body = response.text().await.unwrap_or_default();
@@ -450,27 +451,8 @@ pub async fn get_checkers(
     checkers_of_reply(status, content_type.as_deref(), &body).context(FAILED)
 }
 
-/// The body of a reply that is bytes; a refusal is the error, in the
-/// node's words.
-async fn as_bytes(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, anyhow::Error> {
-    let response = builder.send().await?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(unauthorized(response).await);
-    }
-    if !response.status().is_success() {
-        return Err(refused(response).await);
-    }
-    Ok(response.bytes().await?.to_vec())
-}
-
-// What follows, down to `get_stored_keys`, is declared for the tests that
-// come first (gofractally/psibase#3391) and is not built into the library
-// yet: the reply of a reading answers as the reading does today, and the
-// pieces of a guest login give nothing.
-
 /// What a reply says of ONE request of the reading of the stored keys
 /// ([`get_stored_keys`]: the GET of the schema, a POST of the question).
-#[cfg(test)]
 #[derive(Debug)]
 enum KeysReply {
     /// The node answered the request: the body of its answer.
@@ -483,50 +465,182 @@ enum KeysReply {
 
 /// [`KeysReply`] of a reply's status and body, or the failure of the
 /// reading, in the node's words (the address, the status, its reason).
-#[cfg(test)]
+/// Only a 401 asks for a guest. Any other status that is no success says
+/// something else than "who are you" (who may ask, the address, a service
+/// that failed), and a guest's token would not change it.
 fn stored_keys_reply(
     url: &str,
     status: reqwest::StatusCode,
     body: &[u8],
 ) -> Result<KeysReply, anyhow::Error> {
+    if status.is_success() {
+        return Ok(KeysReply::Answered(body.to_vec()));
+    }
     let words = String::from_utf8_lossy(body);
     let of_what_was_sent = speaks_of_what_was_sent(status);
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(answered(unauthorized_words(url, &words), of_what_was_sent));
+        let said = answered(unauthorized_words(url, &words), of_what_was_sent);
+        return Ok(KeysReply::AskAsGuest(said));
     }
-    if !status.is_success() {
-        let words = refused_words(url, &status.to_string(), &words);
-        return Err(answered(words, of_what_was_sent));
-    }
-    Ok(KeysReply::Answered(body.to_vec()))
+    let words = refused_words(url, &status.to_string(), &words);
+    Err(answered(words, of_what_was_sent))
 }
 
-/// The message a guest signs to be given a token.
-#[cfg(test)]
-fn guest_login_message(_root_host: &str, _exp: i64) -> String {
-    String::new()
+/// How long a guest's proof is good for after it is made, in seconds. The
+/// node takes one that expires at most 120 seconds ahead of its own clock
+/// (`maxGuestLoginWindow` of RTransact).
+const GUEST_LOGIN_SECONDS: i64 = 60;
+
+/// The message a guest signs to be given a token, as the node forms it
+/// for the host it was asked at and the expiry the guest states
+/// (`guestLoginMessage` of RTransact): three lines, the last not ended.
+/// `root_host`: the network's own name, without a service's and without a
+/// port. `exp`: seconds since the epoch.
+fn guest_login_message(root_host: &str, exp: i64) -> String {
+    format!("psibase guest login\n{root_host}\n{exp}")
 }
 
-/// `key`'s signature of `message`, as the node takes a guest's: r || s.
-#[cfg(test)]
-fn guest_signature(_key: &p256::ecdsa::SigningKey, _message: &[u8]) -> [u8; 64] {
-    [0; 64]
+/// `key`'s signature of `message`, as the node takes a guest's: ECDSA
+/// over P-256 with SHA-256, the 64 bytes r || s, `s` in the lower half of
+/// the order. The other form of the same signature is refused.
+fn guest_signature(key: &p256::ecdsa::SigningKey, message: &[u8]) -> [u8; 64] {
+    use p256::ecdsa::signature::Signer;
+    let signature: p256::ecdsa::Signature = key.sign(message);
+    let signature = signature.normalize_s().unwrap_or(signature);
+    let mut proof = [0; 64];
+    proof.copy_from_slice(&signature.to_bytes());
+    proof
 }
 
-/// The body of a guest login (`POST /guest-login`).
-#[cfg(test)]
+/// The body of a guest login (`POST /guest-login`, `GuestLoginRequest` of
+/// RTransact): the key as the hex of its SubjectPublicKeyInfo, the expiry,
+/// and the proof as the hex of [`guest_signature`] of
+/// [`guest_login_message`]. No checker is named: the node takes the
+/// default of the key's type.
 fn guest_login_body(
-    _key: &p256::ecdsa::SigningKey,
-    _root_host: &str,
-    _exp: i64,
+    key: &p256::ecdsa::SigningKey,
+    root_host: &str,
+    exp: i64,
 ) -> Result<String, anyhow::Error> {
-    Ok(String::new())
+    use p256::pkcs8::EncodePublicKey;
+    let public = key.verifying_key().to_public_key_der()?;
+    let proof = guest_signature(key, guest_login_message(root_host, exp).as_bytes());
+    Ok(format!(
+        r#"{{"key":"{}","exp":{exp},"sig":"{}"}}"#,
+        psio::to_hex_lower(public.as_bytes()),
+        psio::to_hex_lower(proof)
+    ))
+}
+
+/// Logs in as a guest at the node of `base_url` and gives the token: for
+/// nobody in particular, on a node that answers only whom it can tell
+/// apart. The node gives one to whoever proves a key. The key is made
+/// here for this one login and dropped: it is nobody's, and no key a
+/// person signs with has a part in it.
+///
+/// For the reading of the stored keys alone ([`KeysReading`]). Not public:
+/// a guest's token is no sign-in, and no caller is handed one.
+async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String, anyhow::Error> {
+    #[derive(Deserialize)]
+    struct Given {
+        access_token: String,
+    }
+    // The name the node forms the message for: the host of the address a
+    // tool is given for the node, which a login names too
+    let Some(root_host) = base_url.domain() else {
+        Err(Error::NoDomain)?
+    };
+    let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let exp = chrono::Utc::now().timestamp() + GUEST_LOGIN_SECONDS;
+    let given: Given = as_json(
+        client
+            .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(guest_login_body(&key, root_host, exp)?),
+    )
+    .await?;
+    Ok(given.access_token)
+}
+
+/// One reading of the stored keys, and as whom it asks: as whoever the
+/// client is to the node (nobody, or the one whose token the client
+/// sends), until the node answers a request 401; from then on as a guest.
+struct KeysReading<'a> {
+    base_url: &'a Url,
+    client: &'a reqwest::Client,
+    /// A guest's token, once the node has wanted to know who asks. It is
+    /// this reading's: sent with its requests alone, and dropped with it.
+    guest: Option<String>,
+}
+
+impl KeysReading<'_> {
+    /// The body of the node's answer to the request `request` builds.
+    ///
+    /// Where the node answers it 401 and this reading has not asked as a
+    /// guest yet, ONE guest login is made ([`guest_login`]) and the same
+    /// request is asked again with the guest's token, as every later
+    /// request of the reading is. A node that makes its visitors sign in
+    /// answers a guest this reading (gofractally/psibase#3391).
+    ///
+    /// The failure of the reading: a guest that is answered 401 too (no
+    /// second guest login is made, and nothing is asked a third time), a
+    /// guest login the node refuses, and any other refusal or failure at
+    /// either asking ([`stored_keys_reply`]).
+    async fn answer<B>(&mut self, request: B) -> Result<Vec<u8>, anyhow::Error>
+    where
+        B: Fn() -> reqwest::RequestBuilder,
+    {
+        const A_GUEST_TOO: &str =
+            "The node wants a sign-in for that reading, and answered a guest the same";
+        const NO_GUEST: &str =
+            "The node wants a sign-in for that reading, and gave no guest login to read as";
+        let said = match self.reply(request()).await? {
+            KeysReply::Answered(body) => return Ok(body),
+            KeysReply::AskAsGuest(said) => said,
+        };
+        if self.guest.is_some() {
+            return Err(said.context(A_GUEST_TOO));
+        }
+        let token = guest_login(self.base_url, self.client)
+            .await
+            .context(NO_GUEST)?;
+        self.guest = Some(token);
+        match self.reply(request()).await? {
+            KeysReply::Answered(body) => Ok(body),
+            KeysReply::AskAsGuest(said) => Err(said.context(A_GUEST_TOO)),
+        }
+    }
+
+    /// `request`, sent as this reading asks now, and what its reply says.
+    async fn reply(&self, request: reqwest::RequestBuilder) -> Result<KeysReply, anyhow::Error> {
+        let request = match &self.guest {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        let response = request.send().await?;
+        let (url, status) = (response.url().clone(), response.status());
+        let body = if status.is_success() {
+            response.bytes().await?.to_vec()
+        } else {
+            response.text().await.unwrap_or_default().into_bytes()
+        };
+        stored_keys_reply(url.as_str(), status, &body)
+    }
 }
 
 /// Reads the keys `auth-sig` holds for each of `accounts`, each key with
 /// the id of its checker, from the service's query service by pql
 /// ([`StoredKeysQuery`]). An account `auth-sig` has no record of gives
 /// nothing. No account: nothing is asked.
+///
+/// Asked as whoever `client` is to the node. A node that makes its
+/// visitors sign in answers nobody 401 there, and a key holder who is
+/// about to sign in is nobody: the reading is then asked as a guest
+/// ([`KeysReading`]: one guest login for the whole reading, at most). The
+/// record is read either way, and decides the same. A reading the node
+/// refuses a guest too, or fails in any other way, is the error: no id is
+/// taken from anywhere else for a key whose record could not be read.
 pub async fn get_stored_keys(
     base_url: &Url,
     client: &reqwest::Client,
@@ -537,20 +651,29 @@ pub async fn get_stored_keys(
         return Ok(vec![]);
     }
     let service = auth_sig::SERVICE.url(base_url)?;
-    let schema = as_bytes(client.get(service.join("pql-schema")?))
+    let (schema, pql) = (service.join("pql-schema")?, service.join("pql")?);
+    let mut reading = KeysReading {
+        base_url,
+        client,
+        guest: None,
+    };
+    let published = reading
+        .answer(|| client.get(schema.clone()))
         .await
         .context(FAILED)?;
-    let query = StoredKeysQuery::of_schema(&schema).context(FAILED)?;
+    let query = StoredKeysQuery::of_schema(&published).context(FAILED)?;
     let mut stored = Vec::new();
     for account in accounts {
-        let answer = as_bytes(
-            client
-                .post(service.join("pql")?)
-                .header("Content-Type", "application/octet-stream")
-                .body(query.request(*account).context(FAILED)?),
-        )
-        .await
-        .context(FAILED)?;
+        let question = query.request(*account).context(FAILED)?;
+        let answer = reading
+            .answer(|| {
+                client
+                    .post(pql.clone())
+                    .header("Content-Type", "application/octet-stream")
+                    .body(question.clone())
+            })
+            .await
+            .context(FAILED)?;
         stored.extend(query.read(*account, &answer).context(FAILED)?);
     }
     Ok(stored)
