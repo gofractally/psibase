@@ -745,9 +745,11 @@ instance of a checker ready:
 - `n * setup` over `gas`: refused before anything runs.
 - Each claim's run draws `setup`, then what it uses: its count, `setup` for a checker it
   calls (the first time), and a quarter of `setup` for each 64 KiB page of memory an
-  instance of the check holds. A run may use at most `gas - n * setup`, and so may all the
-  runs together. Over either: refused. So a node may check a transaction's proofs side by side and reach the same
-  verdict as one that checks them in turn.
+  instance of the check holds. The runs together may use at most `gas - n * setup`, and
+  so no run more. Over: refused. A node need not run more than that to know: it gives
+  each run what the runs before it left, and the first that cannot end in it refuses the
+  transaction. So what a transaction's proofs cost a node is within what the transaction
+  states.
 - Accepted, the sender is billed `gas`, the whole stated amount, as a second processor
   resource. State what the proofs need, not more.
 
@@ -796,10 +798,12 @@ each point with its exact refusal texts and says what of it is built):
 - A run that goes over its limit and then fails by a trap, before the engine has looked
   again, is refused with the trap's text and not with the budget's. It is refused either
   way, and the text of a refusal is no rule between nodes.
-- Every run is given that same limit, whatever the other runs used.
-- The verdict is that of checking the claims in their order: the first claim that is
-  refused by itself refuses the transaction, with its own text. Only where none is are the
-  runs added up. So a run over is said before a sum over.
+- The verdict is one: a transaction is accepted exactly where every claim's code accepts
+  and the runs together use at most the limit. A node reaches it claim by claim, giving
+  each run what the runs before it left; one that gives every run the whole limit and
+  adds up afterwards reaches the same verdict, and has no bound on its work. Where a
+  transaction is refused for more than one reason, which of them a node says is no rule
+  between nodes.
 - A node's own earlier check of a claim may stand for a run only with what that run used
   (its count and its pages), which is held to the limit and added to the sum as if the
   run were made again.

@@ -3628,8 +3628,13 @@ before: 4.9). Each can change as is said with it.
       (What the figure is held to: "What the charge is held to", below.) With it a check
       by K1, R1 or BLS draws 250,000 more than it counts and one by P-384 4,250,000 more
       (3.2% of what
-      its signer states); an instance of 512 pages draws 128,000,000, so that the default
-      limit holds 33 of them and the worst transaction is back at a tenth of a second.
+      its signer states); an instance of 512 pages draws 128,000,000 beside its `setup`,
+      so that the default limit holds 33 of them IN ALL THE RUNS OF ONE TRANSACTION'S
+      CHECK TOGETHER (4.3, "What a check costs a node": a run is given what the runs
+      before it left). Writing them all is then 0.1 s on the first host and 0.18 s on
+      the second, within what the same limit is worth in count (item 3). That is of the
+      check a block's or a producer's queue's transaction gets; a node's own pre-check
+      on a request thread is not held to it (4.5).
    3. NOT TAKEN in this step: bringing the default limits for proofs down to what
       checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
       are not this step's.
@@ -3949,10 +3954,12 @@ many pages its instances held (`ProofsChecked`). The caller hands that to the bl
 runs the transaction (`proofs_checked`), where it is the transaction's for as long as it
 runs: a put of the transaction that changes the pair is held to it (4.2, G6).
 
-In B3 each run is given `R + 1` on the engines that count a claim's gas, and the node
-draws from the same gas what the run's calls cost, the `setup` of each code it calls and
-the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all of it
-(4.4).
+In B3 a run is given one unit more than it is held to, on the engines that count a
+claim's gas (4.4), and the node draws from the same gas what the run's calls cost, the
+`setup` of each code it calls and the page of each 64 KiB its instances hold (4.1).
+`used`, here and in B4, is all of it. B3 and B4 are the rule: a transaction is accepted
+exactly where every claim's code accepts and the runs together use at most `R`. How a
+node asks them is below ("What a check costs a node").
 
 - **What a transaction with no claim gets, in the node's words.** With no claim and no
   proof and a `claimBudget` that is not 0, whatever block it names: `a transaction with no
@@ -3970,24 +3977,51 @@ the page of each 64 KiB its instances hold (4.1). `used`, here and in B4, is all
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
-- A claim whose run is over `R` is refused in B3, as that claim's refusal: so a
-  transaction with a run over `R` and a sum over `R` is refused for the run
-  (`claim_gas::settle` has the same order).
-- **Side by side or in turn.** Every run is given the same `R`, whatever the others used:
-  no run's limit hangs on another run. A node may therefore run the claims of a
-  transaction in any order or at once. THE VERDICT AND ITS TEXT ARE THOSE OF CHECKING IN
-  THE ORDER OF THE CLAIMS: the refusal is that of the first claim, in that order, which is
-  refused by itself; only where none is are the runs added up (B4). A node that checks in
-  turn may stop at the first claim that is refused. No node may refuse for the sum before
-  every claim has passed by itself.
-- What this costs a node: a transaction of `n` claims can make it run up to `n * R`
-  before B4 refuses it, and a refused transaction is billed nothing. `n` is at most
-  `gas / setup`. That is the price of "side by side" in section 7; a node's own
-  pre-check (4.6) is where such a transaction is turned away early.
-- The Rust node checks in turn and stops at the first claim that is refused. Its traces
-  are of the claims whose code it ran, in their order; a refusal that is no run's (B0 to
-  B2, B4, a claim a remembered run is over for) is a trace of its own with the text and
-  no action.
+- **What a check costs a node: at most the budget, on every path but one** (BUILT in the
+  Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
+  WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
+  TRANSACTION STATES. The node asks B3 and B4 claim by claim, in the order of the claims:
+  a run is given WHAT THE RUNS BEFORE IT LEFT OF `R`, and one unit more; the first run
+  that cannot end in that ends the check, the transaction is refused, and the claims
+  after it are not run. So the runs of one check use at most `R + 1` units, whatever the
+  number of claims: under the default pair at most 2^32, which is a tenth to a fifth of
+  a second of one core on the first host and 0.12 to 0.34 s on the second (4.1, "The
+  numbers", 3). A refused transaction is still billed nothing; what it can cost a node
+  is what it stated, and no more.
+  - The paths: a block that is applied, a producer's queue, the tester and the replay
+    tool. All four ask the one function.
+  - THE ONE PATH THE BOUND DOES NOT REACH is a node's own pre-check of a transaction on
+    a request thread (4.5). There each claim is run by itself, bounded as before this
+    step: each run by the chain's limit for one run (the larger `limit` of the record's
+    two pairs) and by the time limit of its row, and metered to the request's origin.
+    Nothing there adds the runs of one transaction up, so a transaction of many claims
+    can cost the node that takes it in up to the number of its claims times that limit,
+    before a producer's queue refuses it within its budget. Holding the pre-check to the
+    transaction's budget is a piece of work of its own (the node-local services queue
+    one run for each claim): not built in this step.
+  - Before this was written every run was given `R` anew and the sum was looked at after
+    the last. A transaction of `n` claims, each within `R` and together over it, made a
+    node run up to `n * R` and was then refused and billed nothing; `n` is at most `gas
+    / setup`. At the default pair that is 2,147 claims and about 4.6 * 10^12 units,
+    some 1,073 times the limit: minutes of one core (found by the second reading).
+- **The verdict is the rule; the order of the runs and the text of a refusal are not.**
+  Asking claim by claim with what is left reaches the verdict of running every claim
+  under `R` and adding up afterwards: the runs so far are over `R` exactly where a run
+  cannot end in what the runs before it left. What a run uses does not hang on what it
+  is given, as long as it ends: code cannot read its gas. So a node may as well run the
+  claims in another order, or side by side each under `R`, and add up: it accepts and
+  refuses the same transactions, and gives up the bound above. A transaction that is
+  refused may be refused for more than one reason, and nodes that look in different
+  orders meet different ones first: WHICH TEXT A NODE REFUSES WITH IS ITS OWN (4.4: the
+  text of a refusal is not consensus).
+- The Rust node's texts and traces. A run that had the whole of `R` and is over it: `a
+  run is over the budget`. A run that is over what the runs before it left: `the runs
+  together are over the budget`, whether or not it would be over `R` by itself too (it
+  is not run on to find out; the library's `claim_gas::settle`, which is handed what
+  every run used, says `a run is over the budget` there). A claim its code refuses
+  within what is left: that claim's refusal. The traces are of the claims whose code was
+  run, in their order; a refusal that is no run's (B0 to B2, a claim a remembered run is
+  over for) is a trace of its own with the text and no action.
 
 **A node that runs no code of a claim** (BUILT in the Rust node: `check_before_runs`;
 `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`). A
@@ -4053,16 +4087,21 @@ most 128; not a grow, which costs nothing by its size), and stops a run that has
 used AS MUCH AS it was given, or more. So a run given `R` could end having used a few units
 more (`limits` of `vectors/claim-gas-unit.json`: a module for each of the three places,
 with what a call does for each amount of gas around what it uses). The node therefore
-gives each run `R + 1` (`R` where that does not fit 64 bits) and counts it over where
+gives a run ONE UNIT MORE THAN IT IS HELD TO (no more where that does not fit 64 bits)
+and counts it over where
 
 - the engine stopped it for gas, or
 - a charge of the node (4.1: a call's 500, its bytes, a callee's `setup`, the pages of
   an instance) was more than it had left, or
 - it ended, in whatever way, with nothing left.
 
-Each of the three is so exactly when `used > R`, wherever the engine looks, and a run
-that ends with something left has used exactly `R + 1` less what is left. A run that is
-over is refused with `a run is over the budget`, whatever else it did: returned `true`,
+Each of the three is so exactly when the run used more than it is held to, wherever the
+engine looks, and a run that ends with something left has used exactly what it was given
+less what is left. What a run is held to is `R` where it has the whole of it; the Rust
+node holds a run to what the runs before it left of `R` (4.3, "What a check costs a
+node"), and `R` in the rest of this section stands for that. A run that is over is
+refused for the budget (`a run is over the budget`, or `the runs together are over the
+budget` where runs before it used some of `R`), whatever else it did: returned `true`,
 returned anything else, aborted.
 
 A RUN THAT GOES OVER `R` AND THEN FAILS BY A TRAP (an out-of-bounds access, a division by
@@ -4091,8 +4130,8 @@ calls, the first time the check enters it:
    active data segments and its active table segments. NOTHING OF THE MODULE RUNS in this
    step: the function a start section names is held back. Nothing of this step is counted;
    an engine that counts something while it does it has that count thrown away.
-3. THE INSTANCE IS GIVEN THE GAS: `R + 1` for the claim's own code; for a called code what
-   its caller has left at the `call`.
+3. THE INSTANCE IS GIVEN THE GAS: for the claim's own code one unit more than its run is
+   held to (above); for a called code what its caller has left at the `call`.
 4. The function the module's start section names runs, if the module has a start section.
 5. The module's export `start` is entered with the number the code was entered under (its
    id), if the module has that export.
@@ -4165,17 +4204,21 @@ With a budget the outcome hangs on what the run USED. So:
   whose price hangs on the pair, and keeps how many pages its instance held. A pre-check
   that ends with nothing left is refused with `a run is over the budget`, and its token
   stands for a run that failed. Its time limit stays: it is the node's own and decides
-  no block.
+  no block. THE PRE-CHECKS OF ONE TRANSACTION'S CLAIMS ARE NOT HELD TO ITS BUDGET
+  TOGETHER: each is a run of its own, bounded by that limit and that time. It is the one
+  path the bound of 4.3 ("What a check costs a node") does not reach.
 - THE TOKEN IS AS IT WAS: the 32 bytes of 3.2's hash. What the run left (what it counted
   and the pages its instance held) THE NODE REMEMBERS BESIDE IT, in the process that made
   the run and nowhere else, for a run that accepted and called no other code
   (`remember_claim_run`: from the token to the run; it starts over when it holds 65,536).
 - A check that is handed a token makes V1 to V3 as before. It takes the token where the
   token is the hash of what this state gives AND this process remembers the run. The
-  claim is then held to `R` by what the remembered run used under the pair the
-  transaction is held to (`counted + pages * PAGE`; over: `a run is over the budget`),
-  and the run goes into the sum of B4 and into what G6 is asked with, exactly as if it
-  had been made here. A token whose run the process does not remember (the node was
+  claim is then held to what the runs before it left of `R` by what the remembered run
+  used under the pair the transaction is held to (`counted + pages * PAGE`; over: refused
+  as a run made here would be, 4.3), and what it used is taken from what is left for the
+  claims after it and goes into what G6 is asked with, exactly as if the run had been
+  made here. It costs the check no run. A token whose run the process does not remember
+  (the node was
   started again, the memory started over) stands for nothing, and the claim is run.
 - As before, a run that called other code leaves a token that stands for nothing.
 
@@ -4428,10 +4471,23 @@ pages of an instance not drawn, made with and grown by).
     grows; a run that has used `R + 1` when it aborts is over, and within `R` is refused
     by its abort; code that never ends, in each of the three places; two runs each
     within `R` and together over, in either order of the claims; a run over and a sum
-    over (refused for the run, whichever claim it is); a claim its code refuses, with
-    the claims after it not run. (Seen failing also with the pages a memory grew by not
-    drawn: a run of 1 page for 3; and with B4 left out: two runs that are together over,
-    accepted.)
+    over (refused for the run where it is the first claim's; where it comes after a run
+    that used some of `R` it is given what is left, and the node says the runs together
+    are over); a claim its code refuses, with the claims after it not run. (Seen failing
+    also with the pages a memory grew by not drawn: a run of 1 page for 3; with B4 left
+    out: two runs that are together over, accepted; and, before a run was given what is
+    left: the second claim's run over `R`, refused as a run over.)
+19a. `the_work_for_a_transactions_proofs_is_within_the_budget_it_states` (4.3, "What a
+    check costs a node"): eight claims under a budget that leaves their runs 8,004,048,
+    the work counted and not timed (a trace for each run made, and the units the runs
+    used: `claim_work`). Every run three eighths of `R`: refused for the runs together
+    after THREE runs and `R + 1` units. The third claim's code never ending: the same,
+    and as the first claim it is a run over, one run and `R + 1` units. Eight runs that
+    use `R` between them: accepted, `R` units; with one unit more in the last, refused
+    after eight runs and `R + 1` units. A claim its code refuses within what is left:
+    that refusal, and two runs; the same code where it would refuse after more than is
+    left: the runs together. (Seen failing with every run given `R`: eight runs, nine
+    traces and three times `R` in units for the first case.)
 20. `a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names`: after a change, a
     transaction that names a block before it is held to the pair before, and one that
     names a later block to the new pair, each way round. (Seen failing with the pair in
@@ -4544,10 +4600,12 @@ step, from this text and the vector files:
   engine is the file's, by name;
 - THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
   time the check enters it: (1) make the instance, with its segments and its globals,
-  running nothing of the module and counting nothing; (2) give it the gas, `R + 1` or what
-  the caller has left; (3) run the function its start section names, if it has one; (4)
-  enter its export `start`, if it has one; (5) enter `psibase_alloc` where there are
-  arguments; (6) enter `called`. Steps 3 to 6 on the one gas. What a callee leaves goes
+  running nothing of the module and counting nothing; (2) give it the gas, one unit more
+  than the run is held to (4.3, "What a check costs a node": what the runs before it
+  left of `R`) or what the caller has left; (3) run the function its start section
+  names, if it has one; (4) enter its export `start`, if it has one; (5) enter
+  `psibase_alloc` where there are arguments; (6) enter `called`. Steps 3 to 6 on the one
+  gas. What a callee leaves goes
   back to its caller, however the call ended. An engine that runs a start section's
   function while it makes the instance has to be made to hold it back. The vector file's
   cases are run in this order (its `about`), and `no_end` is what shows a module that is
@@ -4565,8 +4623,11 @@ step, from this text and the vector files:
   holds (4.1; the numbers are the member `node` of `vectors/claim-gas-costs.json`, the
   page of a `setup` the member `page` of `vectors/claim-gas.json`); `setup` for a called
   code; the one function of 4.3 in place of the check of one claim, held to `budget` and
-  `inForce` of `vectors/claim-gas.json`; the budget of a service's question (4.3); a
-  shortcut of its own under the budget (4.5: its own form, the same rule);
+  `inForce` of `vectors/claim-gas.json` for its verdicts (a refusal's text is its own
+  where the file's is that of a run over after runs that used some of the budget: 4.3),
+  and with its work for one transaction bounded by what the transaction states (4.3,
+  "What a check costs a node"); the budget of a service's question (4.3); a shortcut of
+  its own under the budget (4.5: its own form, the same rule);
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told

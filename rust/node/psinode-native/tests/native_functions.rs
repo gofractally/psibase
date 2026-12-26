@@ -7595,14 +7595,20 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(TOGETHER)
     );
     // A RUN THAT IS OVER BY ITSELF is refused as that, also where the
-    // runs together are over too, and whichever claim it is
+    // runs together are over too: where it had the whole of what the
+    // budget leaves, which is the first claim's run.
     assert_eq!(
         refused(two, &[burns(id, most - PAGE + 1), burns(id, BURNER_FIXED)]).as_deref(),
         Some(OVER)
     );
+    // After a run that used some of it the same run is given what is
+    // left and no more: the node does not run it on to learn whether it
+    // is over by itself too, and says what it knows, that the runs
+    // together are over. (The verdict is the rule; which of the two texts
+    // a node gives is not: 4.3.)
     assert_eq!(
         refused(two, &[burns(id, BURNER_FIXED), burns(id, most - PAGE + 1)]).as_deref(),
-        Some(OVER)
+        Some(TOGETHER)
     );
     // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
     // claims after it are not run (one trace: the first claim's)
@@ -7628,6 +7634,120 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
             .proofs_block()
             .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     assert_eq!((traces.len(), checked.unwrap().runs.len()), (2, 2));
+}
+
+/// THE WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS WITHIN THE
+/// BUDGET THE TRANSACTION STATES (4.3, "What a check costs a node"). A run
+/// is given what the runs before it left of `R` and one unit more, and the
+/// first run that cannot end in that ends the check. So a transaction of
+/// many claims, each within `R` by itself and together far over it, costs
+/// a node `R` and one unit whatever the number of its claims, and not that
+/// number of times `R`. Counted, not timed: the runs the node made
+/// (a trace for each) and the units they used (`claim_work`).
+///
+/// The verdict is that of running every claim and adding up afterwards:
+/// accepted exactly where the runs together are within `R`.
+#[test]
+fn the_work_for_a_transactions_proofs_is_within_the_budget_it_states() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    use psinode_native::block_context::claim_work;
+    const TOGETHER: &str = "the runs together are over the budget";
+    const PAGE: u64 = 250_000;
+    const CLAIMS: usize = 8;
+    let mut chain = Chain::new("claim-budget-work");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let endless = stored_checker(&mut chain, "", "(loop $again (br $again))");
+    let slot = chain.head_slot();
+    // Eight claims, under a budget that leaves their runs `r`
+    let budget = claim_gas::budget(DEFAULT_PAIR, &[1_000_000; CLAIMS]).unwrap();
+    let r = claim_gas::gas(DEFAULT_PAIR.limit, budget) - CLAIMS as u64 * DEFAULT_PAIR.setup;
+    assert_eq!(r, 8_004_048);
+    // What the check of these claims answers, how many traces it leaves,
+    // and what it cost: the runs made and the units they used
+    let work = |claims: &[(u64, Vec<u8>)]| {
+        assert_eq!(claims.len(), CLAIMS);
+        let trx = claims_trx(slot, budget, claims, None);
+        let before = claim_work();
+        let (traces, checked) = chain.proofs_block().verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+        );
+        let after = claim_work();
+        (
+            checked
+                .map(|checked| checked.runs.len())
+                .map_err(|e| e.what()),
+            traces.len(),
+            after.runs - before.runs,
+            after.units - before.units,
+        )
+    };
+    // A run of the burner that uses `used` in all, its page with it
+    let uses = |used: u64| burns(id, used - PAGE);
+    let filled = |first: &[(u64, Vec<u8>)], rest: (u64, Vec<u8>)| {
+        let mut claims = first.to_vec();
+        claims.resize(CLAIMS, rest);
+        claims
+    };
+
+    // EACH WITHIN `r`, TOGETHER OVER: every run uses three eighths of
+    // `r`. The third cannot end in what the first two left, and ends the
+    // check: three runs and `r + 1` units, not eight runs and three times
+    // `r`.
+    let each = r / 8 * 3;
+    assert_eq!(
+        work(&filled(&[], uses(each))),
+        (Err(TOGETHER.to_string()), 3, 3, r + 1)
+    );
+    // Code that never ends is given what is left too, and not `r` again
+    assert_eq!(
+        work(&filled(
+            &[uses(each), uses(each), (endless, b"a proof".to_vec())],
+            uses(each)
+        )),
+        (Err(TOGETHER.to_string()), 3, 3, r + 1)
+    );
+    // (as the first claim it has the whole of `r`, and is over by itself)
+    assert_eq!(
+        work(&filled(&[(endless, b"a proof".to_vec())], uses(each))),
+        (Err(OVER.to_string()), 1, 1, r + 1)
+    );
+    // THE LAST UNIT: eight runs that use `r` between them are accepted,
+    // and with one unit more in the last the runs together are over
+    let eighth = r / 8;
+    assert_eq!(eighth * 8, r);
+    assert_eq!(
+        work(&filled(&[], uses(eighth))),
+        (Ok(CLAIMS), CLAIMS, CLAIMS as u64, r)
+    );
+    let mut one_more = filled(&[], uses(eighth));
+    one_more[CLAIMS - 1] = uses(eighth + 1);
+    assert_eq!(
+        work(&one_more),
+        (Err(TOGETHER.to_string()), CLAIMS, CLAIMS as u64, r + 1)
+    );
+    // A CLAIM ITS CODE REFUSES within what is left is refused as that,
+    // and the claims after it are not run. Code that would refuse after
+    // more than is left does not get that far.
+    let aborts = |used: u64| {
+        (
+            aborting,
+            (used - PAGE - BURNER_ABORTS).to_le_bytes().to_vec(),
+        )
+    };
+    assert_eq!(
+        work(&filled(&[uses(each), aborts(each)], uses(each))),
+        (Err("no".to_string()), 2, 2, 2 * each)
+    );
+    assert_eq!(
+        work(&filled(&[uses(each), uses(each), aborts(each)], uses(each))),
+        (Err(TOGETHER.to_string()), 3, 3, r + 1)
+    );
 }
 
 /// THE PAIR A TRANSACTION IS HELD TO IS THE ONE IN FORCE AT THE BLOCK IT

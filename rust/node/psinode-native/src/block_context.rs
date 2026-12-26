@@ -225,6 +225,29 @@ pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
     runs.insert(*token, run);
 }
 
+/// WHAT THE RUNS OF CLAIMS' CODE COST THIS THREAD, summed since the thread
+/// began: the runs the checks of transactions' proofs made here
+/// (`BlockContext::verify_proofs`), and the units those runs used of what
+/// they were given (all of it, for a run that was over). A statistic, and
+/// what holds the bound of doc/consensus/claims-build.md, 4.3 ("What a
+/// check costs a node") in the tests. A claim taken by its token costs no
+/// run here: its run was made by the pre-check that left the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClaimWork {
+    pub runs: u64,
+    pub units: u64,
+}
+
+thread_local! {
+    static CLAIM_WORK: std::cell::Cell<ClaimWork> =
+        const { std::cell::Cell::new(ClaimWork { runs: 0, units: 0 }) };
+}
+
+/// [`ClaimWork`] of this thread.
+pub fn claim_work() -> ClaimWork {
+    CLAIM_WORK.with(std::cell::Cell::get)
+}
+
 /// What a transaction was found to be by the checks made before any code
 /// of a claim is run (`BlockContext::before_runs`).
 enum BeforeRuns {
@@ -1899,11 +1922,24 @@ impl BlockContext {
     /// * B0a: it has as many proofs as claims;
     /// * B2: the gas it states, under the pair in force at the block it
     ///   names, covers one `setup` for each claim;
-    /// * B3: each claim in the order of the claims: its code is found and
-    ///   run (3.2), given what the budget leaves after the setups, `R`,
-    ///   and one more, so that `R` is held to the unit: a run that ends
-    ///   with nothing left is over, whatever else it did;
-    /// * B4: what the runs used, added up, is at most `R`.
+    /// * B3 and B4: each claim's run uses at most what the budget leaves
+    ///   after the setups, `R`, and the runs together use at most `R`.
+    ///
+    /// THE WORK DONE HERE FOR ONE TRANSACTION IS WITHIN THE BUDGET IT
+    /// STATES (4.3, "What a check costs a node"). B3 and B4 are asked claim
+    /// by claim, in the order of the claims: a claim's code is found and
+    /// run (3.2), GIVEN WHAT THE RUNS BEFORE IT LEFT OF `R`, and one more,
+    /// so that it is held to the unit (a run that ends with nothing left
+    /// is over, whatever else it did). The first run that cannot end in
+    /// what is left ends the check, and the claims after it are not run.
+    /// So the runs of one check use `R + 1` units at most, however many
+    /// claims the transaction has. The verdict is that of running every
+    /// claim under `R` and adding up afterwards: the transaction is
+    /// accepted exactly where the runs together use at most `R`. A run
+    /// that is over what is left is refused as a run over the budget
+    /// where it had the whole of `R`, and otherwise as the runs together
+    /// being over it: whether it is over `R` by itself too is not found
+    /// out.
     ///
     /// Each run is counted on the engines that count a claim's gas, and
     /// the node draws from the same gas what its calls cost, the `setup`
@@ -1959,30 +1995,40 @@ impl BlockContext {
                 runs: Vec::with_capacity(proofs.len()),
             };
             let draws = crate::transaction_context::ClaimDraws::of(pair);
-            // B3
+            // B3 and B4, claim by claim: what the runs so far have left
+            // of `R`
+            let mut left = limit;
             for i in 0..proofs.len() {
                 let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
                     return Err(Error::msg("proofs and claims must have same size"));
+                };
+                // What a run that is over what is left is refused as: a
+                // run that had the whole of `R` is over by itself (B3);
+                // after runs that used some of it, the runs together are
+                // over (B4).
+                let over = if left == limit {
+                    claim_gas::Refusal::RunOver
+                } else {
+                    claim_gas::Refusal::TogetherOver
                 };
                 let token = tokens.get(i).copied().unwrap_or_default();
                 let run = match self.remembered_run(&act, &token)? {
                     Some(run) => run,
                     None => {
-                        let (trace, run) = self.run_claim(act, limit, draws, watchdog_limit);
+                        let (trace, run) = self.run_claim(act, left, over, draws, watchdog_limit);
                         traces.push(trace);
                         traced = run.is_err();
                         run?
                     }
                 };
-                if run.used(pair) > u128::from(limit) {
-                    return Err(refused(claim_gas::Refusal::RunOver));
-                }
+                // (a run made here that used more was refused where it
+                // was made: this is a remembered run's refusal)
+                let used = match u64::try_from(run.used(pair)) {
+                    Ok(used) if used <= left => used,
+                    _ => return Err(refused(over)),
+                };
+                left -= used;
                 checked.runs.push(run);
-            }
-            // B4 (no run is over the limit, so the sum fits its 128 bits)
-            let together: u128 = checked.runs.iter().map(|run| run.used(pair)).sum();
-            if together > u128::from(limit) {
-                return Err(refused(claim_gas::Refusal::TogetherOver));
             }
             Ok(checked)
         })();
@@ -2034,13 +2080,15 @@ impl BlockContext {
         Ok(claim_runs().get(token).copied())
     }
 
-    /// One claim's code run under the budget: given `limit` and one more,
-    /// in a context of its own in verify mode by id. Its trace, and what
-    /// the run left or the claim's refusal.
+    /// One claim's code run under the budget: given `left`, what the runs
+    /// before it left of the budget, and one more, in a context of its
+    /// own in verify mode by id. Its trace, and what the run left or the
+    /// claim's refusal: `over` where it could not end in `left`.
     fn run_claim(
         &self,
         act: Action,
-        limit: u64,
+        left: u64,
+        over: psibase::claim_gas::Refusal,
         draws: crate::transaction_context::ClaimDraws,
         watchdog_limit: Option<std::time::Duration>,
     ) -> (TransactionTrace, Result<psibase::claim_gas::Run>) {
@@ -2052,9 +2100,17 @@ impl BlockContext {
         if let Some(limit) = watchdog_limit {
             t.set_watchdog(limit);
         }
-        // (`limit` itself where one more does not fit 64 bits)
-        t.count_claim(limit.saturating_add(1), draws);
+        // (`left` itself where one more does not fit 64 bits)
+        let given = left.saturating_add(1);
+        t.count_claim(given, draws);
         let mut result = t.exec_non_trx_action(0, act);
+        CLAIM_WORK.with(|work| {
+            let so_far = work.get();
+            work.set(ClaimWork {
+                runs: so_far.runs + 1,
+                units: so_far.units + (given - t.fuel.get().unwrap_or(0)),
+            });
+        });
         if result.is_ok() && !t.subjective_data.borrow().is_empty() {
             result = Err(Error::msg("proof called a subjective service"));
         }
@@ -2063,7 +2119,7 @@ impl BlockContext {
         // says nothing of the budget.
         let run = t.claim_run();
         if run.is_none() && !matches!(result, Err(Error::Timeout)) {
-            result = Err(crate::transaction_context::run_over());
+            result = Err(Error::caused(Cause::Gas, over.to_string()));
         }
         if result.is_err() {
             t.set_failed();
