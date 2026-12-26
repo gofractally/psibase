@@ -1950,8 +1950,15 @@ impl ForkDb {
                 // one that holds a root row is damaged, and the end of
                 // the first block stops on it with the store's failure
                 // (`deployments::finish`: its tree is not the tree with no
-                // leaf). A store whose head lost its status row comes
-                // here too, and is taken for one with no chain.)
+                // leaf), where the first block reaches its end. A store
+                // whose head lost its status row comes here too and is
+                // taken for one with no chain, with every other row of
+                // the chain it had: it is NOT told from an empty store
+                // here, and the chain's first block does not reach its
+                // end on it. What such a node does, by blocks, by state
+                // deltas and by a snapshot, is in the list "WHAT A NODE
+                // DOES NOT TELL FROM ANOTHER'S FAULT TODAY" of
+                // tests/deployment_root.rs.)
                 let mut state = BlockHeaderState::initial();
                 state.revision = Some(head_revision);
                 this.head = *state.block_id();

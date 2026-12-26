@@ -1276,9 +1276,43 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
 ///   signature of the state is refused as "not a producer" and laid to
 ///   the peer.
 /// - A stored head with no status row, or with a status row that has no
-///   head, met at START: the store is taken for one with no chain. (Under
-///   a running node the same damage is the store's failure:
+///   head, met at START: the store is taken for one with no chain
+///   (`ForkDb::new`), though it holds every other row of the chain it
+///   had, and nothing then says that the store is damaged. (Under a
+///   running node the same damage is the store's failure:
 ///   `a_damaged_stored_state_met_while_running_is_the_stores_failure`.)
+///   The first two of these were each run once by hand, on a store whose
+///   head lost its status row while the node was down, and no test holds
+///   them; the third is read:
+///   - Sent blocks, the node drops each as one whose parent is missing
+///     until it is sent the chain's first block. It runs that block over
+///     the rows it has; the accounts of the block's services are there,
+///     and the block is rejected ("account already created") and marked
+///     invalid, and after it every block that builds on it. The node
+///     holds its own chain to be invalid. (The end of the first block,
+///     which stops a node on a root row that is not the empty tree's, is
+///     not reached. That stop is of a store that holds a root row and
+///     not the accounts of the first block's services:
+///     `a_store_with_no_chain_that_holds_a_root_row_stops_the_node_at_its_first_block`.)
+///   - Given state deltas again from the chain's first block
+///     (`state_deltas::apply_block_delta`), each is put on top of the
+///     rows that are there and the store's head moves to the delta's
+///     block: whether a store has a state is read from the status row
+///     alone, and the head and the root row that are checked came with
+///     the delta. Each call then ends with a plain error, "Status row
+///     missing in fork", where the fork database is pruned and the
+///     entry of the damaged state is met. The state the store is left
+///     at holds rows of later blocks and is the state of no block; a
+///     node started on it starts, and took the next block it was sent.
+///     (A delta set asks whether the store has a state in the same way,
+///     `apply_set`: read, not run.)
+///   - Brought up by a snapshot, the snapshot's rows are put on top of
+///     the rows the store has. The status row and the root row come
+///     with the snapshot, so the check of the head passes. The hash of
+///     the whole state is the signed one only if every row the store
+///     still has is a row of the snapshot's state; otherwise the
+///     snapshot is refused in plain words ("State checksum does not
+///     match") and laid to the peer.
 /// - The root row damaged in the state that a node which follows by state
 ///   deltas is at, under a delta whose block changes no leaf: the delta
 ///   brings no root row, the state it makes fails the check of its root
@@ -1550,13 +1584,19 @@ fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
 /// the tree in such a store: a row of the tree is written by the end of a
 /// block, or comes with a state delta or with a snapshot, and each of the
 /// three leaves a state with a head. So a store with no head that has one
-/// is damaged (a store whose head lost its status row is taken for one
-/// with no chain: the list above), and the first block finds it. The tree
-/// a chain's first block starts from is the one with no leaf, the root row
-/// names another, and the block's end stops with the store's failure. The
-/// node that is sent the first block does not take it and does not mark
-/// it; the node that produces the first block produces none. With the row
-/// removed each goes on.
+/// is damaged, and the first block finds it where it reaches its end, as
+/// it does on the store of this test, which holds the root row and
+/// nothing else. The tree a chain's first block starts from is the one
+/// with no leaf, the root row names another, and the block's end stops
+/// with the store's failure. The node that is sent the first block does
+/// not take it and does not mark it; the node that produces the first
+/// block produces none. With the row removed each goes on.
+///
+/// (NOT held here: a store whose head lost its status row. It is taken
+/// for one with no chain too, and it holds the rest of its chain, the
+/// accounts of the first block's services among it. The chain's first
+/// block does not reach its end on it: it is rejected in plain words
+/// before, and nothing says the store is damaged. The list above.)
 ///
 /// The root row put here is a link to a leaf that is not there. Were the
 /// root row not compared, the block's end would put its own leaves beside
