@@ -336,6 +336,32 @@ class TestFetch(unittest.TestCase):
             challenges, exposed = answered({'Authorization': 'Bearer ' + ended})
             self.assertEqual(challenges, ['Basic realm="up", Bearer error="invalid_token"'])
             self.assertIn('WWW-Authenticate', exposed)
+
+            # SEVERAL `Cache-Control` HEADERS ON ONE ANSWER. The sign is on
+            # no answer a cache may keep, and what a cache is told is what
+            # the client is sent: the last of them. So the sign goes by
+            # the last. First `no-store`, last `max-age=60`: the client is
+            # sent `max-age=60`, and no sign. The other way round: it is
+            # sent `no-store`, and the sign.
+            #
+            # Before the rule went by the last, `no-store` in any of them
+            # was enough, and the first answer carried the sign beside
+            # `max-age=60`. Fails if the rule goes by any header but the
+            # last.
+            def kept_by(headers):
+                """(every Cache-Control header, every WWW-Authenticate header) the client is
+                sent, asked with these headers"""
+                with a.get('/', service='outside', headers=headers) as reply:
+                    self.assertEqual((reply.status_code, reply.text), (401, expected), headers)
+                    return (reply.raw.headers.getlist('Cache-Control'),
+                            reply.raw.headers.getlist('WWW-Authenticate'))
+            server.challenge = 'Basic realm="up"'
+            server.more_headers = [('Cache-Control', 'no-store'), ('Cache-Control', 'max-age=60')]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             (['max-age=60'], ['Basic realm="up"']))
+            server.more_headers = [('Cache-Control', 'max-age=60'), ('Cache-Control', 'no-store')]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             (['no-store'], ['Basic realm="up", Bearer error="invalid_token"']))
         finally:
             server.shutdown()
             t.join()

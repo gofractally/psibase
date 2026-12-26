@@ -2217,6 +2217,16 @@ TEST_CASE("The answer to a pushed transaction says that the token it carried was
 // The three paths and the file pass before the sign and after it: each
 // path fails where its line of the rule is missing. The last answer:
 // before the sign, nothing was said.
+//
+// SEVERAL `Cache-Control` HEADERS ON ONE ANSWER. A client is sent one
+// value of a header's name, the last the answer has (both node programs
+// write an answer's headers one name at a time and keep the last). So the
+// rule goes by the last: an answer whose first says `no-store` and whose
+// last says `max-age=60` reaches the client as one a cache may keep, and
+// gets no sign; the other way round it gets the sign. Before the rule
+// went by the last, `no-store` in any of them was enough: the first of
+// the two answers got the sign. The second passes before and after, and
+// fails where the rule goes by the first.
 TEST_CASE("No answer that a cache may keep says that a token was passed over")
 {
    SignIns f;
@@ -2259,6 +2269,17 @@ TEST_CASE("No answer that a cache may keep says that a token was passed over")
       const auto reply = fetch(t, whoHost, "/not-kept", {bearer(kept)});
       CHECK(signOf(reply) == passedOver);
       CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
+   }
+
+   // Two `Cache-Control` headers: the last is the one a client is sent,
+   // and the one the rule goes by. Kept by the last: no sign.
+   CHECK(valuesOf(leftAlone(whoHost, "/kept-by-the-last"), "Cache-Control") ==
+         std::vector<std::string>{"no-store", "max-age=60"});
+   // Not kept by the last: the sign, and the two headers as they were
+   {
+      const auto reply = fetch(t, whoHost, "/not-kept-by-the-last", {bearer(kept)});
+      CHECK(signOf(reply) == passedOver);
+      CHECK(valuesOf(reply, "Cache-Control") == std::vector<std::string>{"max-age=60", "no-store"});
    }
 }
 

@@ -28,6 +28,11 @@ struct GetUser : psibase::Service
          result.headers = {{"Cache-Control", "no-store"}};
       else if (path == "/tagged")
          result.headers = {{"ETag", "\"1\""}, {"Cache-Control", "no-store"}};
+      // Two `Cache-Control` headers: a client is sent the last of them
+      else if (path == "/kept-by-the-last")
+         result.headers = {{"Cache-Control", "no-store"}, {"Cache-Control", "max-age=60"}};
+      else if (path == "/not-kept-by-the-last")
+         result.headers = {{"Cache-Control", "max-age=60"}, {"Cache-Control", "no-store"}};
       else if (path == "/unchanged")
       {
          result.status = HttpStatus::notModified;
