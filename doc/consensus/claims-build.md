@@ -3558,9 +3558,30 @@ before: 4.9). Each can change as is said with it.
    instance, the node's code not optimized, and 28 to 80 µs for 1,000,000 units. The
    same reading.) `setup` is a flat charge and no bound: what an instance
    costs to make grows with its module's memory and data, which the limits for proofs
-   bound, not `setup`. It does not cover compiling a module the node has not run before
-   (23 to 39 ms here, what a billion units take): that is once for each code a chain
-   stores, and storing code is paid for by its size (`claims.md`, section 5).
+   bound, not `setup`. It does not cover compiling a module the node does not hold
+   compiled (23 to 39 ms here, what a billion units take). THAT IS NOT ONCE FOR EACH CODE
+   A CHAIN STORES: it is once for each node PROCESS for each code, and again after every
+   restart. In the Rust node the cache of the claims' engines has no store on disk
+   (`WasmCache::claims` of `rust/node/psinode-native/src/vm_engine.rs`: the store a node
+   was given is the other cache's); a thread keeps 64 compiled modules (`CLAIM_MODULES`)
+   and finds what another thread compiled in a map of the process, which starts over,
+   empty, when it holds 4,096 (`LOADED_MAX`). THE NODE BEARS A COMPILE ITSELF, OUTSIDE
+   THE GAS AND OUTSIDE THE TIME LIMIT: nothing is drawn from the run for it, and the
+   run's time limit is stopped while it lasts (`ExecutionContext::new`, under
+   `unbilled`). Storing code is paid for by its size (`claims.md`, section 5), once: that
+   pays for the bytes a chain keeps, and for no compile that a claim causes later.
+
+   OPEN: A NODE CAN BE MADE TO COMPILE THE SAME CODE AGAIN AND AGAIN, UNPAID. With more
+   than 4,096 codes stored and named in turn (by claims, or called by the codes claims
+   name), the process's map has started over before a code comes round again and the
+   thread's 64 no longer hold it, so every naming is a compile: 23 to 39 ms of the node's
+   time for a claim that pays `setup` and what its run counts. Storing the codes is paid
+   once, and nothing bounds how often they are named afterwards. WHAT CLOSES IT: a kept
+   store of compiled modules for claims, a node's own matter and no rule between nodes
+   (the engine already keys a claim engine's code by a digest of the cost table where it
+   is given a store: "The table, whole", above), so that a node compiles a code once and
+   the storage charge of the upload is what pays for that one compile. NOT BUILT, and to
+   be filed as an issue of its own.
 
    **What the largest instance the limits for proofs allow takes. MEASURED, and from it
    the charge for a page (4.1, "Memory").** The three instances `setup` was taken from are
