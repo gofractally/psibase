@@ -3883,3 +3883,66 @@ PLANTED, each run and put back, each red at an assertion of its own:
   of the ten tests; the Collect then says "Collected"); the word does
   not go by what was asked (every one "Submitted"); the played hooks
   never say `DONE`, never stop being unanswered, or ignore the control.
+
+## 25. A failure of the sending keeps its kind (2026-12-26)
+
+WHAT WAS WRONG. A transaction the HOST failed (no reply came, the paying
+account is out of fuel, the account's key was replaced, the person said
+no to the host's own question, it could not be sent, ...) reached the
+view as the host's text alone: `lib.rs::refusal` made the receipt of
+`Error::text()`, which is the failure WITHOUT its kind. The page has a
+few fixed words for each kind and keeps the text, which is written for a
+log, behind "Details" (`ui/src/lib/failure.ts`); handed no kind, it took
+the text for a person's sentence and said it as it came, as an error. So
+on every form the same failure read differently from one the page was
+handed with its kind (a failed call, the played hooks).
+
+WHAT IS HANDED NOW (`api::Receipt`, `refused`). ONE OF TWO THINGS:
+
+- a SENTENCE WRITTEN FOR A PERSON, alone, as before: what the chain
+  refused, in the service's words (the library's kind `chain`; `kind`
+  beside it where it is one of `api::refusal`'s), and what a plugin said
+  in its own (a failure that names no kind: this plugin's refusals, the
+  wallet's);
+- ANY OTHER FAILURE AS IT CAME, its kind before its text (`kind: text`,
+  `Error::message()`; no reply in time is the library's two bare words,
+  `timed out`, which both views read as its kind `unknown-outcome`).
+
+It is one function, so it holds on every way a press sends a
+transaction: `submit` (an order, a take, a cancel, the pool's two),
+`submit_plain` (a claim, the moves, a market paid from the exchange
+balance), `cancel_all`, `through_wallet` (a deposit, a withdrawal, a
+market paid from the wallet) and `send_stop` (a reached stop's press;
+where no reply came the stop is SENT with its result not known, section
+3, and the receipt says the kind). What the wallet's plugin failed a
+call with goes the same way (`wallet_said`). Nothing else changes: what
+the plugin does with a failure (a stop that asks again, a stop that is
+SENT, a record that is not left) goes by `Error::kind()` as before, and
+the text a stop keeps of what the plugin sent by itself (`Stop.refused`)
+is the sentence, which no view shows today.
+
+THE VIEWS. The page changes nothing: its `kindOf` reads `kind: text`
+already, and every press's receipt is worded in one place
+(`ui/src/app.tsx`, `said`). The terminal says THE SENTENCE of such a
+failure, as it says a failed call's, and never the kind
+(`cli-view/src/model.rs`, `refusal_said`): what it says is what it said
+before.
+
+Tests: `tests/intents.rs`
+(`a_transaction_the_host_failed_is_refused_with_the_kind_and_the_text_as_they_came`:
+every kind of the library but `chain`, and the bare `timed out`;
+`every_way_a_press_sends_a_transaction_hands_the_hosts_failure_on_with_its_kind`;
+`what_the_chain_refused_and_what_names_no_kind_are_the_sentence_alone`),
+`tests/auto.rs`
+(`a_pressed_stop_the_host_failed_still_asks_and_the_person_has_the_failure_with_its_kind`;
+the receipt of a press no reply came to),
+`cli-view/tests/screen.rs`
+(`a_press_the_host_failed_is_said_by_its_sentence_and_never_by_its_kind`).
+
+PLANTED, each run and taken out, each red at an assertion of its own:
+the kind stripped again (every kind; then each way by itself: `submit`,
+`submit_plain`, `cancel_all`, `through_wallet`, a stop's press, a stop's
+press no reply came to); the chain's refusal handed with its kind; the
+kind written anew before every text (the bare `timed out`, and a text
+that names no kind); a failed press leaves the stop SENT; the terminal
+says the receipt's text as it came.

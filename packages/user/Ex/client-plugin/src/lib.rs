@@ -2578,12 +2578,22 @@ fn take_action(
     )
 }
 
-/// The service's refusal: its own text, and its kind where it is one of
-/// `api::refusal`'s.
+/// A FAILURE, AS THE PERSON'S RECEIPT. TWO KINDS ARE SENTENCES WRITTEN FOR
+/// A PERSON and are the sentence alone: what the chain refused, in the
+/// service's words (with its kind where it is one of `api::refusal`'s), and
+/// what a plugin said in its own (a failure that names no kind). EVERY
+/// OTHER KIND IS HANDED ON AS IT CAME, its kind before its text (`kind:
+/// text`; no reply in time is the host library's two bare words): its text
+/// is written for a log, and a view has its own words for the kind (the
+/// page a few fixed words, with the text behind "Details" alone; the
+/// terminal the sentence).
 fn refusal(error: &Error) -> Receipt {
-    Receipt {
-        kind: preview::kind_of(error.text()).map(str::to_string),
-        ..Receipt::refused(error.text())
+    match error.kind() {
+        kind::CHAIN | kind::PLUGIN => Receipt {
+            kind: preview::kind_of(error.text()).map(str::to_string),
+            ..Receipt::refused(error.text())
+        },
+        _ => Receipt::refused(error.message()),
     }
 }
 

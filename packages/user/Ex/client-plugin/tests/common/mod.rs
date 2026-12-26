@@ -575,6 +575,9 @@ pub struct Host {
     /// it was on its way). `Some(true)`: the chain applied it all the same; `Some(false)`: it never reached
     /// the chain. None: every transaction is answered.
     pub no_reply: Option<bool>,
+    /// THE HOST FAILS EVERY TRANSACTION WITH THIS MESSAGE, as a failure travels: `kind: text` (the host
+    /// library's kinds), or a text that names no kind. Nothing reaches the chain. None: the chain answers.
+    pub fail_submit: Option<String>,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -923,6 +926,7 @@ impl Host {
             names_no_block: false,
             hands: Hands::Answers,
             no_reply: None,
+            fail_submit: None,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -1187,6 +1191,11 @@ impl Host {
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
+        // (`fail_submit`: the host fails the transaction itself, in its own message; the chain never has it.)
+        if let Some(message) = &self.fail_submit {
+            broker::reply(plugin, id, ERROR, psio::to_pssz(message));
+            return;
+        }
         // (`no_reply`: the transaction left this device, and the host's word of it is that no reply came,
         // whatever the chain did with it.)
         if let Some(reached) = self.no_reply {

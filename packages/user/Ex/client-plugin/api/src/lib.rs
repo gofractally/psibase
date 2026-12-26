@@ -92,8 +92,16 @@ pub type NameText = psio::pssz::BoundedString<32>;
 pub const EXPIRED: &str = "expired";
 
 /// What became of an intent. APPLIED: in a block (`id`: its transaction).
-/// REFUSED: `refused` is the service's or the wallet's text. COLLECTED: in
-/// a block (`id`), and NOT DONE (below).
+/// REFUSED: `refused` says why (below). COLLECTED: in a block (`id`), and
+/// NOT DONE (below).
+///
+/// `refused` IS ONE OF TWO THINGS. A SENTENCE WRITTEN FOR A PERSON, alone:
+/// what the chain refused, in the service's words, or what a plugin said in
+/// its own (this one's, the wallet's). OR ANY OTHER FAILURE AS IT CAME, its
+/// kind before its text (`kind: text`, the kinds of the plugin library: no
+/// reply came, out of fuel, a replaced key, declined, not sent, ...; no
+/// reply in time is that library's two bare words): its text is written
+/// for a log, and a view says the kind in its own words.
 ///
 /// APPLIED IS NOT "DONE". An action that reaches the most it may collect
 /// from covered borrowers is accepted AS A COLLECTION ONLY, and only its

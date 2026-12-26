@@ -1772,3 +1772,84 @@ fn a_collection_only_is_a_receipt_of_its_own() {
         "a collection only: a state of its own with the count, and nothing said of done"
     );
 }
+
+// ------------------------------------------------ a failure of the sending keeps its kind
+//
+// WHAT THE HOST FAILED A TRANSACTION WITH IS THE RECEIPT'S `refused` AS IT CAME, `kind: text` (the host
+// library's kinds). A view has its own words for each kind: the page a few fixed words, with the text behind
+// "Details" alone; the terminal the sentence. TWO KINDS ARE SENTENCES WRITTEN FOR A PERSON and are the
+// sentence alone, with no kind before it: what the chain refused, in the service's words, and what a plugin
+// said in its own (a text that names no kind).
+
+/// The account that pays has no fuel left, as the host says it.
+const NO_FUEL: &str = "out-of-fuel: alice has no fuel";
+
+/// Every kind the host library names but the chain's refusal, each on one press; and the two bare words it
+/// says where no reply came in time.
+#[test]
+fn a_transaction_the_host_failed_is_refused_with_the_kind_and_the_text_as_they_came() {
+    use psibase_client_plugin::kind;
+    let mut host = Host::with_market();
+    for kind in kind::ALL.iter().filter(|k| **k != kind::CHAIN) {
+        let came = format!("{kind}: request 41 of alice at node-7");
+        host.fail_submit = Some(came.clone());
+        let receipt = host.intent("place_limit", ask(1, 40_000, 230, 100));
+        assert_eq!(receipt, api::Receipt::refused(came), "{kind}");
+    }
+    host.fail_submit = Some("timed out".into());
+    let receipt = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    assert_eq!(receipt, api::Receipt::refused("timed out"));
+}
+
+/// One such failure on every way a press sends a transaction: an action of two shapes (an order, a take, a
+/// cancel, the pool's two), one of one shape (a claim), `cancel_all`, and a transaction the wallet's transfer
+/// is in (a deposit, a withdrawal). (A reached stop's press: tests/auto.rs.)
+#[test]
+fn every_way_a_press_sends_a_transaction_hands_the_hosts_failure_on_with_its_kind() {
+    let mut host = two_markets();
+    host.fail_submit = Some(NO_FUEL.into());
+    let sale = psio::to_pssz(&(
+        1u32,
+        "SELL".to_string(),
+        10_000u64,
+        RatioInput {
+            quote: 1,
+            base: u64::MAX,
+        },
+        0u64,
+    ));
+    let into_spot = psio::to_pssz(&(BASE, 12_345u64, "SPOT".to_string(), None::<u32>, false));
+    let into_pool = psio::to_pssz(&(1u32, 10_000u64, 2_000u64, 0u64));
+    let presses: Vec<(&str, Vec<u8>)> = vec![
+        ("place_limit", ask(1, 40_000, 230, 100)),
+        ("take", sale),
+        ("cancel", psio::to_pssz(&(999u64,))),
+        ("enter_pool", into_pool),
+        ("exit_pool", psio::to_pssz(&(1u32, 1u64, 0u64, 0u64))),
+        ("claim", psio::to_pssz(&(999u64,))),
+        ("cancel_all", psio::to_pssz(&(1u32,))),
+        ("deposit", into_spot),
+        ("withdraw", psio::to_pssz(&(BASE, 345u64))),
+    ];
+    for (method, body) in presses {
+        let receipt = host.intent(method, body);
+        assert_eq!(receipt, api::Receipt::refused(NO_FUEL), "{method}");
+    }
+}
+
+/// THE CHAIN'S REFUSAL IS THE SERVICE'S SENTENCE ALONE, as before, and so is a failure that names no kind (a
+/// plugin's own words): no kind is written before either.
+#[test]
+fn what_the_chain_refused_and_what_names_no_kind_are_the_sentence_alone() {
+    let mut host = two_markets();
+    let receipt = host.intent("cancel", psio::to_pssz(&(999u64,)));
+    assert_eq!(
+        (receipt.refused.as_deref(), host.refused.len()),
+        (Some("no order"), 1),
+        "the chain refused it, in the service's words"
+    );
+    const NO_KIND: &str = "the wallet is not installed";
+    host.fail_submit = Some(NO_KIND.into());
+    let receipt = host.intent("cancel", psio::to_pssz(&(999u64,)));
+    assert_eq!(receipt, api::Receipt::refused(NO_KIND));
+}

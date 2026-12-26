@@ -430,6 +430,18 @@ fn what_the_preview_refuses_is_said_in_the_pages_words_and_not_sent() {
     assert_eq!(open.model.message, "Order placed");
 }
 
+/// A TRANSACTION THE HOST FAILED. The plugin's receipt has the failure as it came, its kind before its text
+/// (the page says a kind in a few fixed words). The terminal says THE SENTENCE, as it says a failed call's,
+/// and never the kind.
+#[test]
+fn a_press_the_host_failed_is_said_by_its_sentence_and_never_by_its_kind() {
+    let mut open = Open::new();
+    open.keys("Enter b").typed("1.5").press("Tab").typed("19");
+    open.host.fail_submit = Some("out-of-fuel: alice has no fuel".into());
+    open.press("Enter");
+    assert_eq!(open.model.message, "Alice has no fuel");
+}
+
 /// AN AMOUNT THAT IS TOO SMALL IS SAID WITH WHAT IS ENOUGH, in the page's words, and is not sent. A market
 /// order is held by the exchange's least ALONE: what it hands over with its fee, in the token it pays with,
 /// held to one whole token (the base has four places: 10,000 atoms; the quote two: 100). A limit order is

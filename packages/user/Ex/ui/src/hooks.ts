@@ -382,7 +382,9 @@ export type PoolEntry = {
 /** read: the wallet's read grant for this app. deposit: a standing permission exists for this token into the exchange balance. */
 export type Permission = { read: boolean; deposit: boolean };
 /**
- * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. (Where the wallet must ask the person
+ * APPLIED: in a block. REFUSED: `refused` is a sentence written for a person, alone (what the chain refused, in the
+ * service's words; what a plugin said in its own), or any other failure as it came, its kind before its text
+ * (`kind: text`: `lib/failure.ts` reads it and has the page's words for each kind). (Where the wallet must ask the person
  * first, Home shows the wallet's page over this one and the intent waits for the answer: the page sees only the end.)
  * `more`: said after an applied `cancel_all` and by nothing else. One press cancels 32 orders at the most: whether
  * orders of the person's are still open in that market after it. Absent: not said.

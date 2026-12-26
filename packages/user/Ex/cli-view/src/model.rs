@@ -686,6 +686,16 @@ pub fn failed(kind: &str, text: &str) -> String {
     }
 }
 
+/// A RECEIPT'S REFUSAL as a person reads it here. The chain's refusal and a plugin's own words come as the
+/// sentence alone and are said in the page's words ([`words`]). Any other failure of the sending comes as it
+/// travels, its kind before its text (`kind: text`, the plugin library's kinds): the page says such a kind
+/// in a few fixed words and keeps the text behind "Details"; the terminal says THE SENTENCE, as it says a
+/// failed call's ([`failed`]), and never the kind.
+pub fn refusal_said(came: &str) -> String {
+    let (kind, text) = psibase_client_plugin::failure_parts(came);
+    words(&failed(kind, text))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Model {
     /// Who is signed in: the account's NUMBER (an account is compared by
@@ -1769,7 +1779,7 @@ impl Model {
                 let count = r.collected.unwrap_or_default();
                 self.say(Err(collected_only(count, self.not_done)))
             }
-            Ok(r) => self.say(Err(words(&r.refused.unwrap_or_default()))),
+            Ok(r) => self.say(Err(refusal_said(&r.refused.unwrap_or_default()))),
             Err(why) => self.say(Err(why)),
         }
     }

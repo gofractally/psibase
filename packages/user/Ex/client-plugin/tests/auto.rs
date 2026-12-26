@@ -1475,6 +1475,20 @@ fn a_pressed_stop_the_chain_refuses_still_asks_and_the_person_has_the_refusal() 
     );
 }
 
+/// A press the HOST failed (here: the account that pays has no fuel left; the chain took nothing): the stop
+/// asks as before, and the person's receipt is the host's failure as it came, its kind before its text, as
+/// every other press's is (tests/intents.rs).
+#[test]
+fn a_pressed_stop_the_host_failed_still_asks_and_the_person_has_the_failure_with_its_kind() {
+    const NO_FUEL: &str = "out-of-fuel: alice has no fuel";
+    let mut host = Host::with_market();
+    let id = a_stop_that_asks(&mut host);
+    host.fail_submit = Some(NO_FUEL.into());
+    let receipt = press(&mut host, &id);
+    assert_eq!(receipt, api::Receipt::refused(NO_FUEL));
+    assert_eq!(shown_stop(&mut host)["state"], json!("ASK"));
+}
+
 // ------------------------------------------------ a sent stop whose result is not known
 //
 // ONE RULE: A SENT STOP WHOSE TAKE IS NOT OUT NOW IS ONE WHOSE RESULT IS NOT KNOWN (`Stop.unknown`): its take
@@ -1497,9 +1511,13 @@ fn a_press_no_reply_came_to_leaves_the_stop_sent_with_its_result_not_known_and_n
     let first = press(&mut host, &id);
     host.no_reply = None;
     let shown = shown_stop(&mut host);
-    // The person has the host's words as the receipt. The stop is NOT put back to asking: a second press
-    // is refused, and ONE take is on the chain.
+    // The person has the host's words as the receipt, with their kind. The stop is NOT put back to asking: a
+    // second press is refused, and ONE take is on the chain.
     let second = press(&mut host, &id);
+    assert_eq!(
+        first.refused.as_deref(),
+        Some("unknown-outcome: the connection ended")
+    );
     assert_eq!(
         (
             first.state.as_str(),
