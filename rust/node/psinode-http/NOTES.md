@@ -731,10 +731,29 @@ begins to stop (x-peers dials a peer again in its close handler); a
 WebSocket sends a close frame and waits up to a second for the peer's, so
 that what the peer was writing is taken. The stop gives the close no code
 of its own, so the frame is what any close of that socket carries, the same
-in both node programs: the code and reason its service kept for it
-(`socketSend` with the close flag, gofractally/psibase#2817), else 1000 and
-no reason; and where a close of the event hub's is already being written
-(1008, 1013), the hub's code and reason, not the service's.
+in both node programs but for (b) and (c) below: the code and reason its
+service kept for it (`socketSend` with the close flag,
+gofractally/psibase#2817), else 1000 and no reason; and where a close of
+the event hub's is already being written (1008, 1013), the hub's code and
+reason, not the service's.
+
+**Where the two node programs differ at a close**, three narrow orders of
+events (`libraries/psibase/common/include/psibase/WebSocket.hpp`, at the
+close flag): (a) the hub closes a socket AFTER its service's close was
+asked: this node's connection takes no further command once it is closing,
+so it writes what the service kept, else 1000, and sets no one-second
+limit; the C++ writes the hub's code. (b) The node stops before a
+connection has taken the hub's close: this node writes what the service
+kept, else 1000; the C++ writes the hub's code. (c) The node stops while
+messages the socket accepted wait to be written: this node writes the
+close frame at once and they are not sent; the C++ writes them first (so
+it was before a service could give a code).
+
+**Not held by a test in the C++ half**: that a close payload of the wrong
+form fails the call where the send is one the node holds for its block
+(`NativeFunctions::socketSend` checks it before `Sockets::holdForBlock`).
+This node's half holds it: `websocket.rs`,
+`a_close_payload_sent_in_a_blocks_callback_is_refused_at_the_call`.
 
 **Tests**: `send_request::tests` (the request's bytes, the handshake check,
 where a request goes, replies read against a small server: length, chunks,
