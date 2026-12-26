@@ -5,7 +5,7 @@ signed transaction applied, and a plugin handed what its own actions answered
 (gofractally/psibase#3303) from a real node's reply.
 
 It starts a node of its own in a run folder of its own, boots a chain there,
-makes two accounts whose keys are in a scratch vault, and shows six things:
+makes accounts whose keys are in a scratch vault, and shows twelve things:
 
   1. a sign-in signed by a key that is NOT the account's is refused by the
      node (so the walk is seen to tell refused from taken on this node);
@@ -39,14 +39,63 @@ makes two accounts whose keys are in a scratch vault, and shows six things:
      list of checkers is shown first, as `clpsi checkers` prints it: which
      checkers a chain has, and the code each holds, is the chain's to say,
      so none of it is held;
-  6. clpsi's own log says of every claim made in steps 1 to 5 where its
+  6. A QUESTION TO A SERVICE'S /pql BY THE OTHER TWO ROADS (the record's
+     question of step 5 is the first). A plugin's read over http: nothing
+     more is run for it; the walk tells what the tokens service answers
+     GET /pql-schema, whose queries are pql only, so every read of steps 3
+     to 5 went that road. A SUBSCRIPTION: the wallet's own view is opened
+     with nobody at it (`clpsi open tokens --headless`) until it says it is
+     live, which it says once its subscription was answered and is open;
+     the token it lists is held. No log line of clpsi's says that a
+     subscription was made: the step looks in the node's log for the events
+     service and says "road 3 NOT SHOWN" where that has none either;
+  7. THE SIGN-IN SCREEN of the full-screen terminal: on the landing page
+     `s`, and another account's row pressed. Its trial sign-in
+     (driver.rs, `try_sign_in`) and the sign-in the terminal then makes
+     reach the same signing as `clpsi login`, and say so in the log;
+  8. AN ACCOUNT WHOSE ACTIVE KEY IS ANOTHER THAN ITS OWNER KEY (carol): a
+     secp256k1 owner key, a P-256 active key stored with verify-br1, so the
+     two places of her record hold different ids. A sign-in and a
+     transaction under the active key, a sign-in under the owner key (a
+     secp256k1 signature by the vault): each claim names the id of its own
+     place. The terminal cannot change a key (auth-sig's client plugin only
+     reads), so the changes of steps 8 to 10 are sent with the tool, signed
+     by her owner key: a key THE WALK MAKES NEW AT EVERY RUN from the
+     system's random source, in a file of the run folder that only its
+     owner reads, which goes with the folder and is never printed;
+  9. A KEY'S CHECKER REPLACED, THEN THE KEY. The same active key stored with
+     its type's default checker: the next sign-in and transaction are taken
+     only with the new id, so the record was read again and not remembered
+     (and the node's word to the token of the sign-in before the change is
+     told). Then another active key: the old one is refused, as a key no
+     record holds, and the new one taken;
+ 10. THE OWNER KEY REPLACED: requested by the owner key, it WAITS and the
+     account is paused (what the node and clpsi say to a sign-in then is
+     TOLD, not held); confirmed by her partner, the old owner key is
+     refused and the new one taken;
+ 11. A KEY NO RECORD HOLDS, TAKEN: dan's auth service takes every claim
+     (auth-any). The key of step 1, with the same id, signs in as dan and
+     has a transaction applied: the code that id names is run and says yes.
+     It proves nothing about who dan is;
+ 12. clpsi's own log says of every claim made in steps 1 to 11 where its
      checker was taken from: the place of the account's record the key
-     stands at, or that no record holds the key (step 1's key, which is no
-     account's). The line has no key and no checker.
+     stands at, or that no record holds the key. The line has no key and no
+     checker.
+
+NOT SHOWN: a PRIOR owner key (a record has one only when a change of the
+owner key took effect unconfirmed, after its pause of an hour at least);
+evidence claims; a checker account whose code was replaced.
 
 What a plugin is handed is clpsi's to say and nobody else's: steps 3 and 4
 read it from the line clpsi writes in its log for every applied transaction
 (driver.rs, `OwnActions::said`), which has lengths and no answer's value.
+
+THE PLANTED FAULTS. The lines of steps 6 to 12 that a find would turn on (an
+id beside a key, the place a claim's checker was taken from, the token a
+screen lists) are held by `Walk.hold`, each with a planted fault: a wrong
+expectation. CLPSI_WALK_PLANTS=1 holds that too, in the same comparison at
+the same line, which must then turn red; the walk says so of each and goes
+on. Such a walk ends well only if every planted fault turned its line red.
 
 THE NODE IS A TEST-MODE NODE (--insecure-test-mode: its vault is open with no
 passkey and its socket is its admin) and listens on its unix socket ONLY: no
@@ -65,14 +114,18 @@ Environment:
                     own     [the build folder's rust/release/clpsi]
   CLPSI_WALK_LOG    a file that does not exist yet: every line printed is
                     written there too                             [no file]
+  CLPSI_WALK_PLANTS 1: the planted faults are held too (see above)   [not]
 
 What it leaves: nothing. The run folder (mkdtemp under /tmp) holds the chain,
 the vault's home and the HOME every child is given; the node is ended by the
 handle it was started with, the vault by `clpsi vault stop`, and the folder
 is removed after the node has ended. Nothing of the home of whoever runs it
-is read or written. Exit 0: all six shown. Exit 1: one was not; the last
-lines say which, with the words that were given.
+is read or written. Exit 0: all twelve shown (with the planted faults: and
+each of them red). Exit 1: one was not; the last lines say which, with the
+words that were given.
 """
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -113,6 +166,20 @@ TOKEN = 'query { token(tokenId: %d) { issuer precision } }'
 # bytes each. (Where it was handed none the line ends otherwise, with what the node's reply looked like.)
 HANDED = re.compile(r"transaction [0-9a-f]{64}: applied in block (\d+)\. Actions pushed: (\d+); the submitting plugin's own: "
                     r"\[([0-9, ]*)\]; answers handed to it: (\d+), of \[([0-9, ]*)\] bytes$")
+# The planted faults are held too (`Walk.hold`).
+PLANTS = os.environ.get('CLPSI_WALK_PLANTS') == '1'
+# What `say` never writes: the text of a private key the walk made for itself.
+SECRETS = []
+# An account's record as far as a change of its keys shows in it. Asked by the walk only to see THAT a change it sent is
+# what the node answers from now; its answer is never printed.
+CHANGE = 'query { account(name: "%s") { owner { checker key seq } active { checker key seq } pending { pauseSeconds } } }'
+# What an account's record says of a change that waits, of its partner and of prior owner keys: told, never held.
+STATE = 'query { account(name: "%s") { state partner pending { owner { checker } active { checker } } priorOwners { checker } } }'
+# The wallet's own word, on its view, for a subscription that was answered and is open (packages/user/Tokens/client-plugin,
+# `show::liveness`); the number of the head block follows.
+LIVE = 'Live · head block'
+# clpsi's sentence for an applied `accept_token` names the token (step 5): the name the wallet's view must list in step 6.
+ACCEPTED = re.compile(r'You accepted ([^\s:"]+):')
 
 
 class Failed(Exception):
@@ -120,10 +187,35 @@ class Failed(Exception):
 
 
 def say(text=''):
+    for secret in SECRETS:
+        text = text.replace(secret, '(a private key the walk made: not shown)')
     print(text, flush=True)
     if LOG:
-        with open(LOG, 'a') as file:
+        with open(LOG, 'a', encoding='utf-8') as file:
             file.write(text + '\n')
+
+
+def spki_hex(pem):
+    """A public key's DER (SubjectPublicKeyInfo) as hex, which is how an action's JSON writes a key."""
+    return base64.b64decode(''.join(line for line in pem.strip().splitlines() if not line.startswith('-----'))).hex()
+
+
+def wif_key():
+    """A NEW secp256k1 private key from the system's random source, as the text wallets write one (WIF, compressed:
+    base58 with its check), which is what the tool and `clpsi key import` read from a file."""
+    payload = b'\x80' + secrets.token_bytes(32) + b'\x01'
+    data = payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+    number, text = int.from_bytes(data, 'big'), ''
+    while number:
+        number, digit = divmod(number, 58)
+        text = digits[digit] + text
+    return text
+
+
+def lists(screen, name):
+    """Whether a screen shows `name` as a word of its own (the bar's `clpsi` and the network's name are no such word)."""
+    return re.search(r'(?<![\w-])%s(?![\w-])' % re.escape(name), screen) is not None
 
 
 def said(result):
@@ -157,8 +249,15 @@ class Walk:
                     'CLPSI_HOME': self.home, 'CLPSI_PASSPHRASE': 'not a secret: a walk', 'CLPSI_PASSPHRASE_STORE': 'file',
                     'CLPSI_PRIVATE': '1', 'CLPSI_LOG': self.home + '/dev.log', 'PSINODE_RS_PREFIX': BUILD,
                     'PSIBASE_ADMIN_ENROLL_PASSWORD': secrets.token_hex(12)}
-        # For step 6: each signing of the walk, the line the walk expects of it in clpsi's log, and the lines there are.
+        # For step 12: each signing of the walk, the line the walk expects of it in clpsi's log, the lines there are, the
+        # planted fault of that expectation if it has one, and whether there must be a line at all.
         self.claimed = []
+        # Each planted fault that was held (CLPSI_WALK_PLANTS=1): which line, and whether it turned red.
+        self.planted = []
+        # carol's owner key, made by the walk for this run (step 8): the one file here that holds a private key.
+        self.owner_file = run + '/carol-owner.wif'
+        # The keys the vault made for carol, each as an action's JSON writes it.
+        self.keys = {}
         self.node_log = open(run + '/node.log', 'wb')
         self.node = subprocess.Popen([NODE, self.chain, '--producer', 'prod', '--host', HOST, '--listen', self.socket,
                                       '--insecure-test-mode'], env=self.env, stdin=subprocess.DEVNULL,
@@ -166,7 +265,8 @@ class Walk:
 
     def command(self, words, stdin, seconds):
         how = {'input': stdin} if stdin is not None else {'stdin': subprocess.DEVNULL}
-        return subprocess.run(words, env=self.env, capture_output=True, text=True, timeout=seconds, **how)
+        # (A screen has characters that are not ASCII: read as what they are, whatever the locale of whoever runs the walk.)
+        return subprocess.run(words, env=self.env, capture_output=True, encoding='utf-8', errors='replace', timeout=seconds, **how)
 
     def tool(self, *args, stdin=None):
         return self.command([PSIBASE, *args, '-a', 'http://%s/' % HOST, '--proxy', 'unix:' + self.socket], stdin, 600)
@@ -174,11 +274,11 @@ class Walk:
     def clpsi(self, *args, stdin=None):
         return self.command([CLPSI, '-a', 'http://%s/' % HOST, '--proxy', 'unix:' + self.socket, *args], stdin, 180)
 
-    def must(self, result, what):
+    def must(self, result, what, told='  set up: '):
         """A step of the setup: its output, or its own words where it failed."""
         if result.returncode != 0:
             raise Failed('%s: exit %d: %s' % (what, result.returncode, (result.stderr or result.stdout).strip()[-800:]))
-        say('  set up: ' + what)
+        say(told + what)
         return result.stdout
 
     def ask(self, service, method, path, body=None, headers=None):
@@ -251,13 +351,145 @@ class Walk:
             lines = []
         return [line for line in lines if CLAIM in line]
 
-    def signing(self, what, expected, *args):
+    def signing(self, what, expected, *args, fault=None):
         """A clpsi command that signs for an account. The lines clpsi's log gained while it ran, of where a claim's
-        checker was taken from, are kept with the line the walk expects there: step 6 shows and checks them."""
+        checker was taken from, are kept with the line the walk expects there: step 12 shows and checks them.
+        `fault`: the planted fault of that expectation (another line, which the log must not have there)."""
         before = len(self.claims())
         result = self.clpsi(*args)
-        self.claimed.append((what, expected, self.claims()[before:]))
+        self.claimed.append((what, expected, self.claims()[before:], fault, True))
         return result
+
+    def hold(self, what, found, wanted, fault, holds=lambda found, expected: found == expected):
+        """HELD: `found` is what is `wanted`, or the walk ends here, with both. `fault` is the planted fault of this
+        line: a wrong expectation. A walk started with CLPSI_WALK_PLANTS=1 holds it too, in the same comparison at
+        this line, which must turn red on it: that is said and counted, and the walk goes on (the chain is as it
+        should be). A fault this line takes for right is said and counted too: the line would hold nothing."""
+        if not holds(found, wanted):
+            raise Failed('%s: found %s, where %s is held' % (what, found, wanted))
+        if PLANTS:
+            red = not holds(found, fault)
+            self.planted.append((what, red))
+            say('   PLANTED FAULT, %s: %s held in place of %s: %s' % (what, fault, wanted, 'RED at this line, as it must be' if red
+                                                                    else 'NOT RED: THIS LINE HOLDS NOTHING'))
+
+    def opened(self, size, keys, *app):
+        """`clpsi open [app] --headless`: the full-screen terminal with nobody at it, `keys` its script (rust/clpsi
+        README). With what it wrote: the lines its log gained of where a claim's checker was taken from (a session
+        that opens asks the node once whether it still takes the key of whoever is signed in: driver.rs, `check_key`)."""
+        before = len(self.claims())
+        result = self.clpsi('open', *app, '--headless', '--size', size, '--keys', keys)
+        return result, self.claims()[before:]
+
+    def session_token(self, account):
+        """The token of the sign-in clpsi just made (it keeps it in the scratch home's session.json; it is not printed)."""
+        with open(self.home + '/session.json') as file:
+            token = json.load(file).get('token')
+        if not token:
+            raise Failed('clpsi kept no token of the sign-in as ' + account)
+        return token
+
+    def taken(self, what, expected, account, *key, fault=None):
+        """`clpsi login <account> [--key <name>]`, which the node must TAKE: the token of that sign-in."""
+        signed = self.signing(what, expected, 'login', account, *key, fault=fault)
+        say('   %s: clpsi login %s: exit %d' % (what, ' '.join((account,) + key), signed.returncode))
+        said(signed)
+        if signed.returncode != 0 or 'signed in as ' + account not in signed.stdout + signed.stderr:
+            raise Failed(what + ' was not taken')
+        return self.session_token(account)
+
+    def refused(self, what, expected, account, *key, fault=None):
+        """`clpsi login <account> [--key <name>]`, which the node must REFUSE."""
+        result = self.signing(what, expected, 'login', account, *key, fault=fault)
+        say('   %s: clpsi login %s: exit %d' % (what, ' '.join((account,) + key), result.returncode))
+        said(result)
+        if result.returncode == 0:
+            raise Failed(what + ' was TAKEN')
+        return result
+
+    def applied(self, what, expected, method, data, fault=None):
+        """One transaction through the tokens plugin by whoever is signed in, which must be applied: clpsi's own
+        words for it ("applied in block N")."""
+        called = self.signing(what, expected, 'call', 'tokens', method, json.dumps(data), '--yes', fault=fault)
+        say('   %s: clpsi call tokens %s %s --yes: exit %d' % (what, method, json.dumps(data), called.returncode))
+        said(called)
+        applied = [line for line in called.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
+        if called.returncode != 0 or not applied:
+            raise Failed(what + ' was not applied')
+        return applied[-1][len('clpsi: '):]
+
+    def balance_made(self, token, account, before):
+        """The balance row a transaction of `account` made, asked of the node by the walk itself with the account's token."""
+        after = self.until('the node showed what the transaction of %s changed' % account,
+                           lambda: [now for now in [self.balance(token, account)] if now != before], 30)[0]
+        say('   after, the node says of that balance, asked by the walk itself: ' + after)
+        if '"amount"' not in after:
+            raise Failed('the node does not show the balance the transaction of %s makes: %s' % (account, after))
+
+    def fuel(self, account):
+        fuel = [{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
+                 'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
+                          'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 31, 'tag': '0'},
+                          'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}]
+        self.must(self.tool('push', '-', stdin=json.dumps(fuel)), 'fuel for %s, from the treasury' % account)
+
+    def vault_key(self, name):
+        """A P-256 key made in the scratch vault under `name`: kept as an action's JSON writes it, its public text in
+        a file of the run folder (the path)."""
+        public = self.must(self.clpsi('key', 'generate', name), 'a key `%s` made in the vault' % name)
+        with open(self.run + '/' + name + '.pub', 'w') as file:
+            file.write(public.strip() + '\n')
+        self.keys[name] = spki_hex(public)
+        return self.run + '/' + name + '.pub'
+
+    def spec(self, name, verifier=None):
+        """A key of `self.keys` as auth-sig takes one: with the checker it is to be stored with (none: its type's default)."""
+        return {'key': self.keys[name], 'seq': 0, 'verifier': verifier}
+
+    def changes(self, account):
+        """The node's answer to CHANGE for `account`, asked by the walk itself as nobody: never printed."""
+        status, body = self.ask('auth-sig', 'POST', '/graphql', body=(CHANGE % account).encode(), headers={'Content-Type': 'application/graphql'})
+        return '%d %s' % (status, body.decode(errors='replace').strip())
+
+    def state(self, account):
+        """The node's answer to STATE for `account`, asked by the walk itself as nobody."""
+        status, body = self.ask('auth-sig', 'POST', '/graphql', body=(STATE % account).encode(), headers={'Content-Type': 'application/graphql'})
+        return '%d %s' % (status, body.decode(errors='replace').strip())
+
+    def record_change(self, what, sender, method, data, signed_by=None):
+        """One action of auth-sig that changes carol's record, sent WITH THE TOOL (the terminal has no command that
+        changes a key): signed by the key in the file `signed_by`, or sent as an account that needs none. It
+        returns once the node answers a question about her record otherwise than before."""
+        before = self.changes('carol')
+        if not before.startswith('200 ') or '"errors"' in before:
+            raise Failed('the node does not answer the walk\'s question about carol\'s record: ' + before)
+        action = [{'sender': sender, 'service': 'auth-sig', 'method': method, 'data': data}]
+        signer = ['-s', signed_by] if signed_by else []
+        self.must(self.tool('push', *signer, '-', stdin=json.dumps(action)), what, '   the tool: ')
+        self.until('the node answered from carol\'s changed record', lambda: self.changes('carol') != before, 30)
+
+    def free_token(self):
+        """The number the next token gets: the first the node says is no token's yet (asked by the walk itself)."""
+        number, answer = 0, ''
+        while '"token":null' not in answer.replace(' ', ''):
+            number += 1
+            answer = self.token(number)
+            if not answer.startswith('200 ') or '"errors"' in answer or number > 200:
+                raise Failed('the node did not answer about token %d: %s' % (number, answer))
+        return number
+
+    def log_lines(self):
+        """Every line of clpsi's own log (the scratch home's)."""
+        try:
+            return open(self.home + '/dev.log', errors='replace').read().splitlines()
+        except OSError:
+            return []
+
+    def node_lines(self, since):
+        """The lines the node's log gained after its first `since` bytes."""
+        with open(self.run + '/node.log', 'rb') as file:
+            file.seek(since)
+            return file.read().decode(errors='replace').splitlines()
 
     def logged(self, word):
         """The lines of clpsi's own log (the scratch home's) that have `word`: the last few."""
@@ -315,11 +547,7 @@ class Walk:
             file.write(public.strip() + '\n')
         self.must(self.tool('create', '-k', 'verify-br1=' + self.run + '/bob.pub', 'bob'), 'the account bob, on the key `bob`, STORED WITH THE CHECKER verify-br1')
         for account in ('alice', 'bob'):
-            fuel = [{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
-                     'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
-                              'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 31, 'tag': '0'},
-                              'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}]
-            self.must(self.tool('push', '-', stdin=json.dumps(fuel)), 'fuel for %s, from the treasury' % account)
+            self.fuel(account)
 
         say()
         say('1. A SIGN-IN SIGNED BY A KEY THAT IS NOT THE ACCOUNT\'S: clpsi login alice --key other')
@@ -416,6 +644,7 @@ class Walk:
             say('   the node lists for %s, as `clpsi checkers` reads it, the code %s' % (name, ids[name]))
         if ids['verify-r1'] == ids['verify-br1']:
             raise Failed('the node lists one code for verify-r1 and for verify-br1: this step cannot tell their claims apart')
+        self.ids = ids
         held = dict((account, self.stored(account)) for account in ('alice', 'bob'))
         for account in ('alice', 'bob'):
             say('   the node says of %s\'s record, asked by the walk itself: %s' % (account, held[account]))
@@ -450,18 +679,209 @@ class Walk:
             raise Failed('the node does not show the balance bob\'s transaction makes: ' + after)
         say('   TAKEN AND APPLIED (%s): both claims named the checker bob\'s record holds beside his key, and the node' % applied[-1][len('clpsi: '):])
         say('   counted them. (It counts no claim of that key that names verify-r1, the default of the key\'s type.)')
+        # The token's name, as clpsi's sentence for that transaction says it: what the wallet's view must list in step 6.
+        named = ACCEPTED.search(called.stdout)
+
+        self.roads(named.group(1) if named else None)
+        self.sign_in_screen()
+        token = self.owner_and_active()
+        self.replaced(token)
+        self.owner_replaced()
+        self.no_record_taken()
 
         say()
-        say('6. WHERE EACH CLAIM\'S CHECKER WAS TAKEN FROM, as clpsi\'s own log says it for every signing above')
-        for what, expected, lines in self.claimed:
+        say('12. WHERE EACH CLAIM\'S CHECKER WAS TAKEN FROM, as clpsi\'s own log says it for every signing above')
+        for what, expected, lines, fault, needed in self.claimed:
             for line in lines:
                 say('      clpsi\'s log, %s: %s' % (what, line))
-            if not lines:
+            if not lines and needed:
                 raise Failed('clpsi\'s log does not say where the checker was taken from for %s' % what)
-            if any(line != expected for line in lines):
+            if not lines:
+                say('      clpsi\'s log, %s: no line (the screen was left before that check came to its signing)' % what)
+            elif fault:
+                self.hold('clpsi\'s log of ' + what, lines, [expected] * len(lines), [fault] * len(lines))
+            elif any(line != expected for line in lines):
                 raise Failed('clpsi\'s log does not say of %s: %s' % (what, expected))
         say('   SAID for each of the %d signings, and nothing else in the line: the place of the record the key stands at;' % len(self.claimed))
-        say('   for the key that is no account\'s, that no record holds it.')
+        say('   for a key no record holds, that no record holds it.')
+
+    def roads(self, name):
+        say()
+        say('6. A QUESTION TO A SERVICE\'S /pql BY THE OTHER TWO ROADS: a plugin\'s read over http, and a subscription')
+        status, body = self.ask('tokens', 'GET', '/pql-schema')
+        say('   road 2, a read over http: the tokens service answers GET /pql-schema with %d, %d bytes, asked by the walk itself.' % (status, len(body)))
+        say('   Its queries are pql only, so every read of the tokens plugin in steps 3 to 5 was posted to its /pql by clpsi.')
+        say('   Nothing more is run for that road: those steps are it.')
+        if not name:
+            raise Failed('clpsi\'s sentence for bob\'s transaction does not name the token he accepted: step 6 has no name to look for')
+        say('   road 3, a subscription: clpsi open tokens --headless, as bob, until the wallet\'s view says `%s`' % LIVE)
+        logged, node_at = len(self.log_lines()), os.path.getsize(self.run + '/node.log')
+        opened, lines = self.opened('130x30', 'until:%s dump' % LIVE.replace(' ', '_'), 'tokens')
+        self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 6)', FROM_RECORD % ('bob', 'owner'), lines, None, False))
+        say('   exit %d' % opened.returncode)
+        screen = opened.stdout.split('----\n')[0]
+        for line in screen.splitlines():
+            if line.strip():
+                say('      screen: ' + line.rstrip())
+        for line in opened.stderr.strip().splitlines():
+            say('      err: ' + line)
+        if opened.returncode != 0 or LIVE not in screen:
+            raise Failed('the wallet\'s view did not come to say that it is live: its subscription was not answered, or is not open')
+        self.hold('the token the wallet\'s view lists for bob', screen, name, name + 'x', lists)
+        own = [line for line in self.log_lines()[logged:] if 'subscri' in line.lower() or 'event socket' in line.lower()]
+        node = [line for line in self.node_lines(node_at) if 'x-events' in line.lower() or 'subscri' in line.lower()]
+        for line in own[:5]:
+            say('      clpsi\'s log: ' + line)
+        for line in node[:5]:
+            say('      the node\'s log: ' + line)
+        if node:
+            say('   road 3: the node\'s log names the events service in %d lines while the view was open (the first are above). The' % len(node))
+            say('   subscription itself is a message on that socket; clpsi\'s log has no line for one.')
+        else:
+            say('   road 3 NOT SHOWN: neither clpsi\'s log nor the node\'s has a line that says a subscription was made.')
+        say('   HELD is the screen alone: the wallet says `%s` once its subscription was answered and is open, and it' % LIVE)
+        say('   lists %s, which bob holds since step 5.' % name)
+
+    def sign_in_screen(self):
+        say()
+        say('7. THE SIGN-IN SCREEN OF THE FULL-SCREEN TERMINAL: clpsi open --headless as bob (the landing page), `s`, and alice\'s row pressed')
+        # (A row of the screen: the name of a key of the vault in 14 columns, and what it is.)
+        row = 'alice'.ljust(14) + ' its key is in'
+        opened, lines = self.opened('110x30', 'until:another_account s until:its_key_is_in dump clickon:%s dump' % row.replace(' ', '_'))
+        hers = [line for line in lines if line.startswith(CLAIM + 'alice:')]
+        self.claimed.append(('the sign-in as alice on the sign-in screen (its trial, and the sign-in the terminal then makes)',
+                             FROM_RECORD % ('alice', 'owner'), hers, NO_RECORD % 'alice', True))
+        self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 7)', FROM_RECORD % ('bob', 'owner'),
+                             [line for line in lines if line not in hers], None, False))
+        say('   exit %d' % opened.returncode)
+        for part in opened.stdout.split('----\n'):
+            for line in part.splitlines():
+                if 'its key is in' in line or 'signed in' in line or 'Asking the network' in line:
+                    say('      screen: ' + line.strip())
+        for line in opened.stderr.strip().splitlines():
+            say('      err: ' + line)
+        who = self.clpsi('whoami')
+        said(who)
+        if opened.returncode != 0 or 'signed in as alice' not in opened.stderr or not who.stdout.startswith('alice on '):
+            for line in opened.stdout.splitlines():
+                if line.strip():
+                    say('      screen: ' + line.rstrip())
+            raise Failed('the sign-in as alice on the sign-in screen was not taken')
+        say('   TAKEN on the screen: this home is signed in as alice now. clpsi made %d claims for her on the way (step 12 has' % len(hers))
+        say('   their lines): the screen\'s trial sign-in, which keeps no token, and the sign-in itself.')
+
+    def owner_and_active(self):
+        say()
+        say('8. AN ACCOUNT WHOSE ACTIVE KEY IS ANOTHER THAN ITS OWNER KEY: carol (owner: secp256k1; active: P-256, stored with verify-br1)')
+        # Her owner key: new at every run, from the system's random source. Its text is in ONE file of the run folder,
+        # which only its owner reads and which goes with the folder; `say` writes it nowhere.
+        SECRETS.append(wif_key())
+        with os.fdopen(os.open(self.owner_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as file:
+            file.write(SECRETS[-1] + '\n')
+        public = self.must(self.clpsi('key', 'import', self.owner_file, '--name', 'carol'),
+                           'a secp256k1 key the walk made for this run, taken into the vault as `carol`', '   ')
+        with open(self.run + '/carol.pub', 'w') as file:
+            file.write(public.strip() + '\n')
+        self.must(self.tool('create', '-k', self.run + '/carol.pub', 'carol'),
+                  'the account carol, on that key as owner and as active; her partner is the tool\'s sender (root)', '   the tool: ')
+        self.fuel('carol')
+        self.vault_key('carol-act')
+        ids = self.ids
+        ids['verify-k1'] = self.checker('verify-k1')
+        say('   the node lists for verify-k1, as `clpsi checkers` reads it, the code %s' % ids['verify-k1'])
+        if len(set(ids.values())) != 3:
+            raise Failed('the node lists one code for two of verify-k1, verify-r1 and verify-br1: this step cannot tell their claims apart')
+        self.record_change('carol\'s active key set to the key `carol-act`, STORED WITH THE CHECKER verify-br1 (auth-sig setActive, signed by her owner key)',
+                           'carol', 'setActive', {'active': self.spec('carol-act', 'verify-br1')}, self.owner_file)
+        record = self.stored('carol')
+        say('   the node says of carol\'s record, asked by the walk itself: ' + record)
+        self.hold('the ids carol\'s record holds beside her owner key and beside her active key', self.beside(record),
+                  [ids['verify-k1'], ids['verify-br1']], [ids['verify-k1'], ids['verify-r1']])
+        token = self.taken('the sign-in as carol under her active key', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act',
+                           fault=FROM_RECORD % ('carol', 'owner'))
+        before = self.balance(token, 'carol')
+        if 'permission denied' in before or '"address":null' not in before.replace(' ', ''):
+            raise Failed('the node does not answer the token of the sign-in as carol: ' + before)
+        block = self.applied('carol\'s transaction under her active key (accept_token)', FROM_RECORD % ('carol', 'active'),
+                             'accept_token', {'token': 1}, fault=FROM_RECORD % ('carol', 'owner'))
+        self.balance_made(token, 'carol', before)
+        token = self.taken('the sign-in as carol under her owner key (a secp256k1 signature by the vault)', FROM_RECORD % ('carol', 'owner'),
+                           'carol', fault=FROM_RECORD % ('carol', 'active'))
+        say('   TAKEN under each key, and the transaction under the active key APPLIED (%s): the node counts a claim only with' % block)
+        say('   the id its record holds beside THAT key, and the two places hold different ids.')
+        return token
+
+    def replaced(self, token):
+        ids = self.ids
+        say()
+        say('9. A KEY\'S CHECKER REPLACED, THEN THE KEY: the record is read again at every signing, not remembered')
+        self.record_change('THE SAME active key, stored with the default checker of its type now (auth-sig setActive, signed by her owner key)',
+                           'carol', 'setActive', {'active': self.spec('carol-act')}, self.owner_file)
+        say('   the node says to the token of the sign-in BEFORE that change, asked by the walk itself for carol\'s balance: ' + self.balance(token, 'carol'))
+        record = self.stored('carol')
+        say('   the node says of carol\'s record, asked by the walk itself: ' + record)
+        self.hold('the ids carol\'s record holds after the checker of her active key was replaced', self.beside(record),
+                  [ids['verify-k1'], ids['verify-r1']], [ids['verify-k1'], ids['verify-br1']])
+        self.taken('the sign-in as carol under the same active key, its checker replaced', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act',
+                   fault=FROM_RECORD % ('carol', 'owner'))
+        number = self.free_token()
+        block = self.applied('carol\'s transaction after that change (create)', FROM_RECORD % ('carol', 'active'),
+                             'create', {'precision': 4, 'max_issued': '1000'}, fault=FROM_RECORD % ('carol', 'owner'))
+        there = self.until('the node showed the token', lambda: [now for now in [self.token(number)] if '"token":null' not in now.replace(' ', '')], 30)[0]
+        say('   after, the node says of token %d, asked by the walk itself: %s' % (number, there))
+        if '"issuer":"carol"' not in there.replace(' ', ''):
+            raise Failed('the node does not show a token of carol\'s at that number: ' + there)
+        say('   TAKEN AND APPLIED (%s) with the id the record holds NOW: the same key, and the claims of step 8 named another.' % block)
+        self.vault_key('carol-act2')
+        self.record_change('ANOTHER active key: `carol-act2`, stored with the default checker of its type (auth-sig setActive, signed by her owner key)',
+                           'carol', 'setActive', {'active': self.spec('carol-act2')}, self.owner_file)
+        self.refused('the sign-in as carol under the active key that was replaced', NO_RECORD % 'carol', 'carol', '--key', 'carol-act',
+                     fault=FROM_RECORD % ('carol', 'active'))
+        self.taken('the sign-in as carol under her new active key', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act2',
+                   fault=NO_RECORD % 'carol')
+        say('   REFUSED under the key that was replaced (no record holds it now), TAKEN under the one that replaced it.')
+
+    def owner_replaced(self):
+        ids = self.ids
+        say()
+        say('10. THE OWNER KEY REPLACED: requested by the owner key, it WAITS (the account is paused); then her partner confirms it')
+        self.vault_key('carol-own2')
+        self.record_change('a change of carol\'s owner key to `carol-own2` REQUESTED (auth-sig requestOwnerChange, signed by her owner key)',
+                           'carol', 'requestOwnerChange', {'owner': self.spec('carol-own2'), 'active': self.spec('carol-act2')}, self.owner_file)
+        say('   while the change waits, the node says of carol, asked by the walk itself: ' + self.state('carol'))
+        waits = self.signing('the sign-in as carol under her owner key while the change of it waits', FROM_RECORD % ('carol', 'owner'), 'login', 'carol')
+        say('   clpsi login carol, while the change waits: exit %d' % waits.returncode)
+        said(waits)
+        say('   TOLD, NOT HELD: the node %s that sign-in; the words above are clpsi\'s for it.' % ('REFUSED' if waits.returncode else 'TOOK'))
+        self.record_change('the change CONFIRMED by carol\'s partner (auth-sig confirm, sent as root)', 'root', 'confirm', {'account': 'carol'})
+        say('   after, the node says of carol, asked by the walk itself: ' + self.state('carol'))
+        record = self.stored('carol')
+        say('   and of her record: ' + record)
+        self.hold('the ids carol\'s record holds after her owner key was replaced', self.beside(record),
+                  [ids['verify-r1'], ids['verify-r1']], [ids['verify-k1'], ids['verify-r1']])
+        self.refused('the sign-in as carol under the owner key that was replaced', NO_RECORD % 'carol', 'carol',
+                     fault=FROM_RECORD % ('carol', 'owner'))
+        self.taken('the sign-in as carol under her new owner key', FROM_RECORD % ('carol', 'owner'), 'carol', '--key', 'carol-own2',
+                   fault=FROM_RECORD % ('carol', 'active'))
+        say('   REFUSED under the owner key that was replaced (no record holds it: a confirmed change leaves no prior owner),')
+        say('   TAKEN under the one that replaced it.')
+
+    def no_record_taken(self):
+        say()
+        say('11. A KEY NO RECORD HOLDS, TAKEN: dan\'s auth service takes every claim (auth-any); clpsi login dan --key other')
+        self.must(self.tool('create', '-i', 'dan'), 'the account dan, on auth-any: no key is its own', '   the tool: ')
+        self.fuel('dan')
+        token = self.taken('the sign-in as dan under the key `other`', NO_RECORD % 'dan', 'dan', '--key', 'other', fault=FROM_RECORD % ('dan', 'owner'))
+        before = self.balance(token, 'dan')
+        say('   the walk itself asks the node for dan\'s balance of token 1, with the token of this sign-in: ' + before)
+        if 'permission denied' in before or '"address":null' not in before.replace(' ', ''):
+            raise Failed('the node does not answer the token of the sign-in as dan')
+        block = self.applied('dan\'s transaction under the key `other` (accept_token)', NO_RECORD % 'dan', 'accept_token', {'token': 1},
+                             fault=FROM_RECORD % ('dan', 'owner'))
+        self.balance_made(token, 'dan', before)
+        say('   TAKEN AND APPLIED (%s): the key and the id step 1 was refused with for alice. No record holds the key, so its' % block)
+        say('   claim names the code the node\'s list gives for the key\'s type; the node ran that code and it said yes. It proves')
+        say('   nothing about who dan is: his auth service takes every claim.')
 
     def vault_gone(self, seconds=10):
         """The vault process of the scratch home, asked to stop: whether the pid it wrote for itself is gone."""
@@ -482,7 +902,12 @@ class Walk:
         return True
 
     def end(self):
-        """The vault asked to stop, the node ended by its handle and waited for; only then the folder goes."""
+        """The vault asked to stop, the node ended by its handle and waited for; only then the folder goes. The file
+        with the private key the walk made goes first, and whatever becomes of the folder."""
+        try:
+            os.remove(self.owner_file)
+        except FileNotFoundError:
+            pass
         gone = self.vault_gone()
         self.node.terminate()
         try:
@@ -545,8 +970,21 @@ def main():
     else:
         say('RESULT: the sign-in under another key was refused; the sign-in was taken; one transaction was applied and is on the chain;')
         say('the plugin was handed what its own actions answered, read from the node\'s replies: nothing, and a value; an account')
-        say('whose key is stored with another checker than its type\'s default signed in and had a transaction applied; clpsi\'s')
-        say('log says of every claim where its checker was taken from.')
+        say('whose key is stored with another checker than its type\'s default signed in and had a transaction applied; the wallet\'s')
+        say('view came to be live; the sign-in screen signed in; an account signed under its active key and under its owner key,')
+        say('each claim with the id of its own place; a replaced checker and replaced keys were followed at the next signing; a key')
+        say('no record holds was taken for an account that takes every claim; clpsi\'s log says of every claim where its checker')
+        say('was taken from.')
+    if PLANTS:
+        # A walk with the planted faults in: it ends well only if each of them turned its line red.
+        say()
+        say('THE PLANTED FAULTS: %d were held, each in place of what is right, at its own line:' % len(walk.planted))
+        for what, red in walk.planted:
+            say('   %s: %s' % ('RED    ' if red else 'NOT RED', what))
+        if failed or not walk.planted or not all(red for _, red in walk.planted):
+            say('NOT EVERY PLANTED FAULT WAS REACHED AND RED: see above.')
+            return 1
+        say('EVERY PLANTED FAULT TURNED ITS LINE RED.')
     return 0 if not failed and gone else 1
 
 
