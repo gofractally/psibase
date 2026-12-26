@@ -6,9 +6,16 @@
 //!   vector file `doc/consensus/vectors/checkers.json`, which every reader
 //!   of those bytes is held to.
 //! - An account's stored keys are read from `auth-sig`'s query service by
-//!   pql. No chain answers that yet, so the service is played here by
-//!   psio's own engine over a record of the form the rule gives, and the
-//!   answer's bytes are pinned.
+//!   pql. What that service answers, byte for byte, is the pair `narrow`
+//!   of each case of
+//!   `packages/system/AuthSig/test/vectors/record-pql.json`, written by
+//!   the service's own test from the running service; the reader is held
+//!   to those bytes in `tests/stored_keys_vector.rs`, not here. HERE the
+//!   service is played by psio's own engine over a record of the form the
+//!   rule gives, and that answer's bytes are pinned: for what that file
+//!   has no case of (a service that answers a key's checker in another
+//!   form, an id that is not 8 bytes or names no code, an answer that is
+//!   not the record).
 //! - A signer is GIVEN the id: the claim it signs for names that id.
 #![cfg(not(target_family = "wasm"))]
 

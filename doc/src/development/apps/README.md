@@ -290,6 +290,9 @@ bindings::export!(MyAppPlugin with_types_in bindings);
 **Writing.** `Wrapper::add_to_tx().action(args)` packs the arguments and adds the action to the call's transaction. It does not send anything; the transaction goes when the call returns. The sender is the logged-in user.
 
 **Reading.** `host::server::post_graphql_get_json(query)` posts to the plugin's **own** service with the user's session attached, and returns the JSON text. Parse it into local `serde` structs (`#[serde(rename_all = "camelCase")]`); see `Escrow/plugin/src/logic.rs`. A plugin cannot reach any other address.
+A plugin that holds a prepared query (pql) sends its bytes with the http plugin's `post-pql`
+(`host:http/api`) instead: they go to `/pql` of the same service, the session attached, and the
+answer comes back as bytes, not JSON text.
 
 **Trust levels.** Every exported function carries `#[psibase_plugin::authorized(Level)]`:
 

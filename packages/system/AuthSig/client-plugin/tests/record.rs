@@ -7,18 +7,30 @@
 //! the query service's own test wrote from the running service
 //! (packages/system/AuthSig/test/vectors/record-pql.json: the file itself,
 //! no copy of its cases), and checks that what it was asked is, byte for
-//! byte, the file's `request`. What the plugin then tells a screen is
-//! compared with the file's plain members.
+//! byte, the file's request: the one of the pair `prepared` of a case,
+//! where the account is the query's parameter. What the plugin then tells
+//! a screen is compared with the file's plain members.
+//!
+//! A PARTNER'S TWO LISTS (`partner_of`, `waiting`), with the same played
+//! host: it answers the pages the file has for a case (`recovery.lists`),
+//! in their order, and what it was asked is held to the crate's own maker
+//! run beside the plugin, page after page. (The plugin asks
+//! `auth_sig_record::PAGE` accounts to a page and the file's cases were
+//! asked 10, 2 and 1, so its requests are not bytes of the file: the size
+//! is one parameter of the prepared query, and the maker is held to the
+//! file by the crate's own test.)
 //!
 //! The bytes themselves have one maker and one reader, the crate
 //! `auth-sig-record`, held to the same file by its own tests. What is held
-//! here is the plugin's part: that it asks that request and nothing else
-//! of the service, and what it makes of the record and of each refusal.
+//! here is the plugin's part: that it asks those requests and nothing else
+//! of the service, that it reads a list to its end, and what it makes of
+//! the records and of each refusal.
 
 use auth_sig_client_plugin::__dispatcher as plugin;
 use auth_sig_client_plugin::api::api::args as method;
 use auth_sig_client_plugin::api::{KeyInfo, Pending, Status};
 use auth_sig_client_plugin::ending;
+use auth_sig_record::{List, Listing};
 use psibase_client_plugin::envelope::{ERROR, HOST, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as played;
@@ -78,7 +90,8 @@ fn checkers() -> Vec<u8> {
         .collect()
 }
 
-/// What the played host says to the plugin's query.
+/// What the played host says to a query of the plugin.
+#[derive(Clone, Copy)]
 enum Service<'a> {
     /// The service's answer, as the host hands it over.
     Answers(&'a [u8]),
@@ -95,7 +108,7 @@ enum Asked {
 }
 
 /// One call of the plugin's method `method` by its own view, `user` signed
-/// in, the host answering a query as `service` says and the list of
+/// in, the host answering every query as `service` says and the list of
 /// checkers as it is above. The answer, and what the host was asked.
 fn call(
     user: &str,
@@ -103,12 +116,24 @@ fn call(
     body: Vec<u8>,
     service: Service,
 ) -> (Result<Vec<u8>, Error>, Vec<Asked>) {
+    call_in_turn(user, method, body, &[service])
+}
+
+/// The same, the host answering the plugin's queries in turn as `turns`
+/// say, the last of them for every query after it too.
+fn call_in_turn(
+    user: &str,
+    method: &str,
+    body: Vec<u8>,
+    turns: &[Service],
+) -> (Result<Vec<u8>, Error>, Vec<Asked>) {
     played::reset();
     played::login(plugin, user, "auth-sig", "c0ffee");
     played::sent();
     played::request(plugin, "auth-sig/view", 7, method, body);
     let mut asked = Vec::new();
-    for _ in 0..10 {
+    let mut queries = 0;
+    for _ in 0..20 {
         for envelope in played::sent() {
             if envelope.in_reply_to == Some(7) {
                 let answer = match envelope.method.as_str() {
@@ -127,7 +152,9 @@ fn call(
                         content_type: query.request.content_type,
                         body: query.request.body,
                     });
-                    match service {
+                    let turn = turns[queries.min(turns.len() - 1)];
+                    queries += 1;
+                    match turn {
                         Service::Answers(bytes) => played::reply(
                             plugin,
                             envelope.request,
@@ -165,12 +192,12 @@ fn status(user: &str, account: &str, service: Service) -> (Result<Status, Error>
     )
 }
 
-/// The one query the plugin may ask for `case`: the file's `request`, as a
-/// compiled query.
+/// The one query the plugin may ask for `case`: the `request` of the file's
+/// pair `prepared`, as a compiled query.
 fn the_request(case: &Value) -> Asked {
     Asked::Query {
         content_type: host::PQL.to_string(),
-        body: unhex(text(case, "request")),
+        body: unhex(text(member(case, "prepared"), "request")),
     }
 }
 
@@ -207,6 +234,14 @@ fn told(case: &Value) -> Status {
             ..Status::default()
         };
     }
+    // Not asked with one account's record: not read, which is not 0.
+    told_of(account, record, None)
+}
+
+/// What a screen is told of `record`, a record of the file in its plain
+/// members, under the name `account`. `sets`: how many sets of new keys
+/// were read with it; none: they were not read.
+fn told_of(account: String, record: &Value, sets: Option<u32>) -> Status {
     let name = |of: &Value, member_name: &str| {
         member(of, member_name)
             .as_str()
@@ -234,7 +269,7 @@ fn told(case: &Value) -> Status {
             freeze_seconds: seconds(pending, "freezeSeconds"),
             requested: text(pending, "requested").to_string(),
         }),
-        recovery_requests: 0,
+        recovery_requests: sets,
     }
 }
 
@@ -426,23 +461,332 @@ fn what_is_no_record_fails_the_read_in_words() {
     );
 }
 
-/// THE FAULT THIS CATCHES: a partner's lists answered from bytes nobody
-/// holds a reader to. The vector has no case of them yet, so the two reads
-/// are refused in words and the service is asked nothing.
+// -------------------------------------------------------- a partner's lists
+
+fn recovery() -> Value {
+    let file: Value = serde_json::from_str(VECTOR).expect("the vector file is JSON");
+    member(&file, "recovery").clone()
+}
+
+/// The cases of the file for the list `field` answers.
+fn list_cases(field: &str) -> Vec<Value> {
+    member(&recovery(), "lists")
+        .as_array()
+        .expect("`lists`")
+        .iter()
+        .find(|part| part["field"] == field)
+        .unwrap_or_else(|| panic!("the file has no list `{field}`"))["cases"]
+        .as_array()
+        .expect("`cases`")
+        .clone()
+}
+
+/// The whole bodies of the answers to the pages of `case`, in order.
+fn pages_of(case: &Value) -> Vec<Vec<u8>> {
+    member(case, "pages")
+        .as_array()
+        .expect("`pages`")
+        .iter()
+        .map(|page| unhex(text(page, "answer")))
+        .collect()
+}
+
+/// The names of the accounts a case of a list has, in its order.
+fn accounts_of(case: &Value) -> Vec<String> {
+    member(case, "accounts")
+        .as_array()
+        .expect("`accounts`")
+        .iter()
+        .map(|account| account.as_str().expect("a name").to_string())
+        .collect()
+}
+
+/// What a screen is told of an account of the file's `recovery.records`
+/// as one that waits: its record, and HOW MANY sets of new keys the file
+/// stores for it (read with it, so a number: 0 where none waits).
+fn told_waiting(account: &str) -> Status {
+    let recovery = recovery();
+    let held = member(&recovery, "records")
+        .as_array()
+        .expect("`records`")
+        .iter()
+        .find(|held| held["record"]["account"] == account)
+        .unwrap_or_else(|| panic!("the file stores no `{account}`"));
+    let sets = member(held, "recoveryRequests")
+        .as_array()
+        .expect("`recoveryRequests`")
+        .len();
+    told_of(
+        account.to_string(),
+        member(held, "record"),
+        Some(u32::try_from(sets).expect("32 bits")),
+    )
+}
+
+/// What the crate's own maker asks for the pages of `list` for `partner`,
+/// answered `answers` in turn: the maker run beside the plugin, with the
+/// plugin's size of a page.
+fn asked_by_the_maker(list: List, partner: &str, answers: &[Vec<u8>]) -> Vec<Asked> {
+    let mut page = auth_sig_record::first_page(list, number(partner), auth_sig_record::PAGE);
+    let mut asked = Vec::new();
+    for answer in answers {
+        asked.push(Asked::Query {
+            content_type: host::PQL.to_string(),
+            body: page.request().to_vec(),
+        });
+        match page.answered(answer).expect("a page of the file") {
+            Listing::More(next) => page = next,
+            Listing::Whole(_) => break,
+        }
+    }
+    asked
+}
+
+/// The plugin's two reads of a partner's lists: the method, its arguments
+/// (it has none: the partner is who is signed in) and the list it asks.
+fn lists() -> [(&'static str, Vec<u8>, List); 2] {
+    [
+        (
+            "partner_of",
+            psio::to_pssz(&method::partner_of {}),
+            List::Accounts,
+        ),
+        ("waiting", psio::to_pssz(&method::waiting {}), List::Waiting),
+    ]
+}
+
+/// THE FAULTS THIS CATCHES: a plugin that stops after the first page of a
+/// list and tells what it has (the file's case of two pages is answered
+/// page after page: two requests are wanted, and all of its accounts); one
+/// that asks a page with anything but what the one maker makes for it, or
+/// asks on after the last page, or asks one list for the other, or asks for
+/// another account than who is signed in; what is told otherwise than the
+/// file's plain members say (an account out of its order or missing, a key
+/// under another checker's name); the number of sets of new keys that wait,
+/// read with an entry, told as not read or as another number; and the list
+/// of checkers asked for where there is no key to show.
 #[test]
-fn a_partners_lists_are_refused_in_words_until_the_vector_has_them() {
-    for (method, body) in [
-        ("partner_of", psio::to_pssz(&method::partner_of {})),
-        ("waiting", psio::to_pssz(&method::waiting {})),
-    ] {
-        let (answer, asked) = call("bob", method, body, Service::Answers(&[2]));
-        let why = answer.expect_err("a list nobody read");
+fn a_partners_lists_are_read_to_their_end_and_told_as_the_vector_has_them() {
+    let mut waiting = Vec::new();
+    let mut two_pages = 0;
+    for (method, body, list) in lists() {
+        let cases = list_cases(list.field());
+        assert_eq!(cases.len(), 3, "{method}");
+        for case in &cases {
+            let said = text(case, "name");
+            let partner = text(case, "partner");
+            let answers = pages_of(case);
+            let accounts = accounts_of(case);
+            let turns: Vec<Service> = answers
+                .iter()
+                .map(|answer| Service::Answers(answer))
+                // After the last page of the file nothing is to be asked:
+                // a query beyond it fails the read.
+                .chain([Service::Fails("host: asked on after the last page")])
+                .collect();
+            let (answer, asked) = call_in_turn(partner, method, body.clone(), &turns);
+            let answer = answer.unwrap_or_else(|why| panic!("{said}: {why}"));
+
+            let mut expected = asked_by_the_maker(list, partner, &answers);
+            assert_eq!(expected.len(), answers.len(), "{said}");
+            // A later page is asked from where the one before it ended: no
+            // request of a read is asked twice.
+            for (at, request) in expected.iter().enumerate() {
+                assert!(!expected[..at].contains(request), "{said}: page {at}");
+            }
+            match list {
+                List::Accounts => {
+                    let names: Vec<String> = psio::from_pssz(&answer).expect("names");
+                    assert_eq!(names, accounts, "{said}");
+                }
+                List::Waiting => {
+                    let told: Vec<Status> = psio::from_pssz(&answer).expect("statuses");
+                    let expected_told: Vec<Status> =
+                        accounts.iter().map(|name| told_waiting(name)).collect();
+                    assert_eq!(told, expected_told, "{said}");
+                    // The names of the keys' checkers, once, and only
+                    // where an account is told.
+                    if !accounts.is_empty() {
+                        expected.push(Asked::Checkers);
+                    }
+                    waiting.extend(told);
+                }
+            }
+            assert_eq!(asked, expected, "{said}");
+            if answers.len() == 2 {
+                assert!(accounts.len() > 1, "{said}");
+                two_pages += 1;
+            }
+        }
+    }
+    // What the cases are there for: of each list a read of two pages.
+    assert_eq!(two_pages, 2);
+    // And, of what waits, in so many words: grace is paused with a change
+    // of the waits pending and no set of new keys, which was read (0);
+    // frank is frozen and two sets wait. Both under the name of the
+    // account that holds their keys' code now.
+    let of = |account: &str| {
+        waiting
+            .iter()
+            .find(|told| told.account == account)
+            .unwrap_or_else(|| panic!("`{account}` waits"))
+    };
+    let grace = of("grace");
+    assert_eq!(
+        (
+            grace.state.as_str(),
+            grace.until.as_str(),
+            grace.recovery_requests
+        ),
+        ("paused", "2100-01-01T00:00:00Z", Some(0))
+    );
+    let pending = grace.pending.as_ref().expect("what is pending");
+    assert_eq!(
+        (
+            pending.kind.as_str(),
+            pending.pause_seconds,
+            pending.freeze_seconds
+        ),
+        ("delays", 172800, 1209600)
+    );
+    let frank = of("frank");
+    assert_eq!(
+        (frank.state.as_str(), frank.recovery_requests),
+        ("frozen", Some(2))
+    );
+    assert_eq!(frank.sign_in.checker_account, "verify-r1");
+    assert_eq!(frank.partner, "pat");
+    // heidi waits for nobody.
+    assert!(waiting.iter().all(|told| told.account != "heidi"));
+}
+
+/// THE FAULTS THIS CATCHES: the pages that were read told as the list when
+/// a later page could not be read (a partner would be shown some of its
+/// accounts as all of them); something that is no page told as "no
+/// account"; "you may not be told", said by the service in an answer, not
+/// told apart from the other refusals (it is the failure `not-signed-in`,
+/// in the service's own words); a failure of the host said in other words
+/// or under another kind than its own, or read for what it means; and
+/// anything asked after a refusal (the list of checkers is not).
+#[test]
+fn a_list_that_is_not_read_whole_is_not_told() {
+    const NOT_READ: &str = "the account's record cannot be read: ";
+    for (method, body, list) in lists() {
+        let two_pages = list_cases(list.field())
+            .into_iter()
+            .find(|case| pages_of(case).len() == 2)
+            .expect("a case of two pages");
+        let partner = text(&two_pages, "partner");
+        let answers = pages_of(&two_pages);
+        let first = Service::Answers(&answers[0]);
+        let refused = |turns: &[Service]| {
+            let (answer, asked) = call_in_turn(partner, method, body.clone(), turns);
+            let why = answer.expect_err("no list was read");
+            assert!(
+                asked
+                    .iter()
+                    .all(|asked| matches!(asked, Asked::Query { .. })),
+                "{method}: {asked:?}"
+            );
+            (why.kind().to_string(), why.text().to_string(), asked.len())
+        };
+        let plain = |text: String, asked: usize| (kind::PLUGIN.to_string(), text, asked);
+
+        // The second page: the host could not ask; the service has other
+        // definitions by now; the bytes are no page.
+        assert_eq!(
+            refused(&[first, Service::Fails("host: the node answered 503")]),
+            (
+                kind::HOST.to_string(),
+                "the node answered 503".to_string(),
+                2
+            ),
+            "{method}"
+        );
+        assert_eq!(
+            refused(&[first, Service::Answers(&[2])]),
+            plain(
+                format!(
+                    "{NOT_READ}the account service defines a record otherwise than this was \
+                     built for"
+                ),
+                2
+            ),
+            "{method}"
+        );
+        let (kind_said, words, asked) = refused(&[first, Service::Answers(&answers[1][..40])]);
+        assert!(
+            kind_said == kind::PLUGIN
+                && words.starts_with(&format!(
+                    "{NOT_READ}what the account service answered is no answer to the query ("
+                )),
+            "{method}: {kind_said}: {words}"
+        );
+        assert_eq!(asked, 2, "{method}");
+        // The first page again where the second was asked: its accounts
+        // are not after the ones listed before them.
+        assert_eq!(
+            refused(&[first, first]),
+            plain(
+                format!(
+                    "{NOT_READ}what the account service answered is no answer to the query (an \
+                     account it lists is not after the one listed before it)"
+                ),
+                2
+            ),
+            "{method}"
+        );
+
+        // The first page: the service refused the request, and who asks
+        // may not be told; it refused for another reason.
+        assert_eq!(
+            refused(&[Service::Answers(
+                b"\x01permission denied: only the partner is told"
+            )]),
+            (
+                kind::NOT_SIGNED_IN.to_string(),
+                "permission denied: only the partner is told".to_string(),
+                1
+            ),
+            "{method}"
+        );
+        assert_eq!(
+            refused(&[Service::Answers(b"\x01the query is too large")]),
+            plain(
+                format!("{NOT_READ}the account service refused: the query is too large"),
+                1
+            ),
+            "{method}"
+        );
+        // A host's failure is handed on as the host said it, under the
+        // host's kind, whatever its words are: nothing here reads them.
+        // (These are the words of a node that refused the request itself.)
+        let hosts = "the node refused the query (500): permission denied: the accounts of the \
+                     recovery partner 'pat' are answered to 'pat' only, signed in to auth-sig";
+        assert_eq!(
+            refused(&[Service::Fails(&format!("host: {hosts}"))]),
+            (kind::HOST.to_string(), hosts.to_string(), 1),
+            "{method}"
+        );
+        assert_eq!(
+            refused(&[Service::Fails(hosts)]),
+            plain(hosts.to_string(), 1),
+            "{method}"
+        );
+    }
+}
+
+/// THE FAULT THIS CATCHES: a list asked for nobody. With nobody signed in
+/// there is no partner to ask for: the failure is `not-signed-in` and the
+/// service is asked nothing.
+#[test]
+fn with_nobody_signed_in_no_list_is_asked() {
+    for (method, body, _) in lists() {
+        let (answer, asked) = call("", method, body, Service::Answers(&[2]));
+        let why = answer.expect_err("nobody is nobody's partner");
         assert_eq!(
             (why.kind(), why.text()),
-            (
-                kind::PLUGIN,
-                "a recovery partner's lists cannot be read by this build yet"
-            ),
+            (kind::NOT_SIGNED_IN, "sign in first"),
             "{method}"
         );
         assert!(asked.is_empty(), "{method}: {asked:?}");
