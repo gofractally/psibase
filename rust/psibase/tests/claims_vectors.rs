@@ -850,11 +850,11 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
             .collect();
         // What each run used under either pair: what it counted, the
         // setup of each code it called, and for each page its instances
-        // held the setup divided by the divisor of a page
-        // (`claim_gas::PAGES_A_SETUP`), rounded down. By hand here, and
-        // the library's `Run::used` has to give the same; so have the
+        // held a quarter of the setup, rounded down. BY HAND here, with
+        // the divisor written out and not asked of the library: the
+        // library's `Run::used` has to give the same, and so have the
         // file's numbers, which the generator made with its own divisor.
-        let page = |pair: Pair| pair.setup / claim_gas::PAGES_A_SETUP;
+        let page = |pair: Pair| pair.setup / 4;
         let used = |pair: Pair| -> Vec<u64> {
             runs.iter()
                 .map(|run| run.counted + run.called * pair.setup + run.pages * page(pair))
@@ -977,10 +977,12 @@ fn what_the_library_answers_for_a_change_of_the_claim_gas_pair() {
 /// held to the cost file's here, so neither moves alone; the generator's
 /// is held to the library's by the cases it wrote with it, which the
 /// tests above read (`page` of `claim-gas.json`, and what each run used
-/// in its `table.changedBy`). This file has no copy of its own: where it
-/// counts a page by hand it asks the library's constant. (The fault: the
-/// engine and its file say another divisor than the one a page is
-/// charged by, and nothing fails.)
+/// in its `table.changedBy`). This file writes the divisor out in one
+/// place, where it counts by hand what a run used (the test of
+/// `table.changedBy`): that count does not ask the library, and is held
+/// against the library's `Run::used` there, so it does not move alone
+/// either. (The fault: the engine and its file say another divisor than
+/// the one a page is charged by, and nothing fails.)
 #[test]
 fn a_page_is_charged_by_the_divisor_the_cost_file_states() {
     let file = vectors("claim-gas-costs.json");
