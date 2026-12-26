@@ -1,0 +1,33 @@
+# The paths this branch has removed from the tree it is made from.
+#
+# This branch is the base system: the node programs, the libraries services are built with,
+# and the services every network runs. Everything else leaves, and this file is the one
+# record of what has left and where it goes. (gofractally/psibase#2599)
+#
+# Format
+#   - one tracked path per line, from the repository's top; a folder ends with "/";
+#   - explicit paths only: no wildcards;
+#   - a line that starts with "## " opens a group: "## <where it goes>: <what the group is>";
+#   - a line "#= package <Name>", "#= crate <name>" or "#= workspace <name>" states a name
+#     that left with the paths and that their own files do not state (check-tree.py reads
+#     the other names from the removed files themselves, as they were);
+#   - a line "#~ <kept file> <removed path>" says that the kept file names the removed path
+#     and that nothing breaks by it (a check that lists the folders it does not enter);
+#     check-tree.py passes over exactly those mentions and counts them;
+#   - every other line that starts with "#" is a note; empty lines are skipped.
+#
+# Where a group goes is one of
+#   retired          gone for good
+#   own repository   an app: it is developed and deployed from a repository of its own
+#   psinet           needed by a launched network beyond the base system (billing, the token
+#                    billing needs, and what those need): the psinet repository
+#
+# The tools beside this file read it:
+#   apply-removals.py   removes every listed path that is still tracked
+#   check-tree.py       fails when a kept file still names something listed here in a way
+#                       that breaks a build, a test list or a link
+#   merge-from.py       takes a later commit of the tree this branch is made from, removes
+#                       the listed paths again and runs the check
+#
+# A path is added here in the same change that removes it, with every list entry that
+# named it (cmake, cargo, package sets, test lists, workspaces, document summaries).
