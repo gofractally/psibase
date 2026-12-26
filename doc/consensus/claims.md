@@ -748,8 +748,8 @@ instance of a checker ready:
   instance of the check holds. A run may use at most `gas - n * setup`, and so may all the
   runs together. Over either: refused. So a node may check a transaction's proofs side by side and reach the same
   verdict as one that checks them in turn.
-- Accepted, the sender is billed `gas`, the whole stated amount, as a second processor
-  resource. State what the proofs need, not more.
+- Accepted, the sender is billed `gas`, the whole stated amount, as processor time at the
+  billing service's rate for a unit. State what the proofs need, not more.
 
 `L` and `setup` are settings of the chain. A transaction is held to the pair in force at the
 block it names, which is the pair its signer read: the node keeps the current pair, the
@@ -828,6 +828,9 @@ each point with its exact refusal texts and says what of it is built):
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
+  (BUILT in the Rust builds of both services. The C++ build of Transact, the one in the
+  packages, hands 0, so a chain booted from the packages bills nothing for proofs yet:
+  `claims-build.md`, 4.7.)
 
 ## 8. What a signer does, in order
 

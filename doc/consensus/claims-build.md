@@ -3138,7 +3138,8 @@ rather than copied: every abort writes that record before anything reads it.
 
 ## Step 4: the budget, metered and billed
 
-WRITTEN OUT, AND BUILT IN THE RUST NODE BUT FOR BILLING (4.7): the engine's setting of 4.1
+WRITTEN OUT, AND BUILT IN THE RUST NODE (billing, 4.7, is no part of a node: below): the
+engine's setting of 4.1
 with its vectors (the engine crate); what the node draws from a check for its calls to the
 node, for the codes it calls and for the memory its instances hold (4.1); the measurement
 of the standard checkers under all of it (4.1, "Measured"); the order in which a counted
@@ -3150,6 +3151,9 @@ budget (4.5). EVERY TRANSACTION THE RUST NODE CHECKS THE PROOFS OF IS HELD TO TH
 STATES. Each part below says BUILT or NOT BUILT. NOTHING OF THIS STEP IS IN THE NATIVE NODE
 PROGRAM WRITTEN IN C++, which accepts any `claimBudget` (4.9): the two do not agree on a
 block until it follows.
+BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Transact` and
+`VirtualServer`, and NOT in the C++ build of `Transact`, which is the one in the packages,
+so no chain booted from the packages bills a transaction for its proofs yet.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -4474,48 +4478,106 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   of the pair and the change being final that is not the pair the door went by. OPEN:
   nothing is changed for it here.
 
-### 4.7 Billing: where the stated gas goes (NOT BUILT)
+### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
 
-How processor time is billed today: the node pushes nothing. `Transact`'s
-`processTransaction`, after the actions and the callbacks and only where resource
-monitoring is on and authority is enforced, reads the time (`CpuLimit::getCpuTime`) and
-calls `VirtualServer::useCpuSys(sender, nanoseconds)`, then `finishTx`.
+How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
+after the actions and the callbacks and only where resource monitoring is on and authority
+is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
+`VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`.
 
-The stated gas needs nothing of the node either: `Transact` has the transaction (its
-`claimBudget`), reads table 32 and the record of recent blocks from `native`, and
-computes `gas = claim_gas::gas(in_force(record, named block).limit, claimBudget)` with
-the library's functions, the ones the node's check used. It reads the row in the middle
-of the block and the node read it at the block's start; the change rule (4.2, G4) makes
-the two agree: a transaction of the block that changed the pair names an earlier block
-and is held to the previous pair by both.
+THE HAND-OFF IS THE THIRD ARGUMENT OF THAT CALL, a plain 64-bit number: the gas the
+transaction STATES for the checks of its claims, in the units a run is counted in. It is
+the whole stated amount: not the 16 bits of the header, and not what the runs used. 0 for
+a transaction with no claim. A transaction that was refused for its proofs never reaches
+`Transact`, so nothing is billed for it.
 
-The hand-off is the call `Transact` already makes: `useCpuSys(sender, nanoseconds,
-proofGas)`, the gas as a third argument, the whole stated amount and not what the runs
-used. A transaction that was refused for its proofs never reaches `Transact`, so nothing
-is billed for it.
+The argument is not optional. No chain exists, so the interface is written once as it is
+meant to stay. A Rust caller through the library's view that does not hand it does not
+compile. A C++ caller through the header is stopped by the serialization library's static
+check, `psio::method_args_to_pssz: too few arguments passed to the method`: BY READING, in
+`cpp/include/psio/pssz.hpp` of the PSIO source the build fetches, which is no file of this
+tree; no C++ was compiled where this was written. And the library does not read two packed
+arguments as these three (`pssz: required record field missing`, which is what the node's
+test below failed with before the service handed three).
 
-What is missing, exactly:
+THE GAS NEEDS NOTHING OF THE NODE. `Transact` has the transaction (its `claimBudget` and
+its `refBlockIndex`), the head's number in the status row and the claim gas record (table
+32) in `native`, and computes `gas = claim_gas::gas(in_force(record, named block).limit,
+claimBudget)` with the library's functions, the ones the node's check used. The number of
+the named block is `named_block(head, refBlockIndex)`, which reads no row: the record of
+recent blocks is not read for this (WHICH block it is, by its whole id, is in what the keys
+signed, and the node has checked that). `Transact` reads table 32 at the end of the
+transaction and the node read it before the transaction ran; the change rule (4.2, G4)
+makes the two agree: a transaction of the block that changed the pair names an earlier
+block and is held to the previous pair by both. For a transaction with no claim no row is
+read.
 
-1. `Transact` (Rust build): the computation above and the third argument (about ten
-   lines of `process_transaction` in `service-rs/src/state.rs`); its stored test module
-   rebuilt.
-2. `VirtualServer`: the action's third argument, and A PRICE for the second processor
-   resource. It prices nanoseconds today (`RateLimitPricing` for `Cpu`); what a unit of
-   proof gas costs, whether it shares the processor's price curve or has one, its
-   settings and its line in a billing event are the billing service's rule and its
-   owner's decision. Nothing here invents one.
-3. The C++ side, WHICH IS NOT A SECOND BUILD OF BOTH. `VirtualServer` has one build, in
-   Rust (`packages/system/VirtualServer/service`); in C++ there is only the header that
-   declares its actions for C++ callers
-   (`service/cpp/include/services/system/VirtualServer.hpp`). `Transact` has two, and THE
-   ONE IN THE PACKAGES IS THE C++ BUILD (`packages/system/Transact/src/Transact.cpp`):
-   the Rust build is in no package and runs as the stored module of the Rust node's
-   test only. So on every chain booted from the packages it is the C++ `Transact` that
-   calls `useCpuSys`, with two arguments, and such a chain bills the stated gas when
-   THAT build hands it over.
+THE PRICE. `VirtualServer` bills the stated gas AS PROCESSOR TIME: `proofGas` times a rate
+in picoseconds a unit, rounded UP to a nanosecond, ADDED to `nanoseconds`. The sum is
+priced as the transaction's time was before (the CPU row of `RateLimitPricing`: its
+billable unit and its price curve), counts as the block's use of CPU, and is the CPU time
+the payer's billing event says. There is no event, call or row more than a transaction
+with no claim causes: the rate is a field of the CPU pricing row (`proof_ps_per_unit`),
+which `useCpuSys` read and wrote already. The arithmetic is ONE function of the library,
+`claim_gas::billed_time`: the product in 128 bits, a sum that does not fit 64 bits held at
+the largest 64-bit number.
 
-THE THIRD ARGUMENT CANNOT BE ADDED IN THE RUST BUILDS ALONE. Two checks hold the actions
-of the Rust `VirtualServer` and the C++ header to each other:
+The rate is set as that service's other prices are, by the service's own account: the
+action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
+is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the service's `init`
+writes. THAT FIGURE IS THE PRICE RECOMMENDED TO THE OWNER, NOT A SETTLED ONE, AND IT MAY
+CHANGE; the constant's own comment says it is set again after the weights of a run's count
+change. (80 ps is what a unit took in the costliest standard checker on the slower of the
+two measured hosts, 4.1: 0.080 ns.) At that rate the whole default limit, stated, is billed
+as 343.6 ms, and the one figure a signer by count states for a check (50,000,000) as 4 ms.
+No page and no plugin sets the rate: the action is all there is.
+
+BUILT, and what holds it:
+
+1. The arithmetic: the library's test
+   `stated_proof_gas_is_billed_as_time_rounded_up_and_clamped` (native; every expected
+   figure written out).
+2. `Transact`, THE RUST BUILD (`service-rs/src/state.rs`, `stated_proof_gas`; the stored
+   module of the node's tests rebuilt): the node's tests
+   `transact_hands_the_billing_service_the_gas_a_transaction_states` (the stated budget in
+   units, equal to the node's own figure for it; two budgets for the same check give two
+   figures, each above what the run drew; 0 with no claim) and
+   `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named`
+   (`rust/node/psinode-native/tests/system_services.rs`). Their chain has resource
+   monitoring on and, at `vserver`, a module that takes every call and does nothing; the
+   arguments are read from the transaction's trace. They show nothing of what a billing
+   service does with the argument.
+3. `VirtualServer` (one build, in Rust: `packages/system/VirtualServer/service`): the
+   third argument, the rate's field and its action, and the service's view in the library
+   (`rust/psibase/src/services/virtual_server.rs`). Its tests are the package's
+   (`service/src/tests/proof_gas.rs`):
+   `stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept` and
+   `the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing`. THESE TWO HAVE NOT
+   RUN. They were compiled with the service for the wasm target where they were written,
+   and not run there: the package's tests need a set of packages built from this tree.
+   They call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not 0, for
+   the reason below; so they do not show that a real transaction with a claim is billed
+   on a packaged chain. The library's own `services::virtual_server::verify_schema` holds
+   the view to the packaged service, and fails against any set built before this change
+   (`the number of fields differs (2 / 3)`): it too waits for such a set.
+
+NOT BUILT: THE C++ BUILD OF `Transact`, WHICH IS THE ONE IN THE PACKAGES
+(`packages/system/Transact/src/Transact.cpp`; the Rust build is in no package and runs as
+the stored module of the Rust node's test only). It passes 0 for the third argument: it
+bills no proof gas yet. So on a chain booted from the packages no transaction is billed
+for its proofs, whatever it states. THAT A REAL TRANSACTION WITH A CLAIM IS BILLED ON A
+PACKAGED CHAIN IS NOT BUILT UNTIL THE C++ TRANSACT READS THE BUDGET. What it needs is its
+own reading of the budget, with what the C++ library has already (`psibase/claims.hpp`:
+`namedBlock`, `claim_gas::inForce`, `claim_gas::gas`): the claim gas record read from
+`native` (this build reads it nowhere yet: its `signingHead` answers the default pair,
+4.2), the pair in force at the block the transaction names, the gas of its `claimBudget`
+under that pair's limit, 0 with no claim; and a test of its own that holds the argument,
+as the two tests of item 2 hold the Rust build's.
+
+THE THIRD ARGUMENT COULD NOT BE ADDED IN THE RUST BUILDS ALONE. `VirtualServer` has one
+build, but in C++ there is the header that declares its actions for C++ callers
+(`service/cpp/include/services/system/VirtualServer.hpp`), and two checks hold the actions
+of the Rust service and that header to each other:
 
 - the C++ test `VirtualServer-test` (`CHECK_SCHEMA(VirtualServer)`) compares the actions
   of the built service with the header's: an action more, an action less, or other
@@ -4523,15 +4585,29 @@ of the Rust `VirtualServer` and the C++ header to each other:
 - `libraries/psibase/common/tests/rust-twins.json` is written from the C++ declarations
   (the C++ test that writes it fails when the file is not what they give), and the
   library's test `rust_views_name_parameters_as_the_implementation_does` holds the
-  parameter names of each Rust view to that file: the view of this service,
-  `rust/psibase/src/services/virtual_server.rs`, is what the Rust `Transact` calls
-  through.
+  parameter names of each Rust view to that file.
 
-So a third parameter of `useCpuSys`, and any new action that sets a rate, is one change
-in five places: the Rust service, its view in the library, the header (the declaration
-and its line of the reflection list), the twin file, and the call in `Transact.cpp`,
-which does not compile once the header declares a third parameter (a C++ caller packs
-exactly the declared arguments: `too few arguments passed to the method`).
+So the third parameter of `useCpuSys` and the new action `cpu_proof_rate` are one change
+in these places, all of them changed together:
+
+- the Rust service: the two actions (`service/src/lib.rs`) and the rate's field and
+  setter (`service/src/tables.rs`, `service/src/tables/rate_limit_pricing.rs`);
+- the service's own tests that call `useCpuSys` (`service/src/tests/chain.rs` and
+  `service/src/tests/differential.rs`, which hand 0 now; `proof_gas.rs` is new);
+- the service's view in the library (`rust/psibase/src/services/virtual_server.rs`);
+- the Rust `Transact`'s own call (`packages/system/Transact/service-rs/src/state.rs`),
+  which goes through that view, and the stored module built from it;
+- the header: the two declarations and their two lines of the reflection list;
+- the twin file: the line of `vserver`;
+- the call in `Transact.cpp`, which hands as many arguments as the header declares.
+
+THE C++ LINES OF THIS CHANGE WERE WRITTEN AND NOT COMPILED WHERE THEY WERE WRITTEN: the
+header's two declarations and two reflection lines, the one call in `Transact.cpp` (a
+zero of the parameter's type, with a line that says this build bills no proof gas yet),
+and the twin file's line, edited by hand in its generator's form. Nothing else in C++ was
+changed. What holds them, none of it run there: the build of `Transact`, the C++ test
+`VirtualServer-test`, and the C++ test that writes the twin file, which must leave the
+file as it is.
 
 ### 4.8 Tests
 
@@ -4762,7 +4838,14 @@ pages of an instance not drawn, made with and grown by).
     block of a transaction with no claim and a budget, applied; with G6 not asked at the
     put: a block applied with nothing said of its proofs; and with the pages an instance
     is made with not drawn: the block of a transaction over its budget, applied.)
-26. Not built: that an accepted transaction's whole stated gas reaches `useCpuSys` (4.7).
+26. `transact_hands_the_billing_service_the_gas_a_transaction_states` and
+    `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` (4.7): an accepted
+    transaction's whole stated gas reaches `useCpuSys` FROM THE RUST BUILD OF `Transact`, on
+    a chain with resource monitoring on and a module at `vserver` that takes every call and
+    does nothing. (Seen failing with the service handing two arguments; with the header's
+    16 bits handed as they are; with 0 handed; and, the second test alone, with the gas
+    worked out under the record's current pair whatever block is named.) NOT BUILT: the
+    same from the C++ build of `Transact`, the one in the packages, which hands 0.
 
 BUILT, G6 in the node (4.2):
 
@@ -4839,7 +4922,10 @@ step, from this text and the vector files:
   sign-in (`RTransact`, 3.5) needs no change of its own for it: it takes its pair from
   this answer, and with the row read a sign-in is held to the pair in force for the
   block the node's answer names, which is what a signer who asked that node was told;
-- `Transact` and `VirtualServer` (4.7);
+- `Transact` (4.7): the C++ build reads the budget and hands `useCpuSys` the gas the
+  transaction states, where it hands 0 now, with a test of its own that holds the argument.
+  (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
+  declares the third parameter and the rate's action already);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
