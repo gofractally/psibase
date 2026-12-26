@@ -340,7 +340,11 @@ the first that fails refusing the transaction:
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
   operator that an engine may compute in one step or in two (the relaxed multiply-add) is
-  computed: in two. The rules of version 0 do refuse one kind of code that a chain runs:
+  computed: in two. For whoever writes a checker that is two things to know: its code is
+  judged and run under the limits for proofs, not those for transactions, and the same bytes
+  can answer differently as an ordinary service of version 1 or 2 (one step) and when they
+  are named by their id (two) (`tail-calls.md`, section 1, (b)). The rules of version 0 do
+  refuse one kind of code that a chain runs:
   code with a tail-call instruction in it, which a block stores under `vmVersion` 2 and
   under no other. It refuses every claim that names it and every claim whose code calls it,
   `code named by its id has a tail call: it is run by the rules of code version 0, which have none`
