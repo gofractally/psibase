@@ -377,9 +377,10 @@ fn the_keys_go_through_folders_and_esc_at_the_top_leaves() {
     let screen_now = screen();
     let lines: Vec<&str> = screen_now.lines().collect();
     assert_eq!(lines[0], "Your files / site");
+    // (Nothing is read as published here: the address shows no pages.)
     assert_eq!(
         lines[1],
-        "● Files of your website, shown at alice.psibase.test once published"
+        "○ Files of your website. Nothing is published: alice.psibase.test shows no pages."
     );
     assert_eq!(lines[4], "index.html 4.1 KB web page");
     // Enter on a file opens nothing.
@@ -397,6 +398,207 @@ fn the_keys_go_through_folders_and_esc_at_the_top_leaves() {
     assert!(told("quit").is_none());
     assert!(key("Esc").is_empty());
     assert!(told("quit").is_some());
+}
+
+/// A folder of `account`'s website as the plugin answers it: what is kept
+/// at `/site`, and what the account's address shows (empty: no pages).
+fn site(account: &str, path: &str, kept: &str, shown: &str) -> api::Opened {
+    api::Opened {
+        site_kept: kept.into(),
+        site_shown: shown.into(),
+        ..opened(account, path)
+    }
+}
+
+fn site_files() -> Vec<api::Entry> {
+    vec![folder("css", 900), file("index.html", 4_198, "text/html")]
+}
+
+/// The one request that is open is `publish_site`: the id it hands over.
+fn publish_asked(asked: Vec<Envelope>) -> (Envelope, String) {
+    let call = one(asked, "publish_site");
+    let folder = psio::from_pssz::<args::publish_site>(&call.body)
+        .unwrap()
+        .folder;
+    (call, folder)
+}
+
+// The banner says where the website's files are KEPT and, apart from it,
+// what the address SHOWS; `w` is the one key that publishes, offered only
+// where the address does not show what is kept, and it is ONE call of the
+// plugin with the id the banner was drawn from.
+// FAULT: the key is taken where nothing is to be published; another id
+// than the one kept at `/site` is handed over; the banner says "published"
+// from what is kept; a failure is said with the request's id in it.
+#[test]
+fn the_site_banner_says_what_the_address_shows_and_w_publishes_what_is_kept() {
+    open(home(), vec![]);
+    // Not in a folder of the website: `w` is no key, and the hint has none.
+    assert!(key("w").is_empty());
+    assert!(!hint().contains("w publish"));
+    assert!(key("Down").is_empty());
+    let asked = one(key("Enter"), "open_folder");
+    let asked = reply(&asked, &site("alice", "/site", "one", ""));
+    assert!(shows(
+        asked,
+        &site("alice", "/site", "one", ""),
+        site_files(),
+        false
+    )
+    .is_empty());
+    let banner = || screen().lines().nth(1).unwrap_or_default().to_string();
+
+    // 1. NOTHING IS PUBLISHED.
+    assert_eq!(
+        banner(),
+        "○ Files of your website. Nothing is published: alice.psibase.test shows no pages."
+    );
+    assert!(hint().starts_with("w publish the website"), "{}", hint());
+    let (call, folder) = publish_asked(key("w"));
+    assert_eq!(folder, "one");
+    assert!(screen().contains("Publishing…"));
+    // Published: the folder is read again, and with it what the address shows.
+    let asked = reply(&call, &"ab".repeat(32));
+    assert!(shows(
+        asked,
+        &site("alice", "/site", "one", "one"),
+        site_files(),
+        false
+    )
+    .is_empty());
+
+    // 2. PUBLISHED, AND THE SAME AS KEPT: nothing to press.
+    assert_eq!(
+        banner(),
+        "● Files of your website. Published: alice.psibase.test shows these files."
+    );
+    assert!(screen().contains("\nPublished: alice.psibase.test shows these files."));
+    assert!(!hint().contains("w publish"));
+    assert!(key("w").is_empty());
+
+    // 3. KEPT DIFFERS FROM PUBLISHED: the files became others (the plugin says the folder changed).
+    let asked = event(
+        "folder_changed",
+        &("alice".to_string(), "/site".to_string()),
+    );
+    assert!(shows(
+        asked,
+        &site("alice", "/site", "two", "one"),
+        site_files(),
+        false
+    )
+    .is_empty());
+    assert_eq!(
+        banner(),
+        "○ Files of your website. Not published as it is now: alice.psibase.test shows what was published before."
+    );
+    assert!(hint().starts_with("w publish the website"));
+
+    // The person said no where the Accounts app asked: its words, and nothing else changes.
+    let (call, folder) = publish_asked(key("w"));
+    assert_eq!(folder, "two");
+    let asked = refuse(
+        &call,
+        "declined: You did not allow ipfs to publish the pages of alice.",
+    );
+    assert!(shows(
+        asked,
+        &site("alice", "/site", "two", "one"),
+        site_files(),
+        false
+    )
+    .is_empty());
+    assert!(screen().contains("\nYou did not allow ipfs to publish the pages of alice."));
+    assert!(banner().starts_with("○ Files of your website. Not published as it is now:"));
+
+    // The question was not answered: its sentence alone, without the app and the request's id.
+    let (call, _) = publish_asked(key("w"));
+    let asked = refuse(
+        &call,
+        "needs-user: accounts Zq3_k-81AbCdEfGh: Allow ipfs to publish the pages of alice?",
+    );
+    assert!(shows(
+        asked,
+        &site("alice", "/site", "two", "one"),
+        site_files(),
+        false
+    )
+    .is_empty());
+    assert!(
+        screen().contains(
+            "\nNot published: the question “Allow ipfs to publish the pages of alice?” was not answered. w asks again."
+        ),
+        "{}",
+        screen()
+    );
+    assert!(!screen().contains("Zq3_k-81AbCdEfGh"));
+
+    // In a folder inside the site: the same banner, and the id handed over is the site's.
+    assert!(key("Up").is_empty());
+    let asked = one(key("Enter"), "open_folder");
+    let asked = reply(&asked, &site("alice", "/site/css", "two", "one"));
+    assert!(shows(
+        asked,
+        &site("alice", "/site/css", "two", "one"),
+        vec![file("main.css", 300, "text/css")],
+        false
+    )
+    .is_empty());
+    assert!(banner().starts_with("○ Files of your website. Not published as it is now:"));
+    let (_, folder) = publish_asked(key("w"));
+    assert_eq!(folder, "two");
+}
+
+// Somebody else's website: the same three things are said of it, and there
+// is nothing to press.
+// FAULT: `w` is taken in another account's files.
+#[test]
+fn somebody_elses_site_says_what_its_address_shows_and_offers_no_publish() {
+    open(home(), vec![]);
+    assert!(key("g").is_empty());
+    typing("bob");
+    let asked = one(key("Enter"), "open_folder");
+    let asked = reply(&asked, &opened("bob", "/"));
+    assert!(shows(
+        asked,
+        &opened("bob", "/"),
+        vec![folder("site", 2_048)],
+        false
+    )
+    .is_empty());
+    let asked = one(key("Enter"), "open_folder");
+    let a = psio::from_pssz::<args::open_folder>(&asked.body).unwrap();
+    assert_eq!((a.account.as_str(), a.path.as_str()), ("bob", "/site"));
+    let asked = reply(&asked, &site("bob", "/site", "one", ""));
+    assert!(shows(asked, &site("bob", "/site", "one", ""), site_files(), false).is_empty());
+    let banner = || screen().lines().nth(1).unwrap_or_default().to_string();
+    let changed = |kept: &str, shown: &str| {
+        let asked = event("folder_changed", &("bob".to_string(), "/site".to_string()));
+        assert!(shows(
+            asked,
+            &site("bob", "/site", kept, shown),
+            site_files(),
+            false
+        )
+        .is_empty());
+    };
+    assert_eq!(
+        banner(),
+        "○ Files of bob's website. Nothing is published: bob.psibase.test shows no pages."
+    );
+    assert!(!hint().contains("w publish") && key("w").is_empty());
+    changed("one", "one");
+    assert_eq!(
+        banner(),
+        "● Files of bob's website. Published: bob.psibase.test shows these files."
+    );
+    assert!(!hint().contains("w publish") && key("w").is_empty());
+    changed("two", "one");
+    assert_eq!(
+        banner(),
+        "○ Files of bob's website. Not published as it is now: bob.psibase.test shows what was published before."
+    );
+    assert!(!hint().contains("w publish") && key("w").is_empty());
 }
 
 /// The folder `to` of alice's files, with a folder and two files whose
