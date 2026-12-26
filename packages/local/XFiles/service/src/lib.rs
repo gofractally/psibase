@@ -591,7 +591,8 @@ mod tests;
 
 mod files {
     //! The node's file store, as this service uses it. "b" + the digest in
-    //! hex is a block; "p" + the same is one being written.
+    //! hex is a block; "p" + the same + 32 hex digits of one attempt's own
+    //! is one being written (`Pending`).
     #[link(wasm_import_module = "env")]
     extern "C" {
         fn fileAppend(name: *const u8, name_len: u32, data: *const u8, data_len: u32) -> i32;
@@ -658,23 +659,43 @@ mod files {
         (n >= 0).then_some(n as u64)
     }
 
-    /// A file being written, under its pending name. When this is dropped
-    /// the file is removed from the node's store, unless it was committed
-    /// under its final name: whichever way a store ends, it leaves no
-    /// pending file behind (gofractally/psibase#3346).
+    /// A block's file being written by ONE ATTEMPT, under a pending name
+    /// of its own: "p", the block's digest, and 128 bits the node drew for
+    /// this attempt. The node runs requests on several threads, and two of
+    /// them may store one block at the same time. Under one name each
+    /// removed, continued or committed what the other wrote, and a file
+    /// that is not the block came to stand under the block's name
+    /// (gofractally/psibase#3353). Now each writes a file that no other
+    /// attempt names; the first to commit gives the block its file, and
+    /// the node drops the file of a commit that finds the block there.
+    /// (Two attempts on one block draw the same bits with a chance of 1 in
+    /// 2^128. Nothing is kept to make the names differ, so they differ
+    /// across threads and across a restart of the node alike.)
+    ///
+    /// When this is dropped the file is removed from the node's store,
+    /// unless it was committed under its final name: whichever way `store`
+    /// returns, it leaves no pending file behind
+    /// (gofractally/psibase#3346).
+    ///
+    /// NOT SO when the node ends the request between the append and the
+    /// commit (the node stops there, say): nothing is dropped, and the
+    /// file stays in the node's pending folder. No later attempt has its
+    /// name, and a service has no call that lists the folder: nothing in
+    /// this service removes that file.
     struct Pending {
         name: String,
         committed: bool,
     }
 
     impl Pending {
-        /// The pending file of a store of the block `digest`. What an
-        /// interrupted attempt left under the name is not continued.
+        /// A new attempt to store the block `digest`. (Its name is 97
+        /// characters, 1 + 64 + 32, of the 128 lower-case letters or
+        /// digits the node takes.)
         fn new(digest: &[u8; 32]) -> Pending {
-            let name = name('p', digest);
-            unsafe { fileRemove(name.as_ptr(), name.len() as u32, 1) };
+            let mut attempt = [0u8; 16];
+            unsafe { psibase::native_raw::getRandom(attempt.as_mut_ptr(), attempt.len()) };
             Pending {
-                name,
+                name: format!("{}{}", name('p', digest), xfiles_wire::hex(&attempt)),
                 committed: false,
             }
         }

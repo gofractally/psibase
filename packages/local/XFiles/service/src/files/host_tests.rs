@@ -22,6 +22,8 @@ struct Node {
     /// The next append writes this many bytes and fails.
     append_fails_after: Option<usize>,
     commit_fails: bool,
+    /// How often the node's randomness was asked for.
+    drawn: u64,
 }
 
 thread_local! {
@@ -134,6 +136,22 @@ unsafe extern "C" fn fileRead(n: *const u8, n_len: u32, at: u64, dest: *mut u8, 
     })
 }
 
+/// The node's randomness. Here: other bytes at each call, which is all
+/// these tests ask of it.
+#[no_mangle]
+unsafe extern "C" fn getRandom(dest: *mut u8, len: usize) {
+    let drawn = NODE.with_borrow_mut(|node| {
+        node.drawn += 1;
+        node.drawn.to_le_bytes()
+    });
+    for (at, byte) in std::slice::from_raw_parts_mut(dest, len)
+        .iter_mut()
+        .enumerate()
+    {
+        *byte = drawn[at % 8];
+    }
+}
+
 /// The names of the pending files the node has.
 fn pending() -> Vec<String> {
     NODE.with_borrow(|node| node.pending.keys().cloned().collect())
@@ -173,21 +191,25 @@ fn a_store_whose_append_is_refused_leaves_no_pending_file() {
 }
 
 #[test]
-fn a_block_is_stored_once_and_a_left_over_attempt_is_not_continued() {
+fn a_block_is_stored_once_and_the_pending_file_of_another_attempt_is_left_alone() {
     let (id, block) = ([3u8; 32], b"a block".to_vec());
-    // What an attempt that was cut off left under the pending name
-    NODE.with_borrow_mut(|node| {
-        node.pending.insert(name('p', &id), b"half of ano".to_vec());
-    });
+    // An attempt that has appended and not committed: one that is still
+    // under way on another thread, or one the node ended there (nothing
+    // was dropped). A store cannot tell which, and touches neither.
+    let mut other = Pending::new(&id);
+    assert!(other.append(b"half of ano"));
+    std::mem::forget(other);
+    let of_the_other = pending();
+    assert_eq!(of_the_other.len(), 1);
     assert!(store(&id, &block));
     assert_eq!(stored(), vec![name('b', &id)]);
     assert_eq!(read(&id), Some(block.clone()));
-    assert_eq!(pending(), NONE);
+    assert_eq!(pending(), of_the_other);
     // The block is there: a second store writes nothing and commits nothing
     NODE.with_borrow_mut(|node| node.commit_fails = true);
     assert!(store(&id, b"other bytes under the same name"));
     assert_eq!(read(&id), Some(block));
-    assert_eq!(pending(), NONE);
+    assert_eq!(pending(), of_the_other);
 }
 
 // gofractally/psibase#3353: the node runs requests on several threads, and
