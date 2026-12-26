@@ -32,7 +32,8 @@ target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
 # False positives of GCC 15: an append to a std::vector.
-set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp PROPERTIES
+set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp CallbackAbortMarksTests.cpp
+    PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
 
 # State deltas: the canonical form, the merge, the delta set, the schedule
@@ -313,6 +314,8 @@ endif()
 # The services are the psizam-callback-*.wasm modules beside this file,
 # which PsizamFixtureTests holds to their .wat sources.
 add_executable(CallbackAbortMarksTests CallbackAbortMarksTests.cpp)
+# (a check of a std::optional that fails prints its value)
+target_compile_definitions(CallbackAbortMarksTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
 target_compile_definitions(CallbackAbortMarksTests PRIVATE
     PSIBASE_CALLBACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_directories(CallbackAbortMarksTests PRIVATE ${ICU_LIBRARY_DIR})
