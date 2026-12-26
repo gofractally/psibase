@@ -45,6 +45,8 @@ namespace psibase
    static constexpr NativeTableNum localBuildTable = 28;  // subjective
    // Whether the node hands marked UI events to x-notify (MarkedOutletRow)
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
+   // Node-owned deployment directory committed by the block header.
+   static constexpr NativeTableNum deploymentTable = 30;  // objective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 

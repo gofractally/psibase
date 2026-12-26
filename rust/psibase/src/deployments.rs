@@ -4,7 +4,7 @@
 use crate::{sha256, Checksum256 as Hash};
 use serde::{Deserialize, Serialize};
 
-pub const TABLE: u16 = 30;
+pub use crate::DEPLOYMENT_TABLE as TABLE;
 
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

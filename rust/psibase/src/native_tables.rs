@@ -56,6 +56,8 @@ pub const ADMIN_SOCKET_TABLE: NativeTable = 27;
 pub const LOCAL_BUILD_TABLE: NativeTable = 28;
 /// [`MarkedOutletRow`]: subjective, in `nativeSubjective`; x-notify's.
 pub const MARKED_OUTLET_TABLE: NativeTable = 29;
+/// Node-owned deployment directory committed by the block header.
+pub const DEPLOYMENT_TABLE: NativeTable = 30;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
