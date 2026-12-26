@@ -42,6 +42,33 @@
 //! ONLY THE ACCOUNT ITSELF CHANGES ITS FILES: every action that takes a
 //! path works under the sender's own top row, and there is no way to name
 //! another account's.
+//!
+//! WHAT IS PUBLISHED (gofractally/psibase#3374). An account's pages are not
+//! a path of its files: they are the folder its CODE ENTRY of the kind
+//! `psibase::SITE_KIND` names, which the node keeps beside the account's
+//! code (native table 34) and commits to in every block header. The entry
+//! is written with `setcode.setEntry`, by the account; this service only
+//! reads it. `followEntry` makes the store hold the folder the entry names
+//! (the row `Published`), so that it stays whole whatever the account's
+//! files become. THE RULE, the one place it is decided being
+//! [`store::site_of`]:
+//!
+//! - the store serves an account's pages ONLY WHILE WHAT IT HOLDS AS
+//!   PUBLISHED IS WHAT THE ACCOUNT'S ENTRY NAMES: the folder of its
+//!   `Published` row is the hash of the entry, both read when the pages
+//!   are asked for;
+//! - where the two differ, the account's own address is answered 404 with
+//!   the words [`NOT_PUBLISHED`] and why: never with the folder the store
+//!   followed last, and never with the folder at a path of the account's
+//!   files;
+//! - where the account has no entry and the store holds nothing for it,
+//!   it has no pages here at all (the caller's own not-found).
+//!
+//! So a path of an account's files (`/site`, or any other) is where a
+//! folder is KEPT, and changing it publishes nothing: a tool that
+//! publishes sends, in one transaction, the path's change, the account's
+//! own `setcode.setEntry(account, SITE_KIND, digest of the folder's id)`
+//! and `followEntry(account)`.
 
 #![allow(non_snake_case)]
 
@@ -50,6 +77,19 @@ pub mod store;
 pub use ipfs_core as core;
 
 pub use ipfs_core::{FILE, FOLDER};
+
+/// The first words of what an account's own address is answered (404)
+/// where the store does not hold as published what the account's entry
+/// names (the rule: this file's head). Why follows them, after `: `.
+pub const NOT_PUBLISHED: &str = "nothing is published here";
+/// Why, where the entry names a folder: the store's `Published` row for
+/// the account is not that folder. Also what `followEntry` is refused
+/// with where the store has no such folder to hold.
+pub const ENTRY_FOLDER_NOT_HELD: &str =
+    "the file store does not hold the folder this account's entry names";
+/// Why, where the account has no entry of pages and the store still holds
+/// the folder it followed last.
+pub const ENTRY_NAMES_NO_PAGES: &str = "this account's entry names no pages";
 
 /// What is waiting to be released (`Work::kind`).
 pub const WORK_CHUNK: u8 = 0;
@@ -378,6 +418,31 @@ pub mod tables {
         }
     }
 
+    /// THE FOLDER THE STORE HOLDS AS AN ACCOUNT'S PUBLISHED PAGES
+    /// (gofractally/psibase#3374): the folder the account's code entry of
+    /// the kind `psibase::SITE_KIND` named when `followEntry` was last
+    /// sent for it. The row is one holder of that folder, so the folder
+    /// stays whole while the row names it, whatever the account's files
+    /// become. One row an account, written by `followEntry` alone. The
+    /// pages are served only while this is the folder the entry names
+    /// (`store::site_of`).
+    #[table(name = "PublishedTable", index = 10)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Published {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub folder: Checksum256,
+    }
+
     // CONTENT: written once under its hash, never rewritten, removed when
     // released. The key is the 32 bytes of the hash under `(ipfs, index)`.
 
@@ -690,6 +755,42 @@ pub mod service {
     #[action]
     fn unpin(path: String) {
         store::unpin(get_sender(), &path);
+    }
+
+    /// MAKES THE STORE AGREE WITH `account`'S CODE ENTRY of the kind
+    /// `psibase::SITE_KIND` (the folder of its pages; this file's head,
+    /// "WHAT IS PUBLISHED"). The entry is read from the node's row of the
+    /// account's code entries, and:
+    ///
+    /// - the store holds as published the folder the entry names already,
+    ///   or the account has no entry and the store holds nothing for it:
+    ///   nothing is written;
+    /// - the entry names another folder, which the store has whole: the
+    ///   store holds it as the account's published folder from here on,
+    ///   and lets go of the one it held before;
+    /// - the entry names a folder the store does not have (or one whose
+    ///   release has begun): REFUSED, in the words
+    ///   `ENTRY_FOLDER_NOT_HELD`. Nothing changes: what the store held it
+    ///   still holds, and the account's address answers `NOT_PUBLISHED`
+    ///   until the two agree again;
+    /// - the account has no entry: the store lets go of what it held for
+    ///   it.
+    ///
+    /// ANYONE MAY SEND IT, for any account: it takes no word from its
+    /// sender but the account's name, and can make the store hold nothing
+    /// for that account but the one folder the account's own entry names.
+    /// The folder may be any folder the store has whole, whoever put it
+    /// and whether or not a path of the account's files names it: a
+    /// release kept under another name is published again by `setEntry`
+    /// and this action. Letting go of a folder ends this one hold: a
+    /// folder that a path or another account's row still names stays.
+    ///
+    /// WHO PAYS: the row is billed, as every row is, to the account whose
+    /// transaction writes it, and the store keeps no count of what an
+    /// account has published.
+    #[action]
+    fn followEntry(account: AccountNumber) {
+        store::follow_entry(account);
     }
 
     /// Releases what waits to be released, at most `max` steps (one step:

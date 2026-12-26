@@ -7,6 +7,7 @@ mod billing;
 mod demo;
 mod invites;
 mod queries;
+mod site;
 mod story;
 
 use crate::events::Event;

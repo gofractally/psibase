@@ -1,6 +1,10 @@
 //! On a simulated chain, over HTTP as a browser asks: an account's website
-//! served from the `site` folder of its files (gofractally/psibase#2431,
-//! piece 4; ../../../SITES.md). Who answers `<account>.<host>` and in what
+//! served from the folder its code entry names (gofractally/psibase#2431,
+//! piece 4; gofractally/psibase#3374; ../../../SITES.md). In these tests a
+//! site is published as a tool publishes it: the folder is put at `/site`
+//! of the account's files, the account's entry names it and the store
+//! follows the entry (`publish`, `live`); that the path alone publishes
+//! nothing is `published.rs`. Who answers `<account>.<host>` and in what
 //! order; index pages; types; the cache tag and 304; the policy, which is
 //! the one `sites` gives; single-page mode and a policy of the site's own;
 //! the switch from one tree to another in one write; the identity gate;
@@ -55,14 +59,29 @@ fn site_id(chain: &Chain, who: AccountNumber, folder: &str) -> String {
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n not really";
 
+/// Puts the tree at `folder` of `who`'s files. At `/site` it is then
+/// PUBLISHED, as a tool that changed that path does it (`publish_site`:
+/// the account's entry names the folder and the store follows it). Any
+/// other folder is only kept, for an app's own server to name.
 fn publish(chain: &Chain, who: AccountNumber, folder: &str, files: &[(&str, &[u8])]) -> Cid {
     let id = put_tree(chain, who, files);
     Wrapper::push_from(chain, who)
         .setPath(folder.into(), id.to_string())
         .get()
         .unwrap();
+    if folder == "/site" {
+        publish_site(chain, who);
+    }
     chain.finish_block();
     id
+}
+
+/// After a change under `/site` of `who`'s files: what that path names
+/// now is published, and the block ends. (The change by itself is of the
+/// files only; nothing that is served changes with it.)
+fn live(chain: &Chain, who: AccountNumber) {
+    publish_site(chain, who);
+    chain.finish_block();
 }
 
 #[psibase::test_case(packages("Ipfs"))]
@@ -333,7 +352,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
 
     // SINGLE-PAGE MODE is a file in the folder: a path with no extension that names nothing is the app's.
     put(&chain, alice, "/site/_spa", b"");
-    chain.finish_block();
+    live(&chain, alice);
     let spa_version = site_id(&chain, alice, "/site");
     assert_ne!(
         spa_version, version,
@@ -368,7 +387,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
         "/site/_csp",
         b"default-src 'self' apps.{{root}}; img-src *\n",
     );
-    chain.finish_block();
+    live(&chain, alice);
     for target in ["/", "/css/site.css", "/route", "/nothing.js"] {
         assert_eq!(
             header(&get(&chain, "alice", target), "Content-Security-Policy"),
@@ -383,7 +402,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
         "/site/_csp",
         b"default-src *\r\nSet-Cookie: a=b",
     );
-    chain.finish_block();
+    live(&chain, alice);
     let reply = get(&chain, "alice", "/");
     assert_eq!(
         header(&reply, "Content-Security-Policy"),
@@ -394,7 +413,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     Wrapper::push_from(&chain, alice)
         .unpin("/site/_csp".into())
         .get()?;
-    chain.finish_block();
+    live(&chain, alice);
     assert_eq!(
         header(&get(&chain, "alice", "/"), "Content-Security-Policy"),
         default.replace("{{root}}", HOST)
@@ -409,7 +428,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
         b"default-src 'self'; frame-ancestors 'none'",
     );
     put(&chain, alice, "/site/_csp-paths", br#"{ "/index.html": "default-src 'self' {{root}}; frame-ancestors 'self'", "/docs/": "default-src 'none'", "/docs/index.html": "default-src 'self'; img-src *" }"#);
-    chain.finish_block();
+    live(&chain, alice);
     let policy_of = |target: &str| header(&get(&chain, "alice", target), "Content-Security-Policy");
     for target in ["/", "/index.html", "/route", "/a/b/c"] {
         assert_eq!(
@@ -448,7 +467,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
         br#"{ "index.html": "default-src 'self'" }"#,
     ] {
         put(&chain, alice, "/site/_csp-paths", bad);
-        chain.finish_block();
+        live(&chain, alice);
         for target in ["/", "/css/site.css", "/nothing.js"] {
             assert_eq!(
                 policy_of(target),
@@ -463,7 +482,7 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     Wrapper::push_from(&chain, alice)
         .unpin("/site/_csp".into())
         .get()?;
-    chain.finish_block();
+    live(&chain, alice);
     assert_eq!(policy_of("/"), default.replace("{{root}}", HOST));
 
     // WHAT `sites` HAS COMES FIRST, path by path: nothing that was served before changes.
@@ -605,8 +624,16 @@ fn a_site_goes_from_one_tree_to_another_in_one_write_and_every_reply_says_which_
         (one.clone(), id1.to_string())
     );
 
-    // THE SWITCH: one write. Before it every address is version one's; after it every address is version two's, single-page mode included.
+    // Version two at `/site` itself: a path is where a folder is kept, and the site is still version one, whole.
     a.setPath("/site".into(), id2.to_string()).get()?;
+    assert_eq!(
+        look("version two at the path, not published"),
+        (one.clone(), id1.to_string())
+    );
+
+    // THE SWITCH: one transaction, in which the account's entry names version two and the store follows it. Before it
+    // every address is version one's; after it every address is version two's, single-page mode included.
+    assert_eq!(publish_site(&chain, alice), id2);
     assert_eq!(look("after the switch"), (two.clone(), id2.to_string()));
     // A browser that kept version one's file is told it is another now; one that has version two's is told it is the same.
     let old_tag = format!("\"{}\"", core::handle_of(v1[1].1));
@@ -634,9 +661,11 @@ fn a_site_goes_from_one_tree_to_another_in_one_write_and_every_reply_says_which_
         "a file both versions have is not sent again; the reply still names the new version"
     );
 
-    // Back is the same write, for as long as something keeps the old tree.
-    a.setPath("/site".into(), id1.to_string()).get()?;
+    // Back is the same transaction with version one's id, for as long as something keeps the old tree (here the
+    // name `previous`). No path is changed for it: `/site` still names version two.
+    publish_folder(&chain, alice, &id1);
     assert_eq!(look("rolled back"), (one, id1.to_string()));
+    assert_eq!(site_id(&chain, alice, "/site"), id2.to_string());
     Ok(())
 }
 
@@ -861,7 +890,7 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
     Wrapper::push_from(&chain, plain)
         .setPath("/site".into(), id3.to_string())
         .get()?;
-    chain.finish_block();
+    live(&chain, plain);
     let reply = page(&chain, "alice", "/some/route");
     assert_eq!(
         (reply.status, body(&reply).as_str()),
@@ -1288,7 +1317,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
     Wrapper::push_from(&chain, alice)
         .setPath("/site/large.js.br".into(), cid.to_string())
         .get()?;
-    chain.finish_block();
+    live(&chain, alice);
     let reply = ask(
         &chain,
         "alice",
@@ -1324,7 +1353,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
     Wrapper::push_from(&chain, alice)
         .setPath("/site/broken.js.br".into(), cid.to_string())
         .get()?;
-    chain.finish_block();
+    live(&chain, alice);
     let reply = get(&chain, "alice", "/broken.js");
     assert_eq!(
         (
@@ -1361,7 +1390,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
     let too_long = vec![b'x'; 5000];
     for bad in [two_lines, &too_long[..], b""] {
         put(&chain, alice, "/site/_csp", bad);
-        chain.finish_block();
+        live(&chain, alice);
         for target in [
             "/",
             "/frame.html",
@@ -1443,7 +1472,7 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
         "<p>entering, entering, entering</p>".repeat(40)
     );
     super::compressed::put_compressed(&chain, vault, "/site/enter.html", entering.as_bytes(), 5);
-    chain.finish_block();
+    live(&chain, vault);
     assert_eq!(
         ask(&chain, "vault", "HEAD", "/enter.html", &[]).status,
         406,
@@ -1467,7 +1496,7 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     Wrapper::push_from(&chain, vault)
         .unpin("/site/enter.html".into())
         .get()?;
-    chain.finish_block();
+    live(&chain, vault);
     assert!(load("/", "document").contains("sign-in"));
 
     // An entering page kept in `sites` and stored with gzip (any account may store its pages so): it is there
@@ -1869,7 +1898,7 @@ fn a_single_page_site_lists_the_paths_that_are_routes_whatever_their_ending_and_
     let not_found = (404, "Not found".to_string());
     let routes = |text: &[u8]| {
         put(&chain, alice, "/site/_routes", text);
-        chain.finish_block();
+        live(&chain, alice);
     };
 
     // NO `_routes`: as it always was. A missing path with no ending is the app's; one with an ending is not found.
@@ -2052,7 +2081,7 @@ fn a_single_page_site_lists_the_paths_that_are_routes_whatever_their_ending_and_
     Wrapper::push_from(&chain, alice)
         .setPath("/site/_routes.br".into(), stored.to_string())
         .get()?;
-    chain.finish_block();
+    live(&chain, alice);
     assert_eq!(
         entry_at(&chain, alice, "/site/_routes").unwrap().encoding,
         core::BR

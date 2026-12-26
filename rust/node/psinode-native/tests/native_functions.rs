@@ -3357,6 +3357,46 @@ fn entries_row(name: &str, entries: &[(u8, u8)]) -> Vec<u8> {
     })
 }
 
+/// `code-entries.json`: the rows of table 34 and what each is held to,
+/// written by a program that packs and reads the row by itself. The node
+/// program written in C++ is to read the same file.
+fn code_entries_vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-entries.json"
+    ))
+    .unwrap()
+}
+
+/// The cases of the vector file with a member this node does not know
+/// (in the row, in each entry, in one entry among others): each its name
+/// and its bytes. A reader that skips what it does not know reads a row
+/// from every one of them, so a check built on such a reader takes them;
+/// that is asserted here, of each.
+fn rows_with_a_member_more() -> Vec<(String, Vec<u8>)> {
+    let file = code_entries_vectors();
+    let rows: Vec<(String, Vec<u8>)> = file["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case.get("skipping").is_some())
+        .map(|case| {
+            assert_eq!(case["key"].as_str().map(unhex), Some(entries_key("alice")));
+            (
+                case["name"].as_str().unwrap().to_string(),
+                unhex(case["value"].as_str().unwrap()),
+            )
+        })
+        .collect();
+    assert!(rows.len() >= 4);
+    for (name, value) in &rows {
+        assert!(
+            psio::from_pssz::<psibase::CodeEntriesRow>(value).is_ok(),
+            "{name}: a reader that skips what it does not know reads a row"
+        );
+    }
+    rows
+}
+
 /// The row the chain holds under a key of `native`, if it has one.
 fn native_stored(chain: &Chain, key: &[u8]) -> Option<Vec<u8>> {
     chain
@@ -3417,6 +3457,20 @@ fn a_privileged_service_writes_an_accounts_code_entries() {
     assert_eq!(trace.error_text(), None);
     assert_eq!(native_stored(&chain, &key), Some(other));
     assert_eq!(usage, none);
+    // A ROW WITH A MEMBER THIS NODE DOES NOT KNOW IS NOT WRITTEN, though
+    // a reader that skips such members reads a row from it: the check is
+    // of the exact bytes. What was there stays.
+    let there = native_stored(&chain, &key);
+    for (name, wider) in rows_with_a_member_more() {
+        let (trace, usage) = chain.run_usage(native_put(&key, &wider));
+        assert_eq!(
+            trace.error_text().as_deref(),
+            Some("CodeEntriesRow has invalid format"),
+            "{name}"
+        );
+        assert_eq!(usage, none, "{name}");
+        assert_eq!(native_stored(&chain, &key), there, "{name}");
+    }
     // One entry fewer: the difference, as removed.
     let (trace, usage) = chain.run_usage(native_put(&key, &one));
     assert_eq!(trace.error_text(), None);
@@ -3466,11 +3520,15 @@ fn a_privileged_service_writes_an_accounts_code_entries() {
 fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
     const FORMAT: &str = "CodeEntriesRow has invalid format";
     const KEY: &str = "CodeEntriesRow has incorrect key";
+    const NO_ACCOUNT: &str =
+        "CodeEntriesRow is of an account whose primary is 0, which is no account";
     const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
     const KIND_ZERO: &str =
         "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
     const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
     const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    const NUMBER_255: &str = "#aaaaaaaaaaaaa+255";
+    assert_eq!(entries_key(NUMBER_255)[3..], [0, 0, 0, 0, 0, 0, 0, 255]);
     let key = entries_key("alice");
     let good = entries_row("alice", &[(1, 0xab), (2, 0xcd)]);
     let mut longer = good.clone();
@@ -3494,6 +3552,27 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
             KEY,
         ),
         ("a key that goes on", longer_key, good.clone(), KEY),
+        // (account 0, whose name is the empty one, is no account; nor is
+        // a number whose primary is 0: the last of them, 255, is written
+        // as the primary 0 in 13 letters and its last byte)
+        (
+            "account 0",
+            entries_key(""),
+            entries_row("", &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
+        (
+            "account 0 with no entry",
+            entries_key(""),
+            entries_row("", &[]),
+            NO_ACCOUNT,
+        ),
+        (
+            "the account numbered 255",
+            entries_key(NUMBER_255),
+            entries_row(NUMBER_255, &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
         ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
         (
             "kind 0",
@@ -3521,7 +3600,15 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         ),
     ];
     let texts: std::collections::BTreeSet<&str> = cases.iter().map(|case| case.3).collect();
-    assert_eq!(texts.len(), 6, "a text for each rule");
+    assert_eq!(texts.len(), 7, "a text for each rule");
+
+    // THE CAUSE of each refusal is the node's cause for an argument (8,
+    // `causes` of host-api.json; the vector file states it), never the
+    // service's own abort (0).
+    let file = code_entries_vectors();
+    let cause = file["put"]["cause"].as_u64().map(|cause| cause as u32);
+    assert_eq!(cause, Some(psinode_native::error::Cause::Argument as u32));
+    assert_eq!(cause, Some(8));
 
     // Where the account has no row.
     let mut chain = Chain::new("code-entries-rules");
@@ -3529,6 +3616,7 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
     for (name, at, value, text) in &cases {
         let error = chain.run(native_put(at, value)).error_text();
         assert_eq!(error.as_deref(), Some(*text), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
         assert_eq!(native_stored(&chain, at), None, "{name}");
     }
     // The row in canonical form is taken: only the rows were at fault.
@@ -3538,8 +3626,59 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
     for (name, at, value, text) in &cases {
         let error = chain.run(native_put(at, value)).error_text();
         assert_eq!(error.as_deref(), Some(*text), "{name}, over a row");
+        assert_eq!(chain.last_cause, cause, "{name}, over a row");
         assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
     }
+    // A row with a member this node does not know, over the row: refused
+    // for its format, as any bytes that are not exactly a packed row.
+    for (name, wider) in rows_with_a_member_more() {
+        let error = chain.run(native_put(&key, &wider)).error_text();
+        assert_eq!(error.as_deref(), Some(FORMAT), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+
+    // THE VECTOR FILE, row by row, each as a put where its key has no
+    // row: taken and stored as it is, or refused in the file's words with
+    // that cause, nothing stored. The table is the key's first two bytes,
+    // and every key of table 34 reaches this check whatever follows them
+    // (another index, a longer key). A key that is not of table 34 does
+    // not: such a put ends with another table's refusal, and the case is
+    // the library's alone.
+    let mut chain = Chain::new("code-entries-vectors");
+    chain.set_privileged(true);
+    let (mut taken, mut refused, mut elsewhere) = (0, 0, 0);
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let at = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        let error = chain.run(native_put(&at, &value)).error_text();
+        if !at.starts_with(&[0, 34]) {
+            assert!(error.is_some(), "{name}");
+            assert_ne!(error.as_deref(), case["why"].as_str(), "{name}");
+            elsewhere += 1;
+            continue;
+        }
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(error, None, "{name}");
+                assert_eq!(native_stored(&chain, &at), Some(value), "{name}");
+                assert_eq!(chain.run(native_remove(&at)).error_text(), None);
+                taken += 1;
+            }
+            "refused" => {
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                assert_eq!(chain.last_cause, cause, "{name}");
+                texts.insert(error.unwrap());
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        assert_eq!(native_stored(&chain, &at), None, "{name}");
+    }
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && refused >= 43 && elsewhere == 3);
 }
 
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what

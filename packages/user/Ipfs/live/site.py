@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""An account's website served from its `site` folder, on a live node (boot.sh), with a real
-HTTP client (curl over HTTPS) and, where Playwright is at hand, a browser (SITES.md).
+"""An account's website, kept in its `site` folder and published by its code entry, on a live node
+(boot.sh), with a real HTTP client (curl over HTTPS) and, where Playwright is at hand, a browser (SITES.md).
 
     site.py <build-dir> <chain-dir> <port>     (PSIBASE_HOST, PSIBASE_CA as for boot.sh;
                                                 PLAYWRIGHT_CORE: a directory whose node_modules
                                                 has playwright-core, for the browser part)
 
 It makes two accounts: one with a small site (a page with a stylesheet, a script and a
-picture) in its `site` folder, one with nothing. Then: the page, the stylesheet, the script
+picture) in its `site` folder, one with nothing. The folder at `/site` alone publishes nothing:
+the site is published as a tool publishes it, by the account's own setcode.setEntry and the file
+store's followEntry in one transaction (`publish`). Then: the page, the stylesheet, the script
 and the picture are each 200 with the right type on the account's own address; the headers; a
-second request with the tag is 304; the switch to another folder is one write; the node's
+second request with the tag is 304; the switch to another folder is one transaction; the node's
 "nothing here yet" page for the account without a site; in a browser, that the picture has a
 size, the script ran, and the "nothing here yet" page links to the account's site folder in
 Files; and last, with the identity gate on, that a visitor with no session is refused until
@@ -77,6 +79,37 @@ def put(account, path, data):
     return push(account, 'ipfs', ('putChunks', {'chunks': [{'hash': hashlib.sha256(data).hexdigest(), 'data': data.hex()}], 'tier': 1}), ('setPath', {'path': path, 'id': handle(data)}))
 
 
+def digest_of(folder_id):
+    """The 32 bytes a folder's content id names, in hex (FORMAT.md: the id is `b` and the base32 of 01 70 12 20
+    and the digest)."""
+    text = folder_id[1:].upper()
+    raw = base64.b32decode(text + '=' * (-len(text) % 8))
+    assert folder_id[:1] == 'b' and raw[:4] == bytes([1, 0x70, 0x12, 0x20]) and len(raw) == 36, folder_id
+    return raw[4:].hex()
+
+
+def publish_actions(account, folder_id):
+    """What PUBLISHES the folder as the account's pages, as a tool sends it with the path's change (SITES.md,
+    "What is published"): the account's own code entry names the folder (setcode.setEntry, kind 1, the digest of
+    the folder's id), then the file store follows the entry (ipfs.followEntry). A path alone publishes nothing."""
+    return [{'sender': account, 'service': 'setcode', 'method': 'setEntry', 'data': {'account': account, 'kind': 1, 'hash': digest_of(folder_id)}},
+            {'sender': account, 'service': 'ipfs', 'method': 'followEntry', 'data': {'account': account}}]
+
+
+def transact(what, actions):
+    """One transaction of actions of more than one service: each is {sender, service, method, data}."""
+    run = psibase('push', '-', stdin=json.dumps(actions))
+    if run.returncode != 0:
+        check(what, False, (run.stdout + run.stderr).strip()[-400:])
+    return run.returncode == 0
+
+
+def publish(account):
+    """Publishes what `/site` of the account's files names now (its id as the Files app's address says it)."""
+    folder_id = json.loads(http('ipfs', f'/@{account}/site')[2] or b'{}').get('id', '')
+    return transact(f'{account} publishes its site folder', publish_actions(account, folder_id))
+
+
 def png(width, height, colour):
     rows = b''.join(b'\x00' + bytes(colour) * width for _ in range(height))
     def part(kind, data):
@@ -106,6 +139,9 @@ for folder in ('/site', '/site/css', '/site/js', '/site/img'):
     push(SITE, 'ipfs', ('mkdir', {'path': folder}))
 for path, (data, _) in FILES.items():
     put(SITE, f'/site/{path}', data)
+status, _, _, _ = http(SITE, '/')
+check('the folder at /site of its files is not yet its site: the address is still not found', status == 404, str(status))
+publish(SITE)
 
 version = None
 for target, path in (('/', 'index.html'), ('/index.html', 'index.html'), ('/css/site.css', 'css/site.css'), ('/js/app.js', 'js/app.js'), ('/img/logo.png', 'img/logo.png')):
@@ -127,16 +163,18 @@ check('a path that names nothing in a site: the site\'s own 404, not the "nothin
 status, _, body, headers = http('ipfs', f'/@{SITE}/site/index.html')
 check('the same page from the Files app\'s address stays sandboxed', status == 200 and headers.get('content-security-policy', '').startswith('sandbox'), f'{status} {headers.get("content-security-policy")}')
 
-# The switch: another tree in another folder, then one write.
+# The switch: another tree in another folder, then one transaction: the path, the account's code entry, the
+# file store's follow.
 push(SITE, 'ipfs', ('mkdir', {'path': '/next'}))
 put(SITE, '/next/index.html', b'<p>version two</p>')
 before = http(SITE, '/')
 push(SITE, 'ipfs', ('cp', {'from': '/next', 'to': '/staged'}))
 listing = json.loads(http('ipfs', f'/@{SITE}/next')[2] or b'{}')
-push(SITE, 'ipfs', ('setPath', {'path': '/site', 'id': listing.get('id', '')}))
+transact('the switch', [{'sender': SITE, 'service': 'ipfs', 'method': 'setPath', 'data': {'path': '/site', 'id': listing.get('id', '')}}]
+         + publish_actions(SITE, listing.get('id', '')))
 after = http(SITE, '/')
 gone = http(SITE, '/css/site.css')
-check('one write switches the site: before it the old page, after it the new one and nothing of the old tree, and the version is the new folder\'s id',
+check('one transaction switches the site: before it the old page, after it the new one and nothing of the old tree, and the version is the new folder\'s id',
       before[2] == FILES['index.html'][0] and after[2] == b'<p>version two</p>' and after[3].get('psibase-site-version') == listing.get('id') != version and gone[0] == 404,
       f'{after[0]} {after[2][:40]} {after[3].get("psibase-site-version")} css {gone[0]}')
 # ... and back, for the browser.
@@ -144,7 +182,8 @@ for folder in ('/site/css', '/site/js', '/site/img'):
     push(SITE, 'ipfs', ('mkdir', {'path': folder}))
 for path, (data, _) in FILES.items():
     put(SITE, f'/site/{path}', data)
-check('put back: the first tree has the id it had', http(SITE, '/')[3].get('psibase-site-version') == version)
+publish(SITE)
+check('put back and published: the first tree has the id it had', http(SITE, '/')[3].get('psibase-site-version') == version)
 
 # The account with nothing: the node's own page, as a page load gets it.
 # The page is a file of the shared library's site in Files, stored compressed and sent as stored: a page load that
