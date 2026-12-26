@@ -195,6 +195,88 @@ impl Checkers {
     }
 }
 
+// ---------------------------------------------------------------------
+// The list for a person at a terminal (`clpsi checkers`)
+
+/// How `clpsi checkers` names what it reads, in what it refuses.
+pub const THE_LIST: &str = "the node's list of key checkers";
+
+/// An id as a person reads it: 16 lowercase hex digits, its 8 bytes in
+/// their order (the order they have in the code's hash and in a claim).
+pub fn id_hex(id: &[u8; 8]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// AN ID AS THE TEXT OF AN ACCOUNT: its 8 bytes read as a little-endian
+/// number and written by the names library's own writer (a name where the
+/// number is a name's code, else `#` and 13 base32 characters; `+n` where
+/// the id's first byte is not zero). Every id but 8 zero bytes has exactly
+/// one such text, and the text reads back to the id. It is what a claim's
+/// `service` member takes in JSON while that member is still typed as an
+/// account's number; when the member is renamed and takes the id's hex
+/// digits, this goes.
+pub fn id_as_account_text(id: &[u8; 8]) -> String {
+    AccountNumber::new(u64::from_le_bytes(*id)).to_string()
+}
+
+/// The account `clpsi checkers <account>` is asked for, of what was typed:
+/// an account's name, or the text of its number (`#...`). Anything else is
+/// refused, before the node is asked.
+pub fn account_asked(typed: &str) -> Result<AccountNumber> {
+    match AccountNumber::from_exact(typed) {
+        Ok(account) if account.value != 0 => Ok(account),
+        _ => bail!("not an account: {typed}"),
+    }
+}
+
+/// WHAT `clpsi checkers` SAYS OF THE BODY OF A NODE'S LIST, line by line.
+///
+/// With no account: the list AS THE NODE GAVE IT, one line for each entry
+/// in the list's order (the account's text, a space, the id's hex digits).
+/// Nothing of it is judged: it is shown, not signed with (a signing reads
+/// it with [`Checkers::of_packed`], which refuses as a whole a list it
+/// cannot go by).
+///
+/// With an account (as it was typed, and its number): the one id that
+/// account is listed with, in hex digits or as an account's text
+/// ([`id_as_account_text`]). ONE ANSWER OR NONE: no entry, an id of 8 zero
+/// bytes (the account holds no code) and an account listed twice are each
+/// refused in their own words; the first of two is never taken.
+///
+/// Bytes that are no list are refused either way.
+pub fn said_of_list(
+    body: &[u8],
+    account: Option<(&str, AccountNumber)>,
+    as_account_text: bool,
+) -> Result<Vec<String>> {
+    let entries = psio::from_pssz::<Vec<Checker>>(body).map_err(|_| {
+        anyhow!(
+            "{THE_LIST} is not a list: its {} bytes are not 16 for each checker",
+            body.len()
+        )
+    })?;
+    let Some((typed, account)) = account else {
+        return Ok(entries
+            .iter()
+            .map(|entry| format!("{} {}", entry.account, id_hex(&entry.codeId)))
+            .collect());
+    };
+    let mut listed = entries.iter().filter(|entry| entry.account == account);
+    let Some(entry) = listed.next() else {
+        bail!("{THE_LIST} holds no entry for {typed}");
+    };
+    if listed.next().is_some() {
+        bail!("{THE_LIST} holds {typed} twice");
+    }
+    if entry.codeId == [0; 8] {
+        bail!("{typed} holds no code");
+    }
+    Ok(vec![match as_account_text {
+        true => id_as_account_text(&entry.codeId),
+        false => id_hex(&entry.codeId),
+    }])
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
