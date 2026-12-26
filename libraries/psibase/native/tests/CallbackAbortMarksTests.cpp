@@ -29,14 +29,14 @@
 //
 // THE FOUR MARKS (TransactionContext.hpp), and where each is set and
 // cleared in libraries/psibase/native/src/NativeFunctions.cpp (the lines
-// are of the commit that wrote this):
-//   serviceAbort  set at :1382 (abortMessage); CLEARED at :1667
-//                 (callService, before each call it runs) and at :1681
+// are of the merge that brought this file to the tree it is in):
+//   serviceAbort  set at :1429 (abortMessage); CLEARED at :1714
+//                 (callService, before each call it runs) and at :1728
 //                 (callService, where the caller is told of the abort)
-//   abortError    set at :1383 (abortMessage); never cleared
-//   aborting      set at :1682 (callService, where the caller is told of
+//   abortError    set at :1430 (abortMessage); never cleared
+//   aborting      set at :1729 (callService, where the caller is told of
 //                 the abort); never cleared
-//   firstAbort    set at :1384-1385 (abortMessage, if there is none yet);
+//   firstAbort    set at :1431-1432 (abortMessage, if there is none yet);
 //                 never cleared
 // So wherever a transaction can make a call, the four have their first
 // values: its caller is not aborting, serviceAbort was cleared for the
@@ -118,7 +118,6 @@ namespace
    Transaction transactionOf(const std::vector<char>& data)
    {
       Transaction result;
-      result.tapos.refBlockSuffix = 1;
       result.actions.push_back(Action{.sender = conf, .service = conf, .rawData = data});
       return result;
    }
@@ -143,8 +142,7 @@ namespace
       auto              service =
           [&](AccountNumber account, std::uint64_t flags, const std::string& name)
       {
-         data.services.push_back(
-             {.service = account, .flags = flags, .vmVersion = 1, .code = wasmOf(name)});
+         data.services.push_back(genesisServiceOfModule(account, flags, 1, wasmOf(name)));
       };
       service(transactionServiceNum, CodeRow::isPrivileged, "transact");
       service(AccountNumber{"cb"}, CodeRow::allowCallbackMode, "says-ok");
@@ -296,17 +294,16 @@ namespace
       // packages are stored.
       void runsItsOwn(AccountNumber account, const std::vector<char>& code)
       {
-         CodeRow row{
+         // (stored as the chain stores code: known by the hash of what
+         // is kept)
+         const CodeByHashRow byHash = codeRowOfModule(code, 0, 0);
+         CodeRow             row{
              .codeNum  = account,
              .flags    = CodeRow::isReplacement,
-             .codeHash = sha256(code.data(), code.size()),
+             .codeHash = byHash.codeHash,
          };
          database.kvPutSubjective(*writer, DbId::nativeSubjective, psio::to_key(row.key()),
                                   psio::to_pssz(row));
-         CodeByHashRow byHash{
-             .codeHash = row.codeHash,
-             .code     = {code.begin(), code.end()},
-         };
          database.kvPutSubjective(*writer, DbId::nativeSubjective, psio::to_key(byHash.key()),
                                   psio::to_pssz(byHash));
       }
