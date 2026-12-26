@@ -6,10 +6,10 @@
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
-//! transaction names. Every write of a code row goes through the node's
-//! write checks, as `setcode`'s do on a chain, and is in a transaction of
-//! the block, so a second node that is sent the block makes the same
-//! writes.
+//! transaction names. Every write of a code row and of a row of code
+//! entries goes through the node's write checks, as `setcode`'s do on a
+//! chain, and is in a transaction of the block, so a second node that is
+//! sent the block makes the same writes.
 //!
 //! What a node must make of a state is said twice here, by code that
 //! shares nothing with the node's tree or the library's: `leaf` and `tree`
@@ -670,38 +670,28 @@ fn remove_code(account: u64) -> Op {
     Op::Remove(code_key(account))
 }
 
-/// A write of an account's row of code entries (native table 34): the row
-/// with these entries, or its removal where there are none.
-///
-/// The node's write check for that table is not in this tree yet. Until it
-/// is, the row is held here to the check the node will make
-/// (`CodeEntriesRow::canonical`) and is put into the state of the block
-/// being built beside its transactions, which a second node cannot follow.
-/// With the check in, this is an [`Op`] of a transaction, as a code row's.
-struct Entries(u64, Vec<(u8, Hash)>);
-
-impl Entries {
-    fn write(&self, db: &Database) {
-        let key = entries_key(self.0);
-        if self.1.is_empty() {
-            db.kv_remove_raw(DbId::Native, &key).unwrap();
-            return;
-        }
-        let row = CodeEntriesRow {
-            account: AccountNumber::new(self.0),
-            entries: self
-                .1
-                .iter()
-                .map(|(kind, hash)| CodeEntry {
-                    kind: *kind,
-                    hash: *hash,
-                })
-                .collect(),
-        };
-        let value = psio::to_pssz(&row);
-        assert_eq!(CodeEntriesRow::canonical(&key, &value), Ok(row));
-        db.kv_put_raw(DbId::Native, &key, &value).unwrap();
+/// The write of an account's row of code entries (native table 34): the
+/// put of the row with these entries, or its removal where there are none.
+/// The row is one the node's write check admits
+/// (`CodeEntriesRow::canonical`).
+fn put_entries(account: u64, entries: &[(u8, Hash)]) -> Op {
+    let key = entries_key(account);
+    if entries.is_empty() {
+        return Op::Remove(key);
     }
+    let row = CodeEntriesRow {
+        account: AccountNumber::new(account),
+        entries: entries
+            .iter()
+            .map(|(kind, hash)| CodeEntry {
+                kind: *kind,
+                hash: *hash,
+            })
+            .collect(),
+    };
+    let value = psio::to_pssz(&row);
+    assert_eq!(CodeEntriesRow::canonical(&key, &value), Ok(row));
+    Op::Put(key, value)
 }
 
 /// A node: a store and a fork database.
@@ -768,37 +758,21 @@ impl Node {
         }
     }
 
-    /// Produces the next block with these transactions and these writes
-    /// of rows of code entries, or produces none. A transaction whose
-    /// script fails is not in the block.
-    fn try_produce(
-        &mut self,
-        transactions: Vec<SignedTransaction>,
-        entries: &[Entries],
-    ) -> Option<SignedBlock> {
+    /// Produces the next block with these transactions, or produces none.
+    /// A transaction whose script fails, or makes a write the node's
+    /// write checks refuse, is not in the block.
+    fn try_produce(&mut self, transactions: Vec<SignedTransaction>) -> Option<SignedBlock> {
         self.start();
         for transaction in transactions {
             let _ = self.db.push_transaction(transaction);
-        }
-        if !entries.is_empty() {
-            let bc = self.db.get_block_context().unwrap().clone();
-            let writing = bc.db.start_write(self.db.writer().clone()).unwrap();
-            for row in entries {
-                row.write(&bc.db);
-            }
-            writing.commit().unwrap();
         }
         let state = self.db.finish_block()?;
         let stored = self.db.get(state.block_id()).unwrap().expect("the block");
         Some((*stored.block).clone())
     }
 
-    fn produce(
-        &mut self,
-        transactions: Vec<SignedTransaction>,
-        entries: &[Entries],
-    ) -> SignedBlock {
-        let block = self.try_produce(transactions, entries);
+    fn produce(&mut self, transactions: Vec<SignedTransaction>) -> SignedBlock {
+        let block = self.try_produce(transactions);
         assert_eq!(
             self.db.store_failed(),
             None,
@@ -946,20 +920,19 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
     expected.root
 }
 
-/// The writes that give each case of the vectors its rows: the puts of
-/// the code rows, and the rows of code entries.
-fn written(forms: &[Form]) -> (Vec<Op>, Vec<Entries>) {
+/// The writes that give each case of the vectors its rows: the put of its
+/// code row and the put of its row of code entries.
+fn written(forms: &[Form]) -> Vec<Op> {
     let mut ops = Vec::new();
-    let mut entries = Vec::new();
     for form in forms {
         if let Some((hash, vm_type, vm_version)) = form.rows.code {
             ops.push(put_code(form.account, hash, vm_type, vm_version));
         }
         if !form.rows.entries.is_empty() {
-            entries.push(Entries(form.account, form.rows.entries.clone()));
+            ops.push(put_entries(form.account, &form.rows.entries));
         }
     }
-    (ops, entries)
+    ops
 }
 
 /// EVERY FORM THE WRITE CHECKS ADMIT ENDS ITS BLOCK, AND THE ROOT IS THE
@@ -971,7 +944,9 @@ fn written(forms: &[Form]) -> (Vec<Op>, Vec<Entries>) {
 /// fails to end; each leaf's row is the file's, byte for byte; the root in
 /// each header is the root of the tree of the file's leaves and the one
 /// leaf the first block left; and table 33 holds that tree's rows and no
-/// other.
+/// other. Every row goes through the node's write checks in a transaction
+/// of its block; block 7 shows the check of the rows of code entries is in
+/// that way, with a row it does not admit.
 #[test]
 fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_vectors() {
     let file = vectors();
@@ -981,15 +956,15 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
 
     // The first block's root is of the tree after the first block's
     // writes: the leaf of `transact`.
-    let first = node.produce(Vec::new(), &[]);
+    let first = node.produce(Vec::new());
     let alone = check(&node, &first, "the first block");
     let first_table = table(&node.native());
     let own = leaves(&node.native());
     assert_eq!(own.len(), 1, "the first block's one service");
     assert_eq!(hex(&alone), hex(&own.values().next().unwrap().0));
 
-    let (ops, entries) = written(&forms);
-    let third = node.produce(vec![script(1, &ops)], &entries);
+    let ops = written(&forms);
+    let third = node.produce(vec![script(1, &ops)]);
     assert_eq!(scripts(&third), 1, "the puts were taken");
     let all = check(&node, &third, "every form");
     let all_table = table(&node.native());
@@ -1019,27 +994,20 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     // first form's: 66 bytes) and where there is none (the leaf goes);
     // both removed; a row of entries that gains a kind above 1, and one
     // that is left with kind 1 alone.
-    let fourth = node.produce(
-        vec![script(
-            2,
-            &[
-                remove_code(account("code row and kind 1")),
-                remove_code(account("code row alone")),
-                remove_code(account("code row and kind 7")),
-                remove_code(account("code row with no hash")),
-            ],
-        )],
+    let fourth = node.produce(vec![script(
+        2,
         &[
-            Entries(account("code row and kinds 1, 2 and 7"), vec![]),
-            Entries(account("kind 7 alone"), vec![]),
-            Entries(account("code row and kind 7"), vec![]),
-            Entries(
-                account("kind 1 alone"),
-                vec![(1, [0xc2; 32]), (2, [0xc3; 32])],
-            ),
-            Entries(account("kinds 2 and 255"), vec![(1, [0x21; 32])]),
+            remove_code(account("code row and kind 1")),
+            remove_code(account("code row alone")),
+            remove_code(account("code row and kind 7")),
+            remove_code(account("code row with no hash")),
+            put_entries(account("code row and kinds 1, 2 and 7"), &[]),
+            put_entries(account("kind 7 alone"), &[]),
+            put_entries(account("code row and kind 7"), &[]),
+            put_entries(account("kind 1 alone"), &[(1, [0xc2; 32]), (2, [0xc3; 32])]),
+            put_entries(account("kinds 2 and 255"), &[(1, [0x21; 32])]),
         ],
-    );
+    )]);
     assert_eq!(scripts(&fourth), 1, "the removals were taken");
     check(&node, &fourth, "rows removed");
     let native = node.native();
@@ -1054,7 +1022,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     assert_eq!(leaf_row("code row with no hash"), None);
 
     // Block 5: every row as block 3 left it. The same tree.
-    let fifth = node.produce(vec![script(3, &ops)], &entries);
+    let fifth = node.produce(vec![script(3, &ops)]);
     assert_eq!(
         hex(&check(&node, &fifth, "every form again")),
         hex(&all),
@@ -1063,19 +1031,40 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     assert_eq!(table(&node.native()), all_table);
 
     // Block 6: every row removed. The tree of the first block.
-    let removals: Vec<Op> = forms
-        .iter()
-        .filter(|form| form.rows.code.is_some())
-        .map(|form| remove_code(form.account))
-        .collect();
-    let none: Vec<Entries> = forms
-        .iter()
-        .filter(|form| !form.rows.entries.is_empty())
-        .map(|form| Entries(form.account, Vec::new()))
-        .collect();
-    let sixth = node.produce(vec![script(4, &removals)], &none);
+    let mut removals: Vec<Op> = Vec::new();
+    for form in &forms {
+        if form.rows.code.is_some() {
+            removals.push(remove_code(form.account));
+        }
+        if !form.rows.entries.is_empty() {
+            removals.push(put_entries(form.account, &[]));
+        }
+    }
+    let sixth = node.produce(vec![script(4, &removals)]);
+    assert_eq!(scripts(&sixth), 1, "the removals were taken");
     assert_eq!(hex(&check(&node, &sixth, "every row removed")), hex(&alone));
     assert_eq!(table(&node.native()), first_table);
+
+    // Block 7. The rows of code entries above went through the node's
+    // write check: a row it does not admit (its kinds do not rise) fails
+    // the transaction that puts it, and the block has the root it had.
+    let falling = CodeEntriesRow {
+        account: AccountNumber::new(account("kind 1 alone")),
+        entries: vec![
+            CodeEntry {
+                kind: 2,
+                hash: [0xc3; 32],
+            },
+            CodeEntry {
+                kind: 1,
+                hash: [0xc2; 32],
+            },
+        ],
+    };
+    let refused = Op::Put(entries_key(falling.account.value), psio::to_pssz(&falling));
+    let seventh = node.produce(vec![script(5, &[refused])]);
+    assert_eq!(scripts(&seventh), 0, "the write check refused the row");
+    assert_eq!(hex(&check(&node, &seventh, "a row refused")), hex(&alone));
 }
 
 /// A DAMAGED ROW OF THE TREE IS THE NODE'S OWN FAILURE, AND NO BLOCK IS
@@ -1092,13 +1081,13 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
 fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     let mut a = Node::new("damage-producer");
     let mut b = Node::new("damage-follower");
-    let first = a.produce(Vec::new(), &[]);
+    let first = a.produce(Vec::new());
     let rows: Vec<Op> = [(1u64, 0x11), (2, 0x12), (3, 0x13), (1 << 63, 0x18)]
         .iter()
         .map(|(account, fill)| put_code(*account, [*fill; 32], 0, 1))
         .collect();
-    let third = a.produce(vec![script(1, &rows)], &[]);
-    let fourth = a.produce(vec![script(2, &[put_code(1, [0x77; 32], 0, 1)])], &[]);
+    let third = a.produce(vec![script(1, &rows)]);
+    let fourth = a.produce(vec![script(2, &[put_code(1, [0x77; 32], 0, 1)])]);
     for block in [&first, &third] {
         assert_eq!(b.receive(block), Ok(Some(id_of(block))));
         check(&b, block, "a block the follower took");
@@ -1156,7 +1145,7 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     let change = || vec![script(3, &[put_code(2, [0x78; 32], 0, 1)])];
     for (how, value) in damaged(&row) {
         a = a.with_row(&key, value.as_deref());
-        assert!(a.try_produce(change(), &[]).is_none(), "{how}");
+        assert!(a.try_produce(change()).is_none(), "{how}");
         let (what, why) =
             a.db.store_failed()
                 .cloned()
@@ -1166,7 +1155,7 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
         assert_eq!(a.head(), id_of(&fourth), "{how}");
     }
     a = a.with_row(&key, Some(&row));
-    let fifth = a.produce(change(), &[]);
+    let fifth = a.produce(change());
     assert_eq!(scripts(&fifth), 1);
     check(&a, &fifth, "the producer's block, with the row mended");
     assert_eq!(b.receive(&fifth), Ok(Some(id_of(&fifth))));
