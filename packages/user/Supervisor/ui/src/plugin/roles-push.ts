@@ -9,23 +9,27 @@
 // proof) is checked HERE, ON THE BYTES, after they are packed and before they
 // leave (`carried`): not on a count somebody states.
 
+import { transactionBytes } from "@psibase/common-lib";
+
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, type PackedClaim } from "../host/transaction";
 
-export type Head = { refBlockIndex: number; refBlockSuffix: number; time: string };
-/** How far ahead of the chain's head the transaction expires, in seconds. */
-export const AHEAD_SECONDS = 8;
+/** The chain's head as the node packs it (`GET /common/tapos/head`), read by common-lib `readSigningHead`. */
+export type Head = transactionBytes.SigningHead;
+/** How far ahead of the chain's head the transaction expires, in seconds: a hash-mode transaction's life. */
+export const AHEAD_SECONDS = transactionBytes.HASH_SIGN_AHEAD_SECONDS;
 
-/** The packed signed transaction of the one action. (`claims`, `proofs`: none. Given only by tests, to show that `carried` sees them.) */
+/**
+ * The packed signed transaction of the one action, for the head just read: its header names the head's block and
+ * expires a few seconds after the head's time; with no claim it states no budget, and nothing signs it, so the
+ * head's block id enters nowhere. (`claims`, `proofs`: none. Given only by tests, to show that `carried` sees them.)
+ */
 export const packUnsigned = (
     action: { sender: string; service: string; method: string; data: Uint8Array },
     head: Head,
     claims: PackedClaim[] = [],
     proofs: Uint8Array[] = [],
-): Uint8Array => {
-    const seconds = Math.floor(Date.parse(head.time) / 1000);
-    if (!Number.isSafeInteger(seconds) || !Number.isInteger(head.refBlockIndex) || !Number.isInteger(head.refBlockSuffix)) throw new Error("the chain's head could not be read");
-    return packSignedTransaction(packTransaction([action], { expiration: BigInt(seconds + AHEAD_SECONDS), refBlockSuffix: head.refBlockSuffix, flags: 0, refBlockIndex: head.refBlockIndex }, claims), proofs);
-};
+): Uint8Array =>
+    packSignedTransaction(packTransaction([action], { expiration: head.headTime + BigInt(AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: 0 }, claims), proofs);
 
 /** How many claims and proofs the packed signed transaction carries, read from its bytes (strictly: throws on bytes that are not one). */
 export const carried = (packed: Uint8Array): number => {

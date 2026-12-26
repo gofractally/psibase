@@ -825,7 +825,7 @@ impl Played {
                 // (What the transaction changed the relay's own events
                 // tell its plugin, before the node's answer is back.)
                 self.relay_says();
-                let applied = host::Applied { id, block: None };
+                let applied = host::Applied { id, block: None, answers: None };
                 reply(e.request, OK, psio::to_pssz(&applied));
             }
             Err(why) => reply(e.request, ERROR, psio::to_pssz(&why)),

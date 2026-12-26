@@ -2,7 +2,11 @@
 //! (C++ `block.hpp:400-469`, `common/src/block.cpp`).
 #![allow(non_snake_case)]
 
-use crate::{sha256, Block, BlockHeader, BlockInfo, BlockNum, Checksum256, SignedTransaction};
+use crate::{
+    delta_commits_leaf, failed_events_leaf, sha256, subjective_data_hash, transaction_leaf, Block,
+    BlockHeader, BlockInfo, BlockNum, Checksum256, SectionsDiffer, SignedTransaction,
+    TransactionTree, TreeHash,
+};
 
 /// The id of a block: the SHA-256 of its header packed without `authCode`,
 /// with the first four bytes replaced by the block number, big-endian.
@@ -498,27 +502,44 @@ impl BlockInfo {
     }
 }
 
-/// The hashes of a block's body, fed one transaction at a time
-/// (doc/consensus/block-sections.md, section 2).
+/// The two things a block's header holds of its body, fed one
+/// transaction at a time (doc/consensus/block-sections.md, section 2):
+/// the tree over the block's leaves ([`TransactionTree`]) and the hash of
+/// its proofs ([`ProofHasher`]). The header's `trxHash` is the SHA-256 of
+/// the tree's root and that hash ([`trx_hash_of`]).
 ///
-/// With `le32(n)` the four bytes of `n`, least significant first, and
-/// `list(v) = le32(v.len())` followed, for each item of `v` in order, by
-/// `le32(item.len())` and the item's bytes, each transaction adds
+/// It is made with the header's `previous`, which every node of the tree
+/// is mixed with: a block builder makes it when the block is started.
 ///
-/// - to the execution hash: `le32(len)` and the bytes of the packed
-///   transaction, then `list(subjectiveData)`;
-/// - to the proof hash: `list(proofs)`.
-///
-/// Each is the SHA-256 of what was added: of nothing, for a block without
-/// transactions. The header's `trxHash` is the SHA-256 of the two, the
-/// execution hash first: 64 bytes. A producer feeds a transaction when it
-/// is applied to the block it builds, so finishing the block hashes those
-/// 64 bytes and nothing else; a node that executes a received block feeds
-/// each transaction as it applies it.
-#[derive(Clone, Default)]
+/// A producer feeds a transaction when it is applied to the block it
+/// builds, so finishing the block hashes the few nodes of the root and
+/// nothing of the body; a node that executes a block which was not held
+/// to its header on arrival feeds each transaction as it applies it.
+#[derive(Clone)]
 pub struct BlockHashes {
-    execution: sha2::Sha256,
-    proofs: sha2::Sha256,
+    execution: TransactionTree,
+    proofs: ProofHasher,
+}
+
+/// The hash of a block's proofs section, fed one transaction at a time:
+/// the SHA-256 of `list(proofs)` of each transaction in order, with
+/// `le32(n)` the four bytes of `n`, least significant first, and
+/// `list(v) = le32(v.len())` followed, for each item of `v` in order, by
+/// `le32(item.len())` and the item's bytes. Of nothing, for a block
+/// without transactions. It needs nothing of the block but the proofs.
+#[derive(Clone, Default)]
+pub struct ProofHasher(sha2::Sha256);
+
+impl ProofHasher {
+    /// The proofs of the next transaction.
+    pub fn push(&mut self, proofs: &[Vec<u8>]) {
+        feed_list(&mut self.0, proofs);
+    }
+
+    pub fn proof_hash(&self) -> Checksum256 {
+        use sha2::Digest;
+        self.0.clone().finalize().into()
+    }
 }
 
 fn feed(hash: &mut sha2::Sha256, bytes: &[u8]) {
@@ -527,7 +548,7 @@ fn feed(hash: &mut sha2::Sha256, bytes: &[u8]) {
     hash.update(bytes);
 }
 
-fn feed_list(hash: &mut sha2::Sha256, items: &[Vec<u8>]) {
+pub(crate) fn feed_list(hash: &mut sha2::Sha256, items: &[Vec<u8>]) {
     use sha2::Digest;
     hash.update((items.len() as u32).to_le_bytes());
     for item in items {
@@ -535,45 +556,60 @@ fn feed_list(hash: &mut sha2::Sha256, items: &[Vec<u8>]) {
     }
 }
 
-/// `trxHash` of the two hashes of a block's body.
-pub fn trx_hash_of(execution_hash: &Checksum256, proof_hash: &Checksum256) -> Checksum256 {
-    let mut both = [0u8; 64];
-    both[..32].copy_from_slice(execution_hash);
-    both[32..].copy_from_slice(proof_hash);
-    sha256(&both)
+/// `trxHash` of a block's body: the SHA-256 of the root of its tree as
+/// it is (no bytes for a block without a leaf, 32 for one leaf, 16 for
+/// more) and then `proofHash`. So 32, 64 or 48 bytes are hashed, and no
+/// two shapes of a root give the same bytes to hash.
+pub fn trx_hash_of(execution_root: Option<&TreeHash>, proof_hash: &Checksum256) -> Checksum256 {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    if let Some(root) = execution_root {
+        hash.update(root.as_bytes());
+    }
+    hash.update(proof_hash);
+    hash.finalize().into()
 }
 
 impl BlockHashes {
-    /// What is needed to compute the state: the packed transaction and
-    /// its subjective data.
+    /// For the block after `previous`: the header's member, the id of
+    /// the block before (32 zero bytes in a chain's first block).
+    pub fn new(previous: Checksum256) -> Self {
+        BlockHashes {
+            execution: TransactionTree::new(previous),
+            proofs: ProofHasher::default(),
+        }
+    }
+
+    /// The leaf of a transaction, from its packed bytes and its
+    /// subjective data. The transaction is hashed here, for its id:
+    /// where the id is known, [`Self::push_transaction_id`].
     pub fn push_transaction(&mut self, transaction: &[u8], subjective: &[Vec<u8>]) {
-        feed(&mut self.execution, transaction);
-        feed_list(&mut self.execution, subjective);
+        self.push_transaction_id(&sha256(transaction), subjective);
     }
 
-    /// The block's record of failed events, after its last transaction:
-    /// `ff ff ff ff` (where the length of a further transaction would
-    /// stand, and no transaction has that length), then `le32(len)` and
-    /// the record. A block without the section feeds nothing.
+    /// The leaf of a transaction whose id the caller has (the SHA-256 of
+    /// its packed bytes as the block holds them).
+    pub fn push_transaction_id(&mut self, id: &Checksum256, subjective: &[Vec<u8>]) {
+        self.execution
+            .push(transaction_leaf(id, &subjective_data_hash(subjective)));
+    }
+
+    /// The leaf of the block's record of failed events, after its last
+    /// transaction. A block without the section feeds nothing.
     pub fn push_failed_events(&mut self, record: &[u8]) {
-        use sha2::Digest;
-        self.execution.update([0xff; 4]);
-        feed(&mut self.execution, record);
+        self.execution.push(failed_events_leaf(record));
     }
 
-    /// The block's commits to delta sets, after its last transaction and
-    /// its record of failed events: `fe ff ff ff` (no transaction has
-    /// that length either), then `le32(len)` and the PSSZ of the list. A
-    /// block without the section feeds nothing.
+    /// The leaf of the block's commits to delta sets (the PSSZ of the
+    /// list), after its last transaction and its record of failed
+    /// events. A block without the section feeds nothing.
     pub fn push_delta_commits(&mut self, packed: &[u8]) {
-        use sha2::Digest;
-        self.execution.update([0xfe, 0xff, 0xff, 0xff]);
-        feed(&mut self.execution, packed);
+        self.execution.push(delta_commits_leaf(packed));
     }
 
     /// The proofs of one transaction.
     pub fn push_proofs(&mut self, proofs: &[Vec<u8>]) {
-        feed_list(&mut self.proofs, proofs);
+        self.proofs.push(proofs);
     }
 
     /// A transaction of a block (its `subjectiveData` absent counts as
@@ -586,27 +622,28 @@ impl BlockHashes {
         self.push_proofs(&trx.proofs);
     }
 
-    pub fn execution_hash(&self) -> Checksum256 {
-        use sha2::Digest;
-        self.execution.clone().finalize().into()
+    /// The root of the tree over what was fed: `None` for no leaf.
+    pub fn execution_root(&self) -> Option<TreeHash> {
+        self.execution.root()
     }
 
     pub fn proof_hash(&self) -> Checksum256 {
-        use sha2::Digest;
-        self.proofs.clone().finalize().into()
+        self.proofs.proof_hash()
     }
 
     /// The header's `trxHash` for a block whose three sections were fed.
     pub fn trx_hash(&self) -> Checksum256 {
-        trx_hash_of(&self.execution_hash(), &self.proof_hash())
+        trx_hash_of(self.execution_root().as_ref(), &self.proof_hash())
     }
 }
 
-/// The execution hash of a block's body: of its transactions, their
-/// subjective data and, where the block has one, its record of failed
-/// events. `None` if the two sections differ in length.
-pub fn execution_hash(block: &Block) -> Option<Checksum256> {
-    execution_hash_with(
+/// The leaves of a block's tree, in order: one for each transaction,
+/// then one for its record of failed events if it has one, then one for
+/// its commits to delta sets if it has them. What a path is made from
+/// ([`transaction_tree_path`]). An error if the two sections differ in
+/// length.
+pub fn transaction_tree_leaves(block: &Block) -> Result<Vec<Checksum256>, SectionsDiffer> {
+    transaction_tree_leaves_with(
         block,
         block
             .deltaCommits
@@ -616,41 +653,91 @@ pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     )
 }
 
-/// [`execution_hash`] of a block that was received, with its part of
-/// commits to delta sets as it lies in the bytes received
-/// ([`PackedBlockParts::delta_commits`]): P, the hash is over the bytes
-/// received, not over the commits packed again.
-pub fn execution_hash_with(block: &Block, delta_commits: Option<&[u8]>) -> Option<Checksum256> {
+/// [`transaction_tree_leaves`] of a block that was received, with its
+/// part of commits to delta sets as it lies in the bytes received
+/// ([`PackedBlockParts::delta_commits`]): P, the leaf is of the bytes
+/// received, not of the commits packed again.
+pub fn transaction_tree_leaves_with(
+    block: &Block,
+    delta_commits: Option<&[u8]>,
+) -> Result<Vec<Checksum256>, SectionsDiffer> {
     if block.transactions.len() != block.subjectiveData.len() {
-        return None;
+        return Err(SectionsDiffer);
     }
-    let mut hashes = BlockHashes::default();
+    let mut leaves = Vec::with_capacity(block.transactions.len() + 2);
     for (trx, subjective) in block.transactions.iter().zip(&block.subjectiveData) {
-        hashes.push_transaction(trx.bytes(), subjective);
+        leaves.push(transaction_leaf(
+            &packed_transaction_id(trx),
+            &subjective_data_hash(subjective),
+        ));
     }
     if let Some(record) = &block.failedEvents {
-        hashes.push_failed_events(record);
+        leaves.push(failed_events_leaf(record));
     }
     if let Some(commits) = delta_commits {
-        hashes.push_delta_commits(commits);
+        leaves.push(delta_commits_leaf(commits));
     }
-    Some(hashes.execution_hash())
+    Ok(leaves)
+}
+
+/// The root of the tree of a block's body: over its transactions with
+/// their subjective data and, where the block has them, its record of
+/// failed events and its commits to delta sets. `Ok(None)`: the block has
+/// no leaf. An error if the two sections differ in length.
+pub fn execution_root(block: &Block) -> Result<Option<TreeHash>, SectionsDiffer> {
+    execution_root_with(
+        block,
+        block
+            .deltaCommits
+            .as_ref()
+            .map(|commits| psio::to_pssz(commits))
+            .as_deref(),
+    )
+}
+
+/// [`execution_root`] of a block that was received, with its part of
+/// commits to delta sets as it lies in the bytes received
+/// ([`PackedBlockParts::delta_commits`]): P, the root is over the bytes
+/// received, not over the commits packed again.
+pub fn execution_root_with(
+    block: &Block,
+    delta_commits: Option<&[u8]>,
+) -> Result<Option<TreeHash>, SectionsDiffer> {
+    if block.transactions.len() != block.subjectiveData.len() {
+        return Err(SectionsDiffer);
+    }
+    let mut tree = TransactionTree::new(block.header.previous);
+    for (trx, subjective) in block.transactions.iter().zip(&block.subjectiveData) {
+        tree.push(transaction_leaf(
+            &packed_transaction_id(trx),
+            &subjective_data_hash(subjective),
+        ));
+    }
+    if let Some(record) = &block.failedEvents {
+        tree.push(failed_events_leaf(record));
+    }
+    if let Some(commits) = delta_commits {
+        tree.push(delta_commits_leaf(commits));
+    }
+    Ok(tree.root())
 }
 
 /// The hash of a proofs section: what a block's `proofHash` holds.
 pub fn proof_hash(proofs: &[Vec<Vec<u8>>]) -> Checksum256 {
-    let mut hashes = BlockHashes::default();
+    let mut hasher = ProofHasher::default();
     for p in proofs {
-        hashes.push_proofs(p);
+        hasher.push(p);
     }
-    hashes.proof_hash()
+    hasher.proof_hash()
 }
 
 /// `trxHash` of a block's body: what its header must hold. From the first
-/// two sections and `proofHash`; the proofs section is not read. `None`
-/// if the two sections differ in length.
+/// two sections, the sections after the proofs, the header's `previous`
+/// and `proofHash`; the proofs section is not read. `None` if the two
+/// sections differ in length.
 pub fn trx_hash(block: &Block) -> Option<Checksum256> {
-    Some(trx_hash_of(&execution_hash(block)?, &block.proofHash))
+    let root = execution_root(block).ok()?;
+    Some(trx_hash_of(root.as_ref(), &block.proofHash))
 }
 
 /// Whether the body of a block is the one its header names: the sections
@@ -675,9 +762,8 @@ pub fn received_body_matches_header(block: &Block, packed: &[u8]) -> bool {
     };
     block.check_sections().is_ok()
         && parts.delta_commits.is_some() == block.deltaCommits.is_some()
-        && execution_hash_with(block, parts.delta_commits)
-            .map(|execution| trx_hash_of(&execution, &block.proofHash))
-            == Some(block.header.trxHash)
+        && execution_root_with(block, parts.delta_commits)
+            .is_ok_and(|root| trx_hash_of(root.as_ref(), &block.proofHash) == block.header.trxHash)
         && block
             .proofs
             .as_ref()
@@ -1135,17 +1221,28 @@ mod tests {
         }
     }
 
+    /// A body without a transaction has no leaf: no root, the proof hash
+    /// of nothing, and `trxHash` the hash of that one hash, 32 bytes.
     #[test]
-    fn an_empty_body_hashes_nothing() {
+    fn an_empty_body_has_no_root() {
         let empty: Checksum256 = sha256(&[]);
-        let hashes = BlockHashes::default();
-        assert_eq!(hashes.execution_hash(), empty);
+        let hashes = BlockHashes::new([7; 32]);
+        assert_eq!(hashes.execution_root(), None);
         assert_eq!(hashes.proof_hash(), empty);
-        assert_eq!(execution_hash(&Block::default()), Some(empty));
+        assert_eq!(execution_root(&Block::default()), Ok(None));
         assert_eq!(proof_hash(&[]), empty);
-        let mut both = empty.to_vec();
-        both.extend_from_slice(&empty);
-        assert_eq!(hashes.trx_hash(), sha256(&both));
+        assert_eq!(hashes.trx_hash(), sha256(&empty));
+        // The header's hash is over the block's `proofHash` member, as it
+        // is, with or without the proofs section.
+        let block = Block {
+            proofHash: empty,
+            ..Default::default()
+        };
+        assert_eq!(trx_hash(&block), Some(sha256(&empty)));
+        assert_eq!(
+            trx_hash(&Block::default()),
+            Some(sha256(&Checksum256::default()))
+        );
     }
 
     #[test]
@@ -1155,24 +1252,53 @@ mod tests {
             proofs: vec![vec![9], vec![]],
             subjectiveData: Some(vec![vec![7, 7]]),
         };
-        let mut hashes = BlockHashes::default();
+        let previous: Checksum256 = [0x5a; 32];
+        let mut hashes = BlockHashes::new(previous);
         hashes.push(&trx);
-        let execution = sha256(&[3, 0, 0, 0, 1, 2, 3, 1, 0, 0, 0, 2, 0, 0, 0, 7, 7]);
+        // One transaction: its leaf is the root, as it is.
+        let id = sha256(&[1, 2, 3]);
+        let subjective = sha256(&[1, 0, 0, 0, 2, 0, 0, 0, 7, 7]);
+        let leaf = sha256(&[&[0][..], &id, &subjective].concat());
         let proof = sha256(&[2, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0]);
-        assert_eq!(hashes.execution_hash(), execution);
+        assert_eq!(hashes.execution_root(), Some(TreeHash::Leaf(leaf)));
         assert_eq!(hashes.proof_hash(), proof);
-        let mut both = execution.to_vec();
-        both.extend_from_slice(&proof);
-        assert_eq!(hashes.trx_hash(), sha256(&both));
+        assert_eq!(hashes.trx_hash(), sha256(&[&leaf[..], &proof].concat()));
+        // The id is the caller's where the caller has it.
+        let mut by_id = BlockHashes::new(previous);
+        by_id.push_transaction_id(&id, &[vec![7, 7]]);
+        assert_eq!(by_id.execution_root(), hashes.execution_root());
+        // The record of failed events is a second leaf: a node of the
+        // two, mixed with the block before, 16 bytes.
+        let mut with_record = hashes.clone();
+        with_record.push_failed_events(&[4, 5]);
+        let node = sha256(
+            &[
+                &[1][..],
+                &previous,
+                &[1, 0, 0, 0, 0, 0, 0, 0],
+                &leaf,
+                &sha256(&[2, 4, 5]),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            with_record.execution_root().unwrap().as_bytes(),
+            &node[..16]
+        );
+        assert_eq!(
+            with_record.trx_hash(),
+            sha256(&[&node[..16], &proof[..]].concat())
+        );
 
         let mut block = Block {
             proofs: Some(Vec::new()),
             ..Default::default()
         };
+        block.header.previous = previous;
         block.push(trx.clone());
         block.proofHash = proof;
         block.header.trxHash = hashes.trx_hash();
-        assert_eq!(execution_hash(&block), Some(execution));
+        assert_eq!(execution_root(&block), Ok(Some(TreeHash::Leaf(leaf))));
         assert_eq!(proof_hash(block.proofs.as_ref().unwrap()), proof);
         assert!(body_matches_header(&block));
         // Without the section the block is still the header's.

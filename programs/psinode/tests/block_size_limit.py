@@ -84,7 +84,8 @@ if __name__ == '__main__':
         # stand in the way of the ones behind it (gofractally/psibase#2319).
         try:
             a.push_action('transact', 'setcode', 'setCode',
-                          {'service': 'transact', 'vmType': 0, 'vmVersion': 0, 'code': '00' * 3000})
+                          {'service': 'transact', 'vmType': 0, 'vmVersion': 0, 'inflatedSize': 3000,
+                           'code': '00' * 3000})
             print('a transaction of 3000 bytes was accepted under a limit of 1024', flush=True)
             ok = False
         except Exception as e:

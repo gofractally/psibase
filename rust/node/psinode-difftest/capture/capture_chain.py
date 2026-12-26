@@ -57,7 +57,7 @@ import psinode      # noqa: E402
 import predicates   # noqa: E402
 import psibase      # noqa: E402
 import name as names_coder  # noqa: E402
-from services import transfer_args  # noqa: E402
+from services import set_code_args, transfer_args  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, 'rust', 'node', 'psinode', 'live'))
 import socket_paths  # noqa: E402
 
@@ -551,8 +551,7 @@ class Capture:
                             '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
                             '656400020a0d0305004180080b02000b02000b')
         self.step('fails: code over max_pages', lambda: a.push_action(
-            'bobbycapa', 'setcode', 'setCode',
-            {'service': 'bobbycapa', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
+            'bobbycapa', 'setcode', 'setCode', set_code_args('bobbycapa', big)), fails=True)
 
     def conformance(self, a):
         """The native-function conformance service (rust/node/conformance):
@@ -570,8 +569,8 @@ class Capture:
         # behind the transaction before it.
         self.wait_blocks(a, 2)
         self.step('conformance service code',
-                  lambda: a.push_action(conf, 'setcode', 'setCode',
-                                        {'service': conf, 'vmType': 0, 'vmVersion': 0, 'code': code}), required=True)
+                  lambda: a.push_action(conf, 'setcode', 'setCode', set_code_args(conf, code)),
+                  required=True)
         self.wait_blocks(a, 2)
         # The service calls itself in both run modes, which its code row must
         # allow (gofractally/psibase#2416): allowSubjectiveMode (4) and
@@ -611,8 +610,8 @@ class Capture:
                                         {'name': name, 'authService': 'auth-any', 'mode': 2}), required=True)
         self.wait_blocks(a, 2)
         self.step('endless-loop service code',
-                  lambda: a.push_action(name, 'setcode', 'setCode',
-                                        {'service': name, 'vmType': 0, 'vmVersion': 0, 'code': code}), required=True)
+                  lambda: a.push_action(name, 'setcode', 'setCode', set_code_args(name, code)),
+                  required=True)
         self.wait_blocks(a, 2)
 
     def transfers(self, a, count, tag):

@@ -43,3 +43,18 @@ export const stands = (note: ReturnType<typeof readChosen>, app: string, account
  * app, another account, taken before, or too old: no.
  */
 export const takeChosen = async (app: string, account: string): Promise<boolean> => stands(readChosen(await take("chosen")), app, account);
+
+/**
+ * The note, for one visit of the vault's own page (enter/page.ts). In a
+ * round NOBODY PRESSED FOR (`quiet`: an app's page sent a signed-in browser
+ * round by itself) it is NOT ASKED FOR: no press is behind such a round, so
+ * no note of one can be there, and the node says "nothing in transit" with
+ * a 404, which a browser lists as a failed request (transit.ts, "NOTHING IS
+ * ASKED FOR WHERE NOTHING CAN BE"). A note that waits then is left where it
+ * is, for the round it was written for. LEAVING A NOTE UNREAD CAN ONLY MAKE
+ * THE VAULT ASK MORE, NEVER LESS: the note is what lets the page give
+ * without its question, so a round that does not read it is given nothing
+ * by it, and the note is good for its two minutes and no longer whoever
+ * reads it.
+ */
+export const chosenFor = async (app: string, account: string, quiet: boolean): Promise<boolean> => (quiet ? false : await takeChosen(app, account));

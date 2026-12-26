@@ -53,18 +53,25 @@ interface util {
     deserialize-trace: func(buffer: list<u8>) -> result<string, string>;
 }
 
-// Transactions the admin page sends as the producer's account. The page
-// builds them here, has the node's vault sign their digest after a touch of
-// the passkey (x-admin's /vault/sign-as-accounts), and pushes them. No key
-// is here: the claim is a public key.
+// Transactions the admin page sends as the producer's account. After a touch
+// of the passkey the page reads the chain's head, builds them here for it,
+// has the node's vault sign what a key signs for them (x-admin's
+// /vault/sign-as-accounts), and pushes them. No key is here: the claim is a
+// public key.
 interface transactions {
-    // What the page read from the chain's head (`/common/tapos/head`): the
-    // transaction is SEQUENCED (gofractally/psibase#2512), its sequence the
-    // head's time in seconds, so that a person's touch may take its time.
+    // What the page read from the chain's signing head (`/common/tapos/head`;
+    // doc/consensus/claims.md, section 8): the block the transaction names,
+    // the head's time in seconds, and the pair its budget is counted in (the
+    // chain's limit for one transaction's proofs, and its charge for making
+    // one checker ready). The transaction is SEQUENCED
+    // (gofractally/psibase#2512), its sequence the head's time in seconds.
+    // Its header states the smallest budget that covers its one signature
+    // under that pair; where the limit does not cover one, none is built.
     record head {
         ref-block-index: u8,
-        ref-block-suffix: u32,
         time-seconds: u32,
+        claim-gas-limit: u64,
+        claim-gas-setup: u64,
     }
 
     // The sign-up account made on the key the node signs as it with, with

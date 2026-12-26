@@ -79,7 +79,7 @@ fn cases() -> Vec<serde_json::Value> {
         (
             "a CodeByHashRow",
             psio::to_key(&nt::code_by_hash_key(&code_hash, 0, 0)),
-            psio::to_pssz(&nt::CodeByHashRow { codeHash: code_hash, vmType: 0, vmVersion: 0, code }),
+            psio::to_pssz(&nt::CodeByHashRow { codeHash: code_hash, vmType: 0, vmVersion: 0, inflatedSize: 0, code }),
             false,
         ),
         ("a row of the run queue", psio::to_key(&nt::run_key(1)), vec![1, 2, 3, 4], false),

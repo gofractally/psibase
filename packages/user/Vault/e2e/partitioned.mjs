@@ -92,7 +92,16 @@ const storagePerTopLevelPage = () => {
     F.deleteDatabase = function (name, ...rest) { return deleteDatabase.call(this, mark + name, ...rest); };
     if (databases) F.databases = async function () { return (await databases.call(this)).filter((d) => mine(d.name)).map((d) => ({ ...d, name: d.name.slice(mark.length) })); };
     const BC = window.BroadcastChannel;
-    if (BC) window.BroadcastChannel = class extends BC { constructor(name) { super(mark + name); } };
+    // Not the channel of the walks' own helper for Playwright's WebKit (Supervisor ui/e2e/first-contact.mjs, and
+    // the same lines in Home ui/e2e/safari-walk.mjs): there the supervisor's shared worker gets no answer from a
+    // host no document has asked, and the helper has a document ask it, told over that channel by lines put before
+    // the worker's script. This script does not reach workers, so with the name kept apart here and not there the
+    // frame never hears the worker, the worker's request fails again after the helper's wait, and the page says it
+    // cannot reach the app whose plugin that was (Home: "Can't reach the App Store"). The channel is a walk's tool
+    // and no page's: nothing of a page is shared by leaving its name as it is. (This file runs Chromium, where
+    // the helper does nothing; the script is what a WebKit rig borrows to play Safari's storage.)
+    const walks = (name) => name === "walk-first-contact";
+    if (BC) window.BroadcastChannel = class extends BC { constructor(name) { super(walks(name) ? name : mark + name); } };
     const SW = window.SharedWorker;
     if (SW) window.SharedWorker = class extends SW { constructor(url, o) { super(url, typeof o === "string" ? mark + o : { ...(o ?? {}), name: mark + (o?.name ?? "") }); } };
     const L = window.LockManager?.prototype;

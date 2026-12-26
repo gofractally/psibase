@@ -60,8 +60,12 @@ impl Asks for Chain {
 /// Who signs for the signed-in user of one transaction (see `user_auth`).
 pub type UserAuth = user_auth::UserAuth<Claim>;
 
+/// The proofs of the user's claim and of the extra ones, over `signed_hash`:
+/// what a key signs for the transaction and the block its header names
+/// (`Head::proof_input`), which is what the auth plugins and the host's key
+/// are handed. Not the transaction's id.
 pub fn get_proofs(
-    tx_hash: &[u8; 32],
+    signed_hash: &[u8; 32],
     extra_claims: &[psibase::Claim],
     user_auth: Option<&UserAuth>,
 ) -> Result<Vec<Vec<u8>>, HostTypes::Error> {
@@ -70,13 +74,13 @@ pub fn get_proofs(
     let mut proofs = vec![];
 
     if let Some(auth) = user_auth {
-        if let Some(proof) = auth.proof(&mut Chain, tx_hash)? {
+        if let Some(proof) = auth.proof(&mut Chain, signed_hash)? {
             proofs.push(proof.signature);
         }
     }
 
     for claim in extra_claims {
-        proofs.push(sign_with_claim(claim, tx_hash)?);
+        proofs.push(sign_with_claim(claim, signed_hash)?);
     }
 
     Ok(proofs)
@@ -144,11 +148,13 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
 /// here and nowhere else (`replay::sequenced_account`): SEQUENCED when its first
 /// action is sent by the account this browser is signed in as, HASH when a
 /// plugin set another sender. No caller asks for a mode. Either way the
-/// header is counted from the HEAD BLOCK'S time, read with the reference
-/// block in one answer; this computer's clock is not read.
+/// header is counted from the HEAD BLOCK'S time, read with the block it
+/// names and the pair of its budget in one answer (`Head::read`, asked
+/// here and nowhere else); this computer's clock is not read.
 ///
 /// Returns the sequence it was signed with, if it is sequenced, and the
-/// account the sequence is of.
+/// account the sequence is of; and the head it was made for, which its
+/// proofs are for too (`Head::proof_input`).
 pub fn make_transaction(
     actions: Vec<psibase::Action>,
 ) -> Result<
@@ -158,6 +164,7 @@ pub fn make_transaction(
         Vec<Vec<u8>>,
         Option<(String, u32)>,
         Option<UserAuth>,
+        Head,
     ),
     HostTypes::Error,
 > {
@@ -180,13 +187,14 @@ pub fn make_transaction(
     let first_sender = actions[0].sender.to_string();
     // (The sequence's account by the name it signed in with, not the text
     // of the sender's number: for a hashed account those differ.)
-    let (tapos, sequence) = match replay::sequenced_account(&first_sender, signed_in.as_deref()) {
-        Some(account) => {
-            let (tapos, sequence) = head.sequenced_tapos(account);
-            (tapos, Some((account.to_string(), sequence)))
-        }
-        None => (head.hash_tapos(), None),
-    };
+    let account = replay::sequenced_account(&first_sender, signed_in.as_deref());
+    // (The budget counts every claim gathered above. Where the chain's
+    // limit does not cover them this is the end: no transaction, and no
+    // sequence remembered.)
+    let (tapos, sequence) = head.header(claims.len(), account)?;
+    let sequence = account
+        .zip(sequence)
+        .map(|(account, sequence)| (account.to_string(), sequence));
 
     let t = Transaction {
         tapos,
@@ -210,6 +218,7 @@ pub fn make_transaction(
         evidence.into_iter().map(|(_, proof)| proof).collect(),
         sequence,
         user_auth,
+        head,
     ))
 }
 

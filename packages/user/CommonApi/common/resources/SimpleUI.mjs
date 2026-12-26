@@ -33,16 +33,22 @@ async function pushTransaction(transaction, keys, addMsg, clearMsg) {
         // sequence, the head's time in seconds or one above the last this
         // page signed for the first action's sender, travels in
         // `expiration`; it is good for 120 blocks. This computer's clock
-        // is not read. (Every member of the tapos must be sent. A member
-        // the text gives is kept: whoever writes a header by hand means
-        // it.)
+        // is not read. The head is read ONCE (doc/consensus/claims.md,
+        // section 8): the header names its block, the budget for the
+        // keys' proofs is counted in its pair, and the keys sign for its
+        // block. (Every member of the tapos must be sent. The time or
+        // sequence and the flags the text gives are kept: whoever writes
+        // a header by hand means them. The block's index and the budget
+        // are the head's: the signer writes them.)
+        const head = await fetchHead();
         const { sequence, ...tapos } = sequencedTapos(
-            await fetchHead(),
-            transaction.actions[0].sender
+            head,
+            transaction.actions[0].sender,
+            keys.length
         );
         transaction.tapos = { ...tapos, ...transaction.tapos };
         addMsg(`sequence ${sequence} of ${transaction.actions[0].sender}`);
-        const reply = await signAndPushTransactionToBlock("", transaction, keys);
+        const reply = await signAndPushTransactionToBlock("", transaction, keys, head);
         addMsg(`\nIn block ${reply.block?.number}\n`);
         addMsg(JSON.stringify(reply.trace, null, 4));
     } catch (e) {

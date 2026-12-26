@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <psibase/TransactionTree.hpp>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/check.hpp>
@@ -71,8 +72,11 @@ namespace psibase
       uint64_t          flags     = 0;
       uint8_t           vmType    = 0;
       uint8_t           vmVersion = 0;
-      std::vector<char> code      = {};
-      PSIO_REFLECT(GenesisService, service, flags, vmType, vmVersion, code)
+      // What `code` inflates to. `code` is the module as it is stored: one
+      // Brotli stream (doc/consensus/claims.md, section 5)
+      uint32_t          inflatedSize = 0;
+      std::vector<char> code         = {};
+      PSIO_REFLECT(GenesisService, service, flags, vmType, vmVersion, inflatedSize, code)
    };
 
    // The genesis action is the first action of the first transaction of
@@ -116,9 +120,11 @@ namespace psibase
    // * Reference block's number must be either:
    //    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f
    //    * A multiple of 8192. For this case, refBlockIndex = (blockNum >> 13) | 0x80
-   // * refBlockSuffix = last 4 bytes of the block ID, bit-casted to uint32_t.
+   // * The whole id of that block is part of what the transaction's keys
+   //   sign (psibase/claims.hpp, signedHash): a transaction signed for a
+   //   block verifies on no chain without that block.
    //
-   // Transact maintains block suffixes for:
+   // The node keeps the whole ids (its record of recent blocks) of:
    // * The most-recent 128 blocks. This allows transactions to depend on other recent transactions.
    // * The most-recent 128 blocks which have block numbers which are a multiple of 8192. This gives
    //   users which sign transactions offline plenty of time to do so.
@@ -150,15 +156,21 @@ namespace psibase
       static constexpr uint16_t valid_flags    = 0x0003;
 
       TimePointSec expiration;
-      uint32_t     refBlockSuffix = 0;
-      uint16_t     flags          = 0;
-      uint8_t      refBlockIndex  = 0;
+      uint16_t     flags = 0;
+      // The block the transaction names: a slot of the record of recent
+      // blocks (psibase/claims.hpp, namedBlock). The block's whole id is
+      // part of what a key signs (signedHash), so no part of it is here.
+      uint8_t refBlockIndex = 0;
+      // The budget for the transaction's proofs: a pattern of the chain's
+      // limit (psibase/claims.hpp, claim_gas). 0 where it has no claim.
+      uint16_t claimBudget = 0;
+      // 13 bytes packed (doc/consensus/claims.md)
       PSIO_REFLECT(Tapos,
                    definitionWillNotChange(),
                    expiration,
-                   refBlockSuffix,
                    flags,
-                   refBlockIndex)
+                   refBlockIndex,
+                   claimBudget)
    };
 
    // TODO: separate native-defined fields from service-defined fields
@@ -491,7 +503,7 @@ namespace psibase
       // Holds a sha256 of the current JointConsensus
       Checksum256 consensusState;
 
-      // SHA-256(executionHash ‖ proofHash): the block's transactions
+      // SHA-256(executionRoot ‖ proofHash): the block's transactions
       // with their subjective data, and their proofs
       // (doc/consensus/block-sections.md, section 2). It does not depend
       // on execution, so that it can be verified early. It is where the
@@ -636,15 +648,24 @@ namespace psibase
    // section 2), fed one transaction at a time in the order the
    // transactions are applied:
    //
-   //   executionHash = SHA-256(for each: le32(length of T) T list(S))
+   //   executionRoot = the root of the tree of the block's leaves
+   //                   (psibase/TransactionTree.hpp): one leaf for each
+   //                   transaction, SHA-256(00 id SHA-256(list(S))), then
+   //                   one for the record of failed events and one for
+   //                   the commits to delta sets, where the block has them
    //   proofHash     = SHA-256(for each: list(P))
-   //   trxHash       = SHA-256(executionHash proofHash)
+   //   trxHash       = SHA-256(executionRoot proofHash)
    //
    // where list(v) is le32(number of items) and then, for each item,
-   // le32(its length) and the item. The twin of BlockHashes in
-   // rust/psibase/src/block_id.rs.
+   // le32(its length) and the item, and a transaction's id is the
+   // SHA-256 of its packed bytes. The nodes of the tree take the id of
+   // the block before (`previous`), so the hashes of a block are made
+   // for the place the block has in its chain. The twin of BlockHashes
+   // in rust/psibase/src/block_id.rs.
    struct BlockHashes
    {
+      // `previous`: the header's, the id of the block before
+      explicit BlockHashes(const Checksum256& previous) : tree(previous) {}
       void pushTransaction(std::span<const char>                 transaction,
                            const std::vector<std::vector<char>>& subjectiveData);
       // The same of a packed block: the items are fed from where they
@@ -653,14 +674,12 @@ namespace psibase
       void pushTransaction(std::span<const char>                           transaction,
                            psio::pssz_view<std::vector<std::vector<char>>> subjectiveData);
       // The block's record of failed events, after its last transaction
-      // (doc/consensus/header-v2.md, section 10): ff ff ff ff, where the
-      // length of a further transaction would stand and no transaction
-      // has that length, then le32(length) and the record. A block
-      // without the section feeds nothing.
+      // (doc/consensus/header-v2.md, section 10): a leaf of its own kind.
+      // A block without the section has no such leaf.
       void pushFailedEvents(std::span<const char> record);
-      // The block's commits to delta sets, after its last transaction and
-      // its record of failed events: fe ff ff ff, then le32(length) and
-      // the PSSZ of the list. A block without the section feeds nothing.
+      // The block's commits to delta sets (the PSSZ of the list), after
+      // its last transaction and its record of failed events: a leaf of
+      // its own kind. A block without the section has no such leaf.
       void pushDeltaCommits(std::span<const char> packed);
       void pushProofs(const std::vector<std::vector<char>>& proofs);
       // (of a packed block, as pushTransaction)
@@ -668,14 +687,17 @@ namespace psibase
       // Both, of a transaction that has its subjective data (absent
       // counts as none)
       void        push(const SignedTransaction& trx);
-      Checksum256 executionHash() const { return execution.digest(); }
+      TreeHash    executionRoot() const { return tree.root(); }
       Checksum256 proofHash() const { return proofs.digest(); }
-      Checksum256 trxHash() const { return trxHashOf(executionHash(), proofHash()); }
-      static Checksum256 trxHashOf(const Checksum256& executionHash, const Checksum256& proofHash);
+      Checksum256 trxHash() const { return trxHashOf(executionRoot(), proofHash()); }
+      static Checksum256 trxHashOf(const TreeHash& executionRoot, const Checksum256& proofHash)
+      {
+         return psibase::trxHashOf(executionRoot, proofHash);
+      }
 
      private:
-      Sha256Stream execution;
-      Sha256Stream proofs;
+      TransactionTree tree;
+      Sha256Stream    proofs;
    };
 
    // doc/consensus/block-sections.md, section 1. The three sections have
@@ -701,12 +723,12 @@ namespace psibase
       // index service did not index): a section of its own, written when
       // the index threads have finished the block. Present exactly when
       // an index request of the block failed. The header's trxHash
-      // covers it through the execution hash (header-v2.md, section 10).
+      // covers it through the transaction tree (header-v2.md, section 10).
       std::optional<std::vector<char>> failedEvents;
       // The commits to delta sets this block includes
       // (delta-set-attestation.md, C2), in the order the block applies
       // them. Present exactly when the block includes one. The header's
-      // trxHash covers the section through the execution hash, after the
+      // trxHash covers the section through the transaction tree, after the
       // record of failed events.
       std::optional<std::vector<DeltaCommit>> deltaCommits;
       PSIO_REFLECT(Block,
@@ -721,10 +743,11 @@ namespace psibase
       // Transaction i as a SignedTransaction (with its subjective data;
       // with its proofs if the block has the section)
       SignedTransaction signedTransaction(std::size_t i) const;
-      // The execution hash: of the two sections that are always there
-      // and, where the block has them, of its record of failed events
-      // and of its commits to delta sets
-      Checksum256 executionHash() const;
+      // The root of the block's tree: over the two sections that are
+      // always there and, where the block has them, its record of failed
+      // events and its commits to delta sets; under the header's
+      // `previous`
+      TreeHash executionRoot() const;
       // The hash of a proofs section
       static Checksum256 proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs);
       // The body check (block-sections.md, section 3 and R7): the three
@@ -738,7 +761,7 @@ namespace psibase
       // unpacks no part of it. Every part is hashed as it lies in the
       // bytes given (P of doc/consensus/header-v2.md): the transactions,
       // the subjective data, the record of failed events and the commits
-      // to delta sets, which executionHash() packs again. A node holds
+      // to delta sets, which executionRoot() packs again. A node holds
       // each block it receives to its header with this
       // (received_body_matches_header in the Rust node), and a block of
       // many transactions is not unpacked for it.

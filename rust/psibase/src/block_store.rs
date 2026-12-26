@@ -643,19 +643,19 @@ mod tests {
         let parts = crate::packed_block_parts(&received).unwrap();
         assert_eq!(parts.delta_commits, Some(&other[..]));
         // the hash is over the bytes that came
-        let of_received = crate::execution_hash_with(&block, parts.delta_commits).unwrap();
-        let of_repacked = crate::execution_hash(&block).unwrap();
+        let of_received = crate::execution_root_with(&block, parts.delta_commits).unwrap();
+        let of_repacked = crate::execution_root(&block).unwrap();
         assert_ne!(of_received, of_repacked);
-        let mut hashes = crate::BlockHashes::default();
+        let mut hashes = crate::BlockHashes::new(block.header.previous);
         hashes.push_transaction(block.transactions[0].bytes(), &block.subjectiveData[0]);
         hashes.push_delta_commits(&other);
-        assert_eq!(of_received, hashes.execution_hash());
+        assert_eq!(of_received, hashes.execution_root());
         // a header that names the commits packed again is not matched by
         // the body that came, and the other way round
         block.header.trxHash = crate::trx_hash(&block).unwrap();
         assert!(crate::body_matches_header(&block));
         assert!(!crate::received_body_matches_header(&block, &received));
-        block.header.trxHash = crate::trx_hash_of(&of_received, &block.proofHash);
+        block.header.trxHash = crate::trx_hash_of(of_received.as_ref(), &block.proofHash);
         // (the header changed: put the new one in the received bytes; it has
         // the same length)
         let header = psio::to_pssz(&block.header);

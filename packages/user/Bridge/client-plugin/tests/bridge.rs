@@ -1525,6 +1525,7 @@ impl Host {
             psio::to_pssz(&Applied {
                 id: format!("{:064x}", self.applied.len()),
                 block: None,
+                answers: None,
             }),
         )
     }

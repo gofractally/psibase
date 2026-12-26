@@ -132,6 +132,7 @@ impl Host {
                             psio::to_pssz(&Applied {
                                 id: "abcd".into(),
                                 block: None,
+                                answers: None,
                             }),
                         )
                     }
@@ -220,10 +221,15 @@ impl Host {
         self.call_on("accounts", VIEW, method, body)
     }
 
-    /// The plugin of `app`, on `app`'s own page, has `code` set for
-    /// `account` in its transaction 7.
-    pub fn app_sets(&mut self, app: &str, account: &str, code: &[u8]) -> Result<Vec<u8>, String> {
-        self.call_on(app, app, "set_code", set_code(account, code, Some(7)))
+    /// The plugin of `app`, on `app`'s own page, has `module` (as
+    /// [`upload`] forms it) set for `account` in its transaction 7.
+    pub fn app_sets(
+        &mut self,
+        app: &str,
+        account: &str,
+        module: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        self.call_on(app, app, "set_code", set_code(account, module, Some(7)))
     }
 
     pub fn answer(&mut self, id: &str, allow: bool, always: bool) -> Result<Vec<u8>, String> {
@@ -382,8 +388,31 @@ impl Host {
     }
 }
 
-pub fn set_code(account: &str, code: &[u8], tx: Option<u64>) -> Vec<u8> {
-    psio::to_pssz(&(account.to_string(), code.to_vec(), tx))
+/// What an upload of `module` carries: the size it states (the module's
+/// own length) and the code, a stream that holds the module not compressed.
+/// The two differ in length, so a test tells which of them a place holds.
+pub fn upload(module: &[u8]) -> (u32, Vec<u8>) {
+    (module.len() as u32, psibase::code_not_compressed(module))
+}
+
+/// The hex of the SHA-256 of `bytes`.
+pub fn hash_hex(bytes: &[u8]) -> String {
+    psibase::sha256(bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `set_code`'s arguments for `module`, formed as [`upload`] forms it.
+pub fn set_code(account: &str, module: &[u8], tx: Option<u64>) -> Vec<u8> {
+    let (size, code) = upload(module);
+    set_code_as_given(account, size, &code, tx)
+}
+
+/// `set_code`'s arguments: `code` and the size stated for it, whatever they are.
+pub fn set_code_as_given(account: &str, inflated_size: u32, code: &[u8], tx: Option<u64>) -> Vec<u8> {
+    psio::to_pssz(&(account.to_string(), inflated_size, code.to_vec(), tx))
 }
 
 /// The id of a `needs-user` failure of accounts.
@@ -394,23 +423,30 @@ pub fn needed(failure: &str) -> String {
     rest.split_once(": ").unwrap().0.to_string()
 }
 
-/// `setcode::setCode(account, 0, 0, code)` as the service's own wrapper packs it.
-pub fn packed(account: &str, code: &[u8]) -> Vec<u8> {
+/// `setcode::setCode(account, 0, 0, inflated_size, code)` as the service's own wrapper packs it.
+pub fn packed(account: &str, inflated_size: u32, code: &[u8]) -> Vec<u8> {
     psibase::services::setcode::Wrapper::pack()
         .setCode(
             AccountNumber::from_exact(account).unwrap(),
             0,
             0,
+            inflated_size,
             code.to_vec().into(),
         )
         .rawData
         .to_vec()
 }
 
-pub fn the_action(account: &str, code: &[u8]) -> Vec<Action> {
+/// The one action that replaces `account`'s program with `module`, formed as [`upload`] forms it.
+pub fn the_action(account: &str, module: &[u8]) -> Vec<Action> {
+    let (size, code) = upload(module);
+    the_action_as_given(account, size, &code)
+}
+
+pub fn the_action_as_given(account: &str, inflated_size: u32, code: &[u8]) -> Vec<Action> {
     vec![Action {
         method: "setcode.setCode".to_string(),
-        data: packed(account, code),
+        data: packed(account, inflated_size, code),
     }]
 }
 

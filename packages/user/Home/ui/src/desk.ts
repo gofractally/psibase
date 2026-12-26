@@ -142,6 +142,41 @@ export interface Welcome {
 /** The welcome, kept for the next time the person is at the dock's own page. */
 export const welcomeLater = (welcome: Welcome): Welcome => ({ ...welcome, later: true });
 
+/**
+ * WHETHER A WELCOME IS UNDER WAY: its steps are being shown, one after the other. One that only WAITS (`later`) is
+ * not: nothing of it is in front, and it keeps nothing of the dock's own from being shown (Settings: main.ts
+ * `settingsWanted`).
+ */
+export const welcomeUnderWay = (welcome: Welcome | undefined): boolean => welcome !== undefined && welcome.later !== true;
+
+/**
+ * WHETHER THE WELCOME THAT WAITS IS OFFERED AT THIS PLACE (`later`: it waits for the next time the person is at the
+ * dock's own page). THAT PAGE IS THE DOCK'S FIRST PAGE, AND SETTINGS IS NOT IT. Settings stands at the dock's own
+ * address with a fragment (settings-core.ts `settingsAt`; `place.settings`: the address is that), with no app in
+ * front, as the first page does. Taken for the first page, a press on "Settings" showed the welcome's first step
+ * and never Settings (gofractally/psibase#3293). A person who asked for Settings is given Settings: the welcome
+ * goes on waiting there, and is offered when they are next at the first page.
+ * ONLY ONE THAT WAITS: none, and one under way, are not this function's (an itinerary shows its own steps).
+ */
+export const waitingWelcomeFires = (welcome: Welcome | undefined, place: { settings: boolean }): boolean => welcome?.later === true && !place.settings;
+
+/**
+ * WHAT AN ARRIVAL'S WELCOME DOES ONCE THE INVITE'S RECORD HAS BORNE IT OUT, at the place the person is BY THEN: the
+ * record is read after the page is up, and they may have gone somewhere meanwhile.
+ * - "wait": the account was on its way somewhere (`next`) and was taken there. Or the person is AT SETTINGS
+ *   (`settings`: the dock's own address with a fragment, no app in front): they asked for Settings, and are not
+ *   shown a welcome over it (gofractally/psibase#3293). Kept (`welcomeLater`), and offered at the first page.
+ * - "start": at the dock's own first page, with no app in front: its first step is shown now.
+ * - "nothing": a welcome is kept already (`kept`); or an app is in front (`active`: they went there themselves), or
+ *   the address is not the dock's own. None is kept then, as it never was.
+ */
+export const borneOutWelcomeDoes = (at: { kept: boolean; next: boolean; active: boolean; pathname: string; settings: boolean }): "start" | "wait" | "nothing" => {
+    if (at.kept) return "nothing";
+    if (at.next) return "wait";
+    if (at.active || at.pathname !== "/") return "nothing";
+    return at.settings ? "wait" : "start";
+};
+
 /** The app `home` names in a destination: the dock itself, whose own address says which app and where. */
 const DOCK = "home";
 /** The most of a destination that is read (the sign-up service keeps no more). */
@@ -390,17 +425,39 @@ export type Parted = "agree" | "unknown" | "nobody" | "another";
 export const parted = (who: string | null, device: string | undefined): Parted => (!who || device === undefined ? "unknown" : device === who ? "agree" : device === "" ? "nobody" : "another");
 
 /**
+ * THE DOCK COMES BACK BY ITSELF (gofractally/psibase#3208). The node was asked again who this page's host is entered
+ * as, and this device's supervisor still does not say the dock's account `who` (`how`: "nobody" or "another").
+ * `confirmed`: the node ANSWERED, and named `who`; false: it could not be asked. A browser that keeps a
+ * framed page's storage apart has that state after every restart: what the frames under this page had stored is
+ * gone, and the cookie and the sign-in pages' own records are not. Then the tab makes the round a sign-in ends
+ * with, quietly (common-lib `account.returnQuietly`): it asks nothing, and comes straight back where a question
+ * would be needed.
+ *
+ * - "by-itself": the node confirmed the account, NOBODY is on this device, and no such round was made for this
+ *   account in this tab (`mark`, common-lib `account.returnedQuietlyAs`: none, or one that names another account).
+ * - "note": the dock says it, with the one press, as before. ANOTHER ACCOUNT on this device is never put right
+ *   unasked: who to continue as is the person's to say. And where the round WAS made for this account in this tab
+ *   and the device still says nobody (`mark` names `who`), it is not made again: the round could not give what is
+ *   missing without a question. The mark is let go as soon as the frame says the account (`account.returnSettled`).
+ */
+export type ComesBack = "by-itself" | "note";
+export const comesBack = (how: Parted, confirmed: boolean, mark: string | null, who: string): ComesBack => (how === "nobody" && confirmed && mark !== who ? "by-itself" : "note");
+
+/**
  * The dock's words for an account whose two keepers differ, and the presses it offers: each a round as that account
- * at the network's sign-in page, at the top, which comes back to the dock's address as it is. Where this device's
- * supervisor holds nobody, that page knows no account here and asks for the name and then the account's own
- * confirmation (its passkey): it takes no account's name from an address, and the dock does not pretend otherwise.
+ * at the network's sign-in page, at the top, which comes back to the dock's address as it is.
+ *
+ * - NOBODY ON THIS DEVICE (and the dock did not come back by itself, `comesBack`): a greeting and the one press.
+ *   NO LINE EXPLAINS: `hint` is empty, and no paragraph is drawn in its place (`noteLines`). What the round asks
+ *   for is the sign-in page's to say, where it asks for it.
+ * - ANOTHER ACCOUNT ON THIS DEVICE: who to continue as is the person's to say, and both are offered.
  */
 export const partedNote = (who: string, device: string): { said: string; hint: string; presses: { account: string; label: string }[] } =>
     device === ""
         ? {
-              said: `This browser cannot act as ${who} here yet.`,
-              hint: `You are signed in as ${who} on this network, but this browser has not signed in at this address (a sign-in is kept for each address, port included). Sign in here once: type ${who}, then confirm with your passkey. You come straight back.`,
-              presses: [{ account: who, label: `Sign in here as ${who}` }],
+              said: "Welcome back",
+              hint: "",
+              presses: [{ account: who, label: `Sign in as ${who}` }],
           }
         : {
               said: `This browser is signed in as ${device}, and this page as ${who}.`,
@@ -410,6 +467,9 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
                   { account: device, label: `Continue as ${device}` },
               ],
           };
+
+/** THE NOTE'S PARAGRAPHS, in order: what is said, and the hint ONLY WHERE THERE IS ONE (an empty hint is not drawn, and no box holds its place). */
+export const noteLines = (words: { said: string; hint: string }): { text: string; hint: boolean }[] => [{ text: words.said, hint: false }, ...(words.hint ? [{ text: words.hint, hint: true }] : [])];
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a

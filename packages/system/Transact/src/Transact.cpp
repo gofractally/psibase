@@ -247,8 +247,8 @@ namespace SystemService
 
       Tables tables(Transact::service);
 
-      // Add head block to BlockSummaryTable; processTransaction uses it to
-      // verify TAPoS on transactions.
+      // The block this ran in: processTransaction reads it to tell that
+      // the block of a transaction was started.
       tables.open<BlockSummaryTable>().put(getBlockSummary());
 
       const auto& stat = getStatus();
@@ -910,9 +910,9 @@ namespace SystemService
       return stat.head->header;
    }
 
-   std::pair<uint8_t, uint32_t> Transact::headTapos()
+   psibase::SigningHead Transact::signingHead()
    {
-      return SystemService::headTapos();
+      return SystemService::signingHead();
    }
 
    namespace
@@ -975,8 +975,7 @@ namespace SystemService
                check(summary->blockNum + 1 == getStatus().current.blockNum,
                      "startBlock has already been run");
             }
-            check(!tapos.refBlockIndex && !tapos.refBlockSuffix,
-                  "tapos must be zero for startBlock");
+            check(!tapos.refBlockIndex, "tapos must be zero for startBlock");
             return false;
          }
          else
@@ -1001,11 +1000,9 @@ namespace SystemService
          {
             check(!boot,
                   "a sequenced transaction must name a reference block: there is none during boot");
-            // The long form names one block in 8,192 and would give a
-            // lifetime of days: not for a sequenced transaction. What must
-            // live long is a staged transaction.
-            check(!(tapos.refBlockIndex & 0x80),
-                  "a sequenced transaction must name one of the last 128 blocks");
+            // (It may name its block in either form. In the short form it
+            // lives 120 blocks, below; in the long form, one block in
+            // 8,192, as long as the record holds that block.)
             auto sequence = sequenceOf(tapos);
             check(sequence > 0, "transaction sequence must be above 0");
             auto now      = std::chrono::floor<Seconds>(stat.current.time).time_since_epoch().count();
@@ -1025,8 +1022,7 @@ namespace SystemService
             check(
                 !bootTransactions.empty(),
                 "fatal error: All boot transactions have been pushed, but finishBoot was not run.");
-            check(!tapos.refBlockIndex && !tapos.refBlockSuffix,
-                  "transaction references non-existing block");
+            check(!tapos.refBlockIndex, namesNoBlock);
             if (!speculative)
             {
                check(id == bootTransactions.front(),
@@ -1043,37 +1039,29 @@ namespace SystemService
          }
          else if (summary)
          {
-            // The index names a block that exists: the first block is
-            // number 2, so index i is in use once block 2 + ((i - 2) mod
-            // 128) is the head or below it.
-            if (tapos.refBlockIndex & 0x80)
-               check(((tapos.refBlockIndex - 2) & 0x7f) <= (stat.head->header.blockNum >> 13) - 2,
-                     "transaction references non-existing block");
-            else
-               check(((tapos.refBlockIndex - 2) & 0x7f) <= stat.head->header.blockNum - 2,
-                     "transaction references non-existing block");
+            // The index names a block the chain holds in its record of
+            // recent blocks (psibase/claims.hpp, namedBlock): the newest
+            // one whose number has those low 7 bits, or for an index of
+            // 128 or more the newest multiple of 8,192 of that quotient,
+            // the chain's first block standing for the multiple 0. That
+            // the transaction was signed for THAT block is not looked at
+            // here: the block's whole id is part of what its keys signed,
+            // and the node checks the proofs with it.
+            const auto named = namedBlock(stat.head->header.blockNum, tapos.refBlockIndex);
+            check(named.has_value(), namesNoBlock);
 
-            // printf("expected suffix: ", summary->blockSuffixes[tapos.refBlockIndex], "\n");
-            check(tapos.refBlockSuffix == summary->blockSuffixes[tapos.refBlockIndex],
-                  "transaction references non-existing block");
-
-            // A SEQUENCED TRANSACTION LIVES AS LONG AS ITS REFERENCE BLOCK
-            // IS RECENT: the head is at most `sequencedLifetimeBlocks`
-            // blocks after it. (The suffix has just been matched, so the
-            // block named is the latest one with that index: see
-            // `referenceBlockAge`.)
-            if (sequenced)
-               check(referenceBlockAge(stat.head->header.blockNum, tapos.refBlockIndex) <=
-                         sequencedLifetimeBlocks,
+            // A SEQUENCED TRANSACTION THAT NAMES ITS BLOCK IN THE SHORT
+            // FORM LIVES AS LONG AS THAT BLOCK IS RECENT: the head is at
+            // most `sequencedLifetimeBlocks` blocks after it. In the long
+            // form its life is the slot's.
+            if (sequenced && !(tapos.refBlockIndex & 0x80))
+               check(stat.head->header.blockNum - *named <= sequencedLifetimeBlocks,
                      "transaction's reference block is more than " +
                          std::to_string(sequencedLifetimeBlocks) + " blocks old");
          }
          else
          {
-            // printf("refBlockIndex: ", tapos.refBlockIndex,
-            //       " refBlockSuffix: ", tapos.refBlockSuffix, "; should be 0\n");
-            check(!tapos.refBlockIndex && !tapos.refBlockSuffix,
-                  "transaction references non-existing block");
+            check(!tapos.refBlockIndex, namesNoBlock);
          }
          return transactStatus && transactStatus->enforceAuth;
       }

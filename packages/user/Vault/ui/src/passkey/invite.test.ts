@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { inviteAddress, inviteOrigin, readClaim, readOutcome } from "./invite";
+import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
+import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { VERIFIER, accountNumber, publicKeyHex } from "./account-keys";
+import { inviteAddress, inviteOrigin, readClaim, readOutcome, signedClaim } from "./invite";
+import { FILE_HEAD, askOf, readSigned, signedHashOf, toHex, wireOf } from "./new-form.testkit";
+import type { SigningHead } from "./signing";
 
 describe("a sign-up with a gift invite", () => {
     it("speaks to the invite service of this network and nobody else", () => {
@@ -40,5 +46,82 @@ describe("a sign-up with a gift invite", () => {
         expect(readClaim({ actions: [accept, { method: "credit", rawData: "1a00" }] })).toBeUndefined();
         expect(readClaim({ actions: [accept, { ...take, sender: "alice", service: "other" }] })).toEqual([accept, take]);
         expect(readClaim(null)).toBeUndefined();
+    });
+});
+
+// THE NEW ACCOUNT'S FIRST TRANSACTION, as doc/consensus/claims.md has it (sections 2, 3 and 8): sequenced, naming
+// the block the head gives, signed for that block's whole id, with a budget counted in the head's pair. The head
+// is the first of doc/consensus/vectors/signed-transaction.json. Read back here with psio's records
+// (new-form.testkit.ts), not with the module that packed it.
+describe("the new account's first transaction", () => {
+    const secret = Uint8Array.from({ length: 32 }, (_, i) => 0x40 + i);
+    const publicHex = publicKeyHex(secret);
+    const ACTIONS = [
+        { method: "accept", rawData: "0401000000" },
+        { method: "transfer", rawData: "1a00" },
+    ];
+    /** The same chain with twice the limit: another pair. */
+    const OTHER_PAIR: SigningHead = { ...FILE_HEAD, claimGasLimit: FILE_HEAD.claimGasLimit * 2n };
+
+    /** One signing for the account `newcomer1`; `log`: every asking, of the head and of the network, in order. */
+    const sign = async (head: SigningHead = FILE_HEAD, log: string[] = [], account = "newcomer1") => {
+        vi.stubGlobal("fetch", async (path: string) => {
+            log.push(path);
+            return { ok: false, status: 404 };
+        });
+        return readSigned(await signedClaim(account, ACTIONS, publicHex, secret, askOf(head, log)));
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("has the 13-byte header of a sequenced transaction: its sequence the head's time in seconds, flag 2, the block the head names", async () => {
+        const { tapos } = await sign();
+        expect({ expiration: tapos.expiration, flags: tapos.flags, refBlockIndex: tapos.refBlockIndex }).toEqual({ expiration: 1_800_000_000n, flags: 2, refBlockIndex: 3 });
+    });
+
+    for (const head of [FILE_HEAD, OTHER_PAIR])
+        it(`states the smallest budget that covers one setup and one signature check under the head's pair (limit ${head.claimGasLimit})`, async () => {
+            const { tapos } = await sign(head);
+            expect(budgetOutcome(head.claimGasLimit, head.claimGasSetup, tapos.claimBudget, [SIGNATURE_CHECK_GAS]).refused).toBeNull();
+            expect(budgetOutcome(head.claimGasLimit, head.claimGasSetup, tapos.claimBudget - 1, [SIGNATURE_CHECK_GAS]).refused).toBe("a run is over the budget");
+        });
+
+    it("has the two actions, of tokens as the new account, with the opener's bytes as they were given", async () => {
+        const { actions } = await sign();
+        expect(actions.map((a) => [a.sender, a.service, a.method, toHex(a.rawData)])).toEqual([
+            [accountNumber("newcomer1"), accountNumber("tokens"), methodToNumber("accept"), "0401000000"],
+            [accountNumber("newcomer1"), accountNumber("tokens"), methodToNumber("transfer"), "1a00"],
+        ]);
+    });
+
+    it("has one claim: the active key, checked by verify-k1 (its account number, least significant byte first)", async () => {
+        const { claims } = await sign();
+        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[wireOf(VERIFIER.k1), publicHex]]);
+    });
+
+    it("is signed FOR THE BLOCK IT NAMES: the one proof is the key's signature of signedHash with that block's whole id", async () => {
+        const { transaction, proofs } = await sign();
+        expect(proofs.map((proof) => proof.length)).toEqual([64]);
+        expect(secp256k1.verify(proofs[0], signedHashOf(transaction, FILE_HEAD.refBlockId), secp256k1.getPublicKey(secret, true))).toBe(true);
+    });
+
+    it("reads the head once, and asks the network nothing else: it packs by itself", async () => {
+        const log: string[] = [];
+        await sign(FILE_HEAD, log);
+        expect(log).toEqual(["head"]);
+    });
+
+    it("reads the head again for the next signing: none is kept", async () => {
+        const log: string[] = [];
+        await sign(FILE_HEAD, log);
+        await sign(FILE_HEAD, log);
+        expect(log).toEqual(["head", "head"]);
+    });
+
+    it("signs nothing where the chain's limit does not cover one signature", async () => {
+        await expect(sign({ ...FILE_HEAD, claimGasLimit: SIGNATURE_CHECK_GAS })).rejects.toThrow("the chain's limit for proofs does not cover one signature");
+    });
+
+    it("signs nothing for a name that is no account's", async () => {
+        await expect(sign(FILE_HEAD, [], "New Comer")).rejects.toThrow("New Comer is not an account's name");
     });
 });

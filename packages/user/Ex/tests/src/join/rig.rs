@@ -1049,6 +1049,7 @@ impl Rig {
                         number: block,
                         id: format!("{block:08x}"),
                     }),
+                    answers: None,
                 };
                 broker::reply(plugin, id, OK, psio::to_pssz(&done));
                 // The block it is in ends: its events follow.

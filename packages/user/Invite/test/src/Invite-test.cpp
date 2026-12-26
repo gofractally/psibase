@@ -364,7 +364,7 @@ SCENARIO("Accepting an invite")
             }
             SignedTransaction signedTrx;
             signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
-            auto hash = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+            auto hash = t.hashToSign(signedTrx);
             auto key  = combinedKeyList[0];
             signedTrx.proofs.push_back(psio::to_pssz(sign(key.second, hash)));
             auto accept = t.pushTransaction(signedTrx);

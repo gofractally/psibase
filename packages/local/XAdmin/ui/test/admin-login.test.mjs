@@ -136,6 +136,10 @@ test("the state: what is shown for each", () => {
     const state = (o) => parseState({ enrolled: false, armed: false, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example", ...o });
     assert.equal(screenFor(undefined), "open");
     assert.equal(screenFor(state({ armed: true })), "enroll");
+    assert.equal(screenFor(state({ devPassword: false, armed: true })), "enroll");
+    assert.equal(screenFor(state({ devPassword: "true" })), "not-armed");
+    assert.equal(screenFor(state({ devPassword: true, enrolled: true })), "sign-in");
+    assert.equal(screenFor(state({ devPassword: true, armed: true, authorized: true })), "dev-password");
     assert.equal(screenFor(state({})), "not-armed");
     assert.equal(screenFor(state({ enrolled: true })), "sign-in");
     assert.equal(screenFor(state({ enrolled: true, signedIn: true, authorized: true })), "admin");
@@ -211,6 +215,33 @@ test("a node without the routes: the pages are shown as before", async () => {
     await assert.rejects(adminLogin(async () => new Response("no", { status: 500 })).state(), (e) => e.status === 500);
 });
 
+test("a test node signs in by development password without a passkey", async () => {
+    const b = browser({
+        handle(method, path, { cookie }, text) {
+            if (path === "/admin-login/state")
+                return { status: 200, body: JSON.stringify({ enrolled: false, armed: false, devPassword: true, signedIn: cookie === "session=test" }) };
+            assert.equal(method, "POST");
+            assert.equal(path, "/admin-login/dev-password");
+            if (JSON.parse(text).password !== " test password ")
+                return { status: 403, body: JSON.stringify({ error: "Wrong password." }) };
+            return { status: 200, body: "{}", cookie: "session=test; HttpOnly" };
+        },
+    });
+    const client = adminLogin(b.ask);
+    assert.equal(gateScreen(await client.state(), undefined), "dev-password");
+    await assert.rejects(client.devPassword("wrong"), (e) => e instanceof AdminLoginError && e.status === 403 && e.message === "Wrong password.");
+    await client.devPassword(" test password ");
+    const { body, init } = b.sent.at(-1);
+    assert.deepEqual(body, { password: " test password " });
+    assert.equal(init.headers["Content-Type"], "application/json");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.cache, "no-store");
+    const state = await client.state();
+    assert.equal(state.signedIn, true);
+    assert.equal(gateScreen(state, "absent"), "admin");
+    assert.equal(gateScreen(state, { state: "locked", development: false }), "dev-password");
+});
+
 test("armed, enrolled, signed in, out, and in again", async () => {
     const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
     const b = browser(node);
@@ -218,7 +249,7 @@ test("armed, enrolled, signed in, out, and in again", async () => {
     const client = adminLogin(b.ask);
 
     let state = await client.state();
-    assert.deepEqual(state, { enrolled: false, armed: true, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example" });
+    assert.deepEqual(state, { enrolled: false, armed: true, devPassword: false, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example" });
     assert.equal(screenFor(state), "enroll");
     // Asked of this page's own host, with its cookies, and never from a cache.
     assert.equal(b.sent[0].path, "/admin-login/state");

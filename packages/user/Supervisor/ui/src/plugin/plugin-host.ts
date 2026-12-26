@@ -18,10 +18,11 @@ import {
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
 import { siblingUrl } from "@psibase/common-lib";
-import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
+import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 import { BLOCK_STAMP, keptServes, readAtLeast } from "../host/read-at-least";
+import { HEAD_PATH, Signing, askNode, whyNoHead } from "../host/signing-head";
 
 /** The block an answer says it is of (0: it does not say). */
 const stampOf = (answer: HttpResponse): number => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0);
@@ -87,6 +88,16 @@ const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
         guestBearerFor(req.uri) ??
         "";
     return [method, uri, auth, body].join("\n");
+};
+
+/** Whether a request is a GET of the chain's head at an address of this network (any service's: every one answers it). */
+const asksForHead = (req: HttpRequest): boolean => {
+    if (req.method.toString().toUpperCase() !== "GET" || !isNetworkUrl(req.uri)) return false;
+    try {
+        return new URL(req.uri, window.location.href).pathname === HEAD_PATH;
+    } catch {
+        return false;
+    }
 };
 
 const recentAnswer = (key: string): HttpResponse | undefined => {
@@ -243,6 +254,15 @@ export class PluginHost implements HostInterface {
     ): HttpResponse {
         // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
         this.supervisor.checkOutgoing(req);
+        // THE CHAIN'S HEAD, ASKED FOR WITH A SIGNING IN HAND (Supervisor.headForSigning; doc/consensus/claims.md,
+        // section 8): answered by the signing's own reading and by NOTHING ELSE. It is not looked for in either
+        // memory below (what the same request was answered a moment ago; the round before of a call made again)
+        // and it enters neither: a transaction is built for the head its signing read, once. With no signing in
+        // hand (`undefined`) the request is the ordinary query it was. (`?.`: a supervisor that signs nothing.)
+        if (asksForHead(req)) {
+            const forSigning = this.supervisor.headForSigning?.();
+            if (forSigning) return forSigning;
+        }
         const cacheKey = queryCacheKey(req, req.uri);
         if (cacheKey && thisRound) {
             // The same question at the same place in a call made again.
@@ -553,9 +573,12 @@ export class PluginHost implements HostInterface {
                     };
                     let packed: Uint8Array;
                     try {
-                        const head = got(siblingUrl(null, "transact", "/common/tapos/head"));
-                        if (head.status !== 200) throw new Error("the chain's head could not be read");
-                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, JSON.parse(head.text) as Head);
+                        // THE CHAIN'S HEAD, READ NOW (doc/consensus/claims.md, section 8): after every bound above
+                        // has passed, by a request of its own, out of nothing remembered; and the transaction is
+                        // built for that one reading. Where it gave no head, nothing is sent.
+                        const read = new Signing(() => askNode(siblingUrl(null, "transact", HEAD_PATH)), Date.now).head();
+                        if (read.is !== "head") throw new Error(whyNoHead(read, "nothing was sent"));
+                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, read.head);
                     } catch (e) {
                         throw refusal(REFUSED.node, String((e as Error)?.message ?? e).slice(0, 200));
                     }

@@ -7,6 +7,28 @@ def own(account):
     """an account's own balance, as an address of the token service"""
     return {"trustee": account, "beneficiary": account, "kind": 0, "tag": "0"}
 
+def code_not_compressed(module):
+    """A module as code, NOT compressed: one Brotli stream whose meta-blocks hold the module's
+    bytes as they are (3 bytes before every 64 KiB, and one at the end). The same bytes as
+    `psibase::code_not_compressed` gives (rust/psibase_code); doc/consensus/claims.md, section 5."""
+    if not module:
+        return bytes([0b110])
+    code = bytearray()
+    for at in range(0, len(module), 1 << 16):
+        piece = module[at:at + (1 << 16)]
+        less_one = len(piece) - 1
+        # The first meta-block comes after the stream's own first bit.
+        head = (less_one << 4) | (1 << 20) if at == 0 else (less_one << 3) | (1 << 19)
+        code += head.to_bytes(3, 'little') + piece
+    code.append(0b11)
+    return bytes(code)
+
+def set_code_args(service, module):
+    """The arguments of setcode's `setCode` that give `service` the module `module` (as it was
+    built): the code is the module in a stream, not compressed, and the size stated is its own."""
+    return {'service': service, 'vmType': 0, 'vmVersion': 0, 'inflatedSize': len(module),
+            'code': code_not_compressed(module).hex().upper()}
+
 def transfer_args(sender, receiver, token, amount, memo=""):
     """the arguments of a transfer between two accounts' own balances"""
     return {"token_id": token, "from": own(sender), "to": own(receiver), "amount": {"value": amount},
@@ -36,11 +58,11 @@ class Transact(Service):
         tapos = self.api.get_tapos(timeout=timeout, flags=1)
         # A login is known by the hash of its transaction, and may be used
         # once. Two for one account in the same second would otherwise be the
-        # same transaction (gofractally/psibase#2441); a login's TaPoS is not
-        # checked against a block, so this field is free to tell them apart.
-        tapos['refBlockSuffix'] = time.time_ns() & 0xffffffff
+        # same transaction (gofractally/psibase#2441): the number in its own
+        # data tells them apart (the node does not look at its value).
+        nonce = time.time_ns() & 0xffffffff
         rootHost = urllib3.util.parse_url(self.api.url).host
-        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, self.service, 'loginSys', rawData=psio.to_pssz((rootHost,), tuple[str]))], claims=[]), keys)
+        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, self.service, 'loginSys', rawData=psio.to_pssz((rootHost, nonce), tuple[str, psio.u32]))], claims=[]), keys)
         with self.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed) as reply:
             reply.raise_for_status()
             return reply.json()['access_token']

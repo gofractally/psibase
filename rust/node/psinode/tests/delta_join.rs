@@ -108,13 +108,7 @@ fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: psibase::TRANSACTION_SERVICE,
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 1,
-            code: wat::parse_str(TRANSACT).unwrap(),
-        }],
+        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT).unwrap())],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -151,7 +145,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
     data.push(0);
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {

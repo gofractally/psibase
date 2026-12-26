@@ -53,27 +53,31 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 
 | Function                                                    |       | Description                                                                                                               |
 | ----------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------- |
-| `signTransaction(baseUrl, transaction, privateKeys)`        | async | Sign transaction. Returns a new object suitable for passing to `packSignedTransaction` or `packAndPushSignedTransactionToBlock`. |
-| `signAndPushTransactionToBlock(baseUrl, transaction, privateKeys)` | async | Sign, pack, and push transaction; waits for its block.                                                                                        |
+| `fetchHead(baseUrl)`                                        | async | Reads the node's signing head: the block a signer names, the head block's time, and what the budget for proofs is counted in. Throws if the chain has no head block yet. |
+| `signTransaction(baseUrl, transaction, privateKeys, head)`  | async | Sign transaction for that head. Returns a new object suitable for passing to `packSignedTransaction` or `packAndPushSignedTransactionToBlock`. |
+| `signAndPushTransactionToBlock(baseUrl, transaction, privateKeys, head)` | async | Sign, pack, and push transaction; waits for its block.                                                                                        |
 
 `signTransaction` signs a transaction; it also packs any actions if needed.
 `baseUrl` must point to within the root domain, one of the service domains, or be empty or null; see [rootdomain and siblingUrl (js)](#rootdomain-and-siblingurl-js).
+`head` is what `fetchHead(baseUrl)` returned, read once when the transaction is about to be signed. The node answers it as one packed record, not as JSON; `fetchHead` reads it.
 `transaction` must have the following form:
 
 ```
 {
     tapos: {
-        refBlockIndex: ...,   // Identifies block
-        refBlockSuffix: ...,  // Identifies block
         expiration: "...",    // When transaction expires (UTC), in whole seconds
                               // Example value: "2022-05-31T21:32:23Z"
-        flags: 0              // Required
+        flags: 0,             // Required; 2 for a sequenced transaction
+        refBlockIndex: ...,   // Names a block; from the head
+        claimBudget: ...      // The budget for checking the signatures; from the head
     },
     actions: [],        // See below
 }
 ```
 
-`getTaposForHeadBlock(baseUrl)` gives the whole `tapos` of a transaction that is signed and sent at once: the node's head as the reference block and an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it). For a transaction a person confirms, `sequencedTapos(await fetchHead(baseUrl), account)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. See [Tapos](../../../default-apps/common-api.md#tapos).
+`hashTapos(head, signatures)` gives the whole `tapos` of a transaction that is signed and sent at once: the block the head names, an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it), and the budget for that many signatures (one for each private key). For a transaction a person confirms, `sequencedTapos(head, account, signatures)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. Both throw if the chain's limit for proofs does not cover the signatures.
+
+`signTransaction` writes the header's `refBlockIndex` and `claimBudget` from `head`, and each key signs a hash of the id of the block the head names and the transaction's id, so a signature is good only on a chain that has that block. A transaction whose header does not name the head's block is not signed. See [Tapos](../../../default-apps/common-api.md#tapos).
 
 `Action` has these fields:
 

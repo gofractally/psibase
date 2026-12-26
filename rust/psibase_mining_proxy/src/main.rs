@@ -26,7 +26,7 @@ mod tests;
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
 use mining_core::{hex, Hash, Proof};
-use psibase::{AccountNumber, ServiceWrapper, SignedTransaction, Tapos, Transaction};
+use psibase::{AccountNumber, ServiceWrapper, SignedTransaction, SigningHead, Transaction};
 use reqwest::Url;
 use rpc::{Chain, Rpc, Work};
 use serde_json::Value;
@@ -96,10 +96,11 @@ impl Node {
     /// The header of a transaction signed now: HASH mode
     /// (gofractally/psibase#2512). The proxy is software that signs and
     /// sends at once, with a key it holds: the transaction expires eight
-    /// seconds after the HEAD BLOCK'S time, read with the reference block
-    /// in one answer of the node. This computer's clock is not read.
-    async fn tapos(&self) -> anyhow::Result<Tapos> {
-        psibase::get_hash_tapos(&self.root, self.client.clone()).await
+    /// seconds after the HEAD BLOCK'S time, read with the block it names
+    /// and signs for in one answer of the node (gofractally/psibase#3275).
+    /// This computer's clock is not read.
+    async fn head(&self) -> anyhow::Result<SigningHead> {
+        psibase::get_signing_head(&self.root, self.client.clone()).await
     }
 
     /// Signs `action` against the node's head and sends it. Signed again,
@@ -116,16 +117,24 @@ impl Node {
     }
 
     async fn push_once(&self, action: psibase::Action) -> anyhow::Result<()> {
-        let claims = self.key.iter().map(|key| key.get_claim()).collect();
+        let claims: Vec<_> = self.key.iter().map(|key| key.get_claim()).collect();
+        let head = self.head().await?;
+        let tapos = head
+            .hash_tapos_for(claims.len())
+            .ok_or_else(|| anyhow!("the chain's limit does not cover one signature's check"))?;
         let packed = psio::to_pssz(&Transaction {
-            tapos: self.tapos().await?,
+            tapos,
             actions: vec![action],
             claims,
         });
+        // The key signs for the block the header names, by its whole id
+        let to_sign = head
+            .bytes_to_sign(&packed)
+            .ok_or_else(|| anyhow!(psibase::NOT_THE_HEADS_BLOCK))?;
         let proofs = self
             .key
             .iter()
-            .map(|key| key.sign(&packed).into())
+            .map(|key| key.sign(&to_sign).into())
             .collect();
         let signed = SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(packed),

@@ -1130,8 +1130,9 @@ TEST_CASE("the row of a block of a dead fork below the irreversible block goes w
    const auto row = confirm(6, {"b", "c", "d"});
    chain.setBlockData(id6, std::vector<char>{row});
    // The other chain: another block 6, block 7 on it, and block 8, which
-   // comes with the confirm of that block 7.
-   auto six = makeSibling(block6);
+   // comes with the confirm of that block 7. (Which of the two blocks 6
+   // has the greater id does not matter here: the confirm decides.)
+   auto six = makeOtherBlock(block6);
    REQUIRE(six.id() != id6);
    auto seven = makeBlock(six, "b", 5);
    auto eight =

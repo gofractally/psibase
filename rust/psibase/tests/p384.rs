@@ -1,7 +1,8 @@
 //! P-384 keys as the command line makes and uses them
 //! (gofractally/psibase#2554): the key file, the claim, and the signature,
 //! held against the rule of the verify-384 service: ECDSA with SHA-384 over
-//! the 32-byte transaction id, r || s in 96 bytes, low-S, the key a DER
+//! the 32 bytes a key signs for a transaction (`signed_hash`,
+//! gofractally/psibase#3275), r || s in 96 bytes, low-S, the key a DER
 //! SubjectPublicKeyInfo with a compressed or uncompressed point.
 #![cfg(not(target_family = "wasm"))]
 
@@ -68,15 +69,35 @@ fn with_signer_module() {
     });
 }
 
+/// The head these tests sign for: block 387, which names itself.
+fn a_head() -> SigningHead {
+    let mut id = [0x5a; 32];
+    id[..4].copy_from_slice(&387u32.to_be_bytes());
+    SigningHead::of_block(
+        387,
+        &id,
+        TimePointSec::from_ticks(1_800_000_000),
+        claim_gas::DEFAULT_PAIR,
+    )
+}
+
+/// The claim, the 32 bytes the service is given, and the proof.
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
-    let signed = sign_transaction(Transaction::default(), std::slice::from_ref(key)).unwrap();
+    let head = a_head();
+    let signed =
+        sign_transaction(Transaction::default(), &head, std::slice::from_ref(key)).unwrap();
     let transaction = psio::to_pssz(&Transaction {
+        tapos: Tapos {
+            refBlockIndex: head.refBlockIndex,
+            claimBudget: head.signature_budget(1).unwrap(),
+            ..Tapos::default()
+        },
         claims: vec![key.claim()],
         ..Transaction::default()
     });
     assert_eq!(signed.transaction.bytes(), &transaction[..]);
     let id: [u8; 32] = Sha256::digest(&transaction).into();
-    (key.claim(), id, signed.proofs[0].clone().into())
+    (key.claim(), head.signed_hash(&id), signed.proofs[0].clone().into())
 }
 
 /// `psibase key generate --type p384`: a PKCS #8 PEM file that signs for
@@ -157,15 +178,16 @@ fn a_fixed_key_in_both_forms_of_its_point() {
     for i in 0..64u32 {
         let trx = Transaction {
             tapos: Tapos {
-                refBlockIndex: i as u8,
+                expiration: TimePointSec::from_ticks(i as i64),
                 ..Tapos::default()
             },
             ..Transaction::default()
         };
-        let signed = sign_transaction(trx, std::slice::from_ref(&key)).unwrap();
+        let head = a_head();
+        let signed = sign_transaction(trx, &head, std::slice::from_ref(&key)).unwrap();
         let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
         let proof: Vec<u8> = signed.proofs[0].clone().into();
-        assert!(verifies(&key.claim().rawData, &id, &proof), "message {i}");
+        assert!(verifies(&key.claim().rawData, &head.signed_hash(&id), &proof), "message {i}");
     }
 
     // 0 and a too-short secret are not keys

@@ -105,16 +105,15 @@ const KIND_UI: u8 = 1;
 /// The number the block subscription's events come under (it has no query).
 const BLOCK_SUB: u32 = 0;
 
-/// The chain's head, as the socket last said: what a transaction's tapos
-/// is made from, with no request.
+/// The chain's head, as the socket last said: for FOLLOWING the chain
+/// (which block this client was told of). A signing takes nothing from it:
+/// the block a transaction names, the time its sequence is counted from
+/// and its budget's pair are asked of the node, once, when the person has
+/// said yes ([`crate::node::Node::signing_head`]; `doc/consensus/claims.md`,
+/// section 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub block: u32,
-    /// The block's time, in whole seconds (rounded down): what a
-    /// transaction's sequence is counted from (gofractally/psibase#2512).
-    pub time: i64,
-    pub ref_block_suffix: u32,
-    pub ref_block_index: u8,
 }
 
 /// A packed `UiEventBody`: its service, its type bits and its data.
@@ -136,15 +135,7 @@ fn head_of(data: &[u8]) -> Option<Head> {
     let header = data.len().checked_sub(FIXED).filter(|h| *h <= 4)?;
     let fields = &data[header..];
     let block = u32::from_le_bytes(fields.get(0..4)?.try_into().ok()?);
-    // (Microseconds since 1970.)
-    let time = i64::from_le_bytes(fields.get(4..12)?.try_into().ok()?);
-    let id = fields.get(24..56)?;
-    Some(Head {
-        block,
-        time: time.div_euclid(1_000_000),
-        ref_block_suffix: u32::from_le_bytes(id[28..32].try_into().ok()?),
-        ref_block_index: (block & 0x7f) as u8,
-    })
+    Some(Head { block })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,15 +464,7 @@ mod tests {
         data.extend(id);
         data.extend([0u8; 32]);
         let head = head_of(&data).unwrap();
-        assert_eq!(
-            head,
-            Head {
-                block: 300,
-                time: 1_799_999_200,
-                ref_block_suffix: 0xdeadbeef,
-                ref_block_index: (300 & 0x7f) as u8
-            }
-        );
+        assert_eq!(head, Head { block: 300 });
     }
 
     /// The record as the node declares it (services/local/XEvents.hpp):

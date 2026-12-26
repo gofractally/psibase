@@ -96,13 +96,7 @@ fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService {
-            service: psibase::TRANSACTION_SERVICE,
-            flags: CodeRow::IS_PRIVILEGED,
-            vmType: 0,
-            vmVersion: 1,
-            code: wat::parse_str(TRANSACT).unwrap(),
-        }],
+        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT).unwrap())],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -141,7 +135,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
     data.push(0);
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {
@@ -1710,6 +1704,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         (nt::SCHEDULED_SNAPSHOT_TABLE, "ScheduledSnapshotRow"),
         (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
         (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
+        (nt::RECENT_BLOCK_TABLE, "RecentBlockRow"),
         (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
     ] {
         assert_eq!(
@@ -1741,6 +1736,65 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         ),
         "state delta: native table 26: DeltaAttestRow has incorrect key"
     );
+    // The record of recent blocks (table 30,
+    // doc/consensus/claims-build.md 2.2), which the node alone writes at
+    // the end of a block: the row under its slot's key, and the block its
+    // id names (the id's first 4 bytes, most significant first) one that
+    // writes that slot. FAULT: a delta that plants the id of a block of
+    // another fork, or of no block, under a slot transactions then name.
+    let recent = |slot: u8, block: u32| {
+        let mut id = [7u8; 32];
+        id[..4].copy_from_slice(&block.to_be_bytes());
+        nt::RecentBlockRow { slot, blockId: id }
+    };
+    let row = recent(3, 387);
+    assert_eq!(
+        psio::to_key(&row.key()),
+        [0, 30, 0, 3],
+        "the key: table, index, slot"
+    );
+    assert_eq!(psio::to_pssz(&row).len(), 33);
+    assert_eq!(
+        refused(psio::to_key(&row.key()), psio::to_pssz(&row)[..32].to_vec()),
+        "state delta: native table 30: RecentBlockRow has invalid format"
+    );
+    assert_eq!(
+        refused(psio::to_key(&nt::recent_block_key(4)), psio::to_pssz(&row)),
+        "state delta: native table 30: RecentBlockRow has incorrect key"
+    );
+    for (slot, block) in [
+        // another slot than the block's number has
+        (4u8, 387u32),
+        // the old slot, for a block that is no multiple of 8,192
+        (128, 387),
+        // the recent slot of the multiple, for the old slot's row
+        (129, 8192 + 1),
+        // no block has the numbers 0 and 1
+        (0, 0),
+        (128, 0),
+        (1, 1),
+        // the first block stands in the first old slot, the third does not
+        (128, 3),
+    ] {
+        let row = recent(slot, block);
+        assert_eq!(
+            refused(psio::to_key(&row.key()), psio::to_pssz(&row)),
+            "state delta: native table 30: RecentBlockRow's block does not write its slot",
+            "slot {slot}, block {block}"
+        );
+    }
+    for (slot, block) in [(3u8, 387u32), (2, 2), (128, 2), (0, 8192), (129, 8192), (127, 255)] {
+        let row = recent(slot, block);
+        assert!(
+            put(psio::to_key(&row.key()), psio::to_pssz(&row)).is_ok(),
+            "slot {slot}, block {block}"
+        );
+    }
+    // A row of the record is never removed.
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
+        "state delta: native table 30: Unrecognized key in nativeConstrained"
+    );
     // A limit of the write check.
     config.maxKeySize = 129;
     assert_eq!(
@@ -1752,6 +1806,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         codeHash: [9u8; 32].into(),
         vmType: 0,
         vmVersion: 0,
+        inflatedSize: 0,
         code: b"not this".to_vec(),
     };
     assert_eq!(
@@ -1769,6 +1824,52 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     longer.push(0);
     assert_eq!(
         refused(psio::to_key(&hashed_code.key()), longer),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // A CODE ROW IS HELD TO THE STORED-CODE RULE as a write in a block is
+    // (doc/consensus/claims.md, section 5), after its form, hash and key:
+    // the stated size within the limit, the code one Brotli stream, and
+    // that stream inflating to exactly the size. No block could have left
+    // another row, and a node that took one would count and load it by a
+    // size that is not its code's.
+    let code_row = |inflated_size: u32, code: Vec<u8>| nt::CodeByHashRow {
+        codeHash: psibase::sha256(&code),
+        vmType: 0,
+        vmVersion: 0,
+        inflatedSize: inflated_size,
+        code,
+    };
+    let stream = psibase::code_not_compressed(b"sixteen bytes!!!");
+    for (row, why) in [
+        // (bytes that are no stream: the row of the right form above)
+        (hashed_code.clone(), psibase::NotCode::NotAStream),
+        (code_row(15, stream.clone()), psibase::NotCode::OtherSize),
+        (code_row(17, stream.clone()), psibase::NotCode::OtherSize),
+        (
+            code_row(16, [&stream[..], &[0][..]].concat()),
+            psibase::NotCode::BytesAfterTheEnd,
+        ),
+        (
+            code_row(psibase::MAX_INFLATED_CODE + 1, stream.clone()),
+            psibase::NotCode::AboveTheLimit,
+        ),
+    ] {
+        assert_eq!(
+            refused(psio::to_key(&row.key()), psio::to_pssz(&row)),
+            format!("state delta: native table 3: {}", why.text()),
+            "stated {}, {} bytes of code",
+            row.inflatedSize,
+            row.code.len()
+        );
+    }
+    // The hash and the key come first: a row that is wrong both ways is
+    // told of its hash.
+    let both = nt::CodeByHashRow {
+        codeHash: [9u8; 32].into(),
+        ..code_row(15, stream.clone())
+    };
+    assert_eq!(
+        refused(psio::to_key(&both.key()), psio::to_pssz(&both)),
         "state delta: native table 3: CodeByHashRow has incorrect codeHash"
     );
     // Any 44 bytes are a row of a commit (it has no member of variable size).
@@ -1875,10 +1976,9 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     // form under their keys, the notify table unchecked, a removal.
     config.maxKeySize = 64;
     let commit_key = psio::to_key(&nt::delta_commit_key(commit.through, commit.producer));
-    let hashed = nt::CodeByHashRow {
-        codeHash: psibase::sha256(b"not this"),
-        ..code.clone()
-    };
+    // (A code row: a stream that inflates to the size stated. What it
+    // inflates to is not looked at: code is not admitted here.)
+    let hashed = code_row(16, stream.clone());
     let mut records: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
         (psio::to_key(&config.key()), Some(psio::to_pssz(&config))),
         (commit_key, Some(psio::to_pssz(&commit))),

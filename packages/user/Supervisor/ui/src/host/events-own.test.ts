@@ -100,8 +100,11 @@ const listener = (log: string[], name: string, service: string, bits: bigint, ki
     heard: (block) => void log.push(`${name} heard ${block}`),
 });
 
-/** A host's event socket; `listeners` (by default: of `ipfs`' and of `sites`' changed-site events) are registered before it has a connection. */
-const setup = (listeners?: (log: string[]) => Listener[]) => {
+/**
+ * A host's event socket; `listeners` (by default: of `ipfs`' and of `sites`' changed-site events) are registered before it has a connection.
+ * `hearsReset` false: whoever holds the socket gave it nothing to tell of a fork switch.
+ */
+const setup = (listeners?: (log: string[]) => Listener[], hearsReset = true) => {
     const made: Fake[] = [];
     /** What the host and its listeners are told, in order. */
     const log: string[] = [];
@@ -140,7 +143,7 @@ const setup = (listeners?: (log: string[]) => Listener[]) => {
                 log.push(`ended ${sub} ${reason.split(":")[0]}`);
                 then.onEnded?.(sub);
             },
-            reset: () => void log.push("reset"),
+            ...(hearsReset ? { reset: (block: number) => void log.push(`reset ${block}`) } : {}),
         },
     );
     for (const each of (listeners ?? ((to) => [listener(to, "files", "ipfs", 2n, KIND_UI), listener(to, "sites", "sites", 1n, KIND_UI)]))(log)) socket.register(each);
@@ -425,7 +428,8 @@ describe("whether a listener is heard", () => {
             if (sub === 1) s.socket.subscribe(3, "sites", "{ again }");
         };
         s.says("EventsReset", { block: 9 });
-        expect(s.next()).toEqual(["reset", "files heard 9", "sites heard 9", "ended 1 reset", "ended 2 reset"]);
+        // (Whoever holds the socket is told first, WITH THE BLOCK THE NODE NAMES.)
+        expect(s.next()).toEqual(["reset 9", "files heard 9", "sites heard 9", "ended 1 reset", "ended 2 reset"]);
         // The listeners' filter first; then the plugin's new query, which takes its place in turn.
         expect(s.sent().slice(before)).toEqual([{ subscribe: [SITES] }, { query: { sub: 3, service: accountNumber("sites"), target: "/graphql", body: "{ again }" } }]);
         // The new subscription is the socket's: its events are passed on, and the listener's are handed out from under it.
@@ -445,7 +449,16 @@ describe("whether a listener is heard", () => {
         // (From which block on it is heard again cannot be told from the answer to an earlier request.)
         s.says("EventsSubscribed", { block: 14 });
         s.says("EventsReset", { block: 15 });
-        expect(s.next()).toEqual(["reset", "files heard 15"]);
+        expect(s.next()).toEqual(["reset 15", "files heard 15"]);
+    });
+
+    it("THE CHAIN SWITCHED FORKS, and whoever holds the socket gave it nothing to tell of that: nothing is thrown, and the rest happens as ever", () => {
+        const s = setup(undefined, false);
+        s.open(10);
+        s.next();
+        s.socket.subscribe(1, "sites", "{ q }");
+        expect(() => s.says("EventsReset", { block: 9 })).not.toThrow();
+        expect(s.next()).toEqual(["files heard 9", "sites heard 9", "ended 1 reset"]);
     });
 
     it("the same for a subscription to a service nobody here listens to changes nothing of the listeners': nothing is sent, nothing is told but its end", () => {

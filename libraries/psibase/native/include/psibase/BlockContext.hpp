@@ -317,7 +317,7 @@ namespace psibase
       Checksum256                              makeEventMerkleRoot();
       // The hashes of the block's body, fed as transactions join it or
       // are replayed (doc/consensus/block-sections.md, section 2)
-      BlockHashes hashes;
+      BlockHashes hashes{Checksum256{}};
       // The sections are a block's that was given whole (start(Block&&)):
       // whether it has a proofs section is as it came
       bool receivedBody = false;
@@ -372,6 +372,15 @@ namespace psibase
           const Prover&,
           const Claim&,
           const ConstRevisionPtr& prevAuthServices = nullptr);
+
+      // What the code that checks a claim of `trx` is handed, and what its
+      // keys signed (psibase/claims.hpp, signedHash): the hash over the
+      // tag, the whole id of the block the transaction names, and the
+      // transaction's id. The block's id is the row of the record of
+      // recent blocks at the slot `tapos.refBlockIndex`, read from the
+      // state this context runs on. No row there: the transaction is
+      // refused (namesNoBlock).
+      Checksum256 signedHashOf(const SignedTransaction& trx, const Checksum256& id);
 
       void verifyProof(const SignedTransaction&                 trx,
                        TransactionTrace&                        trace,

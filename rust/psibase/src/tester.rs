@@ -48,7 +48,6 @@ use chrono::Utc;
 use futures::executor::block_on;
 use psibase_macros::account_raw;
 use serde::{de::DeserializeOwned, Deserialize};
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufReader;
@@ -376,8 +375,10 @@ impl Chain {
         let root_host = "\0";
         for mut package in packages {
             for (account, info, code) in package.services() {
-                let hash: [u8; 32] = Sha256::digest(&code).into();
-                let code_hash: Checksum256 = hash.into();
+                // A package holds the module as it was built: the row's
+                // code is compressed here and its length stated.
+                let code_by_hash_row = CodeByHashRow::of_module(&code, 0, 0);
+                let code_hash: Checksum256 = code_by_hash_row.codeHash.clone();
 
                 let code_row = CodeRow {
                     codeNum: *account,
@@ -388,12 +389,6 @@ impl Chain {
                 };
                 let key = code_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_row);
-                let code_by_hash_row = CodeByHashRow {
-                    codeHash: code_hash,
-                    vmType: 0,
-                    vmVersion: 0,
-                    code: code.into(),
-                };
                 let key = code_by_hash_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_by_hash_row);
 
@@ -519,9 +514,9 @@ impl Chain {
         let trx = Transaction {
             tapos: Tapos {
                 expiration: crate::seconds_of(expiration),
-                refBlockSuffix: 0,
                 flags: 0,
                 refBlockIndex: 0,
+                claimBudget: 0,
             },
             actions: vec![
                 services::transact::Wrapper::pack_from(AccountNumber::new(0)).startBlock(),
@@ -851,9 +846,17 @@ impl Chain {
         let account = account.into();
         self.new_account(account)?;
         let account = account.number();
+        // (A test's service: its module is compressed quickly; the bytes
+        // are published nowhere.)
         // TODO: update setcode::setCode to not need a vec. Needs changes to the service macro.
         services::setcode::Wrapper::push_from(self, account)
-            .setCode(account, 0, 0, code.to_vec().into())
+            .setCode(
+                account,
+                0,
+                0,
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
+            )
             .get()
     }
 
@@ -872,7 +875,8 @@ impl Chain {
                 account,
                 0,
                 0,
-                code.to_vec().into(),
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
             ),
             services::setcode::Wrapper::pack().setFlags(account, flags),
         ];
@@ -1270,14 +1274,14 @@ impl Chain {
 
         let tapos = Tapos {
             expiration,
-            refBlockSuffix: 0,
             flags: Tapos::DO_NOT_BROADCAST_FLAG,
             refBlockIndex: 0,
+            claimBudget: 0,
         };
 
         let trx = Transaction {
             tapos,
-            actions: vec![login_action(user, service, "psibase.io")],
+            actions: vec![login_action(user, service, "psibase.io", n)],
             claims: vec![],
         };
 
@@ -1330,12 +1334,12 @@ impl Chain {
     ///
     /// `expire_seconds` is relative to the most-recent block.
     pub fn fill_tapos(&self, trx: &mut Transaction, expire_seconds: u32) {
-        let (time, index, suffix) = self.head_reference();
+        let (time, index) = self.head_reference();
         trx.tapos = Tapos {
             expiration: time + Seconds::from_ticks(expire_seconds as i64),
-            refBlockSuffix: suffix,
             flags: trx.tapos.flags & !Tapos::SEQUENCED_FLAG,
             refBlockIndex: index,
+            claimBudget: trx.tapos.claimBudget,
         };
     }
 
@@ -1346,10 +1350,11 @@ impl Chain {
     /// block. The transaction is valid for
     /// [`Tapos::SEQUENCED_LIFETIME_BLOCKS`] blocks.
     pub fn fill_tapos_sequenced(&self, trx: &mut Transaction, sequence: u32) {
-        let (_, index, suffix) = self.head_reference();
-        let flags = trx.tapos.flags;
-        trx.tapos = Tapos::sequenced(sequence, index, suffix);
+        let (_, index) = self.head_reference();
+        let (flags, budget) = (trx.tapos.flags, trx.tapos.claimBudget);
+        trx.tapos = Tapos::sequenced(sequence, index);
         trx.tapos.flags |= flags;
+        trx.tapos.claimBudget = budget;
     }
 
     /// The next sequence to sign for `account` on this chain: the time of
@@ -1357,25 +1362,60 @@ impl Chain {
     /// function gave for the account, whichever is higher
     /// ([`SequenceMemory`]).
     pub fn next_sequence(&self, account: AccountNumber) -> u32 {
-        let (time, _, _) = self.head_reference();
+        let (time, _) = self.head_reference();
         self.sequences.borrow_mut().next(account, time)
     }
 
     /// The time transactions are signed against (the block being built,
-    /// whole seconds) and the head as a reference block (index, suffix).
-    /// All zero before the chain has a block.
-    fn head_reference(&self) -> (TimePointSec, u8, u32) {
-        let mut result = (TimePointSec::from_ticks(0), 0, 0);
+    /// whole seconds) and the index that names the head. Both zero before
+    /// the chain has a block.
+    fn head_reference(&self) -> (TimePointSec, u8) {
+        let mut result = (TimePointSec::from_ticks(0), 0);
         if let Some(status) = &*self.status.borrow() {
             result.0 = crate::seconds_of(status.current.time);
             if let Some(head) = &status.head {
-                let mut suffix = [0; 4];
-                suffix.copy_from_slice(&head.blockId[head.blockId.len() - 4..]);
-                result.1 = (head.header.blockNum & 0x7f) as u8;
-                result.2 = u32::from_le_bytes(suffix);
+                result.1 = crate::recent_block_slots(head.header.blockNum).0;
             }
         }
         result
+    }
+
+    /// What a signer reads of this chain ([`crate::SigningHead`]): the head
+    /// names itself, with its whole id. `None` before the chain has a
+    /// block. A test that signs a transaction signs for this
+    /// ([`crate::sign_transaction`]); the header [`Chain::fill_tapos`]
+    /// fills names the same block.
+    pub fn signing_head(&self) -> Option<crate::SigningHead> {
+        let status = self.status.borrow();
+        let head = status.as_ref()?.head.as_ref()?;
+        Some(crate::SigningHead::of_block(
+            head.header.blockNum,
+            &head.blockId,
+            crate::seconds_of(head.header.time),
+            crate::claim_gas::DEFAULT_PAIR,
+        ))
+    }
+
+    /// The header's budget for `claims` claims, each the check of one
+    /// signature, counted in this chain's pair: what a test that signs
+    /// states in `tapos.claimBudget` before it packs its transaction.
+    pub fn signature_budget(&self, claims: usize) -> u16 {
+        crate::claim_gas::budget(
+            crate::claim_gas::DEFAULT_PAIR,
+            &vec![crate::claim_gas::SIGNATURE_CHECK; claims],
+        )
+        .expect("the default limit covers these claims")
+    }
+
+    /// What a key signs for a packed transaction whose header
+    /// [`Chain::fill_tapos`] filled: the hash over the whole id of the head
+    /// block, which that header names, and the transaction's id
+    /// ([`crate::signed_hash`]). A test that signs by hand signs this, not
+    /// the transaction's id.
+    pub fn signed_hash(&self, packed_transaction: &[u8]) -> crate::Checksum256 {
+        self.signing_head()
+            .expect("the chain has no block yet for a transaction to name")
+            .signed_hash(&crate::sha256(packed_transaction))
     }
 
     /// Propose, via [`staged_tx`](crate::services::staged_tx), that `sender`

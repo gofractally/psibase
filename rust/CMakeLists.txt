@@ -1030,7 +1030,9 @@ endif()
 # Explorer's "pages of large blocks are cut short" is there and makes the
 # case equal; without it the case is different; two C++ runs that differ
 # make it varying. (On a chain the rule is consulted only when the two
-# C++ runs of the case agree.)
+# C++ runs of the case agree.) The same for the cases named as passed by
+# the Rust tester only, and for the cases that print a value made anew in
+# every run (RUN_DEPENDENT_LINES), each with its own lines.
 add_test(
     NAME rust-node-psitest-compare-selftest
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare_selftest.py

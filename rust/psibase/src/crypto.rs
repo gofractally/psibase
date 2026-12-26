@@ -1110,17 +1110,62 @@ impl FromStr for AnyPublicKey {
     }
 }
 
+/// Signs `trx` with `keys` for the block that `head` names
+/// (`doc/consensus/claims.md`, section 8). The transaction's claims become
+/// the keys' claims; its header names the head's block and states the
+/// budget for those claims; each key signs [`crate::signed_hash`] of that
+/// block's whole id and the transaction's id. The header's other members
+/// (its expiration or sequence, its flags) are the caller's.
+///
+/// `head` is what the node the transaction goes to answered just before
+/// ([`crate::get_signing_head`]): a signature made for one block is not
+/// one for another.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction(
+    trx: crate::Transaction,
+    head: &crate::SigningHead,
+    keys: &[AnyPrivateKey],
+) -> Result<crate::SignedTransaction, K1Error> {
+    sign_naming(trx, head.refBlockIndex, &head.refBlockId, head.pair(), keys)
+}
+
+/// Signs a SIGN-IN with `keys`: a transaction that is never put in a
+/// block and names none. Its header's index is 0 and the keys sign
+/// [`crate::signed_hash`] with [`crate::NO_BLOCK_ID`] in the block's
+/// place, so it can never be used as a transaction. `pair` is the chain's
+/// current pair ([`crate::SigningHead::pair`] of a head just read).
+#[cfg(not(target_family = "wasm"))]
+pub fn sign_login(
+    trx: crate::Transaction,
+    pair: crate::claim_gas::Pair,
+    keys: &[AnyPrivateKey],
+) -> Result<crate::SignedTransaction, K1Error> {
+    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn sign_naming(
     mut trx: crate::Transaction,
+    ref_block_index: u8,
+    block_id: &crate::Checksum256,
+    pair: crate::claim_gas::Pair,
     keys: &[AnyPrivateKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
     trx.claims = keys.iter().map(|k| k.key.get_claim()).collect();
+    trx.tapos.refBlockIndex = ref_block_index;
+    let needs = vec![crate::claim_gas::SIGNATURE_CHECK; keys.len()];
+    trx.tapos.claimBudget =
+        crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
+            s: format!(
+                "{} signatures need more than the chain allows one transaction's proofs",
+                keys.len()
+            ),
+        })?;
     let transaction = psio::to_pssz(&trx);
-    let proofs = keys
-        .iter()
-        .map(|k| k.key.sign(&transaction).into())
-        .collect();
+    // A key signs the SHA-256 of what it is given: given the 86 bytes, it
+    // signs `signed_hash`.
+    let signed = crate::signed_hash_preimage(block_id, &crate::sha256(&transaction));
+    let proofs = keys.iter().map(|k| k.key.sign(&signed).into()).collect();
     Ok(crate::SignedTransaction {
         transaction: psio::pssz::Nested::unchecked(transaction),
         proofs,

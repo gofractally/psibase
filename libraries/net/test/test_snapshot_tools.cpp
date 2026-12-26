@@ -278,18 +278,15 @@ namespace
             std::pair{"x-peers", "XPeers.wasm"}, std::pair{"x-db", "XDb.wasm"}})
       {
          REQUIRE(std::filesystem::exists(file));
-         const auto code = bytesOf(file);
+         // (the module is stored as code: in a stream, with its length)
+         const auto codeByHashRow = codeRowOfModule(bytesOf(file), 0, 0);
          CodeRow    codeRow{
                 .codeNum  = AccountNumber{account},
                 .flags    = CodeRow::isPrivileged,
-                .codeHash = sha256(code.data(), code.size()),
+                .codeHash = codeByHashRow.codeHash,
          };
          database.kvPutSubjective(*writer, DbId::nativeSubjective, psio::to_key(codeRow.key()),
                                   psio::to_pssz(codeRow));
-         CodeByHashRow codeByHashRow{
-             .codeHash = codeRow.codeHash,
-             .code     = {code.begin(), code.end()},
-         };
          database.kvPutSubjective(*writer, DbId::nativeSubjective,
                                   psio::to_key(codeByHashRow.key()), psio::to_pssz(codeByHashRow));
       }

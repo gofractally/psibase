@@ -303,6 +303,9 @@ TEST_CASE("claim without service: a transaction's claim that names no service is
       Transaction t;
       t.actions.push_back(Action{.sender = AccountNumber{"alice"}, .service = AccountNumber{"alice"}});
       t.claims.push_back(Claim{});
+      // (it names the head, which the record holds: a transaction that
+      // names no block of the chain is refused before its claims are read)
+      t.tapos.refBlockIndex = static_cast<std::uint8_t>(head->info.header.blockNum & 0x7f);
       SignedTransaction trx{psio::shared_pssz<Transaction>{t}, {c.proof}};
       BlockContext      bc{system, head->revision};
       bc.start(blockTimeFrom(head->info.header.time + 1s));

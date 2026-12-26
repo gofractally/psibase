@@ -206,10 +206,13 @@ namespace
          {
             auto file = package.archive.getEntry(header);
 
-            std::vector<std::uint8_t> code(file.uncompressedSize());
-            file.read({reinterpret_cast<char*>(code.data()), code.size()});
+            std::vector<char> module(file.uncompressedSize());
+            file.read({module.data(), module.size()});
+            // (the module goes into a stream as it is: the node holds a
+            // node-local service's code row to the rule for stored code)
+            const auto stated = notCompressed(module);
 
-            auto    codeHash = sha256(code.data(), code.size());
+            auto    codeHash = sha256(stated.code.data(), stated.code.size());
             CodeRow codeRow{
                 .codeNum  = account,
                 .flags    = serviceInfo.parseFlags(),
@@ -217,8 +220,9 @@ namespace
             };
             self.kvPut(DbId::nativeSubjective, codeRow.key(), codeRow);
             CodeByHashRow codeByHashRow{
-                .codeHash = codeHash,
-                .code     = std::move(code),
+                .codeHash     = codeHash,
+                .inflatedSize = stated.inflatedSize,
+                .code         = {stated.code.begin(), stated.code.end()},
             };
             self.kvPut(DbId::nativeSubjective, codeByHashRow.key(), codeByHashRow);
 
@@ -527,25 +531,35 @@ void psibase::TestChain::setSignature(BlockNum blockNum, std::vector<char> sig)
    tester::raw::commitState(id);
 }
 
+namespace
+{
+   // The head a signer reads, refused unless it holds together (a chain
+   // with no block yet has none, and names nothing)
+   psibase::SigningHead checkedHead()
+   {
+      const auto head = SystemService::signingHead();
+      psibase::check(head.headNum < psibase::firstBlock || head.namesItsBlock(),
+                     "the head a signer reads does not name its block");
+      return head;
+   }
+}  // namespace
+
 void psibase::TestChain::fillTapos(Transaction& t, uint32_t expire_sec) const
 {
    ScopedSelectChain s{id};
    t.tapos.expiration =
        (status ? std::chrono::time_point_cast<Seconds>(status->current.time) : TimePointSec{}) +
        Seconds(expire_sec);
-   auto [index, suffix]   = SystemService::headTapos();
-   t.tapos.refBlockIndex  = index;
-   t.tapos.refBlockSuffix = suffix;
+   // The block to name, as a signer reads it from a node (SigningHead)
+   t.tapos.refBlockIndex = checkedHead().refBlockIndex;
 }
 
 void psibase::TestChain::fillTaposSequenced(Transaction& t, uint32_t sequence) const
 {
    ScopedSelectChain s{id};
-   t.tapos.expiration     = TimePointSec{Seconds{sequence}};
-   t.tapos.flags         |= Tapos::sequenced_flag;
-   auto [index, suffix]   = SystemService::headTapos();
-   t.tapos.refBlockIndex  = index;
-   t.tapos.refBlockSuffix = suffix;
+   t.tapos.expiration    = TimePointSec{Seconds{sequence}};
+   t.tapos.flags        |= Tapos::sequenced_flag;
+   t.tapos.refBlockIndex = checkedHead().refBlockIndex;
 }
 
 uint32_t psibase::TestChain::nextSequence(AccountNumber account)
@@ -575,9 +589,56 @@ psibase::SignedTransaction psibase::TestChain::signTransaction(Transaction trx, 
           .service = requireVerifierFor(pub.data),
           .rawData = {pub.data.begin(), pub.data.end()},
       });
+   // The budget for its proofs: one check of a signature for each claim,
+   // in the default pair (the chain keeps none of its own yet)
+   if (!trx.claims.empty())
+   {
+      const std::vector<std::uint64_t> needs(trx.claims.size(), claim_gas::signatureCheck);
+      const auto budget = claim_gas::budget(claim_gas::defaultPair, needs);
+      check(budget.has_value(), "the limit for proofs does not cover the transaction's claims");
+      trx.tapos.claimBudget = *budget;
+   }
    SignedTransaction signedTrx;
    signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
-   auto hash             = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+   if (!keys.empty())
+   {
+      const auto hash = hashToSign(signedTrx);
+      for (auto& [pub, priv] : keys)
+      {
+         auto proof = sign(priv, hash);
+         signedTrx.proofs.push_back({proof.begin(), proof.end()});
+      }
+   }
+   return signedTrx;
+}
+
+psibase::Checksum256 psibase::TestChain::hashToSign(const SignedTransaction& trx)
+{
+   const auto         id   = sha256(trx.transaction.data(), trx.transaction.size());
+   const std::uint8_t slot = trx.transaction->tapos().refBlockIndex();
+   const auto named        = kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+   return signedHash(named ? named->blockId : noBlockId, id);
+}
+
+psibase::SignedTransaction psibase::TestChain::signLogin(Transaction trx, const KeyList& keys)
+{
+   for (auto& [pub, priv] : keys)
+      trx.claims.push_back({
+          .service = requireVerifierFor(pub.data),
+          .rawData = {pub.data.begin(), pub.data.end()},
+      });
+   // (a sign-in reads the head for the pair only)
+   if (!trx.claims.empty())
+   {
+      const std::vector<std::uint64_t> needs(trx.claims.size(), claim_gas::signatureCheck);
+      const auto budget = claim_gas::budget(claim_gas::defaultPair, needs);
+      check(budget.has_value(), "the limit for proofs does not cover the sign-in's claims");
+      trx.tapos.claimBudget = *budget;
+   }
+   SignedTransaction signedTrx;
+   signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
+   const auto hash =
+       signedHash(noBlockId, sha256(signedTrx.transaction.data(), signedTrx.transaction.size()));
    for (auto& [pub, priv] : keys)
    {
       auto proof = sign(priv, hash);
@@ -702,6 +763,20 @@ namespace
       {
          return TransactionTrace{.error = "proofs and claims must have same size"};
       }
+      // What verify code is handed, as a node hands it
+      // (BlockContext::signedHashOf): the hash with the id of the block
+      // at the transaction's slot of the record of recent blocks. No row
+      // there: refused, with the node's text.
+      Checksum256 handed{};
+      if (claims.size() != 0)
+      {
+         const std::uint8_t slot  = trx.transaction->tapos().refBlockIndex();
+         const auto         named = chain.kvGet<RecentBlockRow>(RecentBlockRow::db,
+                                                               recentBlockKey(slot));
+         if (!named)
+            return TransactionTrace{.error = std::string{namesNoBlock}};
+         handed = signedHash(named->blockId, trxId);
+      }
       auto tokens        = getRunTokens(chain, trx);
       // Computed on first use: it looks up every verify service's code, and a
       // transaction without a matching token (or without claims) never needs it.
@@ -714,7 +789,7 @@ namespace
       };
       for (auto&& [claim, proof, token] : std::views::zip(claims, trx.proofs, tokens))
       {
-         VerifyArgs args{trxId, claim.unpack(), proof};
+         VerifyArgs args{handed, claim.unpack(), proof};
          Action     act{.sender  = AccountNumber{},
                         .service = claim.service(),
                         .method  = MethodNumber("verifySys"),
@@ -884,9 +959,9 @@ namespace
 {
    struct LoginInterface
    {
-      void loginSys(std::string rootHost) {}
+      void loginSys(std::string rootHost, std::uint32_t nonce) {}
    };
-   PSIO_REFLECT(LoginInterface, method(loginSys, rootHost))
+   PSIO_REFLECT(LoginInterface, method(loginSys, rootHost, nonce))
 }  // namespace
 
 std::string psibase::TestChain::login(AccountNumber user, AccountNumber service)
@@ -896,7 +971,9 @@ std::string psibase::TestChain::login(AccountNumber user, AccountNumber service)
                                              std::chrono::system_clock::now()) +
                                          std::chrono::seconds(10),
                            .flags      = Tapos::do_not_broadcast_flag};
-   Transaction       trx{.tapos = tapos, .actions = {loginTransactor.loginSys("psibase.io")}};
+   // (the number tells two sign-ins of one second apart)
+   static std::uint32_t nonce = 0;
+   Transaction trx{.tapos = tapos, .actions = {loginTransactor.loginSys("psibase.io", ++nonce)}};
    SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
    auto reply = post<SystemService::LoginReply>(SystemService::Transact::service, "/login",
                                                 PsszBody{std::move(strx)});
@@ -910,6 +987,22 @@ std::optional<std::vector<char>> psibase::TestChain::kvGetRaw(psibase::DbId     
    if (size == -1)
       return std::nullopt;
    return psibase::getResult(size);
+}
+
+// For tester programs (psibase/storedCode.hpp): the tester is asked, and
+// answers with the one decoder. The outcome is the native function's.
+std::uint32_t psibase::inflatedSizeOfHeaderCode(std::span<const std::uint8_t> code)
+{
+   const auto size = tester::raw::testerCodeInflatedSize(reinterpret_cast<const char*>(code.data()),
+                                                   code.size());
+   if (size < 0)
+   {
+      // (the tester left the text for why)
+      char       text[256];
+      const auto length = tester::raw::getResult(text, sizeof(text), 0);
+      check(false, "Wrong code: " + std::string{text, std::min<std::size_t>(length, sizeof(text))});
+   }
+   return static_cast<std::uint32_t>(size);
 }
 
 std::optional<std::vector<char>> psibase::TestChain::kvGreaterEqualRaw(DbId               db,

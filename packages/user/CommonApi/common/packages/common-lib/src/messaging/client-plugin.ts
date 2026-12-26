@@ -33,7 +33,9 @@ export type ClientPluginErrorCode =
 /**
  * ONE TRANSACTION THIS BROWSER SENT, as the supervisor's log holds it and hands it to an app the person gave leave
  * (`signed`; Supervisor ui/src/host/signed-rows.ts). What was sent is read from the transaction's own bytes; `answer`
- * is THE NODE'S WORD, not a proof, and `state` is what that word comes to.
+ * is THE NODE'S WORD, not a proof, and `state` is what that word comes to. `proven` is THE SENDER'S OWN ASSURANCE,
+ * checked on this device, that the block it names holds their transaction: never the proof itself, and not that the
+ * block is final.
  */
 export type SignedLogRow = {
     /** With `at`, what the row is known by. */
@@ -56,8 +58,8 @@ export type SignedLogRow = {
     id: string;
     actions: { sender: string; service: string; method: string; size: number }[];
     actionCount: number;
-    /** What it was signed with: the reference block and the expiration (seconds; a sequenced one's sequence). */
-    tapos?: { expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
+    /** Its header: the expiration (seconds; a sequenced one's sequence), the flags, the index of the block it names, and the 16-bit pattern of its budget for proofs. */
+    tapos?: { expiration: number; flags: number; refBlockIndex: number; claimBudget: number };
     claims: number;
     proofs: number;
     /** The size of what was sent, in bytes. */
@@ -84,6 +86,22 @@ export type SignedLogRow = {
     state: "sent" | "unknown" | "accepted" | "in-block" | "final" | "not-in";
     /** The node named another transaction than the one that was sent. */
     differs: boolean;
+    /**
+     * WHAT IS PROVEN TO THE SENDER: the block the transaction was proven to be in and when that was checked on this
+     * device, or that the node's proof did not check, the step and why. Never the proof. `final` in it is the node's
+     * word that the proven block is irreversible: it is not proven.
+     */
+    proven?: { is: "proven"; block: { number: number; id: string }; at: number; final?: true } | { is: "refused"; step: string; why: string; at: number };
+    /** The node gave a proof and nothing was checked on this device: why, and when. It says nothing of that proof. */
+    unchecked?: { why: string; at: number };
+    /** The blocks of earlier proofs that are the row's proof no longer, newest first: each with when its proof had been checked. */
+    withdrawn?: { number: number; id: string; at: number }[];
+    /**
+     * WHERE THE TRANSACTION IS NOW IS NOT KNOWN: the row had a proof of the block `was` (its id; it is in `withdrawn`),
+     * and a node that was asked named another block at that height (`named`: the node's word; `at`: when). It does
+     * not say that the transaction is in no block.
+     */
+    unplaced?: { was: string; named: { number: number; id: string }; at: number };
 };
 
 export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;

@@ -106,7 +106,14 @@
 //! app's plugin: a host that reads neither takes them as none and 0; a
 //! submit's json has `"evidence"`: null, or `[{"verify_service","claim",
 //! "proof"}]`, the bytes as the actions' `data` are written, which the host
-//! adds after the signer's own claim and proof, in this order).
+//! adds after the signer's own claim and proof, in this order; and a
+//! submit's json has `"own"`: an array of numbers, the positions in
+//! `actions` (what leads for fuel is counted) of the actions the submitting
+//! plugin itself added, in the order it added them, which is all a host
+//! goes by when it hands that plugin what its own actions answered
+//! (`Submit::own` in broker.rs is the rule; null or absent: a broker that
+//! does not say, and no answers are handed on). It is NOT the `own` beside
+//! `root` above, which is a boolean about who asked).
 //! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
