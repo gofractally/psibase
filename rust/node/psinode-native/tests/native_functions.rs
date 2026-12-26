@@ -11112,3 +11112,62 @@ fn a_booted_chain_holds_the_default_limits_of_each_table() {
          the limits for proofs had a default of their own writes 512 pages)"
     );
 }
+
+/// A RUN ON A THREAD THAT DOES NOT LOAD MODULES, of a code that no thread
+/// has loaded, fails with `vm_engine::MODULE_ELSEWHERE` and is given to a
+/// thread that loads (line 15 of the list in
+/// doc/consensus/claims-build.md, 4.3: the node's own, it decides no
+/// block). No thread that executes a block has such a cache: that is one
+/// guard, by construction. THE KIND OF THE FAILURE IS THE SECOND: it is
+/// the kind that says nothing of the code or of a block (`Error::Engine`),
+/// which a block's door leaves a block untaken for, and not the kind it
+/// marks a block invalid for (`Error::Other`). Same words, and the cause
+/// is the node's as before.
+#[test]
+fn a_module_left_to_another_thread_is_the_nodes_own_failure() {
+    use psinode_native::vm_engine::MODULE_ELSEWHERE;
+    // (a module of this test's own: the map of what is loaded is the
+    // process's, and no other test may have loaded it)
+    let module = wat::parse_str(
+        r#"(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "a module no other test of this program loads")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#,
+    )
+    .unwrap();
+    let chain =
+        Chain::with("module-elsewhere", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let run = |chain: &Chain| {
+        let bc = chain.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::from("run"),
+                rawData: Vec::new(),
+            },
+        )
+    };
+    let cache = &chain.system_context.wasm_cache;
+    cache.set_defer(true);
+    let error = run(&chain).expect_err("the module is loaded on no thread");
+    assert_eq!(error.what(), MODULE_ELSEWHERE);
+    assert!(cache.take_deferred(), "the run is one for another thread");
+    assert_eq!(
+        error.cause(),
+        Some(psinode_native::error::Cause::Node),
+        "the cause is the node's"
+    );
+    assert!(
+        matches!(error, psinode_native::Error::Engine(_)),
+        "the kind a block is left untaken for, not the kind it is marked invalid for: {error:?}"
+    );
+    // (a thread that loads runs it)
+    cache.set_defer(false);
+    assert_eq!(run(&chain).map_err(|e| e.what()), Ok(()));
+    assert!(!cache.take_deferred());
+}
