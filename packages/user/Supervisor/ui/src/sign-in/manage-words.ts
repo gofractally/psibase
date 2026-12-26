@@ -8,3 +8,22 @@ export const accountsLede = (accounts: number): string => (accounts > 0 ? "Each 
 
 /** Said once the key an account's devices sign with was replaced ("Sign out other devices"). */
 export const signedOutOthers = (name: string): string => `Other devices can no longer sign as ${name}. They get the new key the next time they sign in.`;
+
+// BEFORE AN OWNER'S ACTION the person confirms on the vault's page, with a passkey or with the account's secret key in
+// its place. This page is not told which (the choice is made there, and nothing of it is kept here), so the two
+// sentences about it name neither.
+
+/** The title while the person is asked to confirm. */
+export const CONFIRM_TITLE = "Confirm it is you";
+
+/** What they confirmed with is not the account's owner. */
+export const notTheOwner = (name: string): string => `What you confirmed with does not hold the owner key of ${name}. Whoever holds it makes this change.`;
+
+/**
+ * Said once an account was removed from this browser: WHAT BRINGS IT BACK, by what this page does know of how the
+ * account was held here. `fromKeyFile`: its signing key was brought in from a key file (device.ts `source:
+ * "imported"`), which a passkey can not bring back: the same that is said of it before the press. Any other account:
+ * signing in again, with whatever it is signed in with.
+ */
+export const removedHere = (name: string, fromKeyFile: boolean): string =>
+    `${name} is no longer on this browser. ${fromKeyFile ? "Its key file brings it back; your passkey cannot." : "Signing in again brings it back."}`;
