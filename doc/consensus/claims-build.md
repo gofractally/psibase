@@ -3314,11 +3314,18 @@ tests depend on nothing more for them.
   is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
   SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
   largest seen and what the rule of the numbers makes of it. A package is a zip archive
-  that holds its module as `service/<account>.wasm`. The one line, in `rust/node`, with
+  that holds its module as `service/<account>.wasm`. The one command, in `rust/node`, with
   `B` the folder of a whole build (NOT RUN HERE: this machine has no whole build):
 
   ```
-  for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
+  for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do \
+    unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm \
+      > /tmp/verify-${v#*:}.wasm; \
+  done; \
+  CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm \
+  CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm \
+  CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm \
+  cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
   ```
 - THE MOST THE NODE DREW FOR ONE CHECK of each checker, over all of the above: the
   largest count (with the one call to the node an accepted check makes, 501) and the

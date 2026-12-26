@@ -817,10 +817,11 @@ each point with its exact refusal texts and says what of it is built):
   writes: it has a claim, and its own claims are accepted under both, or it fails and the
   write with it. Under the pair it writes its runs are not made again: each is counted as
   what it used, with the new `setup` for each checker it called and the new quarter of it
-  for each page its instances held, against the same `claimBudget` under the new `L`. So whoever changes the pair has shown, in the same
-  transaction, that the same signers can change it again; a transaction with no claim
-  shows nothing, and changes no pair. A chain whose pair none of its signers can meet has
-  no way out and is given none: this rule is what keeps a chain from getting there.
+  for each page its instances held, against the same `claimBudget` under the new `L`. So
+  whoever changes the pair has shown, in the same transaction, that the same signers can
+  change it again; a transaction with no claim shows nothing, and changes no pair. A chain
+  whose pair none of its signers can meet has no way out and is given none: this rule is
+  what keeps a chain from getting there.
   (BUILT in the Rust node, which asks it at the put. `table.changedBy` of the same file.)
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
