@@ -8,11 +8,19 @@
 // later requests, a request is answered once. The question and the box of
 // a request are in the plugin's own words (a test holds them to
 // packages/system/Accounts/client-plugin/src/lib.rs).
-import type { About, Access, AccountsHooks, Asking, AuthService, Choice, Holder, Live, Outcome, Panel, Person, Profile, Related, ServiceState, Session, Slot, Slots, TrustedApp } from "./hooks";
+import type { About, Access, AccountsHooks, Asking, AskingPages, AuthService, Choice, Holder, Live, Outcome, Panel, Person, Profile, Related, ServiceState, Session, Slot, Slots, TrustedApp, TrustedPages } from "./hooks";
 
 /** The plugin's `question` and `always`. */
 export const question = (app: string, account: string) => `Allow ${app} to replace the program of ${account}?`;
 export const always = (app: string) => `Always trust ${app} for this`;
+/** The plugin's words about an account's pages: to publish them (`pages_question`, `pages_note`, `pages_always`), and to take them down (`no_pages_question`, `no_pages_note`: no box). */
+export const pagesQuestion = (app: string, account: string) => `Allow ${app} to publish the pages of ${account}?`;
+export const pagesNote = (account: string) => `Everyone who opens ${account} gets these pages.`;
+export const pagesAlways = (app: string, account: string) => `Always trust ${app} to publish the pages of ${account}`;
+export const noPagesQuestion = (app: string, account: string) => `Allow ${app} to take down the pages of ${account}?`;
+export const noPagesNote = (account: string) => `${account} will have no pages.`;
+/** The kind of a trust to publish pages, as the plugin's rows carry it (the page hands it back and reads nothing from it). */
+export const PAGES_KIND = 1;
 
 // ------------------------------------------------------ the sample world
 //
@@ -198,6 +206,8 @@ export type DummyOptions = {
     fails?: (did: string) => string | null;
     requests?: Asking[];
     trusted?: TrustedApp[];
+    pageRequests?: AskingPages[];
+    trustedPages?: TrustedPages[];
     /** The time, in seconds: fixed unless the caller moves it. */
     now?: () => number;
     /** The control panel of a service for a slot of an account: where it is. (The mock gives sample panels.) */
@@ -211,6 +221,10 @@ export type DummyOptions = {
 export type Dummy = AccountsHooks & {
     /** Another app's plugin asks (as `set_code` of an app that is not trusted would); the request's id, or "" where it is trusted. */
     appAsks(app: string, account: string, size?: number): string;
+    /** Another app's plugin asks to publish an account's pages (as `set_entry` would); the request's id, or "" where the app is trusted with that. */
+    appPublishes(app: string, account: string, folderId: string): string;
+    /** Another app's plugin asks to take an account's pages down: asked every time, whoever is trusted; the request's id. */
+    appTakesDown(app: string, account: string): string;
     /** Brings a request to the front, as the client does when the plugin presents it. */
     present(id: string): void;
     signIn(user: string): void;
@@ -249,6 +263,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     if (session.user && options.services) sample(session.user).services = options.services;
     let requests: Asking[] = [...(options.requests ?? [])];
     let trusted: TrustedApp[] = [...(options.trusted ?? [])];
+    let pageRequests: AskingPages[] = [...(options.pageRequests ?? [])];
+    let trustedPages: TrustedPages[] = [...(options.trustedPages ?? [])];
     /** They are the decisions of the person signed in at first: the plugin says nothing of them to another. */
     const whose = session.user;
     const mine = () => session.user === whose;
@@ -404,7 +420,17 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         watchRequests: (onItem) => watch<Asking[]>("requests", "", () => (mine() ? [...requests] : []), onItem),
         answerRequest: async (id, allow, forever) => {
             const request = requests.find((r) => r.id === id);
+            const pages = pageRequests.find((r) => r.id === id);
             does(`answer ${id} ${allow ? "allow" : "refuse"}${forever ? " always" : ""}`);
+            if (pages) {
+                // (The plugin's rule: taking pages down has no "always", and the request waits on.)
+                if (allow && forever && !pages.always) throw new Error("Taking an account's pages down is asked every time: no app is always trusted with it.");
+                pageRequests = pageRequests.filter((r) => r.id !== id);
+                // A trust of its own: nothing is added to the apps trusted with the program.
+                if (allow && forever) trustedPages = [...trustedPages.filter((t) => t.account !== pages.account || t.app !== pages.app), { account: pages.account, app: pages.app, kind: PAGES_KIND, since: now() }];
+                changed();
+                return;
+            }
             if (!request) throw new Error("that request is not waiting any more");
             requests = requests.filter((r) => r.id !== id);
             if (allow && forever) trusted = [...trusted.filter((t) => t.account !== request.account || t.app !== request.app), { account: request.account, app: request.app, since: now() }];
@@ -414,6 +440,13 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         distrust: async (account, app) => {
             does(`distrust ${account} ${app}`);
             trusted = trusted.filter((t) => t.account !== account || t.app !== app);
+            changed();
+        },
+        watchPageRequests: (onItem) => watch<AskingPages[]>("pageRequests", "", () => (mine() ? [...pageRequests] : []), onItem),
+        watchTrustedPages: (onItem) => watch<TrustedPages[]>("trustedPages", "", () => (mine() ? [...trustedPages] : []), onItem),
+        distrustEntry: async (account, app, kind) => {
+            does(`distrust-entry ${account} ${app} ${kind}`);
+            trustedPages = trustedPages.filter((t) => t.account !== account || t.app !== app || t.kind !== kind);
             changed();
         },
 
@@ -432,6 +465,19 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             if (trusted.some((t) => t.account === account && t.app === app)) return "";
             const id = `request-${nextRequest++}`;
             requests = [...requests, { id, app, account, codeHash: "5d".repeat(32), size, question: question(app, account), always: always(app), askedAt: now() }];
+            changed();
+            return id;
+        },
+        appPublishes: (app, account, folderId) => {
+            if (trustedPages.some((t) => t.account === account && t.app === app && t.kind === PAGES_KIND)) return "";
+            const id = `request-${nextRequest++}`;
+            pageRequests = [...pageRequests, { id, app, account, question: pagesQuestion(app, account), note: pagesNote(account), always: pagesAlways(app, account), folderId, askedAt: now() }];
+            changed();
+            return id;
+        },
+        appTakesDown: (app, account) => {
+            const id = `request-${nextRequest++}`;
+            pageRequests = [...pageRequests, { id, app, account, question: noPagesQuestion(app, account), note: noPagesNote(account), always: "", folderId: "", askedAt: now() }];
             changed();
             return id;
         },

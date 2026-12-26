@@ -5,15 +5,17 @@
 //!
 //! THE HOOKS CONTRACT is the page's (ui/src/hooks.ts), here as data.
 //! WHAT IS SHOWN comes as the answers of the view's live queries on its own
-//! app's plugin ([`Model::requests_item`], [`Model::trusted_item`]: each is
-//! handed every answer, now and whenever what it selects changes); the
+//! app's plugin ([`Model::requests_item`], [`Model::trusted_item`], and
+//! the same two about an account's pages, [`Model::page_requests_item`],
+//! [`Model::trusted_pages_item`]: each is handed every answer, now and
+//! whenever what it selects changes); the
 //! model reads nothing and asks for nothing to be read again. WHAT THE
 //! PERSON DOES is an [`Ask`], and what became of it a [`Heard`]. The live
 //! answerer is the accounts client plugin (lib.rs); the tests' is the
 //! plugin's own schema over decisions in memory (tests/screen.rs).
 
-use crate::queries::{requests, trusted};
-use accounts_client_api::{Asking, Chosen, TrustedApp};
+use crate::queries::{page_requests, requests, trusted, trusted_pages};
+use accounts_client_api::{Asking, AskingPages, Chosen, TrustedApp, TrustedPages};
 use psibase_client_plugin::live::Live;
 
 /// Said while an answer says changes made elsewhere do not arrive by themselves.
@@ -112,8 +114,56 @@ pub enum Ask {
         account: String,
         app: String,
     },
+    /// The trust to publish an account's pages is taken back: `kind` is
+    /// what the trust's row says it is about.
+    DistrustEntry {
+        account: String,
+        app: String,
+        kind: u8,
+    },
     /// The person leaves the view.
     Leave,
+}
+
+/// A request that waits for the person's decision, whichever it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waiting {
+    /// To replace an account's program.
+    Program(Asking),
+    /// To publish an account's pages, or to take them down.
+    Pages(AskingPages),
+}
+
+impl Waiting {
+    pub fn id(&self) -> &str {
+        match self {
+            Waiting::Program(request) => &request.id,
+            Waiting::Pages(request) => &request.id,
+        }
+    }
+
+    pub fn asked_at(&self) -> u64 {
+        match self {
+            Waiting::Program(request) => request.asked_at,
+            Waiting::Pages(request) => request.asked_at,
+        }
+    }
+
+    pub fn question(&self) -> &str {
+        match self {
+            Waiting::Program(request) => &request.question,
+            Waiting::Pages(request) => &request.question,
+        }
+    }
+
+    /// The words beside the choice that is remembered. Empty: no such
+    /// choice is offered (taking pages down is asked every time).
+    pub fn always(&self) -> &str {
+        match self {
+            Waiting::Program(request) => &request.always,
+            Waiting::Pages(request) => &request.always,
+        }
+    }
 }
 
 /// What became of an [`Ask`].
@@ -143,6 +193,10 @@ pub struct Model {
     pub requests: Vec<Asking>,
     /// Whether that query has answered at all.
     pub requests_known: bool,
+    /// The requests about an account's pages that wait, as their live
+    /// query last answered; and whether it has answered at all.
+    pub page_requests: Vec<AskingPages>,
+    pub page_requests_known: bool,
     /// An answer said changes made elsewhere do not arrive by themselves.
     pub not_followed: bool,
     /// The request the client asked to be shown first; empty: the oldest.
@@ -151,6 +205,10 @@ pub struct Model {
     pub always: bool,
     pub answering: bool,
     pub trusted: Vec<TrustedApp>,
+    /// The apps always trusted to publish an account's pages.
+    pub trusted_pages: Vec<TrustedPages>,
+    /// The trusted app the keys act on: over `trusted`, then over
+    /// `trusted_pages`.
     pub selected: usize,
     pub details: bool,
     pub message: String,
@@ -193,12 +251,112 @@ pub fn fingerprint_words(hex: &str) -> String {
 }
 
 impl Model {
-    /// The request that is shown: the presented one, or the oldest.
-    pub fn request(&self) -> Option<&Asking> {
-        self.requests
+    /// The request that is shown: the presented one, or the oldest of all
+    /// that wait, whichever it is about.
+    pub fn request(&self) -> Option<Waiting> {
+        let all = self.waiting();
+        all.iter()
+            .find(|request| request.id() == self.front)
+            .or(all.first())
+            .cloned()
+    }
+
+    /// Every request that waits, the oldest first.
+    pub fn waiting(&self) -> Vec<Waiting> {
+        let mut all: Vec<Waiting> = self
+            .requests
             .iter()
-            .find(|r| r.id == self.front)
-            .or(self.requests.first())
+            .cloned()
+            .map(Waiting::Program)
+            .chain(self.page_requests.iter().cloned().map(Waiting::Pages))
+            .collect();
+        all.sort_by(|a, b| (a.asked_at(), a.id()).cmp(&(b.asked_at(), b.id())));
+        all
+    }
+
+    /// How many apps are trusted, with the program or to publish pages:
+    /// what `selected` runs over.
+    fn trusts(&self) -> usize {
+        self.trusted.len() + self.trusted_pages.len()
+    }
+
+    /// AN ANSWER OF THE LIVE QUERY of the requests about an account's pages
+    /// that wait: now, and whenever one comes or is decided.
+    pub fn page_requests_item(&mut self, item: Result<Live, String>) {
+        let read = item.and_then(|live| match page_requests::read(&live.answer) {
+            Ok(page_requests::Answer::Data {
+                data:
+                    Some(page_requests::Data {
+                        page_requests: Some(rows),
+                    }),
+                ..
+            }) => Ok((live.followed, rows)),
+            Ok(page_requests::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok(page_requests::Answer::Refused(why)) => Err(why),
+            Ok(page_requests::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        });
+        match read {
+            Ok((followed, rows)) => {
+                self.not_followed = !followed;
+                self.page_requests_known = true;
+                self.page_requests = rows
+                    .into_iter()
+                    .map(|row| AskingPages {
+                        id: row.id,
+                        app: row.app,
+                        account: row.account,
+                        question: row.question,
+                        note: row.note,
+                        always: row.always,
+                        folder_id: row.folder_id,
+                        asked_at: row.asked_at,
+                    })
+                    .collect();
+                self.fronted();
+            }
+            Err(why) => self.say(Err(why)),
+        }
+    }
+
+    /// AN ANSWER OF THE LIVE QUERY of the apps that are always trusted to
+    /// publish an account's pages.
+    pub fn trusted_pages_item(&mut self, item: Result<Live, String>) {
+        let read = item.and_then(|live| match trusted_pages::read(&live.answer) {
+            Ok(trusted_pages::Answer::Data {
+                data:
+                    Some(trusted_pages::Data {
+                        trusted_pages: Some(rows),
+                    }),
+                ..
+            }) => Ok((live.followed, rows)),
+            Ok(trusted_pages::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok(trusted_pages::Answer::Refused(why)) => Err(why),
+            Ok(trusted_pages::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        });
+        match read {
+            Ok((followed, rows)) => {
+                self.not_followed = !followed;
+                self.trusted_pages = rows
+                    .into_iter()
+                    .map(|row| TrustedPages {
+                        account: row.account,
+                        app: row.app,
+                        kind: row.kind,
+                        since: row.since,
+                    })
+                    .collect();
+                self.selected = self.selected.min(self.trusts().saturating_sub(1));
+            }
+            Err(why) => self.say(Err(why)),
+        }
     }
 
     /// AN ANSWER OF THE LIVE QUERY of the requests that wait: now, and
@@ -272,7 +430,7 @@ impl Model {
                         since: row.since,
                     })
                     .collect();
-                self.selected = self.selected.min(self.trusted.len().saturating_sub(1));
+                self.selected = self.selected.min(self.trusts().saturating_sub(1));
             }
             Err(why) => self.say(Err(why)),
         }
@@ -287,10 +445,12 @@ impl Model {
     /// The request the view was presented for is not among those that
     /// wait: it was decided already.
     fn fronted(&mut self) {
-        if self.front.is_empty() || !self.requests_known {
+        // (Both lists are known first: a request about pages is in the
+        // other one, which may answer later.)
+        if self.front.is_empty() || !self.requests_known || !self.page_requests_known {
             return;
         }
-        if !self.requests.iter().any(|r| r.id == self.front) {
+        if !self.waiting().iter().any(|r| r.id() == self.front) {
             self.front.clear();
             if !self.answering {
                 self.say(Ok("That request was decided already.".to_string()));
@@ -315,8 +475,12 @@ impl Model {
         if self.user.is_empty() {
             return "Esc leave";
         }
-        if self.request().is_some() {
-            return "a allow   d don't allow   t always trust this app   i details";
+        if let Some(request) = self.request() {
+            return match request.always().is_empty() {
+                // (Taking pages down is asked every time: no such choice.)
+                true => "a allow   d don't allow   i details",
+                false => "a allow   d don't allow   t always trust this app   i details",
+            };
         }
         if self.tab != PROGRAM {
             return "←→ a tab   Esc leave";
@@ -344,14 +508,17 @@ impl Model {
                 _ => Vec::new(),
             };
         }
-        if let Some(request) = self.request().cloned() {
+        if let Some(request) = self.request() {
             if self.answering {
                 return Vec::new();
             }
+            // The choice that is remembered is there only where the
+            // request has words for it: not for taking pages down.
+            let offered = !request.always().is_empty();
             let allow = match key {
                 "a" => true,
                 "d" => false,
-                "t" => {
+                "t" if offered => {
                     self.always = !self.always;
                     return Vec::new();
                 }
@@ -363,11 +530,13 @@ impl Model {
             };
             self.answering = true;
             self.say(Ok(String::new()));
-            // "Always" is a way of allowing: a refusal is never kept as a trust.
+            // "Always" is a way of allowing: a refusal is never kept as a
+            // trust. And it is said only where it was offered: a box ticked
+            // for another request is not this one's.
             return vec![Ask::AnswerRequest {
-                id: request.id,
+                id: request.id().to_string(),
                 allow,
-                always: allow && self.always,
+                always: allow && offered && self.always,
             }];
         }
         match key {
@@ -411,13 +580,23 @@ impl Model {
                 self.selected = self.selected.saturating_sub(1)
             }
             "Down" | "j" if self.step == Step::Idle => {
-                self.selected = (self.selected + 1).min(self.trusted.len().saturating_sub(1))
+                self.selected = (self.selected + 1).min(self.trusts().saturating_sub(1))
             }
             "x" if self.step == Step::Idle => {
                 if let Some(row) = self.trusted.get(self.selected) {
                     return vec![Ask::Distrust {
                         account: row.account.clone(),
                         app: row.app.clone(),
+                    }];
+                }
+                // Below the apps trusted with the program: those trusted
+                // to publish pages. Each trust is taken back by itself.
+                let pages = self.selected.checked_sub(self.trusted.len());
+                if let Some(row) = pages.and_then(|at| self.trusted_pages.get(at)) {
+                    return vec![Ask::DistrustEntry {
+                        account: row.account.clone(),
+                        app: row.app.clone(),
+                        kind: row.kind,
                     }];
                 }
             }
@@ -557,9 +736,14 @@ pub fn lines(model: &Model) -> Vec<String> {
     }
     if let Some(request) = model.request() {
         // A request waits: it is the one thing on the screen until it is answered.
-        lines.push(request.question.clone());
-        if model.requests.len() > 1 {
-            let more = model.requests.len() - 1;
+        lines.push(request.question().to_string());
+        // (About pages: what allowing it does, in one line under the question.)
+        if let Waiting::Pages(pages) = &request {
+            lines.push(pages.note.clone());
+        }
+        let waiting = model.requests.len() + model.page_requests.len();
+        if waiting > 1 {
+            let more = waiting - 1;
             lines.push(format!(
                 "{more} more {} after this one.",
                 if more == 1 {
@@ -570,19 +754,22 @@ pub fn lines(model: &Model) -> Vec<String> {
             ));
         }
         lines.push(String::new());
-        lines.push(format!(
-            "  [{}] {}   (t)",
-            if model.always { "x" } else { " " },
-            request.always
-        ));
-        lines.push(String::new());
+        // The choice that is remembered, where the request has words for
+        // it: taking pages down is asked every time, and has none.
+        if !request.always().is_empty() {
+            lines.push(format!(
+                "  [{}] {}   (t)",
+                if model.always { "x" } else { " " },
+                request.always()
+            ));
+            lines.push(String::new());
+        }
         lines.push("  a   Allow".to_string());
         lines.push("  d   Don't allow".to_string());
         lines.push(String::new());
-        // The hash of a request is the chain's: of the code as it is stored, not of a file.
-        lines.extend(details(
-            model,
-            &[
+        let facts = match &request {
+            // The hash of a request is the chain's: of the code as it is stored, not of a file.
+            Waiting::Program(request) => vec![
                 ("Asked", when(request.asked_at)),
                 (
                     "Size of the new program",
@@ -597,7 +784,18 @@ pub fn lines(model: &Model) -> Vec<String> {
                     fingerprint_words(&request.code_hash),
                 ),
             ],
-        ));
+            // The folder that holds the pages, by its id as the Files app
+            // shows it (the plugin's text, as it comes); none where the
+            // pages are taken down.
+            Waiting::Pages(request) => {
+                let mut facts = vec![("Asked", when(request.asked_at))];
+                if !request.folder_id.is_empty() {
+                    facts.push(("Folder id", request.folder_id.clone()));
+                }
+                facts
+            }
+        };
+        lines.extend(details(model, &facts));
         if !model.message.is_empty() {
             lines.push(String::new());
             lines.push(format!("  {}", model.message));
@@ -716,6 +914,32 @@ pub fn lines(model: &Model) -> Vec<String> {
                     row.app,
                     when(row.since)
                 ));
+            }
+            // The apps trusted to publish pages: a list of its own, under
+            // the first (the one selection runs on into it). A trust of
+            // one list is no trust of the other.
+            if !model.trusted_pages.is_empty() {
+                lines.push(String::new());
+                lines.push("Apps you always trust to publish pages".to_string());
+                lines.push(
+                    "  These apps publish the pages of an account of yours without asking you each time."
+                        .to_string(),
+                );
+                for (at, row) in model.trusted_pages.iter().enumerate() {
+                    let mark = match model.trusted.len() + at == model.selected {
+                        true => ">",
+                        false => " ",
+                    };
+                    let whose = match &row.account == user {
+                        true => String::new(),
+                        false => format!("for @{}, ", row.account),
+                    };
+                    lines.push(format!(
+                        "{mark} @{:<14} {whose}since {}   (x: remove)",
+                        row.app,
+                        when(row.since)
+                    ));
+                }
             }
         }
     }
