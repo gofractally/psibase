@@ -301,13 +301,6 @@ namespace
       }
    }
 
-   bool carriesBearerError(const HttpReply& reply)
-   {
-      return std::ranges::any_of(
-          reply.headers, [](const HttpHeader& header)
-          { return header.matches(passedOverHeader) && isBearerError(header.value); });
-   }
-
    // Whether the sign may go on this answer: the rule for caches, above
    bool notKept(const HttpReply& reply)
    {
@@ -362,19 +355,14 @@ namespace
          exposed->value += ", " + std::string{passedOverHeader};
    }
 
-   // The reply as it is sent, for a reply that is another service's and
-   // not this one's to change: `reply` itself where nothing is taken off
-   // or added, which is nearly always and costs no copy; else a changed
-   // copy, kept in `changed`.
-   const HttpReply& signedReply(const HttpReply&          reply,
-                                bool                      tokenPassedOver,
-                                std::optional<HttpReply>& changed)
+   // The reply as it is sent, for a reply that another service wrote: what
+   // has the sign's form taken off it, the sign put on where it is due.
+   // The caller gives the reply up (it is moved in and moved out), so
+   // nothing of it is copied here, whatever the size of its body.
+   HttpReply signedReply(HttpReply reply, bool tokenPassedOver)
    {
-      if (!carriesBearerError(reply) && !(tokenPassedOver && notKept(reply)))
-         return reply;
-      changed = reply;
-      signPassedOver(*changed, tokenPassedOver);
-      return *changed;
+      signPassedOver(reply, tokenPassedOver);
+      return reply;
    }
 
    // An answer of this service's own. `tokenPassedOver`: what the lookup
@@ -879,7 +867,7 @@ namespace
    }
 }  // namespace
 
-void XHttp::sendReply(std::int32_t socket, const HttpReply& result)
+void XHttp::sendReply(std::int32_t socket, HttpReply result)
 {
    auto sender          = getSender();
    auto owned           = Temporary{}.open<TempPendingRequestTable>();
@@ -898,8 +886,7 @@ void XHttp::sendReply(std::int32_t socket, const HttpReply& result)
    {
       abortMessage("Must set autoClose before sending a response");
    }
-   std::optional<HttpReply> changed;
-   check(socketSend(socket, psio::to_pssz(signedReply(result, tokenPassedOver, changed))) == 0,
+   check(socketSend(socket, psio::to_pssz(signedReply(std::move(result), tokenPassedOver))) == 0,
          "socketSend failed");
    PSIBASE_SUBJECTIVE_TX
    {
@@ -964,7 +951,7 @@ bool XHttp::takeSocket(std::int32_t socket, bool local)
    return true;
 }
 
-void XHttp::accept(std::int32_t socket, const psibase::HttpReply& reply)
+void XHttp::accept(std::int32_t socket, psibase::HttpReply reply)
 {
    auto sender          = getSender();
    auto owned           = Temporary{}.open<TempPendingRequestTable>();
@@ -992,8 +979,7 @@ void XHttp::accept(std::int32_t socket, const psibase::HttpReply& reply)
    }
    // (the handshake's reply is an answer like any other: a client that
    // reads its headers is told there)
-   std::optional<HttpReply> changed;
-   socketSend(socket, psio::to_pssz(signedReply(reply, tokenPassedOver, changed)));
+   socketSend(socket, psio::to_pssz(signedReply(std::move(reply), tokenPassedOver)));
 }
 
 void XHttp::setCallback(std::int32_t          socket,

@@ -171,7 +171,7 @@ namespace LocalService
       /// Sends an HTTP response
       ///
       /// The socket must have autoClose enabled
-      void sendReply(std::int32_t socket, const psibase::HttpReply& response);
+      void sendReply(std::int32_t socket, psibase::HttpReply response);
 
       /// Accepts a websocket connection
       ///
@@ -179,7 +179,7 @@ namespace LocalService
       /// valid websocket handshake for the request. Must be
       /// followed by `setCallback(socket, callback, err)`, or the
       /// socket will be closed when the current context exits.
-      void accept(std::int32_t socket, const psibase::HttpReply& reply);
+      void accept(std::int32_t socket, psibase::HttpReply reply);
 
       /// Changes the callbacks for a socket
       ///
