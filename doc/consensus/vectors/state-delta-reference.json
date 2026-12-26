@@ -1,23 +1,23 @@
 {
   "definition": "doc/consensus/state-deltas.md, sections 6 and 6a; the keys are rust/node/psinode-storage/src/layout.rs",
   "note": "bytes are lower-case hex. The fork database is the tree under top root 0 of a node's store. forkDatabase is every key of it, in key order, for a store as a snapshot load of block 5 leaves it: a value is bytes, or the word tree where a tree is linked. sameOnANodeThatRanTheBlock is every key of that block's entry on the node that produced the chain (which has entries of other blocks too). The store is not consensus; what the reference says is (section 6a).",
-  "head": "00000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a7",
-  "headDelta": {"id": "4fba74caf3e7adce79f21b47e83e05ba85cca23a95e865a9f04aee25c6c7a216", "size": 331},
-  "referenceKey": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a721",
-  "referenceValue": "4fba74caf3e7adce79f21b47e83e05ba85cca23a95e865a9f04aee25c6c7a2164b01000000000000",
+  "head": "00000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d7791883",
+  "headDelta": {"id": "db9ee95b9b4f14fe0dab5d4398174f6c244b42ca29864e1e3ab17796caa747b3", "size": 331},
+  "referenceKey": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188321",
+  "referenceValue": "db9ee95b9b4f14fe0dab5d4398174f6c244b42ca29864e1e3ab17796caa747b34b01000000000000",
   "forkDatabase": [
-    {"key": "00", "value": "00000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a7", "is": "the head: the id of the head block"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a700", "value": "tree", "is": "the block's entry, part 00: the light state (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a701", "value": "tree", "is": "the block's entry, part 01: the objective state (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a710", "value": "tree", "is": "the block's entry, part 10: events0 (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a721", "value": "4fba74caf3e7adce79f21b47e83e05ba85cca23a95e865a9f04aee25c6c7a2164b01000000000000", "is": "the block's entry, part 21: the reference of the block's state delta, the id then the size as a little-endian u64"},
+    {"key": "00", "value": "00000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d7791883", "is": "the head: the id of the head block"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188300", "value": "tree", "is": "the block's entry, part 00: the light state (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188301", "value": "tree", "is": "the block's entry, part 01: the objective state (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188310", "value": "tree", "is": "the block's entry, part 10: events0 (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188321", "value": "db9ee95b9b4f14fe0dab5d4398174f6c244b42ca29864e1e3ab17796caa747b34b01000000000000", "is": "the block's entry, part 21: the reference of the block's state delta, the id then the size as a little-endian u64"},
     {"key": "ff707369626173652d73746f726167652d666f726d6174", "value": "707369626173652e7073697472692e6269672e6d616e69666573742e76320a", "is": "the store's format: ff and the text psibase-storage-format; the value is the identity string of the store and a line feed"}
   ],
   "sameOnANodeThatRanTheBlock": [
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a700", "value": "tree", "is": "the block's entry, part 00: the light state (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a701", "value": "tree", "is": "the block's entry, part 01: the objective state (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a710", "value": "tree", "is": "the block's entry, part 10: events0 (a tree)"},
-    {"key": "0100000005e00d25da9f39638567355ffc679b438f77f3f66d5b151b78937cd0a721", "value": "4fba74caf3e7adce79f21b47e83e05ba85cca23a95e865a9f04aee25c6c7a2164b01000000000000", "is": "the block's entry, part 21: the reference of the block's state delta, the id then the size as a little-endian u64"}
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188300", "value": "tree", "is": "the block's entry, part 00: the light state (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188301", "value": "tree", "is": "the block's entry, part 01: the objective state (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188310", "value": "tree", "is": "the block's entry, part 10: events0 (a tree)"},
+    {"key": "0100000005c2772f7ce58476bb483be6b842a0697cb27f87fda7f9d148d779188321", "value": "db9ee95b9b4f14fe0dab5d4398174f6c244b42ca29864e1e3ab17796caa747b34b01000000000000", "is": "the block's entry, part 21: the reference of the block's state delta, the id then the size as a little-endian u64"}
   ],
   "absentAfterASnapshotLoad": [
     "an entry of any other block (keys 01 <another id> <part>)",
