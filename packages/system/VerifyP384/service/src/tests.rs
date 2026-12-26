@@ -242,8 +242,10 @@ fn r1_key(seed: u8) -> (p256::ecdsa::SigningKey, KeySpec) {
 ///
 /// The claim names the code that checks the key by the id of that code,
 /// read from the chain (never the checker account's number); the header
-/// states the budget for one signature; and the key signs the hash over
-/// the id of the block the header names and the transaction's id.
+/// states the budget for one check by the verifier of the key's type (a
+/// need goes by the type of a key, never by an id); and the key signs the
+/// hash over the id of the block the header names and the transaction's
+/// id.
 fn transact_signed(
     chain: &Chain,
     account: AccountNumber,
@@ -257,7 +259,8 @@ fn transact_signed(
         claims: vec![chain.key_claim(&key.key.0)],
     };
     chain.fill_tapos(&mut transaction, 2);
-    transaction.tapos.claimBudget = chain.signature_budget(1);
+    let verifier = psibase::verifier_for(&key.key.0).expect("a key of a known type");
+    transaction.tapos.claimBudget = chain.signature_budget(&[verifier]);
     let transaction = psio::to_pssz(&transaction);
     let signed = chain.signed_hash(&transaction);
     chain

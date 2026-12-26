@@ -84,7 +84,12 @@ mod tests {
             claims,
         };
         chain.fill_tapos(&mut tx, 2);
-        let verifiers: Vec<_> = tx.claims.iter().map(|claim| claim.service).collect();
+        // (A claim names code by its id here, and no need goes by an id:
+        // the budget is for the verifier of each key's type.)
+        let verifiers: Vec<_> = keys
+            .iter()
+            .map(|k| psibase::verifier_for(&k.public_key().0).unwrap())
+            .collect();
         tx.tapos.claimBudget = chain.signature_budget(&verifiers);
         let transaction = psio::to_pssz(&tx);
         // The keys sign for the block the header names (the head), by its

@@ -338,7 +338,12 @@ impl World {
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        let verifiers: Vec<_> = trx.claims.iter().map(|claim| claim.service).collect();
+        // (A claim names code by its id here, and no need goes by an id:
+        // the budget is for the verifier of each key's type.)
+        let verifiers: Vec<_> = keys
+            .iter()
+            .map(|key| psibase::verifier_for(&key.public).unwrap())
+            .collect();
         trx.tapos.claimBudget = self.chain.signature_budget(&verifiers);
         let packed = psio::to_pssz(&trx);
         // The keys sign for the block the header names (the head)

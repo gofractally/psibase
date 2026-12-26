@@ -1374,7 +1374,10 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
         claims: vec![chain.key_claim(&inv_pubkey_der)],
     };
     chain.fill_tapos(&mut trx, 2);
-    trx.tapos.claimBudget = chain.signature_budget(&[trx.claims[0].service]);
+    // (No need goes by the id the claim names: the budget is for the
+    // verifier of the key's type.)
+    let verifier = psibase::verifier_for(&inv_pubkey_der).unwrap();
+    trx.tapos.claimBudget = chain.signature_budget(&[verifier]);
     let tx_packed = psio::to_pssz(&trx);
     let signing_key =
         SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;
