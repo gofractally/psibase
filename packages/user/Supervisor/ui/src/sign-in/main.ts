@@ -12,7 +12,7 @@
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
-import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
+import { RELOGIN_STATE, noteTakeover, reloginParams, takeRelogin, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
@@ -885,15 +885,14 @@ const resumeHandOver = async (): Promise<boolean> => {
         if (!placed) {
             // NO KEY CAME, AND THE LOGIN IS STILL OWED: the account's passkey, as before. By the first screen's
             // log-in for that name, on this page's own word, as the accounts' screen sends a visitor whose account
-            // has no key here (switch-sent.ts `noteRelogin`). And noted for this tab, so that the try that follows
+            // has no key here (switch-sent.ts `reloginParams`). And noted for this tab, so that the try that follows
             // the passkey owes nothing again if it too finds no key (`enterApp`).
             window.sessionStorage.removeItem(BOUNCE_KEY);
             window.sessionStorage.setItem(owedWithoutKey(account), String(Date.now()));
-            noteRelogin(destination.explicit ? destination.app : "", account);
             window.location.replace(
                 `${window.location.pathname}?${new URLSearchParams({
                     ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
-                    relogin: account,
+                    ...reloginParams(destination.explicit ? destination.app : "", account),
                 })}`,
             );
             return true;
@@ -1135,7 +1134,7 @@ const showNoKey = (account: string, press: () => void) => {
 
 /**
  * The account is logged in to again with its passkey, which makes the vault take its present key: this page sends
- * itself there, on its own word (switch-sent.ts `noteRelogin`), to an address that says nothing of the round that
+ * itself there, on its own word (switch-sent.ts `reloginParams`), to an address that says nothing of the round that
  * brought the tab here. The visitor is told afterwards that what they were doing was not sent.
  */
 const toRelogin = async (account: string) => {
@@ -1143,13 +1142,12 @@ const toRelogin = async (account: string) => {
     // key was changed on another device. That is said afterwards; where the vault keeps none (or cannot be asked),
     // the wording stays neutral.
     const replaced = (await vaultKeepsKey(account)) === true;
-    noteRelogin(query.get("app") ?? "", account);
     window.location.replace(
         `${window.location.pathname}?${new URLSearchParams({
             app: query.get("app") ?? "",
             path: query.get("path") ?? "/",
             ...enterParams(),
-            relogin: account,
+            ...reloginParams(query.get("app") ?? "", account),
             again: replaced ? "replaced" : "1",
         })}`,
     );
@@ -2328,18 +2326,22 @@ const start = async () => {
 // Sent from the account step: this account's key is not in the
         // vault, and logging in to it with its passkey puts it there.
         const relogin = query.get("relogin");
-        // ONLY ON THIS PAGE'S OWN WORD (switch-sent.ts `noteRelogin`), also where the app is entered as that account
-        // already: an app's page could otherwise have its visitor told, in the network's voice, that their keys
-        // were replaced on another device, and taken to their passkey. `relogin` in an address anybody wrote is
+        // ONLY ON THIS PAGE'S OWN WORD (switch-sent.ts `reloginParams`), also where the app is entered as that
+        // account already: an app's page could otherwise have its visitor told, in the network's voice, that their
+        // keys were replaced on another device, and taken to their passkey. `relogin` in an address anybody wrote is
         // dropped, and the visit goes on as any other: nothing is said, nothing is chosen for the app, and no
         // passkey is asked for.
-        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && takeRelogin(query.get("app") ?? "", relogin);
+        // THE WORD IS THIS ARRIVAL'S, EXACTLY (gofractally/psibase#3359): the address carries the value this page
+        // kept in its note when it sent itself here (`relogin_state`), and the note is taken out as it is read. No
+        // clock decides it. The value goes from the address with the name.
+        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && takeRelogin(query.get("app") ?? "", relogin, query.get(RELOGIN_STATE));
         if (relogin && reloginMeant && query.get("why") === "replaced") {
             // The account's keys on the chain are no longer the ones this
             // browser has (they were replaced on another device): said,
             // with the account's name filled in and its passkey offered.
             const kept = new URLSearchParams(window.location.search);
             kept.delete("relogin");
+            kept.delete(RELOGIN_STATE);
             kept.delete("why");
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
             renderWelcome();
@@ -2352,12 +2354,14 @@ const start = async () => {
         if (relogin && !reloginMeant) {
             const kept = new URLSearchParams(window.location.search);
             kept.delete("relogin");
+            kept.delete(RELOGIN_STATE);
             kept.delete("again");
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
         }
         if (relogin && reloginMeant) {
             const kept = new URLSearchParams(window.location.search);
             kept.delete("relogin");
+            kept.delete(RELOGIN_STATE);
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
             // (The tab's mark for the account is not written here: it is written only where the page asks BY
             // ITSELF, and that is decided where the tab was sent from. key-again.ts.)
