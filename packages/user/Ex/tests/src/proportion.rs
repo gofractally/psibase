@@ -418,6 +418,21 @@ fn entered(done: &Done) -> EnterResult {
     }
 }
 
+/// THE TYPED ANSWER OF AN ENTRY, from the bytes a pushed transaction
+/// returned for it. An entry answers in two shapes (`Outcome`): what was
+/// asked DONE, with the entry's figures, or a collection only. Held here:
+/// it says DONE; its figures. (The place of a failure is the caller's
+/// line.)
+#[track_caller]
+fn entry_done(bytes: &[u8]) -> EnterResult {
+    match psio::from_pssz::<crate::Outcome<EnterResult>>(bytes).unwrap() {
+        crate::Outcome::Done(e) => e,
+        crate::Outcome::Collected(n) => {
+            panic!("the entry answers that it collected for {n} and was not done")
+        }
+    }
+}
+
 /// NO LEG, as the chain shows it: nothing sold, nothing bought, no fee, no
 /// level; the only event is the pool's; `ex` sent the two payments into
 /// the pool and the shares, and none of them is part of a trade.
@@ -844,7 +859,7 @@ fn another_service_enters_at_the_pools_own_ratio_in_one_transaction(
     assert_eq!(done.refused, None);
     // The read inside the transaction answers the amount it was built with.
     assert_eq!(psio::from_pssz::<u64>(&returned[4]).unwrap(), other);
-    let e: EnterResult = psio::from_pssz(&returned[5]).unwrap();
+    let e = entry_done(&returned[5]);
     assert_eq!(
         (e.sold, e.bought, e.fee, e.levels),
         (Pair { base: 0, quote: 0 }, Pair { base: 0, quote: 0 }, 0, 0)
@@ -2114,7 +2129,7 @@ fn another_service_pays_in_at_most_and_enters_in_one_transaction(
         let (done, returned) = b.push_all(actions);
         assert_eq!(done.refused, None, "{at}");
         // THE TYPED RESULT, as the transaction returned it.
-        let e: EnterResult = psio::from_pssz(&returned[entry]).unwrap();
+        let e = entry_done(&returned[entry]);
         let nothing = Pair { base: 0, quote: 0 };
         assert_eq!(
             (e.sold, e.bought, e.fee, e.levels, e.returned),
