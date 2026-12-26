@@ -2003,16 +2003,110 @@ pub mod service {
         read::record(sender).map_or(Vec::new(), |record| read::set_of(&record).approvers())
     }
 
+    /// The number asked: `control` for a method that changes control (or
+    /// a pattern that can), `needed` for any other method. WITH NO METHOD
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::is_auth`),
+    /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
             Some(method) if is_control_pattern(method.service, method.method) => {
                 set.control as usize
             }
-            _ => set.needed as usize,
+            Some(_) => set.needed as usize,
+            None => set.needed.max(set.control) as usize,
         }
     }
 
-    /// Whether enough Approve members are among `authorizers`.
+    /// Every approving seat of a set: its Approve members that are
+    /// accounts, each once, and its keys (a key is always an approver).
+    /// FOR A STORED RECORD these are the seats `validate` counts toward
+    /// `needed`: it lets no member in twice. A DEFINER'S ANSWER is taken
+    /// as it is (`read::set_of`; `validate` sees it only where the members
+    /// are given back to the record): an account
+    /// it names twice is one seat here and a key it names twice is two,
+    /// while the direct path (`claims_meet`) counts every Approve entry of
+    /// the answer.
+    fn approving_seats(set: &MemberSet) -> usize {
+        let keys = set
+            .members
+            .iter()
+            .filter(|m| m.account.is_none() && m.key.is_some() && m.level == APPROVE)
+            .count();
+        set.approvers().len() + keys
+    }
+
+    /// Whether the accounts a walk found may act for `sender`.
+    ///
+    /// WHO ASKS, and what `authorizers` are:
+    /// - transact's walk of who stands behind whom (`check_auth`, in both
+    ///   builds of transact): the members of this account behind which the
+    ///   walk found the requester of a `runAs`, or behind which it found
+    ///   the accounts that an `isAuth` was given (where this account is
+    ///   itself among those, transact answers yes and asks nothing). The
+    ///   answers of both change with the rule below.
+    /// - the staged-transaction service's policy, at its four call places:
+    ///   `does_auth` where a staged transaction is accepted and where one
+    ///   is executed, with the accounts it found those who accepted to
+    ///   stand behind (this account too, where it accepted); `does_reject`
+    ///   (it asks `isRejectSys`) where one is proposed, with nobody, and
+    ///   where one is rejected, the same with those who rejected.
+    /// - auth-delg, for an account that this account owns and that stands
+    ///   behind the question itself: with this account alone.
+    /// - `psibase::is_auth`, by which a service asks about an
+    ///   account for one of its own actions (a query, with the one account
+    ///   that signed in: those answers do not change).
+    ///
+    /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
+    /// where
+    /// - the account itself is among them, for what `needed` may do: a
+    ///   method that is named and changes no control
+    ///   (gofractally/psibase#2666); or
+    /// - the number asked (`needed`, or `control` for a change of control)
+    ///   is at most 1, and at least one Approve member is among them.
+    ///
+    /// WITH NO METHOD NAMED the question is about every action, the control
+    /// actions among them: the number asked is the larger of the two, and
+    /// the account's own word is not taken, as it is not for a control
+    /// action. (Answered at `needed` with the own word taken, one member
+    /// of an account that needs one, and two for a change of control,
+    /// stood behind "all actions".)
+    ///
+    /// The reason: a walk cannot tell two acts of two people from one act
+    /// of one person behind two members (an account that a member owns).
+    ///
+    /// So, BY THIS SERVICE'S ANSWERS, an account that needs two or more is
+    /// acted for only (i) by its own transaction with enough keys
+    /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
+    /// which its members approve one by one (`propose`, `approve`,
+    /// `sendPreApproved`). (Not every road asks this service: transact
+    /// puts no question to an auth service where the requester of a
+    /// `runAs` is the account itself, the base account of a sub-account or
+    /// the account's auth service, and a service with the privilege calls
+    /// as any sender. Those are the chain's rules.)
+    ///
+    /// WHAT THIS TAKES AWAY (gofractally/psibase#3339): through the
+    /// staged-transaction service the acceptances of several members no
+    /// longer add up for an account that needs two or more (its policy
+    /// puts the accounts it found the responders to stand behind to this
+    /// service, and they are one seat). The account's own proposals are the
+    /// road: it accepts a staged transaction by a proposal of its own. A
+    /// change of its control, which its own acceptance is not enough for,
+    /// is run by no acceptances WHERE `control` IS TWO OR MORE: that one
+    /// it makes by a proposal of its own and not by a staged transaction.
+    /// Where `control` is one, one member's acceptance still runs it.
+    ///
+    /// WHAT IS LOST WITH IT, and nobody is told:
+    /// - a member who accepts gets no word. `accept` returns clean and
+    ///   nothing runs; `execute` aborts with "Authorization for <account>
+    ///   failed", which does not say that the account needs a proposal of
+    ///   its own.
+    /// - an account owned through auth-delg by an account that needs two
+    ///   or more, and an account that has one for a member, lose the same:
+    ///   what that account's members accept does not add up to its word
+    ///   there either.
+    /// - the staged-transaction service's own description still promises
+    ///   "the combined authorization of multiple other accounts" (not
+    ///   changed here; in gofractally/psibase#3339).
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2023,20 +2117,43 @@ pub mod service {
             // The account itself stands behind the question (it accepted a
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
-            // for nothing else (gofractally/psibase#2666). For anything
-            // else its members are counted as if it had not.
+            // for nothing else (gofractally/psibase#2666): not for a
+            // control action, and not where no method is named, which asks
+            // about every action. For anything else its members are looked
+            // at as if it had not.
             if authorizers.contains(&sender)
-                && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
+                && matches!(&method, Some(m) if !is_control_pattern(m.service, m.method))
             {
                 return true;
             }
             let set = read::set_of(&record);
-            set.count_among(&authorizers) >= needed_for_method(&set, &method)
+            needed_for_method(&set, &method) <= 1 && set.count_among(&authorizers) >= 1
         })
     }
 
-    /// Whether so many Approve members are among `rejecters` that the
-    /// approvals needed can no longer be reached.
+    /// Whether the rejecters a walk found close the question for `sender`.
+    ///
+    /// THE ACCOUNT'S OWN WORD REJECTS: yes where the account itself is
+    /// among `rejecters`, whatever the method. A refusal needs no control
+    /// rule; the account rejects by a transaction of its own with enough
+    /// keys or by a proposal of its own. (Without this, where not every
+    /// seat is needed nothing closed what was asked for the account.)
+    ///
+    /// Otherwise, by the rule of `isAuthSys`, A WALK GIVES ONE SEAT,
+    /// however many members it found behind whoever rejected. The answer
+    /// is yes only where
+    /// - an Approve member that is an account is among `rejecters`
+    ///   (nobody rejecting closes nothing); and
+    /// - with that one seat taken away, fewer approving seats are left
+    ///   than the number asked (`needed_for_method`: the larger of the two
+    ///   where no method is named). The seats are EVERY approving seat of
+    ///   the record, its keys included (`approving_seats`, which says what
+    ///   they are for a stored record and for a definer's answer).
+    ///
+    /// (Weighed against the accounts alone, an account of one account and
+    /// one key that needs two "rejected" whatever was staged for it with
+    /// nobody rejecting, and nothing could be staged for it:
+    /// gofractally/psibase#3339.)
     #[action]
     fn isRejectSys(
         sender: AccountNumber,
@@ -2044,8 +2161,12 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            if rejecters.contains(&sender) {
+                return true;
+            }
             let set = read::set_of(&record);
-            set.count_among(&rejecters) + needed_for_method(&set, &method) > set.approvers().len()
+            set.count_among(&rejecters) >= 1
+                && 1 + needed_for_method(&set, &method) > approving_seats(&set)
         })
     }
 
