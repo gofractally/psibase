@@ -10,7 +10,9 @@
 #include <psio/json_value.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/storedCode.hpp>
 #include <psibase/testerApi.hpp>
+#include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
@@ -18,6 +20,7 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
@@ -267,10 +270,19 @@ namespace
       TimePointSec expires;
       PSIO_REFLECT(PriorExpiry, expires)
    };
+   // (a key's bytes and its number: all these tests read of a key. The
+   // query has no `verifier` to ask: a key is stored with the id of its
+   // checker's code, which nothing here looks at.)
+   struct KeyView
+   {
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
+      PSIO_REFLECT(KeyView, key, seq)
+   };
    struct AccountView
    {
-      AuthSig::AuthKey             owner;
-      AuthSig::AuthKey             active;
+      KeyView                      owner;
+      KeyView                      active;
       std::optional<AccountNumber> partner;
       AccountState                 state;
       std::vector<PriorExpiry>     priorOwners;
@@ -440,7 +452,7 @@ namespace
       AccountView record(AccountNumber account)
       {
          auto query = std::format(
-             R"(query {{ account(name: "{}") {{ owner {{ verifier key seq }} active {{ verifier key seq }} partner state priorOwners {{ expires }} }} }})",
+             R"(query {{ account(name: "{}") {{ owner {{ key seq }} active {{ key seq }} partner state priorOwners {{ expires }} }} }})",
              account.str());
          auto res  = t.post(AuthSig::AuthSig::service, "/graphql", GraphQLBody{query});
          auto body = std::string(res.body.begin(), res.body.end());
@@ -1084,6 +1096,156 @@ TEST_CASE("x-signup: encrypted account lists")
                .header("Origin", "https://evil.psibase.io")
                .get<HttpReply>(path);
    CHECK(allowed(reply).empty());
+}
+
+// A LIST'S WRITE IS SIGNED BY A KEY NO SERVICE HAS STORED
+// (doc/consensus/claims-build.md, 3.5, "Who moves to it"). Its checker is
+// the account the table of verifiers names for the key's type; what checks
+// the signature is the code that account holds when the write is answered,
+// asked by its id (`psibase::checkerId`, then `psibase::checkerAccepts`).
+//
+// WRITTEN, NOT BUILT OR RUN: the first whole build runs it. It passes only
+// on the Rust tester: the node program written in C++ refuses the value 3
+// of `call`'s flags until its half of 3.5 is built
+// (gofractally/psibase#3275; rust/node/psitest/compare.py, RUST_ONLY). The
+// same holds for every case of this file that opens a guest session.
+TEST_CASE("x-signup: a list is written only where the code the key's checker holds accepts "
+          "the signature")
+{
+   Fixture     f;
+   auto        guest   = TestGuest::login(f.t);
+   std::string locator = std::string(64, 'e');
+   auto        path    = "/list/" + locator;
+   auto        blobOf  = [](char fill) { return std::vector<char>(4096, fill); };
+   auto        textOf  = [&](std::uint64_t version, const std::vector<char>& blob)
+   {
+      auto hash = sha256(blob.data(), blob.size());
+      return std::format("psibase account list\n{}\n{}\n{}", locator, version,
+                         hex({reinterpret_cast<const char*>(hash.data()), hash.size()}));
+   };
+   auto put = [&](std::uint64_t version, const std::vector<char>& blob, std::vector<char> sig)
+   {
+      auto reply = f.as(guest).put<HttpReply>(
+          path, ListWrite{blob, guest.keyBytes(), version, std::move(sig)});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto write = [&](std::uint64_t version, const std::vector<char>& blob)
+   {
+      return put(version, blob, guest.sign(textOf(version, blob)));
+   };
+   auto stored = [&] { return f.t.http(XSignup::service).get<ListReply>(path); };
+   const std::string_view notAccepted = "the claim's code did not accept the proof";
+
+   // The key's signature of this write: stored
+   REQUIRE(write(1, blobOf('x')).first == HttpStatus::ok);
+   CHECK(stored().version == 1);
+
+   // A signature with one bit changed: the checker's no, in the door's
+   // words, and the list is the one it was. (The fault: a write that goes
+   // on whatever it was answered.)
+   {
+      auto sig = guest.sign(textOf(2, blobOf('y')));
+      sig[5]  ^= 1;
+      auto [status, text] = put(2, blobOf('y'), sig);
+      INFO(text);
+      CHECK(status == HttpStatus::internalServerError);
+      CHECK(text.find(notAccepted) != std::string::npos);
+      CHECK(stored().version == 1);
+   }
+
+   // THE ID IS READ WHEN THE WRITE IS ANSWERED: the checker's account is
+   // given other code, which answers every signature `false` and does not
+   // abort (CheckerStub, packages/psibase_tests). The signature is the
+   // key's, and it is that code which is asked now. (The faults: an id
+   // kept in the node's own data; a write stored because the code "did
+   // not abort".)
+   const auto          checker = requireVerifierFor(guest.keyBytes());
+   transactor<SetCode> setCode{checker, SetCode::service};
+   {
+      const auto stated = notCompressed(readWholeFile("CheckerStub.wasm"));
+      expect(f.t.pushTransaction(f.t.makeTransaction(
+          {setCode.setCode(checker, 0, 0, stated.inflatedSize, stated.code)})));
+      f.nextBlock();
+      auto [status, text] = write(2, blobOf('y'));
+      INFO(text);
+      CHECK(status == HttpStatus::internalServerError);
+      CHECK(text.find(notAccepted) != std::string::npos);
+   }
+
+   // A CHECKER ACCOUNT THAT HOLDS NO CODE: the account lets go of its
+   // code. The write is refused in words, and nothing is asked. (The
+   // fault: a write that asks the id of an account without code.)
+   {
+      expect(f.t.pushTransaction(
+          f.t.makeTransaction({setCode.setCode(checker, 0, 0, 0, std::vector<char>{})})));
+      f.nextBlock();
+      auto [status, text] = write(2, blobOf('y'));
+      INFO(text);
+      CHECK(status == HttpStatus::badRequest);
+      CHECK(text.find("holds no code") != std::string::npos);
+   }
+   // and the list is the one it was
+   CHECK(stored().version == 1);
+   CHECK(stored().blob == blobOf('x'));
+}
+
+// A VERIFIER OF THE CHAIN IS AN ACCOUNT OF THE TABLE THAT CARRIES THE FLAG
+// `isVerify`, which the chain's own authority alone gives
+// (psibase/checker.hpp, checkerCode): any sender can make an account of the
+// table that the chain does not have, and give it any code. The key type's
+// checker account keeps its code here, the real checker, which accepts the
+// very signature of the write, and loses the flag: the write is refused in
+// words and the list is the one it was.
+//
+// Fails where the write asks "does the account hold code" and no more: the
+// code accepts the signature and the write is stored.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester (the guest
+// session and the first write have the checker's code asked):
+// gofractally/psibase#3275.
+TEST_CASE("x-signup: a list is not written where the key's checker account holds code without "
+          "the verify flag")
+{
+   Fixture     f;
+   auto        guest   = TestGuest::login(f.t);
+   std::string locator = std::string(64, 'f');
+   auto        path    = "/list/" + locator;
+   auto        blobOf  = [](char fill) { return std::vector<char>(4096, fill); };
+   auto        write   = [&](std::uint64_t version, const std::vector<char>& blob)
+   {
+      auto hash = sha256(blob.data(), blob.size());
+      auto text = std::format("psibase account list\n{}\n{}\n{}", locator, version,
+                              hex({reinterpret_cast<const char*>(hash.data()), hash.size()}));
+      auto reply = f.as(guest).put<HttpReply>(
+          path, ListWrite{blob, guest.keyBytes(), version, guest.sign(text)});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto stored = [&] { return f.t.http(XSignup::service).get<ListReply>(path); };
+
+   // With the flag: stored
+   REQUIRE(write(1, blobOf('x')).first == HttpStatus::ok);
+   CHECK(stored().version == 1);
+
+   // The chain's authority takes the flag; the account keeps its code
+   const auto checker = requireVerifierFor(guest.keyBytes());
+   const auto before  = f.t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(before.has_value());
+   REQUIRE((before->flags & CodeRow::isVerify) != 0);
+   REQUIRE(f.t.from(SetCode::service).to<SetCode>().setFlags(checker, 0).succeeded());
+   f.nextBlock();
+   const auto after = f.t.kvGet<CodeRow>(CodeRow::db, codeKey(checker));
+   REQUIRE(after.has_value());
+   REQUIRE((after->flags & CodeRow::isVerify) == 0);
+   REQUIRE(after->codeHash == before->codeHash);
+   REQUIRE(after->codeHash != Checksum256{});
+
+   auto [status, text] = write(2, blobOf('y'));
+   INFO(text);
+   CHECK(status == HttpStatus::badRequest);
+   CHECK(text.find("This chain holds no code that checks this kind of key.") != std::string::npos);
+   // and the list is the one it was
+   CHECK(stored().version == 1);
+   CHECK(stored().blob == blobOf('x'));
 }
 
 TEST_CASE("x-signup: one passkey identity keeps few account lists and writes them slowly")

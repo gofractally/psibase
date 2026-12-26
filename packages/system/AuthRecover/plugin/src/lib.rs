@@ -1,5 +1,6 @@
 #[allow(warnings)]
 mod bindings;
+mod claim;
 mod helpers;
 use helpers::*;
 
@@ -45,7 +46,7 @@ impl HookUserAuth for AuthRecoverPlugin {
 
         Ok(Some(to_claim(HostCrypto::to_der(&get_pubkey(
             &account_name,
-        )?)?)))
+        )?)?)?))
     }
 
     fn on_user_auth_proof(
@@ -84,7 +85,7 @@ impl Actions for AuthRecoverPlugin {
     #[authorized(High, whitelist = ["accounts"])]
     fn set_key(public_key: HostTypes::Pem) -> Result<(), HostTypes::Error> {
         let pubkey = HostCrypto::to_der(&public_key)?;
-        Transact::add_signature(&to_claim(pubkey.clone()))?;
+        Transact::add_signature(&to_claim(pubkey.clone())?)?;
         MyService::add_to_tx().setKey(pubkey.into());
         MyService::add_to_tx().activate();
 

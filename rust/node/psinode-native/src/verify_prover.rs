@@ -45,7 +45,7 @@ impl Prover for VerifyProver {
         let tc = TransactionContext::new(
             &self.bc,
             Rc::new(SignedTransaction::default()),
-            DbMode::verify(),
+            DbMode::verify_listed(),
         );
         let result =
             tc.exec_verify_proof(&psibase::sha256(data), claim.clone(), self.proof.clone());

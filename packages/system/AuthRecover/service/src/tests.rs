@@ -72,12 +72,11 @@ mod tests {
         if activate {
             actions.push(Wrapper::pack_from(BOB).activate())
         }
+        // Each claim names the code that checks its key by the id of that
+        // code, read from the chain: never the checker account's number
         let claims = keys
             .iter()
-            .map(|k| Claim {
-                service: psibase::verifier_for(&k.public_key().0).unwrap(),
-                rawData: k.public_key().0.into(),
-            })
+            .map(|k| chain.key_claim(&k.public_key().0))
             .collect();
         let mut tx = Transaction {
             tapos: Default::default(),
@@ -85,7 +84,13 @@ mod tests {
             claims,
         };
         chain.fill_tapos(&mut tx, 2);
-        tx.tapos.claimBudget = chain.signature_budget(keys.len());
+        // (A claim names code by its id here, and no need goes by an id:
+        // the budget is for the verifier of each key's type.)
+        let verifiers: Vec<_> = keys
+            .iter()
+            .map(|k| psibase::verifier_for(&k.public_key().0).unwrap())
+            .collect();
+        tx.tapos.claimBudget = chain.signature_budget(&verifiers);
         let transaction = psio::to_pssz(&tx);
         // The keys sign for the block the header names (the head), by its
         // whole id (gofractally/psibase#3275)

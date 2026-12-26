@@ -332,6 +332,54 @@ fn has(actions: &[Action], service: AccountNumber, method: &str) -> bool {
         .any(|action| action.service == service && action.method == MethodNumber::from(method))
 }
 
+/// THE HASH THE CHAIN'S CODE ROW HAS FOR THE APP once this install is
+/// applied: of the code the install STAGES for the app's account. That is
+/// the module as the package's compressor made it (`psibase::package_actions`
+/// compresses a package's modules). It is not the hash of the module, and
+/// not of the stream `deploy` sends of a module
+/// (`psibase::code_not_compressed`), which no install of a package sends.
+///
+/// The hash is read from the plan, which carries the code, and the code is
+/// not made a second time here: no bytes of any compressor are expected by
+/// this test. What is held: the plan stages one code, for the app; that
+/// code is `wasm` (it inflates to it, at the length stated for it); and the
+/// transaction that sets the app's code names the same hash.
+fn code_hash(install: &Install, wasm: &[u8]) -> [u8; 32] {
+    let of = |actions: &[Vec<Action>], method: &str| -> Vec<Action> {
+        actions
+            .iter()
+            .flatten()
+            .filter(|action| {
+                action.service == setcode::SERVICE && action.method == MethodNumber::from(method)
+            })
+            .cloned()
+            .collect()
+    };
+    let staged = of(&install.uploads, "stageCode");
+    assert_eq!(staged.len(), 1, "the package has one service");
+    let staged = psio::from_pssz::<setcode::action_structs::stageCode>(&staged[0].rawData).unwrap();
+    assert_eq!(staged.service, account!("site-app"));
+    assert_eq!(
+        psibase::stored_module(&staged.code, staged.inflatedSize).as_deref(),
+        Ok(wasm),
+        "the code the install stages is the package's module"
+    );
+    let hash = core::sha256(&staged.code);
+    let set = of(&install.main, "setCodeStaged");
+    assert_eq!(set.len(), 1);
+    assert_eq!(
+        (
+            set[0].sender,
+            psio::from_pssz::<setcode::action_structs::setCodeStaged>(&set[0].rawData)
+                .unwrap()
+                .codeHash
+        ),
+        (account!("site-app"), hash),
+        "the transaction that sets the app's code names the code that was staged"
+    );
+    hash
+}
+
 fn big(seed: u8) -> Vec<u8> {
     let mut bytes = core::pattern(2 * CHUNK + 300);
     bytes[CHUNK + 7] ^= seed;
@@ -345,8 +393,6 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
     let wasm3 = other_build(&wasm1, b"three");
-    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
-    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let (big1, big2) = (big(0), big(1));
     let site1: Vec<(&str, &[u8])> = vec![
         ("index.html", b"<p>pages 1</p>"),
@@ -375,6 +421,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut v1 = package("1.0.0", &wasm1, &info, &site1);
     let id1 = v1.site_plans().unwrap()[0].id.to_string();
     let install = plan(&chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(
         install.chunks_sent, 6,
         "three small files and a file of three chunks"
@@ -410,7 +457,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     assert_eq!(
         one,
         Seen {
-            code: Some(hash(&wasm1)),
+            code: Some(code1),
             page: Some("<p>pages 1</p>".into()),
             version: id1.clone(),
             script_version: id1.clone()
@@ -425,11 +472,13 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     assert_ne!(id2, id1);
     let upgrade = plan(&chain, &mut v2, Some(&manifest1), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     // Only what changed is uploaded: the page, the script, and the one megabyte of the big file that differs.
     assert_eq!(upgrade.chunks_sent, 3, "index.html, js/app.js and one chunk of media/big.bin; not the other two chunks, nor same.txt");
     assert_eq!(upgrade.main.len(), 1, "the upgrade is ONE transaction");
     let two = Seen {
-        code: Some(hash(&wasm2)),
+        code: Some(code2),
         page: Some("<p>pages 2</p>".into()),
         version: id2.clone(),
         script_version: id2.clone(),
@@ -467,6 +516,11 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut again = package("2.0.0", &wasm2, &info, &site2);
     let reinstall = plan(&chain, &mut again, Some(&manifest2), 3);
     assert_eq!(
+        code_hash(&reinstall, &wasm2),
+        code2,
+        "the same package, planned again in this run, stages the same code"
+    );
+    assert_eq!(
         (reinstall.chunks_sent, reinstall.structure.len()),
         (0, 0),
         "the chain has every chunk, file tree and folder of it"
@@ -489,6 +543,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut v3 = package("3.0.0", &wasm3, &info, &site3);
     let id3 = v3.site_plans().unwrap()[0].id.to_string();
     let split = plan(&chain, &mut v3, Some(&manifest2), 4);
+    let code3 = code_hash(&split, &wasm3);
     for actions in split.uploads.into_iter().chain(split.structure) {
         send(&chain, actions);
         assert_eq!(look(&chain), two);
@@ -500,14 +555,14 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mixed = look(&chain);
     assert_eq!(
         (mixed.code, mixed.page.as_deref(), mixed.version.as_str()),
-        (Some(hash(&wasm3)), Some("<p>pages 2</p>"), id2.as_str()),
+        (Some(code3), Some("<p>pages 2</p>"), id2.as_str()),
         "cut in two, a reader sees the new code with the old pages: the mix"
     );
     send(&chain, switch);
     assert_eq!(
         look(&chain),
         Seen {
-            code: Some(hash(&wasm3)),
+            code: Some(code3),
             page: Some("<p>pages 3</p>".into()),
             version: id3.clone(),
             script_version: id3
@@ -566,8 +621,6 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
 ) -> Result<(), psibase::Error> {
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
-    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
-    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let text = |mark: &str, lines: u32| -> Vec<u8> {
         (0..lines)
             .flat_map(|i| {
@@ -622,6 +675,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
     );
     let id1 = plan1.id.to_string();
     let install = plan(&chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(install.chunks_sent, 4);
     assert_eq!(
         install.main.len(),
@@ -679,12 +733,14 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
         names,
         vec!["/index.html", "/js/app.js", "/js/same.js", "/logo.png"]
     );
-    assert_eq!(code_of(&chain), Some(hash(&wasm1)));
+    assert_eq!(code_of(&chain), Some(code1));
 
     // ---- The upgrade: only what changed is uploaded, and the switch is one transaction with the code. ----
     let mut v2 = package_as("2.0.0", &wasm2, &info, &site2, true);
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     let upgrade = plan(&chain, &mut v2, Some(&manifest1), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     assert_eq!(
         upgrade.chunks_sent, 2,
         "the page and the script that changed; not the script that did not, nor the picture"
@@ -699,7 +755,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
                 browse(&chain, "/js/app.js").1 == app1
             ),
             (
-                Some(hash(&wasm1)),
+                Some(code1),
                 (200, page1.clone(), "br".to_string(), id1.clone()),
                 true
             ),
@@ -714,7 +770,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
             browse(&chain, "/js/app.js").1 == app2
         ),
         (
-            Some(hash(&wasm2)),
+            Some(code2),
             (200, page2.clone(), "br".to_string(), id2.clone()),
             true
         ),
@@ -826,6 +882,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let mut v1 = package("1.0.0", &wasm1, &info, &site1);
     let id1 = v1.site_plans().unwrap()[0].id.to_string();
     let install = plan(chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(install.main.len(), 1);
     for actions in install
         .uploads
@@ -836,7 +893,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
         assert_eq!(signed(actions, &[&own]), None);
     }
     let one = Seen {
-        code: Some(core::sha256(&psibase::code_not_compressed(&wasm1))),
+        code: Some(code1),
         page: Some("<p>pages 1</p>".into()),
         version: id1.clone(),
         script_version: id1,
@@ -847,6 +904,8 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let mut v2 = package("2.0.0", &wasm2, &info, &site2);
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     let upgrade = plan(chain, &mut v2, Some(&install.manifest), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     for actions in upgrade.uploads.into_iter().chain(upgrade.structure) {
         assert_eq!(signed(actions, &[&own]), None);
         assert_eq!(look(chain), one, "what is uploaded is inert");
@@ -869,7 +928,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     assert_eq!(
         look(chain),
         Seen {
-            code: Some(core::sha256(&psibase::code_not_compressed(&wasm2))),
+            code: Some(code2),
             page: Some("<p>pages 2</p>".into()),
             version: id2.clone(),
             script_version: id2,

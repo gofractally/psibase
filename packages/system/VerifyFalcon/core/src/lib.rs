@@ -1,7 +1,7 @@
 //! What the `verify-fn5` service decides: FN-DSA-512 (Falcon-512)
 //! signatures, on the `fn-dsa-vrfy` crate.
 //!
-//! - What is signed: the 32-byte transaction id as the message, as it is
+//! - What is signed: the 32-byte `signedHash` as the message, as it is
 //!   (no pre-hashing: the library's `HASH_ID_RAW`), with the empty domain
 //!   separation context.
 //! - Key: the scheme's own encoding of a verifying key of degree 512, 897
@@ -59,7 +59,7 @@ pub const PROOF_SIZE: usize = 666;
 // The first byte of a verifying key of degree 512: log2 of the degree
 const KEY_HEADER: u8 = 9;
 
-/// Whether `proof` is `key`'s signature over the transaction id: what the
+/// Whether `proof` is `key`'s signature over the signed hash: what the
 /// service answers.
 pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
     verify_message(key, b"", id, proof)
@@ -67,7 +67,7 @@ pub fn verify(key: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), Error> {
 
 /// The same over a message of any length and with a domain separation
 /// context (the library's known answers have both; the service's message is
-/// always the 32-byte transaction id and its context is always empty).
+/// always the 32-byte signed hash and its context is always empty).
 pub fn verify_message(
     key: &[u8],
     context: &[u8],

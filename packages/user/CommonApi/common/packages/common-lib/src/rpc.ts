@@ -1,14 +1,4 @@
-import hashJs from "hash.js";
-
-import {
-    privateStringToKeyPair,
-    publicKeyPairToDER,
-    signDigest,
-} from "./key-conversions";
 import { type Refusal, failedResponse, readRefusal, refusalWords } from "./refusal";
-import { type SigningHead, budgetFor } from "./tapos";
-import { whatAKeySigns } from "./transaction-bytes";
-import { requireVerifierFor } from "./verifier";
 
 import { fetchAtLeast, isQuery } from "./read-floor";
 
@@ -34,23 +24,6 @@ export type ChangeHistoryPayload = {
     pathname: string;
     search: string;
     hash: string;
-};
-
-export interface GetClaimParams {
-    service: string;
-    sender: string;
-    method: string;
-    params: any;
-}
-
-export type Claim = {
-    service: string;
-    rawData: string; // hex bytes
-};
-
-export type WrappedClaim = {
-    claim: Claim;
-    pubkey: string; // Public key string
 };
 
 export type MessageMetadata = {
@@ -354,73 +327,6 @@ export async function postArrayBufferGetJson(url: string, arrayBuffer: any) {
     return res.json();
 }
 
-export async function packAction(baseUrl: string, action: any) {
-    let { sender, service, method, data, rawData } = action;
-    if (!rawData) {
-        rawData = uint8ArrayToHex(
-            new Uint8Array(
-                await postJsonGetArrayBuffer(
-                    await siblingUrl(
-                        baseUrl,
-                        service,
-                        "/pack_action/" + method,
-                    ),
-                    data,
-                ),
-            ),
-        );
-    }
-    return { sender, service, method, rawData };
-}
-
-export async function packActions(baseUrl: string, actions: any[]) {
-    return await Promise.all(
-        actions.map((action) => packAction(baseUrl, action)),
-    );
-}
-
-export async function packTransaction(baseUrl: string, transaction: any) {
-    return await postJsonGetArrayBuffer(
-        baseUrl.replace(/\/+$/, "") + "/common/pack/Transaction",
-        {
-            ...transaction,
-            actions: await packActions(baseUrl, transaction.actions),
-        },
-    );
-}
-
-export async function packAndDigestTransaction(
-    baseUrl: string,
-    transaction: any,
-) {
-    const packedBytes = new Uint8Array(
-        await packTransaction(baseUrl, transaction),
-    );
-    const digest = new (hashJs as any).sha256().update(packedBytes).digest();
-    return { transactionHex: uint8ArrayToHex(packedBytes), digest };
-}
-
-export async function packSignedTransaction(
-    baseUrl: string,
-    signedTransaction: any,
-) {
-    // The `transaction` member is the transaction object itself (its
-    // actions packed), not the hex of its packed bytes.
-    return await postJsonGetArrayBuffer(
-        baseUrl.replace(/\/+$/, "") + "/common/pack/SignedTransaction",
-        {
-            ...signedTransaction,
-            transaction: {
-                ...signedTransaction.transaction,
-                actions: await packActions(
-                    baseUrl,
-                    signedTransaction.transaction.actions,
-                ),
-            },
-        },
-    );
-}
-
 /**
  * The error for a push the node refused: `body` is the answer's JSON
  * (status 500), or the `refusal` object of a reply whose trial failed
@@ -500,108 +406,6 @@ export async function pushPackedSignedTransactionToBlock(
         throw error;
     }
     return reply;
-}
-
-export async function packAndPushSignedTransactionToBlock(
-    baseUrl: string,
-    signedTransaction: any,
-) {
-    return await pushPackedSignedTransactionToBlock(
-        baseUrl,
-        await packSignedTransaction(baseUrl, signedTransaction),
-    );
-}
-
-/**
- * Signs `transaction` with `privateKeys` FOR `head` (doc/consensus/claims.md,
- * section 8): the signing head the caller read once, after the person said
- * yes, and built the header's time or sequence from (tapos.ts `fetchHead`,
- * `hashTapos`, `sequencedTapos`). The header's index and budget are the
- * head's, written here: the block it names is the head's, and the budget
- * covers one signature for each key. Each key signs the hash for that
- * block's id and the transaction's id (transaction-bytes.ts
- * `whatAKeySigns`), never the bare id. Throws, and signs nothing, where the
- * chain's limit does not cover the signatures and where the packed header
- * does not name the head's block.
- */
-export async function signTransaction(
-    baseUrl: string,
-    transaction: any,
-    privateKeys: string[],
-    head: SigningHead,
-) {
-    const keys = (privateKeys || []).map((k) => {
-        if (typeof k === "string") return privateStringToKeyPair(k);
-        else return k;
-    });
-    const claims = keys.map((k) => {
-        const der = publicKeyPairToDER(k);
-        return {
-            service: requireVerifierFor(der),
-            rawData: uint8ArrayToHex(der),
-        };
-    });
-    // (Stated before anything is packed: a limit that does not cover the signatures ends it here.)
-    const claimBudget = budgetFor(head, keys.length);
-    // The signed transaction holds the transaction object; what is signed
-    // is the hash for the head's block and the id of its packed bytes.
-    transaction = {
-        ...transaction,
-        tapos: { ...transaction.tapos, refBlockIndex: head.refBlockIndex, claimBudget },
-        actions: await packActions(baseUrl, transaction.actions),
-        claims,
-    };
-    const packed = new Uint8Array(await packTransaction(baseUrl, transaction));
-    const { signedHash } = await whatAKeySigns(packed, head);
-    const proofs = keys.map((k) => uint8ArrayToHex(signDigest(k, Array.from(signedHash))));
-    const result = { transaction, proofs };
-    return result;
-}
-
-/**
- * Description: Signs and pushes a transaction object to the baseUrl endpoint
- *
- * @param {String} baseUrl - The URL endpoint to which to push the signed transaction
- * @param {Object} transaction - A JSON object that follows the transaction schema to define a collection of actions to execute
- * @param {Array} privateKeys - An array of strings that represent private keys used to sign this transaction
- * @param {Object} head - The signing head the transaction's header was built from (`fetchHead`), read once for this signing
- */
-export async function signAndPushTransactionToBlock(
-    baseUrl: string,
-    transaction: any,
-    privateKeys: string[],
-    head: SigningHead,
-) {
-    try {
-        // (A KEY NEVER GOES TO A LOG: the transaction is said, the keys are not.)
-        console.log("Signing transaction...", {
-            baseUrl,
-            transaction,
-        });
-        const signedTransaction = await signTransaction(
-            baseUrl,
-            transaction,
-            privateKeys,
-            head,
-        );
-        console.log("Successfully signed transaction", { signedTransaction });
-
-        try {
-            console.log("Pushing transaction...");
-            const pushedTransaction = await packAndPushSignedTransactionToBlock(
-                baseUrl,
-                signedTransaction,
-            );
-            console.log("Transaction pushed!", { pushedTransaction });
-            return pushedTransaction;
-        } catch (e: any) {
-            console.error("Failed pushing transaction", e);
-            throw new Error(e);
-        }
-    } catch (e: any) {
-        console.error("Failed signing transaction", e);
-        throw new Error(e);
-    }
 }
 
 export function uint8ArrayToHex(data: Uint8Array) {

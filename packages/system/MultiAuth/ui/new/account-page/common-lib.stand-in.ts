@@ -2,8 +2,10 @@
 // shared account's hooks module take from it.
 import { world } from "./world";
 
-// (A field that is nobody's sign-in: the library's own source, as the network's library hands it on.)
+// (A field that is nobody's sign-in, and a fingerprint in fours: the library's own source, as the network's library
+// hands it on.)
 export { leaveField, quietField } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+export { fingerprintWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/fingerprint";
 
 export const account = {
     ready: Promise.resolve(null as string | null),

@@ -489,7 +489,9 @@ impl Chain {
             revision,
         };
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
-        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService::of_module(name, flags, 1, code);
+        let service = |name: AccountNumber, flags: u64, code: &[u8]| {
+            GenesisService::of_module(name, flags, 1, code)
+        };
         let mut services = vec![service(
             psibase::TRANSACTION_SERVICE,
             CodeRow::IS_PRIVILEGED,

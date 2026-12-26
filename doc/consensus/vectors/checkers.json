@@ -1,0 +1,133 @@
+{
+ "about": "gofractally/psibase#3275: what a node answers to GET /common/checkers, the network's key checkers and the code each holds now. A reader takes an answer whole or refuses it whole. Bytes are lower-case hex.",
+ "rule": [
+  "Checkers = list of Checker; Checker = account (8 bytes: the account's number, little-endian), codeId (8 bytes: the first 8 bytes of the code's hash, in order)",
+  "the bytes are pSSZ as the packer writes them: a bare list, 16 bytes for each entry, no size in front; there is no count in them, so none can disagree with them",
+  "one entry for each checker account that holds code the chain runs, in the table's order",
+  "the empty table is zero bytes: an empty body (status 200, application/octet-stream) is a valid answer and means this chain has no key checker",
+  "refused as a whole: a length that is no multiple of 16; an id of 8 zero bytes (it names no code); the same account twice (with the same id or with another)",
+  "accepted: two accounts with the same id (two checker accounts may hold one code); an account the reader does not know (kept as it is, never looked up)",
+  "`packed` is the whole answer; `entries` (accepted cases) is what it says, in its order: `account` is the account's number as a decimal string, `codeId` 16 hex digits; `why` (refused cases) is for a reader and is not compared",
+  "the ids are those of code-id.json"
+ ],
+ "cases": [
+  {
+   "name": "the empty list",
+   "packed": "",
+   "outcome": "accepted",
+   "entries": []
+  },
+  {
+   "name": "one entry",
+   "packed": "000004cc54e4877193a44bbb96c75121",
+   "outcome": "accepted",
+   "entries": [
+    {
+     "account": "8180758300992995328",
+     "codeId": "93a44bbb96c75121"
+    }
+   ]
+  },
+  {
+   "name": "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba",
+   "outcome": "accepted",
+   "entries": [
+    {
+     "account": "8180758304280674304",
+     "codeId": "93a44bbb96c75121"
+    },
+    {
+     "account": "8180758300992995328",
+     "codeId": "98a79e4eef215b72"
+    },
+    {
+     "account": "8180758304852639744",
+     "codeId": "191c49b64864b6ba"
+    }
+   ]
+  },
+  {
+   "name": "an account the reader does not know among them (verify-new)",
+   "packed": "0000fa8f55e4877193a44bbb96c751210048aad354e4877198a79e4eef215b72000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba",
+   "outcome": "accepted",
+   "entries": [
+    {
+     "account": "8180758304280674304",
+     "codeId": "93a44bbb96c75121"
+    },
+    {
+     "account": "8180758301121333248",
+     "codeId": "98a79e4eef215b72"
+    },
+    {
+     "account": "8180758300992995328",
+     "codeId": "98a79e4eef215b72"
+    },
+    {
+     "account": "8180758304852639744",
+     "codeId": "191c49b64864b6ba"
+    }
+   ]
+  },
+  {
+   "name": "two accounts holding the same id (verify-r1 and verify-br1)",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b720080d37755e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba",
+   "outcome": "accepted",
+   "entries": [
+    {
+     "account": "8180758304280674304",
+     "codeId": "93a44bbb96c75121"
+    },
+    {
+     "account": "8180758300992995328",
+     "codeId": "98a79e4eef215b72"
+    },
+    {
+     "account": "8180758303875497984",
+     "codeId": "98a79e4eef215b72"
+    },
+    {
+     "account": "8180758304852639744",
+     "codeId": "191c49b64864b6ba"
+    }
+   ]
+  },
+  {
+   "name": "one byte short",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6",
+   "outcome": "refused",
+   "why": "47 bytes: no multiple of 16"
+  },
+  {
+   "name": "one byte more",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba00",
+   "outcome": "refused",
+   "why": "49 bytes: no multiple of 16"
+  },
+  {
+   "name": "8 bytes more (half an entry)",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba0080d37755e48771",
+   "outcome": "refused",
+   "why": "56 bytes: no multiple of 16; the last 8 are an account with no id"
+  },
+  {
+   "name": "an id of 8 zero bytes",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e487710000000000000000008011b255e48771191c49b64864b6ba",
+   "outcome": "refused",
+   "why": "verify-r1's id is 8 zero bytes, which names no code"
+  },
+  {
+   "name": "the same account twice",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72000004cc54e4877198a79e4eef215b72008011b255e48771191c49b64864b6ba",
+   "outcome": "refused",
+   "why": "verify-r1 is listed twice (with one id: an account is listed once, whatever the ids)"
+  },
+  {
+   "name": "the same account twice, with another id",
+   "packed": "0000fa8f55e4877193a44bbb96c75121000004cc54e4877198a79e4eef215b72000004cc54e48771191c49b64864b6ba008011b255e48771191c49b64864b6ba",
+   "outcome": "refused",
+   "why": "verify-r1 is listed twice (with two ids: which code it holds now cannot be said)"
+  }
+ ]
+}

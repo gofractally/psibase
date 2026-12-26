@@ -1,14 +1,19 @@
-// Which services verify signatures made with which kind of key.
+// Which ACCOUNTS hold the code that checks signatures made with which kind
+// of key: THE ONE TABLE of it in JavaScript.
 //
-// Each verifier service handles one kind of key. A kind of key has a default
-// verifier and may have others that an account can choose instead; a claim
-// for a key names one of them. Everything that builds or checks a claim asks
-// here instead of naming a service. This mirrors psibase/verifier.hpp (C++)
-// and psibase::verifier (Rust); the three must agree.
+// Each checker account handles one kind of key. A kind of key has a default
+// checker account and may have others that are allowed for it. Every page
+// that needs a checker account's name asks here and keeps no list of its
+// own. This mirrors psibase/verifier.hpp (C++) and psibase::verifier (Rust);
+// the three must agree.
 //
-// A claim for an account must name the verifier the account stored with its
-// key (auth-sig's `account(name) { active { key verifier } }`); verifierFor is only
-// the default.
+// WHAT AN ANSWER OF THIS FILE IS, AND IS NOT (gofractally/psibase#3275). It
+// is the NAME of an account. A claim does not carry it: a claim carries the
+// 8 bytes of the id of the code that checks the key. For a new key that is
+// the id in the `/common/checkers` entry of the type's DEFAULT account here
+// (checkers.ts `checkerOf`), read when the claim is signed; for a key an
+// auth service has stored it is the id stored with the key. The name is
+// what an entry is looked up by and what a person is shown, never more.
 
 export type VerifiedKeyType = "secp256k1" | "secp256r1" | "secp384r1";
 
@@ -87,9 +92,17 @@ export function verifierForKeyType(type: VerifiedKeyType): string {
     return verifiers[type][0];
 }
 
+/** Every checker account of the table as one list: each type's allowed
+ * accounts in the table's order, the default first within a type. The
+ * same table read another way, for a place that asks "is this the name of
+ * a key's checker account at all" (no evidence names one). */
+export function checkerAccounts(): readonly string[] {
+    return keyTypes.flatMap((type) => verifiers[type]);
+}
+
 /** The default verifier for the key whose DER SubjectPublicKeyInfo is
- * `spki`: the service a claim for this key names unless another allowed
- * verifier was chosen for it. Undefined if no verifier accepts the key. */
+ * `spki`: the account whose `/common/checkers` entry gives the id a new
+ * claim for this key carries. Undefined if no verifier accepts the key. */
 export function verifierFor(spki: Uint8Array): string | undefined {
     const type = verifiedKeyType(spki);
     return type && verifiers[type][0];
@@ -107,7 +120,8 @@ export function isAllowedVerifier(service: string, spki: Uint8Array): boolean {
     return allowedVerifiers(spki).includes(service);
 }
 
-/** `verifierFor`, for building a claim: throws if there is no verifier. */
+/** `verifierFor`, for a place that must have the account (whose
+ * `/common/checkers` entry is then taken): throws if there is no verifier. */
 export function requireVerifierFor(spki: Uint8Array): string {
     const result = verifierFor(spki);
     if (!result) throw new Error("unsupported public key");

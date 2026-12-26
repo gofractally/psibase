@@ -3,256 +3,149 @@ use crate::*;
 use psibase_plugin::host::store::*;
 
 use crate::bindings::base64::plugin as base64;
+use crate::read::{invite_of, NotRead};
+use crate::token::{self, Device, Kept, Sealed};
 use crate::types::CurrentDetailsResponse;
 
+/// THIS DEVICE, AS token.rs ASKS FOR IT: the host's decoders and keys, the
+/// plugin's query service and the four buckets. What a link's text and a kept
+/// record come to is decided there, and under a test; nothing here stops on
+/// either.
 pub struct InviteTokensTable {}
 impl InviteTokensTable {
-    // The details of imported invite tokens
-    fn invite_tokens() -> Bucket {
-        Bucket::new(
-            Database {
-                mode: DbMode::Transactional,
-                duration: StorageDuration::Session,
-            },
-            "invites",
-        )
-    }
-
-    // Details about this device's interactions with invites.
-    fn device_history() -> Bucket {
-        Bucket::new(
-            Database {
-                mode: DbMode::Transactional,
-                duration: StorageDuration::Persistent,
-            },
-            "device-memory",
-        )
-    }
-
-    // Details about an invite that don't change, but that don't need to be
-    // preserved indefinitely.
-    fn fixed_details() -> Bucket {
-        Bucket::new(
-            Database {
-                mode: DbMode::NonTransactional,
-                duration: StorageDuration::Session,
-            },
-            "fixed",
-        )
-    }
-
-    // Details about an invite that can change at any time based on the
-    // actions of others. Lasts in local storage only for this call context.
-    fn current_details() -> Bucket {
-        Bucket::new(
-            Database {
-                mode: DbMode::NonTransactional,
-                duration: StorageDuration::Ephemeral,
-            },
-            "current",
-        )
-    }
-
-    fn get_current_details(invite_id: u32) -> Option<CurrentDetailsResponse> {
-        if let Some(cached) = Self::current_details().get(&invite_id.to_string()) {
-            return Some(psio::from_pssz::<CurrentDetailsResponse>(&cached).unwrap());
-        }
-
-        let query = format!(
-            r#"query {{
-                inviteById(inviteId: {id}) {{
-                    numAccounts,
-                }}
-            }}"#,
-            id = invite_id
-        );
-        let current_details =
-            CurrentDetailsResponse::from_gql(host::server::post_graphql_get_json(&query).unwrap());
-        if current_details.is_err() {
-            return None;
-        }
-
-        let current_details = current_details.unwrap();
-        Self::current_details().set(&invite_id.to_string(), &psio::to_pssz(&current_details));
-        Some(current_details)
-    }
-
-    fn get_fixed_details(invite_id: u32, sym_key: Vec<u8>) -> Option<FixedDetails> {
-        if let Some(cached) = Self::fixed_details().get(&invite_id.to_string()) {
-            return Some(psio::from_pssz::<FixedDetails>(&cached).unwrap());
-        }
-
-        let query = format!(
-            r#"query {{
-                inviteById(inviteId: {id}) {{
-                    secret,
-                    expiryDate,
-                }}
-            }}"#,
-            id = invite_id
-        );
-
-        let response =
-            FixedDetailsResponse::from_gql(host::server::post_graphql_get_json(&query).unwrap());
-        if response.is_err() {
-            return None;
-        }
-
-        let response = response.unwrap();
-
-        let cred_key = aes::with_key::decrypt(
-            &aes::types::Key {
-                strength: aes::types::Strength::Aes128,
-                key_data: sym_key,
-            },
-            base64::standard::decode(&response.secret)
-                .unwrap()
-                .as_slice(),
-            &[],
-        )
-        .unwrap();
-
-        let fixed_details = FixedDetails {
-            expiry_date: response.expiryDate,
-            private_key: String::from_utf8(cred_key).unwrap(),
+    fn bucket(kept: Kept) -> Bucket {
+        let (mode, duration) = match kept {
+            // The tokens of imported invites
+            Kept::Tokens => (DbMode::Transactional, StorageDuration::Session),
+            // Details about this device's interactions with invites.
+            Kept::Noted => (DbMode::Transactional, StorageDuration::Persistent),
+            // Details about an invite that don't change, but that don't need
+            // to be preserved indefinitely.
+            Kept::Opened => (DbMode::NonTransactional, StorageDuration::Session),
+            // Details about an invite that can change at any time based on
+            // the actions of others. Lasts in local storage only for this
+            // call context.
+            Kept::Left => (DbMode::NonTransactional, StorageDuration::Ephemeral),
         };
-        Self::fixed_details().set(&invite_id.to_string(), &psio::to_pssz(&fixed_details));
-        Some(fixed_details)
+        Bucket::new(Database { mode, duration }, kept.bucket())
     }
 
-    fn delete_fixed_details(invite_id: u32) {
-        Self::fixed_details().delete(&invite_id.to_string());
+    /// THE ONE READ OF AN INVITE FROM THE QUERY SERVICE: the `fields` of
+    /// invite `invite_id`. None: the service answers that there is no such
+    /// invite. A READ THAT FAILED IS THE PLUGIN'S ERROR, in the words it
+    /// failed with (read.rs): it is not "no such invite", and it does not
+    /// stop the plugin.
+    fn read_invite<T: serde::de::DeserializeOwned>(
+        invite_id: u32,
+        fields: &str,
+    ) -> Result<Option<T>, Error> {
+        let query = format!("query {{ inviteById(inviteId: {invite_id}) {{ {fields} }} }}");
+        let answer = host::server::post_graphql_get_json(&query).map_err(|error| error.message);
+        Ok(invite_of(answer).map_err(|NotRead(why)| QueryError(why))?)
+    }
+}
+
+impl Device for InviteTokensTable {
+    type Failed = Error;
+
+    fn sender(&self) -> String {
+        host::client::get_sender()
     }
 
-    fn is_valid(invite_id: u32, sym_key: &Vec<u8>) -> bool {
-        if let Some(invite_local) = Self::device_history().get(&invite_id.to_string()) {
-            let invite_local = psio::from_pssz::<DeviceDetails>(&invite_local).unwrap();
-            if invite_local.accepted || invite_local.rejected {
-                // Already accepted or rejected
-                return false;
-            }
-        }
-
-        let details = Self::get_fixed_details(invite_id, sym_key.to_vec());
-        if details.is_none() {
-            // Invite dne
-            return false;
-        }
-        let details = details.unwrap();
-        let expiry = DateTime::parse_from_rfc3339(&details.expiry_date)
-            .unwrap()
-            .with_timezone(&Utc);
-
-        // Invite expired
-        expiry > Utc::now()
+    fn active_app(&self) -> String {
+        host::client::get_active_app()
     }
 
-    pub fn decode_invite_token(token: String) -> Result<(u32, Vec<u8>), Error> {
-        let data = base64::url::decode(&token)?;
-        assert!(data.len() == 20, "invalid token");
-        let invite_id = u32::from_le_bytes(data[..4].try_into().unwrap());
-        let symmetric_key = &data[4..];
-
-        Ok((invite_id, symmetric_key.to_vec()))
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
     }
 
-    pub fn import(token: String) -> Option<u32> {
-        let (invite_id, sym_key) = Self::decode_invite_token(token.to_string()).unwrap();
-        if !Self::is_valid(invite_id, &sym_key) {
-            Self::delete_fixed_details(invite_id);
-            return None;
-        }
-        Self::invite_tokens().set(&host::client::get_sender(), token.as_bytes());
-        Some(invite_id)
+    fn decode_url(&self, text: &str) -> Option<Vec<u8>> {
+        base64::url::decode(text).ok()
     }
 
-    fn get_active_token() -> Option<(u32, Vec<u8>)> {
-        let token = Self::invite_tokens()
-            .get(&host::client::get_active_app())
-            .map(|data| String::from_utf8(data).unwrap());
-        if token.is_none() {
-            return None;
-        }
-        let (invite_id, sym_key) = Self::decode_invite_token(token.unwrap()).unwrap();
-        if !Self::is_valid(invite_id, &sym_key) {
-            return None;
-        }
-        Some((invite_id, sym_key))
+    fn decode_standard(&self, text: &str) -> Option<Vec<u8>> {
+        base64::standard::decode(text).ok()
     }
 
-    pub fn active_invite_id() -> Option<u32> {
-        let active_token = Self::get_active_token();
-        if active_token.is_none() {
-            return None;
-        }
-        let (invite_id, _) = active_token.unwrap();
-        Some(invite_id)
+    fn open(&self, key: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let key = aes::types::Key {
+            strength: aes::types::Strength::Aes128,
+            key_data: key.to_vec(),
+        };
+        aes::with_key::decrypt(&key, sealed, &[]).ok()
     }
 
-    pub fn active_can_create_account() -> bool {
-        let invite_id = Self::active_invite_id();
-        if invite_id.is_none() {
-            return false;
-        }
-        let invite_id = invite_id.unwrap();
-
-        if let Some(device) = Self::device_history().get(&invite_id.to_string()) {
-            let device = psio::from_pssz::<DeviceDetails>(&device).unwrap();
-            if device.account_created {
-                return false;
-            }
-        }
-
-        let details = Self::get_current_details(invite_id);
-        if details.is_none() {
-            return false;
-        }
-        details.unwrap().numAccounts > 0
+    // (The host answers with the public key of text that is a private key,
+    // and with an error for any other; it keeps nothing.)
+    fn is_key(&self, text: &str) -> bool {
+        host::crypto::pub_from_priv(&text.to_string()).is_ok()
     }
 
-    pub fn account_created() {
-        let invite_id = Self::active_invite_id().expect("No active invite token");
-        let mut device = Self::device_history()
-            .get(&invite_id.to_string())
-            .map(|d| psio::from_pssz::<DeviceDetails>(&d).unwrap())
-            .unwrap_or_default();
-        device.account_created = true;
-        Self::device_history().set(&invite_id.to_string(), &psio::to_pssz(&device));
+    fn read_sealed(&mut self, invite_id: u32) -> Result<Option<Sealed>, Error> {
+        let answer = Self::read_invite::<FixedDetailsResponse>(invite_id, "secret expiryDate")?;
+        Ok(answer.map(|answer| Sealed {
+            secret: answer.secret,
+            expiry_date: answer.expiryDate,
+        }))
     }
 
-    pub fn accepted() {
-        let invite_id = Self::active_invite_id().expect("No active invite token");
-        let mut device = Self::device_history()
-            .get(&invite_id.to_string())
-            .map(|d| psio::from_pssz::<DeviceDetails>(&d).unwrap())
-            .unwrap_or_default();
-        device.accepted = true;
-        Self::device_history().set(&invite_id.to_string(), &psio::to_pssz(&device));
+    fn read_left(&mut self, invite_id: u32) -> Result<Option<u16>, Error> {
+        let answer = Self::read_invite::<CurrentDetailsResponse>(invite_id, "numAccounts")?;
+        Ok(answer.map(|answer| answer.numAccounts))
     }
 
-    pub fn active_credential_key() -> Option<String> {
-        let (invite_id, sym_key) = Self::get_active_token().expect("No active invite token");
-        let details = Self::get_fixed_details(invite_id, sym_key);
-        if details.is_none() {
-            return None;
-        }
-        Some(details.unwrap().private_key)
+    fn get(&self, kept: Kept, name: &str) -> Option<Vec<u8>> {
+        Self::bucket(kept).get(name)
     }
 
-    pub fn reject_active() {
-        let active_token = Self::get_active_token();
-        if active_token.is_none() {
-            return;
-        }
+    fn set(&mut self, kept: Kept, name: &str, value: &[u8]) {
+        Self::bucket(kept).set(name, value);
+    }
 
-        let (invite_id, _) = active_token.unwrap();
-        Self::delete_fixed_details(invite_id);
+    fn delete(&mut self, kept: Kept, name: &str) {
+        Self::bucket(kept).delete(name);
+    }
+}
 
-        let mut device = Self::device_history()
-            .get(&invite_id.to_string())
-            .map(|d| psio::from_pssz::<DeviceDetails>(&d).unwrap())
-            .unwrap_or_default();
-        device.rejected = true;
-        Self::device_history().set(&invite_id.to_string(), &psio::to_pssz(&device));
+// (In each of these, `Err` is a link that does not read or does not open
+// its invite, or a read of the invite that failed: none of them answers "no
+// invite", or "not valid", for an invite that was not read.)
+impl InviteTokensTable {
+    /// The id of the invite that a link's text names.
+    pub fn invite_id_of(link: &str) -> Result<u32, Error> {
+        Ok(token::token_of(&Self {}, link)?.invite_id)
+    }
+
+    /// `None`: the invite cannot be used on this device any more.
+    pub fn import(link: &str) -> Result<Option<u32>, Error> {
+        token::import(&mut Self {}, link)
+    }
+
+    pub fn active_invite_id() -> Result<Option<u32>, Error> {
+        token::active_id(&mut Self {})
+    }
+
+    pub fn active_can_create_account() -> Result<bool, Error> {
+        token::can_create(&mut Self {})
+    }
+
+    // (In these three, there being no active invite is the plugin's error
+    // too, `NoActiveInvite`: it stopped the plugin.)
+    pub fn account_created() -> Result<(), Error> {
+        token::note_created(&mut Self {})
+    }
+
+    pub fn accepted() -> Result<(), Error> {
+        token::note_accepted(&mut Self {})
+    }
+
+    /// The key of the active invite's credential.
+    pub fn active_credential_key() -> Result<String, Error> {
+        token::credential_key(&mut Self {})
+    }
+
+    pub fn reject_active() -> Result<(), Error> {
+        token::reject_active(&mut Self {})
     }
 }

@@ -364,7 +364,7 @@ export const SPEC: SpecRow[] = [
         item: "Keys panel: a key's format as its value, and one menu of the formats the network offers (k1, r1, P-384, ML-DSA, Falcon; the quantum-resistant ones tagged; the current one marked)",
         class: "b",
         where: "auth-sig (its panel page)",
-        needs: "The format is the key's `verifier`, by a fixed table of names (verify-k1: k1; verify-r1 and verify-br1: r1; verify-384: P-384; verify-mld: ML-DSA; verify-fn5: Falcon). No query lists the verify services: the table is the panel's. By default only verify services the producers stand behind are offered, others behind an explicit step (#2554); the mock's five are all the network's own.",
+        needs: "The format is the key's `verifier`, by the checker accounts of each key type. For k1, r1 and P-384 they are read from the one table of key types and their checker accounts (common-lib verifier.ts, the twin of psibase/verifier: verify-k1; verify-r1 and verify-br1; verify-384); ML-DSA and Falcon, which no table has yet, are written in the mock (verify-mld, verify-fn5). No query lists the verify services. By default only verify services the producers stand behind are offered, others behind an explicit step (#2554); the mock's five are all the network's own.",
         hooks: [],
         evidence: ["rust/psibase/src/verifier.rs:28-47 (VERIFY_K1, VERIFY_R1, VERIFY_BR1, VERIFY_384; the verifiers allowed for each key type)", "packages/system/VerifyMlDsa/service/src/lib.rs:12 (verify-mld), packages/system/VerifyFalcon/service/src/lib.rs:15 (verify-fn5)", "packages/system/Accounts/ui/src/panels-mock.ts (KEY_FORMATS)"],
     },

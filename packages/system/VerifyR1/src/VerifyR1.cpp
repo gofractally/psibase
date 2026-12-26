@@ -161,6 +161,12 @@ extern "C" void called(AccountNumber sender,
 
    check(verify(*q, Bytes{data.transactionHash.data(), data.transactionHash.size()}, signature),
          "signature invalid");
+
+   // Accepted: the answer is `true`, the one byte 01. A refusal is an abort
+   // above; "it returned" alone is taken for nothing by whoever asked
+   // (doc/consensus/claims-build.md, 3.2 and 3.3).
+   const char accepted = 1;
+   psibase::raw::setRetval(&accepted, 1);
 }
 
 extern "C" void __wasm_call_ctors();

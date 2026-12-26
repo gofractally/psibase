@@ -3,11 +3,12 @@
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Checker } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { VERIFIER, accountNumber, publicKeyHex } from "./account-keys";
-import { FILE_HEAD, FILE_SIGN_IN, LOGIN_DATA, askOf, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
-import type { SigningHead } from "./signing";
-import { type Outcome, createAccount, signedLogin } from "./signup";
+import { accountNumber, publicKeyHex } from "./account-keys";
+import { FILE_HEAD, FILE_SIGN_IN, HOST_CHECKERS, LOGIN_DATA, askOf, checkersOf, idOfCode, packCheckers, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
+import { type SigningHead, askCheckers } from "./signing";
+import { type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 
 describe("having the account made", () => {
     const made: Outcome = { created: true };
@@ -68,6 +69,11 @@ describe("having the account made", () => {
         expect(await createAccount(async () => no("unreachable"), standing, { pause: 0 })).toEqual(no("unreachable"));
         expect(standing).toHaveBeenCalledTimes(3);
     });
+
+    it("offers the visitor another try only where another try can be answered: not confirmed in time, the connection lost, a list of checkers the network did not answer; never where this network cannot check the key", () => {
+        expect((["not-confirmed", "unreachable", "no-answer"] as const).map(asksAgain)).toEqual([true, true, true]);
+        expect(asksAgain("network-cannot")).toBe(false);
+    });
 });
 
 // THE SIGN-IN, as doc/consensus/claims.md has it (sections 3 and 8): a transaction that names no block, signed for
@@ -88,14 +94,17 @@ describe("the sign-in the page signs", () => {
     const UNNAMED = LOGIN_DATA.filter((c) => !c.rootHost);
     if (!NAMED.length || !UNNAMED.length) throw new Error("the file's list `loginData` lacks a case with a name or the case with none");
 
-    /** One sign-in of alice to chat, at `now` of the computer's clock, on a network that names itself `network`; `log`: every asking, in order. */
-    const signIn = async ({ head = FILE_HEAD, log = [] as string[], account = "alice", app = "chat", network = "psibase.io", now = NOW } = {}) => {
+    /**
+     * One sign-in of alice to chat, at `now` of the computer's clock, on a network that names itself `network` and
+     * whose host answers `checkers` for the code that checks a key now; `log`: every asking, in order.
+     */
+    const signIn = async ({ head = FILE_HEAD, log = [] as string[], account = "alice", app = "chat", network = "psibase.io", now = NOW, checkers = HOST_CHECKERS } = {}) => {
         vi.spyOn(Date, "now").mockReturnValue(now);
         vi.stubGlobal("fetch", async (path: string) => {
             log.push(path);
             return { ok: true, json: async () => network };
         });
-        return readSigned(await signedLogin(account, app, publicHex, secret, askOf(head, log)));
+        return readSigned(await signedLogin(account, app, publicHex, secret, askOf(head, log), checkersOf(checkers, log)));
     };
     afterEach(() => {
         vi.unstubAllGlobals();
@@ -132,9 +141,38 @@ describe("the sign-in the page signs", () => {
         expect(actions.map((a) => [wireOf(a.sender), wireOf(a.service), wireOf(a.method)])).toEqual([[wireOf(inFile.sender), wireOf(inFile.service), wireOf(inFile.method)]]);
     });
 
-    it("has one claim: the active key, checked by verify-k1 (its account number, least significant byte first)", async () => {
+    it("has one claim: the active key, and THE ID THE HOST ANSWERED for the code verify-k1 holds now (not that account's number, not another entry's id)", async () => {
         const { claims } = await signIn();
-        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[wireOf(VERIFIER.k1), publicHex]]);
+        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(idOfCode("the code verify-k1 holds")), publicHex]]);
+        // (What it would be if the checker were named by its account: these 8 bytes are not that.)
+        expect(toHex(idOfCode("the code verify-k1 holds"))).not.toBe(wireOf(accountNumber("verify-k1")));
+    });
+
+    it("signs nothing where the host's list has no entry for verify-k1: the person reads that this chain cannot check that type of key", async () => {
+        const others = HOST_CHECKERS.filter((checker) => checker.account !== accountNumber("verify-k1"));
+        for (const checkers of [[], others, [{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("the code verify-k1 holds") }]] as Checker[][])
+            await expect(signIn({ checkers }), `${checkers.length} entries`).rejects.toThrow(/^this chain cannot check that type of key$/);
+    });
+
+    it("READS THE ID FOR EACH SIGN-IN, from this page's own host: the host's answer changed between two, and the second carries the new id", async () => {
+        const answers = [HOST_CHECKERS, [{ account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds after it was replaced") }]];
+        const asked: unknown[][] = [];
+        const signInAtHost = async () => {
+            vi.stubGlobal("fetch", async (path: string, init?: unknown) => {
+                if (path !== "/common/checkers") return { ok: true, json: async () => "psibase.io" };
+                asked.push([path, init]);
+                return new Response(packCheckers(answers.shift()!) as BodyInit, { headers: { "Content-Type": "application/octet-stream" } });
+            });
+            return readSigned(await signedLogin("alice", "chat", publicHex, secret, askOf(FILE_HEAD, []), askCheckers));
+        };
+        const ids = [toHex((await signInAtHost()).claims[0].verifier), toHex((await signInAtHost()).claims[0].verifier)];
+        expect([ids, asked]).toEqual([
+            [toHex(idOfCode("the code verify-k1 holds")), toHex(idOfCode("the code verify-k1 holds after it was replaced"))],
+            [
+                ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],
+                ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],
+            ],
+        ]);
     });
 
     it("is signed for NO BLOCK: the one proof is the key's signature of signedHash with 32 zero bytes in the block's place", async () => {
@@ -143,17 +181,17 @@ describe("the sign-in the page signs", () => {
         expect(secp256k1.verify(proofs[0], signedHashOf(transaction, null), secp256k1.getPublicKey(secret, true))).toBe(true);
     });
 
-    it("reads the head once, after everything else it asks the network", async () => {
+    it("reads the head and which code checks a key once each, after everything else it asks the network", async () => {
         const log: string[] = [];
         await signIn({ log });
-        expect(log).toEqual(["/common/rootdomain", "head"]);
+        expect(log).toEqual(["/common/rootdomain", "head", "checkers"]);
     });
 
-    it("reads the head again for the next sign-in: none is kept", async () => {
+    it("reads the head and which code checks a key again for the next sign-in: neither is kept", async () => {
         const log: string[] = [];
         await signIn({ log });
         await signIn({ log });
-        expect(log.filter((asked) => asked === "head")).toHaveLength(2);
+        expect(log.filter((asked) => asked === "head" || asked === "checkers")).toEqual(["head", "checkers", "head", "checkers"]);
     });
 
     it("signs nothing where the chain's limit does not cover one signature", async () => {

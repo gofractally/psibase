@@ -438,10 +438,7 @@ fn one_transaction_sets_the_code_of_an_account_and_of_its_query_service_from_a_f
     let (code, site) = ui_events(&chain);
     assert_eq!(
         code,
-        vec![
-            (alice, code_id(&service1)),
-            (query, code_id(&query1))
-        ]
+        vec![(alice, code_id(&service1)), (query, code_id(&query1))]
     );
     assert_eq!(site, vec![(alice, site_now(&chain, alice))]);
     assert_eq!(
@@ -527,7 +524,13 @@ fn a_consent_is_used_up_by_one_set_code_and_is_gone_with_its_transaction(
 
     // The account itself still sets its own code directly, as before; and nobody else does.
     setcode::Wrapper::push_from(&chain, alice)
-        .setCode(alice, 0, 0, service2.len() as u32, code_form(&service2).1.into())
+        .setCode(
+            alice,
+            0,
+            0,
+            service2.len() as u32,
+            code_form(&service2).1.into(),
+        )
         .get()
         .unwrap();
     assert_eq!(code_of(&chain, alice), Some(code_id(&service2)));
@@ -545,19 +548,11 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
 
     let not_yours = "only the account itself, or the primary account of a sub-account";
     // bob consents for alice, and for alice's sub-account: refused.
-    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
-        alice,
-        code_id(&service1),
-        0,
-        0,
-    ));
+    let fault =
+        refused(setcode::Wrapper::push_from(&chain, bob).authCode(alice, code_id(&service1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
-        query,
-        code_id(&query1),
-        0,
-        0,
-    ));
+    let fault =
+        refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, code_id(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // alice consents for bob's sub-account, and for bob: refused.
     let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
@@ -567,12 +562,8 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
         0,
     ));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
-        bob,
-        code_id(&query1),
-        0,
-        0,
-    ));
+    let fault =
+        refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, code_id(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // A sub-account does not consent for its primary.
     let fault = refused(setcode::Wrapper::push_from(&chain, query).authCode(
@@ -646,11 +637,7 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         ],
     );
     let (code1, query_code) = (code_of(&chain, alice), code_of(&chain, query));
-    let (hash1, hash3, query_hash) = (
-        code_id(&service1),
-        code_id(&service3),
-        code_id(&query1),
-    );
+    let (hash1, hash3, query_hash) = (code_id(&service1), code_id(&service3), code_id(&query1));
     let site1 = site_now(&chain, alice);
     ui_events(&chain);
 

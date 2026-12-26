@@ -20,12 +20,6 @@ pub struct FixedDetailsResponse {
     pub expiryDate: String,
 }
 
-#[derive(psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
-pub struct FixedDetails {
-    pub expiry_date: String,
-    pub private_key: String,
-}
-
 #[allow(non_snake_case)]
 #[derive(
     psio::PsszPack,
@@ -39,25 +33,8 @@ pub struct CurrentDetailsResponse {
     pub numAccounts: u16,
 }
 
-#[derive(
-    Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText,
-)]
-pub struct DeviceDetails {
-    // Whether this device created an account with this invite
-    pub account_created: bool,
-
-    // Whether the invite was accepted on this device
-    pub accepted: bool,
-
-    // Whether this invite was rejected on this device
-    pub rejected: bool,
-}
-
-#[allow(non_snake_case)]
-#[derive(Deserialize)]
-pub struct GetInviteResponse<T> {
-    pub inviteById: Option<T>,
-}
+// (What this device KEEPS about invites, and its shapes, is in token.rs:
+// `DeviceDetails`, `FixedDetails`, `CurrentDetails`.)
 
 #[allow(non_snake_case)]
 #[derive(Deserialize)]
@@ -73,22 +50,6 @@ impl TryParseGqlResponse for GetInviteCostResponse {
     }
 }
 
-impl TryParseGqlResponse for FixedDetailsResponse {
-    fn from_gql(response: String) -> Result<Self, Error> {
-        let response_root: ResponseRoot<GetInviteResponse<FixedDetailsResponse>> =
-            serde_json::from_str(&response).map_err(|e| QueryError(e.to_string()))?;
-        Ok(response_root.data.inviteById.ok_or_else(|| {
-            QueryError("Unable to extract SecretResponse from query response".to_string())
-        })?)
-    }
-}
-
-impl TryParseGqlResponse for CurrentDetailsResponse {
-    fn from_gql(response: String) -> Result<Self, Error> {
-        let response_root: ResponseRoot<GetInviteResponse<CurrentDetailsResponse>> =
-            serde_json::from_str(&response).map_err(|e| QueryError(e.to_string()))?;
-        Ok(response_root.data.inviteById.ok_or_else(|| {
-            QueryError("Unable to extract InviteValidResponse from query response".to_string())
-        })?)
-    }
-}
+// (An invite's own answer, `inviteById`, is read by read.rs: one reader for
+// `FixedDetailsResponse` and `CurrentDetailsResponse`, which tells "no such
+// invite" from a read that failed.)

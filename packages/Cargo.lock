@@ -373,6 +373,7 @@ dependencies = [
 name = "auth-sig"
 version = "0.29.0"
 dependencies = [
+ "auth-sig-record",
  "k256",
  "lazy_static",
  "p256",
@@ -383,6 +384,14 @@ dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "auth-sig-record"
+version = "0.29.0"
+dependencies = [
+ "psio",
+ "psio-pql-macros",
 ]
 
 [[package]]
@@ -2475,6 +2484,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_checker_list",
  "psibase_code",
  "psibase_macros",
  "psibase_names",
@@ -2573,6 +2583,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 
 [[package]]
+name = "psibase_checker_list"
+version = "0.29.0"
+
+[[package]]
 name = "psibase_code"
 version = "0.29.0"
 dependencies = [
@@ -2626,6 +2640,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

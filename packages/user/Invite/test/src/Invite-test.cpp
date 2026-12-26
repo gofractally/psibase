@@ -357,10 +357,9 @@ SCENARIO("Accepting an invite")
             auto               trx = t.makeTransaction({service.accept(id)});
             for (const auto& key : combinedKeyList)
             {
-               trx.claims.push_back({
-                   .service = requireVerifierFor(key.first.data),
-                   .rawData = psio::to_pssz(key.first),
-               });
+               // (the claim every signer forms for the key: the id of
+               // the checker's code, read from the chain, and the key)
+               trx.claims.push_back(t.keyClaim(key.first.data));
             }
             SignedTransaction signedTrx;
             signedTrx.transaction = psio::shared_pssz<Transaction>{trx};

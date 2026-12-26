@@ -94,8 +94,14 @@ interface queries {
     /// A key of an account as its record holds it.
     record key-info {
         key: pem,
-        /// The service that verifies signatures made with the key.
-        verifier: string,
+        /// The key's checker: the id of the code that checks signatures made with
+        /// the key, EXACTLY 8 BYTES (what a claim for the key names). It is bytes
+        /// and never an account's name.
+        checker: list<u8>,
+        /// FOR SHOWING ONLY, never handed back and never parsed: the checker
+        /// account that holds that code now. None: no checker account holds it
+        /// any more.
+        checker-account: option<string>,
         /// The sequence value the key was derived with.
         seq: u64,
     }

@@ -100,3 +100,63 @@ all of them to it (`rust/psibase_client_plugin/tests/data/host-account-names.jso
 A host without the two services answers "no such method" (`Error::is_unknown_method`): then
 the text of the number (`AccountNumber::text`) is all there is. A plugin's own tests are
 answered by `names::testing::Played`, which is the rule above over the rows a test gives it.
+
+## Which code checks a key
+
+A claim names the code that checks its key by the id of that CODE (the first 8 bytes of the
+code's hash), and an account's record holds that id beside each key
+(`doc/consensus/claims.md`). Which checker ACCOUNT holds the code of an id NOW is in no
+record: it is the node's own list, which every host answers at `GET /common/checkers` to
+anybody (16 bytes an entry: the account's number, then the id of the code it holds). A
+client plugin reads only its own service's query doors, so it cannot ask for that list
+itself. This is a host service of a client plugin (`psibase_client_plugin::host`); a view
+does not have it, and asks its plugin.
+
+| Service                  | What it does                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key_checkers() -> [u8]` | the body of `GET /common/checkers` exactly as the node gave it, as bytes. It takes no arguments, and the host does not read the list: the plugin does |
+
+Between a module and a host that is not Rust the broker writes the bytes as hex text, as it
+does `read_file`'s.
+
+**The rule, which every host keeps:**
+
+1. **Nothing of the call is read.** No argument chooses a host, a path or an account: a
+   body that says anything, or that cannot be read at all, changes neither what is asked of
+   the node nor what is answered.
+2. **One request for each call**, to the host of `transact`, with
+   `Accept: application/octet-stream`, AS NOBODY: no token goes with it, whoever is signed
+   in. The list is the same for everybody, and an answer that refuses it says nothing about
+   the user's sign-in.
+3. **Nothing is kept.** The code an account holds may be replaced at any block, so the next
+   call asks again, and what one call was answered answers no other.
+4. **Only the list is an answer.** The bytes are given only for status 200 with the content
+   type `application/octet-stream`, and they are given as they came: the host does not read
+   them, so a body it could not read as a list goes to the plugin unchanged. A 200 is the
+   list when the MEDIA TYPE of its content type is `application/octet-stream`: the part
+   before the first `;`, trimmed, letters' case not counted, as HTTP has it; the not-bytes
+   sentence quotes the content type as it came, and one that is EMPTY or only spaces is said
+   as `(no content type)` by every host, never as `()`: a browser's host cannot tell an empty
+   header from a missing one. No bytes,
+   answered so, ARE an answer: the empty list is the node's to say. Anything else FAILS the
+   call, with the kind `host` (the host could not get what was asked), in words: for another
+   status, the status and the node's own words (404: the node has no such path); for a 200
+   that is not bytes, the content type it came as; for a node that was not reached, why. ONE
+   kind, and the words tell the three apart:
+   `the node did not say which code checks a key (404): <the node's words>`,
+   `the node did not say which code checks a key: its answer is not bytes (<content type>)`,
+   `the node did not say which code checks a key: it was not reached (<why>)`. (The node's
+   words are at most 200 characters, and where it gave none nothing follows the status;
+   where it named no content type, `no content type` is said.) It is not `refused`: that is
+   said of a query of the plugin's own service. Nothing ever stands in for a list that could
+   not be read.
+5. **Any client plugin may call it**, and it is one of its app's own reads: where a host
+   makes an app whose reads keep failing wait, this one waits and counts with them. A view
+   or a page gets nothing new by it.
+6. **It gives nothing to write with.** What a claim names is checked where a transaction
+   leaves, as before.
+7. **Said with nobody to answer** (a notification), nothing is read.
+
+A host without the service answers "no such method" (`Error::is_unknown_method`). In the
+browser the request is the one every page's reader of the list makes (common-lib
+`checkers.ts`, `fetchCheckersBytes`; `Supervisor/ui/src/host/host.ts`, `keyCheckers`).

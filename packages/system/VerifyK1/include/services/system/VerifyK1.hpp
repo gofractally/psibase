@@ -15,7 +15,11 @@ namespace SystemService
       static constexpr auto     service      = psibase::verifier::k1;
       static constexpr uint64_t serviceFlags = psibase::CodeRow::isVerify;
 
-      void verifySys(psibase::Checksum256 transactionHash,
+      /// Answers `true` (the one byte 01) where the proof is the key's
+      /// signature of the hash, and aborts with its reason otherwise: it
+      /// never answers `false`. Whoever asks takes `true` and nothing else
+      /// (doc/consensus/claims-build.md, 3.2 and 3.3).
+      bool verifySys(psibase::Checksum256 transactionHash,
                      psibase::Claim       claim,
                      std::vector<char>    proof);
    };

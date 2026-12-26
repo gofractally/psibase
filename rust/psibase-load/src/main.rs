@@ -124,7 +124,10 @@ struct Args {
     to: psibase::AccountNumber,
 
     /// push: sign with this key (a PKCS #8 PEM file; repeatable). Without it
-    /// the transactions are unsigned and no signature is verified
+    /// the transactions are unsigned and no signature is verified. Which
+    /// code checks a key's signature is read from the chain with the head:
+    /// from the record of a --from account that holds the key, otherwise
+    /// from the node's list of the chain's key checkers
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
@@ -406,6 +409,21 @@ struct Sustained {
     per_second: Vec<usize>,
 }
 
+/// What is read from the node before transactions are formed: the head to
+/// sign for, and each --sign key with the id its claim names
+/// (doc/consensus/claims-build.md, 3.4): the id stored with the key for a
+/// --from account, else the id the key type's checker account holds now.
+/// Read with every head, never kept longer.
+async fn read_signing(
+    args: &Args,
+    client: &reqwest::Client,
+) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
+    let signs_for = psibase::SignsFor::of_accounts(&args.from, &[]);
+    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
+    let head = psibase::get_signing_head(&args.api, client.clone()).await?;
+    Ok((head, keys))
+}
+
 // Pushes for `duration` without a pause. Signer threads build and sign
 // transactions (hash mode: the reference and the time of the head as it
 // was read within the last second, + --expire-seconds) into a bounded
@@ -420,10 +438,9 @@ async fn sustained(
 ) -> Result<(Stats, Sustained), anyhow::Error> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let expire_seconds = args.expire_seconds;
-    // The head every signer signs for, replaced every second
-    let head = Arc::new(std::sync::RwLock::new(
-        psibase::get_signing_head(&args.api, client.clone()).await?,
-    ));
+    // The head every signer signs for and the keys with the ids their
+    // claims name, replaced every second
+    let head = Arc::new(std::sync::RwLock::new(read_signing(args, client).await?));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicUsize::new(0));
     let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(args.queue.max(1));
@@ -433,13 +450,7 @@ async fn sustained(
     for _ in 0..args.signers.max(1) {
         let (head, stop, sequence, sender) =
             (head.clone(), stop.clone(), sequence.clone(), sender.clone());
-        let (from, to, ring, token_id, keys) = (
-            args.from.clone(),
-            args.to,
-            args.ring,
-            args.token_id,
-            args.sign.clone(),
-        );
+        let (from, to, ring, token_id) = (args.from.clone(), args.to, args.ring, args.token_id);
         signer_threads.push(std::thread::spawn(move || -> Result<(), anyhow::Error> {
             while !stop.load(Ordering::Relaxed) {
                 let n = sequence.fetch_add(1, Ordering::Relaxed);
@@ -456,7 +467,7 @@ async fn sustained(
                     psibase::services::tokens::TransferFlags::NONE,
                     psibase::services::tokens::Terms::NONE,
                 );
-                let head = *head.read().unwrap();
+                let (head, keys) = head.read().unwrap().clone();
                 let trx = psibase::Transaction {
                     tapos: head.hash_tapos_expiring(expire_seconds),
                     actions: vec![action],
@@ -475,11 +486,19 @@ async fn sustained(
     let refresher = {
         let (head, stop, client, api) =
             (head.clone(), stop.clone(), client.clone(), args.api.clone());
+        let (sign, from) = (
+            args.sign.clone(),
+            psibase::SignsFor::of_accounts(&args.from, &[]),
+        );
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                // The ids first: the head's few seconds are not spent on them
+                let Ok(keys) = psibase::get_checked_keys(&api, &client, &sign, &from).await else {
+                    continue;
+                };
                 if let Ok(now) = psibase::get_signing_head(&api, client.clone()).await {
-                    *head.write().unwrap() = now;
+                    *head.write().unwrap() = (now, keys);
                 }
             }
         })
@@ -642,7 +661,7 @@ async fn main() -> Result<(), anyhow::Error> {
             while sequence < args.count {
                 // Prepare a batch: nothing is sent while it is signed
                 let started = Instant::now();
-                let head = psibase::get_signing_head(&args.api, client.clone()).await?;
+                let (head, keys) = read_signing(&args, &client).await?;
                 let tapos = head.hash_tapos_expiring(args.expire_seconds);
                 let n = std::cmp::min(args.batch.max(1), args.count - sequence);
                 let mut requests = Vec::with_capacity(n);
@@ -665,8 +684,7 @@ async fn main() -> Result<(), anyhow::Error> {
                         actions: vec![action],
                         claims: vec![],
                     };
-                    let packed =
-                        psio::to_pssz(&psibase::sign_transaction(trx, &head, &args.sign)?);
+                    let packed = psio::to_pssz(&psibase::sign_transaction(trx, &head, &keys)?);
                     requests.push(
                         client_for(k)
                             .post(push_url.clone())

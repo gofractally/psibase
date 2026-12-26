@@ -58,7 +58,8 @@
 // never somebody's demo). IN THE TREE: the names' coder and the way an invitation is accepted are other packages'
 // (Tokens ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for
 // `playwright-core` by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.
-//   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
+//   PSIBASE=<the psibase binary> CLPSI=<the clpsi binary: of a tree that has `clpsi checkers`> PSIBASE_HOST=<root host>
+//   PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
 //   [WALK_BROWSER=webkit] [VIEW=1280x800 | 390x844]
@@ -168,8 +169,38 @@ cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: team, service: "auth
 // not accepted, so the account's first record holds the key alone, the key's signature invites the person, and the
 // person accepts on the page: line 0.)
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
-const keyMember = { account: null, key: { service: "verify-k1", rawData: spki }, level: 3, label: "the walk's key" };
 const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: "setRecord", data: { account: gone, members, needed: 1, control: 1, public: false, lifetime: 604800 } });
+// THE WALK'S KEY AS A MEMBER. auth-multi takes a key as a claim: the key, and WHAT CHECKS IT BY THE ID OF ITS CODE
+// (gofractally/psibase#3275), never by a checker account's name: "verify-k1" there is refused. A NEW key's id is the
+// one the checker account of the key's type holds NOW, read from the node's list of key checkers at that moment. The
+// walk's key is secp256k1 (the command line's `key generate`), whose checker account is verify-k1.
+// TODAY the claim's member is still `service`, typed as an account number: it takes the account text of the id's 8
+// bytes. THE TERMINAL PRINTS THAT TEXT (`checkerText`); nothing here writes it or reads into it.
+// AT THE RENAME the member becomes `verifier` with the id as 16 hex digits, which `clpsi -a <node> checkers <account>`
+// prints alone: then `checkerText` loses its flag and the member's name changes in the one line below.
+/**
+ * `clpsi -a <node> checkers <account> --as-account-text`: its ONE line, taken whole. The terminal reads the node's list
+ * of key checkers at that moment, as nobody (no vault, no sign-in, no token), and prints the text for the id `account`
+ * holds now. Where the list does not come, holds no entry for the account, or the account holds no code, it ends with
+ * one line of its own on the error stream: THAT LINE IS THIS WALK'S FAILURE, let through as it is, and the walk stops.
+ * (CLPSI: the clpsi binary of a tree that has the command. The node is named to it as it is to PSIBASE.)
+ */
+const checkerText = (account) => {
+    let line;
+    try {
+        line = execFileSync(need("CLPSI"), [...A, "checkers", account, "--as-account-text"], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
+    } catch (e) {
+        // (It ran and said why: nothing is added to its words. A terminal that could not be started said nothing.)
+        if (typeof e?.status === "number") process.exit(1);
+        throw e;
+    }
+    if (!line) throw new Error(`roles: the terminal printed nothing for the id of the code ${account} holds`);
+    return line;
+};
+// (BUILT ONCE, just before the push that first stores the key. The later records of this walk, at j0 and j, send THE
+// SAME member again, and that is right: a key that STAYS in a record goes back with exactly the bytes the record has,
+// and the record has them from this push. The list is not read again for it.)
+const keyMember = { account: null, key: { service: checkerText("verify-k1"), rawData: spki }, level: 3, label: "the walk's key" };
 push([goneRecord([keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
 cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: gone, service: "auth-multi", method: "inviteMembers", data: { account: gone, invites: [{ person: name, level: 3, label: "" }] } }]));
 console.log(`signed up: ${kindOf(name)} | team ${team} | union ${union} | hold ${hold} | other ${other} | gone ${gone} | made by ${mate}`);
@@ -572,6 +603,7 @@ try {
         });
     }, [gone, name]);
     const heardAfter = async (level, count) => {
+        // (The walk's key STAYS: the same member as was stored, see `keyMember`.)
         cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([{ ...m(name), level }, keyMember])]));
         await mf.waitForFunction((n) => window.__heard?.length >= n && window.__heard[n - 1].done, count, { timeout: 30000 }).catch(() => undefined);
         return mf.evaluate((n) => window.__heard?.[n - 1] ?? null, count);
@@ -595,6 +627,7 @@ try {
     }
     from = p.log.length;
     const appliedBefore = p.log.filter((l) => /Transaction applied/.test(l)).length;
+    // (The person goes; the walk's key STAYS: the same member as was stored, see `keyMember`.)
     cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([keyMember])]));
     const noticed = await page.waitForSelector("#role-left", { timeout: 20000 }).then(() => true, () => false);
     // (The registry's list of the person's accounts, brought up to date: after the wait, so that it is not what was heard.)

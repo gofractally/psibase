@@ -369,7 +369,10 @@ mod tests {
         .collect();
         assert_eq!(
             signed.iter().map(|(made, _)| made).collect::<Vec<_>>(),
-            signed.iter().map(|(_, written)| written).collect::<Vec<_>>()
+            signed
+                .iter()
+                .map(|(_, written)| written)
+                .collect::<Vec<_>>()
         );
     }
 

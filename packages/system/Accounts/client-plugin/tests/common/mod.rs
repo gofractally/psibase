@@ -223,12 +223,7 @@ impl Host {
 
     /// The plugin of `app`, on `app`'s own page, has `module` (as
     /// [`upload`] forms it) set for `account` in its transaction 7.
-    pub fn app_sets(
-        &mut self,
-        app: &str,
-        account: &str,
-        module: &[u8],
-    ) -> Result<Vec<u8>, String> {
+    pub fn app_sets(&mut self, app: &str, account: &str, module: &[u8]) -> Result<Vec<u8>, String> {
         self.call_on(app, app, "set_code", set_code(account, module, Some(7)))
     }
 
@@ -411,7 +406,12 @@ pub fn set_code(account: &str, module: &[u8], tx: Option<u64>) -> Vec<u8> {
 }
 
 /// `set_code`'s arguments: `code` and the size stated for it, whatever they are.
-pub fn set_code_as_given(account: &str, inflated_size: u32, code: &[u8], tx: Option<u64>) -> Vec<u8> {
+pub fn set_code_as_given(
+    account: &str,
+    inflated_size: u32,
+    code: &[u8],
+    tx: Option<u64>,
+) -> Vec<u8> {
     psio::to_pssz(&(account.to_string(), inflated_size, code.to_vec(), tx))
 }
 

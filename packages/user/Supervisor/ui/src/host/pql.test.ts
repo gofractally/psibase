@@ -345,7 +345,7 @@ describe("over HTTP (deps.ts)", () => {
         expect(text(await deps.query("tokens", GRAPHQL, bytes("{ old }")))).toBe('{"data":{"old":1}}');
         expect(sent).toEqual([
             { url: "https://forum.example/pql-schema", method: "GET", headers: { Authorization: "Bearer alices-token" } },
-            { url: "https://forum.example/pql", method: "POST", headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer alices-token", "Psibase-At-Least-Block": "49" } },
+            { url: "https://forum.example/pql", method: "POST", headers: { "Content-Type": "application/x-pql", Authorization: "Bearer alices-token", "Psibase-At-Least-Block": "49" } },
             { url: "https://tokens.example/pql-schema", method: "GET", headers: { Authorization: "Bearer alices-token" } },
             { url: "https://tokens.example/graphql", method: "POST", headers: { "Content-Type": "application/graphql", Authorization: "Bearer alices-token" } },
         ]);
@@ -470,7 +470,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 
     it("for a pql service: the socket is asked for `/pql` with the compiled query, and the answer reaches the plugin as a GraphQL answer", async () => {
         const h = made("root");
-        expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/octet-stream" }]);
+        expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/x-pql" }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
         expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [] }]]);
         // Events after it are the service's own bytes, as ever.

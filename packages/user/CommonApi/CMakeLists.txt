@@ -14,3 +14,5 @@ downloadThirdParty("react-dom.production" "https://unpkg.com/react-dom@18.3.1/um
     35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d)
 
 conditional_add()
+
+add_subdirectory(test)

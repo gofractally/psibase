@@ -1,0 +1,47 @@
+// THE KEYS A PASSKEY MAKES DO NOT FOLLOW WHICH CODE CHECKS A KEY (gofractally/psibase#3275).
+//
+// Two things were one constant once. THE LABEL of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is
+// the NUMBER of the account that checked keys of the type when the derivation was fixed: it is that for good, or
+// every key of every account would change. WHAT A CLAIM CARRIES is the id of the code that account holds NOW, which
+// the host answers and which is another whenever the code is replaced (signing.ts `claimChecker`). Held here to the
+// derivation's own vectors (packages/user/Vault/vectors/derivation-v3.json: read, not copied).
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { hexToBytes } from "@noble/hashes/utils";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import { TYPE_LABEL, accountNumber, activeSecret, publicKeyHex, rootFrom } from "./account-keys";
+import { signedClaim } from "./invite";
+import { FILE_HEAD, askOf, checkersOf, idOfCode, readSigned, signedHashOf, toHex } from "./new-form.testkit";
+
+const VECTORS = JSON.parse(readFileSync(new URL("../../../vectors/derivation-v3.json", import.meta.url), "utf8")) as {
+    verifiers: Record<string, { number: string }>;
+    cases: { name: string; chainId: string; secret: string; account: string; accountNumber: string; ownerSeq: string; activeSeq: string; active: Record<string, { publicKey: string }> }[];
+};
+if (!VECTORS.cases.length) throw new Error("packages/user/Vault/vectors/derivation-v3.json has no case");
+/** The heading of a compressed secp256k1 point in a public key as the chain stores it (hex DER). */
+const SPKI_K1 = "3036301006072a8648ce3d020106052b8104000a032200";
+const ACTIONS = [
+    { method: "accept", rawData: "0401000000" },
+    { method: "transfer", rawData: "1a00" },
+];
+
+describe("a key type's label in the derivation, and the checker a claim names", () => {
+    for (const v of VECTORS.cases)
+        it(`${v.name}: the account's signing key is the vectors' WHATEVER THE HOST ANSWERS for the code that checks it; only the claim's 8 bytes follow the host`, async () => {
+            const chain = hexToBytes(v.chainId);
+            const answers = ["as it was when the account was made", "after the code was replaced", "after it was replaced once more"].map((code) => [{ account: accountNumber("verify-k1"), codeId: idOfCode(code) }]);
+            const made: unknown[] = [];
+            for (const checkers of answers) {
+                // (As the page does it: the key is made, and the transaction is signed with it under the host's answer of that moment.)
+                const secret = activeSecret(chain, rootFrom(chain, hexToBytes(v.secret)), BigInt(v.accountNumber), BigInt(v.ownerSeq), BigInt(v.activeSeq));
+                const { claims, transaction, proofs } = readSigned(await signedClaim(v.account, ACTIONS, publicKeyHex(secret), secret, askOf(FILE_HEAD, []), checkersOf(checkers, [])));
+                made.push([toHex(claims[0].verifier), toHex(claims[0].rawData), secp256k1.verify(proofs[0], signedHashOf(transaction, FILE_HEAD.refBlockId), hexToBytes(v.active["verify-k1"].publicKey))]);
+            }
+            expect(made).toEqual(answers.map(([{ codeId }]) => [toHex(codeId), SPKI_K1 + v.active["verify-k1"].publicKey, true]));
+        });
+
+    it("the labels are the checker ACCOUNTS' numbers as the vectors have them: a number that never follows the code an account holds", () => {
+        expect([TYPE_LABEL.k1, TYPE_LABEL.r1, TYPE_LABEL.p384].map(String)).toEqual(["verify-k1", "verify-r1", "verify-384"].map((name) => VECTORS.verifiers[name].number));
+    });
+});

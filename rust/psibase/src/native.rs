@@ -96,6 +96,19 @@ fn own(dest: &mut [u8]) -> (*mut u8, i32) {
 /// `true`: it aborts with the callee's bytes, unchanged.
 pub const PASS_ABORT_ON: bool = cfg!(feature = "pass-abort-on");
 
+/// The run mode `verify` (`flags` 3: the node runs the code an id names,
+/// doc/consensus/claims-build.md, 3.5) is asked through
+/// [crate::checker_accepts] and through nothing else of this library:
+/// what such code answered is taken for a yes only where it is exactly
+/// the one byte 01, and no reader of a returned value here is held to
+/// that. So [call] and [call_into], and with them every typed call of a
+/// service's action, abort where they are handed the value.
+fn not_run_mode_verify(flags: u64) {
+    if flags == crate::verifier::RUN_MODE_VERIFY {
+        abort_message("the run mode verify is asked through checker_accepts");
+    }
+}
+
 /// Calls a service. `Ok` is its return value; `Err` the bytes it aborted
 /// with. After an `Err` the transaction cannot succeed: all the caller can
 /// still do is say what it tells its own caller (abort with bytes of its
@@ -107,6 +120,7 @@ pub fn call(
     args: &[u8],
     flags: u64,
 ) -> Result<Vec<u8>, Vec<u8>> {
+    not_run_mode_verify(flags);
     let answer = unsafe {
         native_raw::call(
             sender.value,
@@ -141,6 +155,7 @@ pub fn call_into(
     flags: u64,
     dest: &mut [u8],
 ) -> Result<usize, usize> {
+    not_run_mode_verify(flags);
     let (ptr, size) = own(dest);
     let answer = unsafe {
         native_raw::call(

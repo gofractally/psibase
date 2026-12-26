@@ -7,8 +7,8 @@
 //
 // Under every tab one line says which of the two the tab is showing (`dataNote`).
 //
-// WORDS. On the screen: account, key, people, View / Propose / Approve. The plumbing's own words (verifier, sequence)
-// are said only inside a card's Details.
+// WORDS. On the screen: account, key, people, View / Propose / Approve. The plumbing's own words (what checks a key,
+// its sequence) are said only inside a card's Details.
 //
 // WHAT IS APPROVED (Waiting). An approval is taken on a proposal's own page and nowhere else, and that page says, in
 // the page's own words, what is approved: `hooks.describe` works it out from each action itself, in full, and this
@@ -236,7 +236,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
             head(h("span", { class: "pc-ico" }, svg(KEY)), "Sign-in key", "Signs what you do day to day, on every device you use."),
             h("div", { class: "pc-acts" }, go("Update key", "", { data: { do: "update-key" }, onclick: toKeys })),
             h("p", { class: "pays", text: "Opens Account & keys: “Sign out other devices” there makes the new key, and you confirm with your passkey. It takes effect at once; your other devices get it the next time they sign in." }),
-            details("sign-in-key", [["Key", `ends ${signIn.ending}`], ["Verifier", signIn.verifier], ["Sequence", String(signIn.sequence)]]),
+            details("sign-in-key", [["Key", `ends ${signIn.ending}`], ["Checked by", signIn.checkedBy], ["Sequence", String(signIn.sequence)]]),
         ),
 
         h(
@@ -250,7 +250,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
             h("div", { class: "pc-row" }, h("div", {}, h("b", { text: "In an emergency" }), h("small", { text: `Pause stops every change for ${hours(r.recovery.pauseHours)}. Freeze stops the whole account for ${days(r.recovery.freezeDays)}${partner ? `, or until @${partner} releases it` : ""}.` }))),
             h("div", { class: "pc-acts" }, go("Pause", "quiet", { data: { do: "pause" }, onclick: toKeys }), go("Freeze", "danger", { data: { do: "freeze" }, onclick: toKeys })),
             h("p", { class: "pays", text: "Both open Account & keys (Security), where you confirm with your passkey." }),
-            details("owner-key", [["Key", `ends ${owner.ending}`], ["Verifier", owner.verifier], ["Sequence", String(owner.sequence)]]),
+            details("owner-key", [["Key", `ends ${owner.ending}`], ["Checked by", owner.checkedBy], ["Sequence", String(owner.sequence)]]),
         ),
 
         h(
@@ -376,7 +376,7 @@ const drawPeople = async () => {
     // (Who may view is not who controls: only the list, the levels and the count are.)
     const control = said.length > (edit.public !== r.public ? 1 : 0);
     /** @type {import("/hooks.js").NewRecord} */
-    const next = { members: members.filter((m) => !m.added).map((m) => ({ ...(m.account ? { account: m.account } : { key: { service: m.keyService, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
+    const next = { members: members.filter((m) => !m.added).map((m) => ({ ...(m.account ? { account: m.account } : { key: { checker: m.checker, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
 
     const level = (m, fixed) =>
         h("span", { class: `lv${fixed ? " fixed" : ""}`, role: "group", "aria-label": `Level of ${nameOf(m)}` }, LEVELS.map(([k, label]) => h("button", { type: "button", class: m.level === k ? "on" : "", disabled: fixed, text: label, onclick: () => (m.added ? (edit.added.find((a) => a.account === m.account).level = k) : k === r.members.find((x) => nameOf(x) === nameOf(m)).level ? delete edit.levels[nameOf(m)] : (edit.levels[nameOf(m)] = k), redraw()) })));
