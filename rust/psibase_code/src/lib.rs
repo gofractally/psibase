@@ -138,7 +138,7 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// place of 186 MiB for a module of 1 MiB, to 21 MiB in place of 178 MiB
 /// for one of 200 KiB.
 ///
-/// Every Rust tool and plugin compresses with this. An id names these
+/// The Rust tools that compress use this; not every sender does. An id names these
 /// compressed bytes, not the module: the same module compressed in
 /// another place (another encoder, another version of this one, which
 /// this crate before the window was fitted is, or another build of it:
