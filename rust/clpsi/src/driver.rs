@@ -7179,6 +7179,78 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// AFTER A PUSH REFUSED FOR ITS SEQUENCE, THE NEXT TRANSACTION IS SIGNED
+    /// ABOVE THE LAST SEQUENCE THE NODE NAMED (gofractally/psibase#2512).
+    /// A sequence is the head block's time in seconds, or one above the
+    /// last this process signed for the account. Another signer of alice's
+    /// ran ahead of that clock: the node refuses her transaction in
+    /// Accounts' words, which name the last sequence her account used,
+    /// 3,000 above the head's time (a chain takes one up to 3,600 ahead).
+    /// She tries again, as she is told to. The sequence of the first push
+    /// is not above the one named (the refusal is an honest one); the
+    /// sequence of the second is. Without the line that holds it
+    /// ([`Driver::push_ended`]) each try is one above this process's last,
+    /// and is refused the same, as many times as the other signer ran
+    /// ahead.
+    ///
+    /// (The memory of sequences is the process's, one for every test that
+    /// signs as alice; each signing raises it by one, and there are far
+    /// fewer than 3,000 of them.)
+    #[tokio::test]
+    async fn after_a_push_refused_for_its_sequence_the_next_is_signed_above_the_last_the_node_named(
+    ) {
+        let (mut driver, shop, _one, _two, home) = two_terminals("sequence-named");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let key = driver.vault.public_key("alice").unwrap();
+        let head = crate::node::tests::a_signing_head();
+        let named = head.headTime.ticks() + 3_000;
+        // (The node's words name the refused sequence too; nothing reads it.)
+        let words = format!(
+            "transaction sequence {} is not above the last of alice, {named}: this or a later transaction of the account was applied",
+            head.headTime.ticks()
+        );
+        let hex: String = words.bytes().map(|b| format!("{b:02x}")).collect();
+        let (node, requests) = a_node_that_tells(
+            &Story::default(),
+            head,
+            vec![crate::checker::tests::record_holding(&key, "verify-r1")],
+            vec![crate::checkers::tests::no_such_path()],
+            crate::refusal::answer("service", "", &hex, &words),
+        )
+        .await;
+        driver.node = node;
+        let told = [
+            alice_signs_one(&mut driver, &mall, &shop, 12, 52).await,
+            alice_signs_one(&mut driver, &mall, &shop, 13, 53).await,
+        ];
+        // The sequence of each transaction that was pushed, in their order.
+        let sequences: Vec<Option<i64>> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with(b"POST /push_transaction"))
+            .map(|request| {
+                let signed: psibase::SignedTransaction =
+                    psio::from_pssz(&crate::node::tests::body_of(request)).unwrap();
+                let header = signed.transaction.decode().unwrap().tapos;
+                match header.replay_protection() {
+                    psibase::ReplayProtection::Sequenced { sequence } => Some(sequence),
+                    psibase::ReplayProtection::Hash { .. } => None,
+                }
+            })
+            .collect();
+        let above: Vec<bool> = sequences
+            .iter()
+            .map(|sequence| sequence.is_some_and(|sequence| sequence > named))
+            .collect();
+        assert_eq!(
+            above,
+            [false, true],
+            "the sequences pushed: {sequences:?}; the last the node named: {named}; the plugin was told: {told:?}"
+        );
+    }
+
     /// A KEY NO RECORD HOLDS, THROUGH THE DRIVER WHOLE
     /// (gofractally/psibase#3275). alice's account has no auth-sig record,
     /// as the node tells it (an account of an auth service that stores no
