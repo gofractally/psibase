@@ -67,6 +67,8 @@ import { mountLauncher } from "./launcher-mount";
 import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
+import { erasing } from "./erase-core";
+import { ERASE_ASK, ERASE_NO, ERASE_YES, eraseRows } from "./erase-settings";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -95,7 +97,7 @@ import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
-import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
+import { allowStep, domainOf, hasLine, hostOf, linesKept, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1132,10 +1134,12 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
+            // (THE LAST CARD: erasing what this browser kept, for every account. It asks first; the supervisor's frame does it: erase-core.ts.)
+            ...eraseRows(el, eraseModel.shown()),
         ];
     if (section === "apps") {
         // (The hosts each app may contact are the supervisor's list: read for the apps the dock has now.)
-        if (hostLinesFor !== who || hostLinesOf !== apps.length) readLines();
+        hostLinesKept.due();
         // (Which apps may submit transactions in the background is the supervisor's list too, watched while Settings is up: `drawBackground`.)
         const switches = backgroundSwitches.now();
         // (And which apps may read the record of what this browser sent: its list as well. An app's switch for that
@@ -1243,6 +1247,8 @@ const draw = () => {
     // (And the switches "Can see your activity", the supervisor's live list too. How long each row has been in view is counted from here: `signedRowsSeen`.)
     signedSwitches.show(switchesFor);
     signedRowsSeen();
+    // (What was asked or said of erasing what this browser kept stays only while its section is in view: erase-core.ts `seen`.)
+    eraseModel.seen(eraseInView());
     // (The open apps are listed by which was in front last: open-apps.ts.)
     opens.seen(active);
     drawTop();
@@ -3376,26 +3382,20 @@ const askRows = (): Node[] => {
 
 /**
  * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT: the lines of each of the account's apps, read from the supervisor when
- * Settings opens and after a line is taken back (`readLines`). The dock keeps no list of its own: this is what was
- * last read, for drawing, and is nothing an app is answered from.
+ * Settings draws the section, after a line is taken back, and anew once the supervisor's records were erased (the
+ * rules: hosts-core.ts `linesKept`). The dock keeps no list of its own: this is what was last read, for drawing, and
+ * is nothing an app is answered from.
  */
-let hostLines: OutsideLine[] = [];
-let hostLinesFor = "";
-/** How many apps the list was last asked for: asked again when the dock's apps are read. */
-let hostLinesOf = -1;
-const readLines = () => {
-    const as = who;
-    if (!as || !carry) return;
-    if (hostLinesFor !== as) hostLines = [];
-    hostLinesFor = as;
-    hostLinesOf = apps.length;
-    const asked = apps.map((a) => a.app);
-    void Promise.all(asked.map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
-        if (who !== as) return;
-        hostLines = all.flat();
-        drawPanels();
-    });
-};
+const hostLinesKept = linesKept({
+    who: () => who,
+    apps: () => apps.map((a) => a.app),
+    list: (asked) => {
+        const door = carry;
+        if (!door) return undefined;
+        return Promise.all(asked.map((app) => door.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => all.flat());
+    },
+    changed: () => drawPanels(),
+});
 
 /**
  * "MAY CONTACT THESE HOSTS": each line of the supervisor's list for the account's apps, with the way to take it back;
@@ -3412,7 +3412,7 @@ const hostRows = (): Node[] => {
                 return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
             }),
         );
-    const lines = hostLinesFor === who ? hostLines : [];
+    const lines = hostLinesKept.shown();
     return [
         ...(lines.length
             ? [
@@ -3679,6 +3679,23 @@ document.addEventListener("click", (event) => {
             save();
             forgot = true;
             return drawPanels();
+        case ERASE_ASK:
+            // "ERASE WHAT THIS BROWSER KEPT", THE FIRST PRESS: it asks, and erases nothing (erase-core.ts). The keyboard
+            // goes to "Cancel": a key pressed twice does not erase.
+            eraseModel.ask();
+            return focusOnceDrawn(`#settings [data-do="${ERASE_NO}"]`);
+        case ERASE_NO:
+            eraseModel.cancel();
+            return focusOnceDrawn(`#settings [data-do="${ERASE_ASK}"]`);
+        case ERASE_YES:
+            // THE PERSON'S OWN SECOND PRESS, as the browser says it: the one thing that sends the word. It runs until
+            // the supervisor's frame answers; then the keyboard is back on the first press, under which the answer
+            // is said, unless the person has gone on to something else meanwhile.
+            if (event.isTrusted !== true) return;
+            return void eraseModel.yes()?.then(() => {
+                const at = document.activeElement;
+                if (!at || at === document.body || $("settings").contains(at)) document.querySelector<HTMLElement>(`#settings [data-do="${ERASE_ASK}"]`)?.focus({ preventScroll: true });
+            });
         case "ask-close":
             return endAsking(true);
         case "role-approve":
@@ -3704,7 +3721,7 @@ document.addEventListener("click", (event) => {
             // request there is refused by the supervisor.
             const { app, via, host } = t.dataset;
             if (!who || !carry || !app || !via || !host) return;
-            return void carry.outside(app, "outside-remove", { via, host }).then(readLines);
+            return void carry.outside(app, "outside-remove", { via, host }).then(() => hostLinesKept.read());
         }
         case "host-forget": {
             // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
@@ -4708,6 +4725,25 @@ const signedSwitches = signedSwitchesWhileShown(hooks, () => drawPanels(), () =>
  */
 const signedRowsSeen = () => void signedSwitches.now()?.seen(settingsPage.up && document.visibilityState === "visible" && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === BACKGROUND_SECTION);
 document.addEventListener("visibilitychange", signedRowsSeen);
+/**
+ * "ERASE WHAT THIS BROWSER KEPT", the last card of Settings' "General" (the rules: erase-core.ts; the rows:
+ * erase-settings.ts). The supervisor's frame does it, at the dock's word, and answers; "Erased" is said on that answer
+ * only. ONCE ALL OF IT IS GONE what Settings last read of the supervisor's list of hosts holds no longer
+ * (`hostLinesKept.unread`); its two live lists above say themselves.
+ */
+const eraseModel = erasing(
+    hooks,
+    () => drawPanels(),
+    () => hostLinesKept.unread(),
+);
+/** Whether Settings shows the section that card is in. */
+const eraseInView = () => settingsPage.up && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === "general";
+/**
+ * The keyboard goes to `selector` ONCE THE PRESS'S OWN CLICK HAS REACHED THE WINDOW: a pane's draw that waited for the
+ * press to be over is made there (press-hold.ts), before this is heard, so the control is the one that was drawn. No
+ * clock: the same click.
+ */
+const focusOnceDrawn = (selector: string) => window.addEventListener("click", () => document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }), { once: true });
 /** Which of the dock's own sheets is up. */
 const sheetUp = { background: false, signed: false };
 /** What is under a sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */
