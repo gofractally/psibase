@@ -4,7 +4,7 @@
 // to (once-more.ts `sentBack`) decide it by the same function, and are held to the same answers here.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
+import { type DeviceEntry, type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
 import { keyKeptNow, onceMore, refusedWords, sentBack } from "./once-more";
 
 /** The account's key record as the network names it now. */
@@ -26,9 +26,10 @@ describe("the two numbers a key was made with, against the two the account's key
 });
 
 describe("whether the key the vault keeps for an account is one the account no longer has", () => {
-    const accounts = [
+    const accounts: Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq" | "source">[] = [
         { name: "alice1", ownerSeq: "0", activeSeq: "0" },
         { name: "bobby2", ownerSeq: "0", activeSeq: "4" },
+        { name: "frank6", ownerSeq: "0", activeSeq: "0", source: "imported" },
     ];
     it("the vault keeps a key, this browser's record has the account, and the numbers are others: replaced", () => {
         expect(keptKeyReplaced(true, accounts, "alice1", now(0n, 1n))).toBe(true);
@@ -50,6 +51,9 @@ describe("whether the key the vault keeps for an account is one the account no l
     });
     it("THE ACCOUNT'S OWN ENTRY IS THE ONE READ: another account's numbers say nothing of it", () => {
         expect(keptKeyReplaced(true, accounts, "bobby2", now(0n, 4n))).toBe(false);
+    });
+    it('THE KEPT KEY WAS BROUGHT IN, not made from the two numbers (the owner key was changed since; the pasted key still signs): the page cannot say, and does not say "replaced"', () => {
+        expect(keptKeyReplaced(true, accounts, "frank6", now(1n, 0n))).toBe(false);
     });
 });
 
@@ -80,12 +84,15 @@ describe("from the record to what the page does: a kept key that was replaced, a
 // ONE PREDICATE. Each row is an account this browser's record has (`made`: the numbers its key was made with) and
 // what its key record names now. The accounts' check marks an account whose keys were replaced as not held, and the
 // first screen then says so; the page an app sent the visitor back to shows that same screen. Both for the same rows.
-const ROWS: { name: string; what: string; made: [string, string]; now: [number, number]; replaced: boolean }[] = [
+// (`source`: the key was BROUGHT IN, pasted and not made from the numbers, which are only the record's as they were
+// at the import. Neither place says "replaced" of such an account, whatever the record names since.)
+const ROWS: { name: string; what: string; made: [string, string]; now: [number, number]; replaced: boolean; source?: "imported" }[] = [
     { name: "alice1", what: "the same two", made: ["0", "0"], now: [0, 0], replaced: false },
     { name: "bobby2", what: "the signing key's number another", made: ["0", "0"], now: [0, 1], replaced: true },
     { name: "carol3", what: "the owner key's number another", made: ["0", "0"], now: [1, 0], replaced: true },
     { name: "david4", what: "both others", made: ["1", "2"], now: [2, 0], replaced: true },
     { name: "ellen5", what: "larger numbers, the same two", made: ["10", "12"], now: [10, 12], replaced: false },
+    { name: "frank6", what: "a key that was brought in, the owner key's number another", made: ["0", "0"], now: [1, 0], replaced: false, source: "imported" },
 ];
 const DEVICE_KEY = "psibase.accounts.v1";
 const AUTH = "https://auth-sig.net.test";
@@ -94,7 +101,7 @@ const net = { siblingOrigin: (service: string) => `https://${service}.net.test`,
 describe('ONE PREDICATE: the accounts\' check and the page an app sent the visitor back to say "replaced" for the same accounts', () => {
     beforeEach(() => {
         window.localStorage.clear();
-        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts: ROWS.map((row) => ({ name: row.name, ownerSeq: row.made[0], activeSeq: row.made[1], held: true })) }));
+        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts: ROWS.map((row) => ({ name: row.name, ownerSeq: row.made[0], activeSeq: row.made[1], held: true, ...(row.source ? { source: row.source } : {}) })) }));
         // The node's answer for each account's key record, as auth-sig gives it.
         vi.stubGlobal(
             "fetch",
