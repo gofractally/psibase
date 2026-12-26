@@ -231,6 +231,17 @@ fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
 /// store's failure ([`Error::Storage`]), as a state that is not the state
 /// of its head does ([`check_own_deployment_head`], whose error is the
 /// store's already and passes as it is).
+///
+/// EVERY plain error of that reading is turned, whatever its cause: also
+/// one the database gives for what was ASKED of it (a session that is not
+/// open, a key that may not be read), which is the doing of the one who
+/// asked and no damage. The match is not made narrower by the cause,
+/// because a row that does not decode comes with that same cause
+/// (`Database::kv_get`). So this is right only for a reading that cannot
+/// be refused for what it asks. The one today, [`ForkDb::get_status`],
+/// opens its own read session and reads the one key the node names; a
+/// reading that takes a key or a session from somebody else must not
+/// pass its errors through here.
 fn own_state(error: Error) -> Error {
     match error {
         Error::Other(text) => Error::Storage(format!("stored state: {}", &*text)),
