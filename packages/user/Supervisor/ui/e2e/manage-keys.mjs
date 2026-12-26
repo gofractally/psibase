@@ -31,6 +31,12 @@
 // counted), as it ends after its last, and says in a line that it was
 // stopped there: no step after it is run, and none of them is counted as
 // passed.
+// TERMINAL=0: the two steps that hand a key to a terminal are NOT WALKED, and
+// each says so in a line. They are walked against the terminal client's own
+// listener (CLPSI: the built clpsi), which not every run has. Every other
+// step is walked as it is: a line that says which of an account's keys a
+// vault keeps says the number the chain had for that key, read by the walk,
+// with those two steps and without them.
 // PLAYWRIGHT_CORE and PSIBASE_CA: as signin-lib.mjs takes them.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -567,6 +573,16 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
 const C = readableName("mc1");
 accounts({ C });
 const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
+/** Whether the steps that hand a key to a terminal are walked (TERMINAL=0: they are not, and say so). */
+const TERMINAL = process.env.TERMINAL !== "0";
+/**
+ * A STEP THAT HANDS A KEY TO A TERMINAL: walked against the terminal client's listener (`terminal`), or, with
+ * TERMINAL=0, NOT WALKED and said so in a line of its own. A step that is not walked is not counted (LAST_STEP).
+ */
+const terminalStep = async (p, label, fn) => {
+    if (TERMINAL) return step(p, label, fn);
+    console.log(`NOT WALKED ${label} (TERMINAL=0): it needs the terminal client, CLPSI=<the built clpsi>`);
+};
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];
 // ON ANY END OF THE WALK FROM HERE (its last step, a step that failed, LAST_STEP, a signal the browser library ends
@@ -583,13 +599,24 @@ process.on("exit", () => {
     }
 });
 const text = async (page) => (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+/** The number the chain had for each signing key the walk read there, by the account and the key. */
+const numbers = new Map();
 const chainKey = async (p, name) => {
     const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
         headers: { "Content-Type": "application/graphql" },
         data: `{ account(name: "${name}") { active { key seq } } }`,
     });
-    return (await r.json()).data.account.active;
+    const active = (await r.json()).data.account.active;
+    numbers.set(`${name} ${xOf(active.key)}`, String(active.seq));
+    return active;
 };
+/**
+ * WHICH OF AN ACCOUNT'S KEYS A VAULT KEEPS (`id`), as the number the chain had for it when the walk read it there
+ * (`chainKey`). Never written from what the steps before are thought to have left: a step that is not walked
+ * (TERMINAL=0) leaves a vault with another key than the walk with it does. A key the walk never read on the chain
+ * has no number, and is said so.
+ */
+const numberOf = (name, id) => numbers.get(`${name} ${xOf(id)}`) ?? "(a key the walk never read on the chain)";
 // A public key however it is written (PEM, the hex of its DER, or the vault's "k1:<point>"), as its x.
 const xOf = (key) => {
     const der = key.startsWith("k1:") ? "3036301006072a8648ce3d020106052b8104000a032200" + key.slice(3) : key;
@@ -761,10 +788,10 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const now = await chainKey(d, C);
     check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
     check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `${gift}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
+    return `${gift}; signing key #${now.seq} on the chain; the first browser's vault still keeps #${numberOf(C, stale)}`;
 });
 
-await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
+await terminalStep(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
     c.log.length = 0;
     const { arrived, said } = await handOver(c, C, c.password);
     const now = await chainKey(c, C);
@@ -786,7 +813,7 @@ await step(c, `the signing key is replaced on the other device again, so that th
     const now = await chainKey(d, C);
     const kept = await vaultKeys(c);
     check(String(now.seq) === "2" && kept.length === 1 && xOf(kept[0].id) !== xOf(now.key), `the chain has ${JSON.stringify(now.seq)}; the first browser's vault keeps ${JSON.stringify(kept)}`);
-    return `signing key #${now.seq} on the chain; the first browser's vault keeps #1`;
+    return `signing key #${now.seq} on the chain; the first browser's vault keeps #${numberOf(C, kept[0].id)}`;
 });
 
 // ONE CHECK OF THE STEP BELOW IS OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor
@@ -864,7 +891,7 @@ if (led)
     });
 else console.log(`NOT RUN done again, the transfer goes through, and the passkey is not asked for — depends on step ${passed} (#2905): the visitor was not led through the passkey`);
 
-await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
+await terminalStep(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signing key`, async () => {
     const { arrived, said } = await handOver(c, C, c.password);
     const now = await chainKey(c, C);
     check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
@@ -902,4 +929,4 @@ await step(a, "signing out of the browser removes every key the vault kept for i
 
 // (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
 // (And a step that was not run because the open check stands is said again here: the count above it is of the steps that were run.)
-await done(`accounts: ${A}, ${B}${led ? "" : "\nNOT RUN: 1 step, which depends on the open check (#2905)."}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
+await done(`accounts: ${A}, ${B}${led ? "" : "\nNOT RUN: 1 step, which depends on the open check (#2905)."}${TERMINAL ? "" : "\nNOT WALKED: 2 steps, which hand a key to a terminal (TERMINAL=0)."}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
