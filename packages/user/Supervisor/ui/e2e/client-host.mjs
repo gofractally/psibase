@@ -1382,6 +1382,45 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             });
 
             await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+                // THE NODE'S OWN RULE FOR A TOKEN GIVEN UP, PROBED BY THIS SCRIPT ITSELF (beside what the host meets,
+                // below): the shop's sign-in token from BEFORE its log-out, presented alone at a door that needs a
+                // sign-in, an app's plugin file (the shop's: the kind of door the host knocks at, and one that is
+                // there before the log-out). FOUR ANSWERS: that token before the log-out, 200 (it was a living
+                // one); after the log-out and the new sign-in: no token, 401 (the door does need a sign-in); THAT
+                // SAME TOKEN, 401 in the node's words; the new sign-in's token, 200.
+                // WHERE THE TOKEN IS TAKEN: the legacy key store puts the SAME string into its own record, which
+                // a frame states to the host, and into the session cookie of the app's host (Host plugin auth,
+                // `set_active_query_token`); this script reads that cookie of this browser.
+                // THE TOKEN'S VALUE IS NEVER SAID: it stays in two constants of this step; a check's words carry a
+                // status and, of a refusal, the node's own words, with the token taken out should it ever be in them.
+                const shopFile = `https://${SHOP}.${root}/client/client-plugin.wasm`;
+                const shopToken = async () => (await context.cookies(`https://${SHOP}.${root}/`)).find((c) => c.name === "__Host-SESSION")?.value || undefined;
+                const knock = async (token) => {
+                    const unsaid = (text) => (token ? text.split(token).join("(the token)") : text);
+                    // (A request context of its own: no cookie of this browser goes with it, as none goes with the host's.)
+                    const alone = await apiRequest.newContext();
+                    try {
+                        const reply = await alone.get(shopFile, { headers: token ? { Authorization: `Bearer ${token}` } : {}, maxRedirects: 0 });
+                        if (reply.status() === 200) return "200";
+                        // (The node's refusal is `{"error": <its words>}`: the words; any other body as it is.)
+                        const body = await reply.text();
+                        let words = body;
+                        try {
+                            const refusal = JSON.parse(body);
+                            if (typeof refusal?.error === "string") words = refusal.error;
+                        } catch {
+                            /* not JSON: said as it is */
+                        }
+                        return `${reply.status()} "${unsaid(words).slice(0, 80)}"`;
+                    } catch (e) {
+                        // (The first line alone: what follows it in a failure of this kind lists the request.)
+                        return `not reached (${unsaid(String(e?.message ?? e).split("\n")[0]).slice(0, 120)})`;
+                    } finally {
+                        await alone.dispose();
+                    }
+                };
+                const old = await shopToken();
+                const probe = { before: old ? await knock(old) : "not asked" };
                 // The wallet was logged out and entered again above. Now the shop: so the token the host
                 // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
                 await page.bringToFront();
@@ -1393,6 +1432,14 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 await enter(SHOP, HARNESS_PATH);
                 for (const tab of [walletTab, shopTab])
                     await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
+                const fresh = await shopToken();
+                const taken = !!old && !!fresh && old !== fresh;
+                if (taken) Object.assign(probe, { none: await knock(), old: await knock(old), fresh: await knock(fresh) });
+                const probed = taken
+                    ? `to this script at ${SHOP}'s plugin file, a token alone: the shop's token BEFORE its log-out ${probe.before}; after it and the new sign-in: no token ${probe.none}, THAT SAME TOKEN ${probe.old}, the new sign-in's token ${probe.fresh}`
+                    : `THE WALK COULD NOT TAKE the shop's sign-in token from its host's session cookie (before the log-out: ${old ? "taken" : "none there"}; after the new sign-in: ${!fresh ? "none there" : fresh === old ? "the same one as before" : "taken"})`;
+                const refusedInWords = (answer) => /^401 /.test(answer ?? "") && /sign-in required/.test(answer);
+                const probeHeld = taken && probe.before === "200" && refusedInWords(probe.none) && refusedInWords(probe.old) && probe.fresh === "200";
                 await putOnChain(OTHER);
                 await enter(OTHER, HARNESS_PATH);
                 // What the node answers from here on (its own log, where this script is told the chain's directory).
@@ -1415,7 +1462,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const answers = nodeLog
                     ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
                     : undefined;
-                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                // (The probe's answers first: a failed step's words are cut short.)
+                const said = `the node, ${probed}; ${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                // THE PROBE HELD: a token given up opens nothing at the node, and the same door opens to a living one.
+                expect(probeHeld, `A TOKEN GIVEN UP: ${taken ? "the node's four answers are not 200, then 401 and 401 in its own words, then 200" : "not probed"}. ${said}`);
                 for (const [who, list] of Object.entries(states))
                     expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
                 for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
