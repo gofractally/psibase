@@ -523,9 +523,12 @@ Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) 
 the other node's half, and those tests still form claims that name an account: they move
 with it. Of `auth-multi` the service is built; everything else of its package that forms
 or shows a member's key (its plugin, its terminal side, its pages, its query service) has
-NOT moved (below); its own tests in the tester are mended, compiled and not run. Not
-built: `verify-br1` (it has
-a C++ build only), the relay (below, with step 5), and every service in C++. (Names: the
+NOT moved (below); its own tests in the tester are mended, compiled and not run.
+WRITTEN IN C++ AND NOT BUILT OR RUN YET (the whole build is their first check):
+`verify-br1` (it has a C++ build only), the C++ builds of `verify-k1`, `verify-r1` and
+`verify-bls`, and the C++ callers that have a checker's account check something
+(below). Not built: the relay (below, with step 5), and every other move of a service
+in C++. (Names: the
 package `Credentials` is the account `credential`, and `AuthRecover` is the account
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.)
 
@@ -538,7 +541,9 @@ at the end ("Before it joins").
 **A checker returns `true`.** `verifySys(signedHash, claim, proof) -> bool`. A verify
 service returns `true` where it returned, and every refusal stays an abort with its text.
 Moved: `verify-k1`, `verify-r1`, `verify-bls`, `verify-384`, the Falcon and ML-DSA
-checkers. Not moved: `verify-br1` and the relay's `verify-rly`, which return nothing.
+checkers. Written to return `true` and not built or run yet: `verify-br1` and the C++
+builds of `verify-k1`, `verify-r1` and `verify-bls` (`verifySys`, and `verifyPop` of
+the last). Not moved: the relay's `verify-rly`, which returns nothing.
 `verify-bls` has two more actions. `verifyPop` (the proof that a key is held, asked by
 `producers`) returns `true` the same way. `verifyAgg` (a sum of keys) has no caller among
 the services and still accepts by returning; it moves with step 5.
@@ -551,8 +556,12 @@ reads the answer; `false` aborts it with `the claim's code did not accept the pr
 "it did not abort" is never taken for "it accepted". Built: `producers`, in both places
 where it has a checker's account check something: the proof of a candidate's key
 (`regCandidate`, `verifySys`) and the proof that a finality key is held (`regFinality`,
-`verifyPop`). Until `verify-br1` has moved, a candidate's key that names it cannot be
-proven on a chain of Rust services, and that is the refusal meant. Verify code that
+`verifyPop`). Written in C++ the same way and not built or run yet: the sign-in and the
+guest sign-in of the transaction service's query side, `x-signup`'s write of its list,
+`x-keys`' `askAs`, and the C++ build of `producers`; each still asks by account. Until
+the build of `verify-br1` that returns `true` has been built and run, a candidate's key
+that names it cannot be proven on a chain of Rust services, and that is the refusal
+meant. Verify code that
 calls verify code names the callee by the id of its code (3.2) and takes the claim only
 where the callee returned `true`.
 
@@ -1340,8 +1349,10 @@ the three readers of an id give the vector's bytes.
 BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests at the end
 (the ten of this text and one with a real checker); in the Rust library, the one function
 that asks and reads the answer (`checker_accepts`), with a stand-in service the node's
-tests run (test 12). NOT built: the node program written in C++ and the C++ library's function,
-which follow this text; the move of the services named under "Who moves to it". A
+tests run (test 12). NOT built: the node program written in C++, which follows this text
+(it refuses the flag's value with `Invalid call flags: 3`); the move of the services
+named under "Who moves to it". WRITTEN AND NOT BUILT OR RUN YET: the C++ service
+library's function (`checkerAccepts`) and its refusal of the value in every other call. A
 hard-fork addition: one more value of `call`'s `flags`. No new call of the node and no new
 byte of a transaction or a row.
 
