@@ -9761,6 +9761,81 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_n
     }
 }
 
+/// The account of [`counts_calls`] on a node that has it.
+fn counter() -> AccountNumber {
+    "x-count".parse().unwrap()
+}
+
+/// A SERVICE OF A NODE THAT COUNTS ITS CALLS, for a node's callbacks
+/// ([`Node::with_pre_check`]). It answers nothing. Each call leaves a row
+/// of the node's own `subjective` database:
+///
+/// * called by the method `refused`, the row `refusal` holds what the
+///   call was given (the last one);
+/// * called by any other method, the row `calls` is one byte longer, so
+///   it is as many bytes long as there were calls. (A put that writes
+///   only where there is no row answers the size of the row there is.)
+fn counts_calls() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "checkoutSubjective" (func $checkout))
+  (import "env" "commitSubjective" (func $commit (result i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 16) "calls")
+  (data (i32.const 32) "refusal")
+  ;; (what a call is given is placed in the second page)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param $at i32) (param $size i32)
+    (local $rows i32) (local $was i64)
+    (call $checkout)
+    (local.set $rows
+      (call $kvOpen (i32.const {subjective}) (i32.const 0) (i32.const 0) (i32.const 3)))
+    (if (i64.eq (local.get $method) (i64.const {refused}))
+      (then
+        (drop (call $kvPut (local.get $rows) (i32.const 32) (i32.const 7)
+          (local.get $at) (local.get $size) (i32.const 0))))
+      (else
+        (local.set $was (call $kvPut (local.get $rows) (i32.const 16) (i32.const 5)
+          (i32.const 1024) (i32.const 0) (i32.const 1)))
+        (if (i64.lt_s (local.get $was) (i64.const 0))
+          (then (local.set $was (i64.const 0))))
+        (drop (call $kvPut (local.get $rows) (i32.const 16) (i32.const 5)
+          (i32.const 1024)
+          (i32.add (i32.wrap_i64 (local.get $was)) (i32.const 1))
+          (i32.const 0)))))
+    (if (i32.eqz (call $commit)) (then unreachable))))"#,
+        subjective = psibase::DbId::Subjective as u32,
+        refused = MethodNumber::from("refused").value as i64,
+    ))
+    .unwrap()
+}
+
+/// The transaction that names [`counter`] as the service a node tells of
+/// a transaction it refused (the chain's row: every node of the chain has
+/// it, and a node without that service tells nobody).
+fn tells_of_refusals() -> SignedTransaction {
+    let told = psibase::NotifyRow {
+        type_: psibase::notify_type::REJECT_TRANSACTION,
+        actions: vec![Action {
+            service: counter(),
+            method: MethodNumber::from("refused"),
+            ..Default::default()
+        }],
+    };
+    claims_trx(
+        0,
+        0,
+        &[],
+        Some(native_put(
+            &psio::to_key(&told.key()),
+            &psio::to_pssz(&told),
+        )),
+    )
+}
+
 /// A NODE AS IT RUNS: a store and the fork database over it (`ForkDb`),
 /// the path every block a node makes or is given takes. Its chain's first
 /// block has the `transact` that runs the script a transaction holds
@@ -9799,6 +9874,65 @@ impl Node {
             db,
             _scratch: scratch,
         }
+    }
+
+    /// THIS NODE WITH A PRE-CHECK OF ITS OWN: [`counts_calls`] as a
+    /// service of the node (not of the chain), named by the node's row
+    /// as its `preverifyTransaction` callback, which
+    /// `BlockContext::call_preverify` asks for what a pre-check left of
+    /// a transaction's proofs. It answers that it left nothing, and
+    /// counts that it was asked ([`pre_checks`](Self::pre_checks)).
+    fn with_pre_check(self) -> Node {
+        use psibase::{CodeByHashRow, DbId, NotifyRow};
+        let by_hash = CodeByHashRow::of_module(&counts_calls(), 0, 0);
+        let code = CodeRow {
+            codeNum: counter(),
+            flags: CodeRow::IS_PRIVILEGED,
+            codeHash: by_hash.codeHash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        let asked = NotifyRow {
+            type_: psibase::notify_type::PREVERIFY_TRANSACTION,
+            actions: vec![Action {
+                service: counter(),
+                method: MethodNumber::from("precheck"),
+                ..Default::default()
+            }],
+        };
+        for (key, value) in [
+            (psio::to_key(&code.key()), psio::to_pssz(&code)),
+            (psio::to_key(&by_hash.key()), psio::to_pssz(&by_hash)),
+            (psio::to_key(&asked.key()), psio::to_pssz(&asked)),
+        ] {
+            self.system_context
+                .shared_database
+                .kv_put_subjective(self.db.writer(), DbId::NativeSubjective, &key, &value)
+                .unwrap();
+        }
+        self
+    }
+
+    /// A row [`counts_calls`] left on this node.
+    fn counted(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.system_context
+            .shared_database
+            .kv_get_subjective(self.db.writer(), psibase::DbId::Subjective, key)
+            .unwrap()
+    }
+
+    /// How many times this node's pre-check was asked.
+    fn pre_checks(&self) -> usize {
+        self.counted(b"calls").map_or(0, |row| row.len())
+    }
+
+    /// What the last transaction this node told [`counter`] it refused
+    /// was refused with ([`tells_of_refusals`]).
+    fn last_refusal(&self) -> Option<String> {
+        let told = self.counted(b"refusal")?;
+        let (_id, trace): (psibase::Checksum256, TransactionTrace) =
+            psio::from_pssz(&told).expect("an id and a trace");
+        Some(trace.error_text().expect("a refusal has its words"))
     }
 
     /// The `refBlockIndex` that names this node's head.
@@ -10273,6 +10407,135 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
         block.block.transactions[1].bytes(),
         good.transaction.bytes()
     );
+}
+
+/// THE NODE'S OWN PRE-CHECK IS ASKED ONLY OF A TRANSACTION THAT THE CHECKS
+/// BEFORE ANY RUN LET BY (4.3, "Where a node's pre-check is asked"), at
+/// the two doors that ask it: a block the node is given
+/// (`fork_db::validate_transaction_signatures`) and a producer's queue
+/// (`ForkDb::push_transaction`). A pre-check is a service of the node
+/// that is run for the transaction; nothing is run for a transaction
+/// that a count refuses, and what the pre-check does with a transaction
+/// is the node's own affair, which junk must not reach.
+///
+/// The node here has a pre-check that counts its calls
+/// ([`Node::with_pre_check`]). Of four transactions with a claim, each at
+/// both doors:
+///
+/// * one within the rules: the pre-check is asked ONCE (which says the
+///   count below can be other than 0), by the node that checks; a node
+///   that takes the producers' word asks none;
+/// * one that names a block not held (B0), one with a proof more than
+///   it has claims (B0a), one whose budget is under the setup of its
+///   claim (B2): the pre-check is asked NOT ONCE, and the transaction is
+///   refused in the words of that check. At the door of a block the
+///   words are the block's refusal; at the queue they are what the node
+///   tells of the transaction it did not take ([`tells_of_refusals`]),
+///   and the block made holds only the node's own transaction.
+#[test]
+fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
+    const SIZES: &str = "proofs and claims must have same size";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let burner_row = psibase::CodeByHashRow::of_module(&burner(), 0, 0);
+    let burner_id = id_number(&burner_row);
+    // The chain so far, as a producer with the pre-check made it: the
+    // first block, and one whose transactions store the checker's code
+    // and name the service told of refusals. (Neither has a proof: no
+    // pre-check was asked.)
+    let chain = |name: &str| -> (Node, Vec<psibase::SignedBlock>) {
+        let mut producer = Node::new(name).with_pre_check();
+        let first = producer.produce(Vec::new(), Vec::new());
+        let stores = claims_trx(
+            0,
+            0,
+            &[],
+            Some(native_put(
+                &psio::to_key(&burner_row.key()),
+                &psio::to_pssz(&burner_row),
+            )),
+        );
+        let second = producer.produce(vec![stores, tells_of_refusals()], Vec::new());
+        assert_eq!(second.block.transactions.len(), 1 + 2);
+        assert_eq!((producer.pre_checks(), producer.last_refusal()), (0, None));
+        (producer, vec![first, second])
+    };
+    let follower = |name: &str, blocks: &[psibase::SignedBlock], trusts: bool| -> Node {
+        let mut node = Node::new(name).with_pre_check();
+        if trusts {
+            node.system_context.trust_producers_for_transaction_proofs();
+        }
+        for block in blocks {
+            assert_eq!(node.given(block), (None, 0), "{name}");
+        }
+        assert_eq!(node.pre_checks(), 0, "{name}");
+        node
+    };
+    type Made<'a> = &'a dyn Fn(&Node) -> SignedTransaction;
+    let within =
+        |on: &Node| claims_trx(on.head_slot(), one, &[burns(burner_id, BURNER_FIXED)], None);
+    let cases: [(&str, Made, Option<&str>); 4] = [
+        ("within", &within, None),
+        // B0 (a slot of the record of recent blocks that holds none)
+        (
+            "no-block",
+            &|_| claims_trx(100, one, &[burns(burner_id, BURNER_FIXED)], None),
+            Some(NAMES_NO_BLOCK),
+        ),
+        // B0a
+        (
+            "count",
+            &|on| {
+                let mut trx = within(on);
+                trx.proofs.push(b"one more".to_vec());
+                trx
+            },
+            Some(SIZES),
+        ),
+        // B2
+        (
+            "under",
+            &|on| claims_trx(on.head_slot(), 0, &[burns(burner_id, BURNER_FIXED)], None),
+            Some(UNDER_SETUP),
+        ),
+    ];
+    let asked = |refusal: Option<&str>| usize::from(refusal.is_none());
+
+    // THE DOOR OF A BLOCK: a block with the transaction, run unchecked by
+    // its producer, given to a node that checks
+    for (name, made, refusal) in cases {
+        let (mut producer, blocks) = chain(&format!("pre-check-{name}-made"));
+        let trx = made(&producer);
+        let block = producer.produce(Vec::new(), vec![trx]);
+        assert_eq!(block.block.transactions.len(), 1 + 1, "{name}");
+        let mut node = follower(&format!("pre-check-{name}-checks"), &blocks, false);
+        let (answer, _runs) = node.given(&block);
+        assert_eq!(answer.as_deref(), refusal, "{name}");
+        assert_eq!(node.pre_checks(), asked(refusal), "{name}: a block given");
+        if refusal.is_none() {
+            let mut node = follower(&format!("pre-check-{name}-trusts"), &blocks, true);
+            assert_eq!(node.given(&block), (None, 0), "{name}");
+            assert_eq!(node.pre_checks(), 0, "{name}: a block given, on trust");
+        }
+    }
+
+    // THE PRODUCER'S QUEUE: each in a block of its own, the one within
+    // the rules first (so that a refusal told is that of the transaction)
+    let (mut producer, _) = chain("pre-check-queue");
+    for (name, made, refusal) in cases {
+        let before = producer.pre_checks();
+        let trx = made(&producer);
+        let block = producer.produce(vec![trx], Vec::new());
+        assert_eq!(block.block.transactions.len(), 1 + asked(refusal), "{name}");
+        assert_eq!(producer.last_refusal().as_deref(), refusal, "{name}");
+        assert_eq!(
+            producer.pre_checks() - before,
+            asked(refusal),
+            "{name}: from the queue"
+        );
+    }
 }
 
 /// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
