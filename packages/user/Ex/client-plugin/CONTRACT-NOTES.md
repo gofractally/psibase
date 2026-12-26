@@ -366,9 +366,14 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   - THE ONE QUESTION: the button "Send without asking" (`allow_auto`, at
     its press and nowhere else: not as the page is drawn, not by an
     effect). It stands only while the switch is off: in the stop form,
-    beside what the stop will do; and over the open orders where a row
-    asks BECAUSE of the switch (an order with a time, a waiting stop of
-    this device). Not with the switch on, where an order of an older
+    beside what the stop will do; BESIDE AN ORDER'S TIME in the Spot form
+    and the Margin form, where the form says "asks at <time>" (`#exp-allow`:
+    who sets a time expects the order cancelled at it, and the one press
+    that makes it so stands where they read that it is not; not before a
+    time is chosen); and over the open orders where a row asks BECAUSE of
+    the switch (an order with a time, a waiting stop of this device). NOT
+    in the sheet of an open order's time: the list under the sheet has the
+    button once the time is set. Not with the switch on, where an order of an older
     record without permission asks: the question would change nothing for
     it. Allowed: the plugin says the switch on and the button is drawn no
     more (what was due went in that call, by the plugin; the page sends
@@ -397,15 +402,30 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     another device"; "Sent", "Done" and "Failed" as before.
   - BEHIND DETAILS the page says of an order's time, and of a stop where
     stops are on, that the app does it "while Exchange is open on this
-    device and "Background transactions" is on for it in Home".
+    device and "Background transactions" is on for it in Settings › Apps
+    (off, its row asks then)".
+  - ONE NAME FOR THE PLACE where the person changes the switch, wherever
+    the page speaks of it: "Settings › Apps"
+    (`ui/src/lib/failure.ts::SETTINGS_APPS`). The line under the button
+    ("Change in Settings › Apps"), the lines behind Details, and the
+    message of a press the host blocked ("Blocked. Allow it in Settings ›
+    Apps") are made from that one constant.
   - THE MOCK (`ui/src/hooks-dummy.ts`, `hooks-mock.ts`): `?stops=on` (the
     flag alone; with `?flags=network`, a network's flags and this one);
     `?background=off` (the switch is off as the page is drawn, and at the
     one question the played person allows) or `=no` (they say no, every
-    time); `Dummy.switched(on)` plays a change made in the host's settings.
+    time); `Dummy.switched(on)` plays a change made in the host's settings;
+    `?elsewhere=on` (with stops on: one stop more, that waits on another
+    device of the person's; as the plugin has it, it is told as that
+    device's and as not watched here whatever this device's switch says,
+    nothing of it is sent here past its price, and it is not cancelled
+    here).
   TESTS (`ui/src/app.test.tsx`: the describe "the Spot stop by its own
-  flag, and the person's switch for what is sent without asking", and the
-  three tests of an order's time and its sheet; `ui/src/hooks-dummy.test.ts`;
+  flag, and the person's switch for what is sent without asking", in it the
+  two tests of the button beside an order's time, one for each form, and
+  the test of its press allowed and answered no; and the three tests of an
+  order's time and its sheet; `ui/src/hooks-dummy.test.ts`, in it "a stop
+  that waits on another device ..."; `ui/src/lib/failure.test.ts`;
   `ui/src/hooks-live.test.ts`, "the one question ..."; the terminal's
   `a_stop_that_will_ask_says_waiting_and_not_armed`). Each assertion was
   shown red at its own line by a planted fault, and the fault put back.

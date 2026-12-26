@@ -228,7 +228,8 @@ describe("the page", () => {
         const asks = (text: string | null | undefined) => [/^asks at \D*\d/.test(text ?? ""), (text ?? "").includes("while")];
         expect(asks(when().textContent)).toEqual([true, false]);
         await act(async () => when().click());
-        expect(asks(doc.querySelector("#e-does")?.textContent)).toEqual([true, false]);
+        // (the one question's button is not in the sheet: the list under it has it once the time is set)
+        expect([...asks(doc.querySelector("#e-does")?.textContent), doc.querySelectorAll("#dlg [data-allow]").length]).toEqual([true, false, 0]);
         await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
         expect(set.mock.calls.map((call) => call[2])).toEqual([true]);
@@ -2418,7 +2419,7 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect(read).toEqual([
             [["The wallet's question was not answered", "calm", closed], "The wallet's question was not answered", false],
             [["The wallet was asking something else. Try again", "calm", closed], "The wallet was asking something else. Try again", false],
-            [["Blocked. Allow it in Home's Settings › Apps", "calm", closed], "Blocked. Allow it in Home's Settings › Apps", false],
+            [["Blocked. Allow it in Settings › Apps", "calm", closed], "Blocked. Allow it in Settings › Apps", false],
             [["The wallet's question could not be shown", "calm", closed], "The wallet's question could not be shown", false],
         ]);
     });
@@ -3027,7 +3028,8 @@ describe("the Spot stop by its own flag, and the person's switch for what is sen
     });
 
     it("behind Details the page says of an order's time, and of a stop where stops are on, that this app does it while Exchange is open on this device and the host's switch is on for it", async () => {
-        const LIMIT = 'while Exchange is open on this device and "Background transactions" is on for it in Home';
+        // (the place is named as the line under "Send without asking" names it: one name for one place on the whole page)
+        const LIMIT = 'while Exchange is open on this device and "Background transactions" is on for it in Settings › Apps (off, ';
         /** Of the Details' lines that begin so: whether each says that limit. */
         const about = (doc: Document, start: string) => (said(doc, "#detailtext") ?? "").split("\n").filter((line) => line.startsWith(start)).map((line) => line.includes(LIMIT)); // prettier-ignore
         let doc = await page(LIVE);
@@ -3088,6 +3090,47 @@ describe("the Spot stop by its own flag, and the person's switch for what is sen
         const MARGIN = "margin=long&form=margin&type=limit&" + LIVE;
         expect(await note(MARGIN)).toEqual([true, false, true]);
         expect(await note(MARGIN + "&background=off")).toEqual([false, true, false]);
+    });
+
+    // THE ONE QUESTION'S BUTTON BESIDE AN ORDER'S TIME, in the form: who sets a time expects the order cancelled at it;
+    // where the form says it will ask instead, the press that changes that stands beside it, as in the stop form.
+    /** The button where it stands beside an order's time in the form that is open, and the line under it where there is one. */
+    const besideTime = (doc: Document) => [...doc.querySelectorAll("#exp-allow .allow > *")].map((e) => e.textContent);
+    /** A time an hour on is chosen in the limit form that is open. */
+    const anHourOn = async (doc: Document) => {
+        await fold(doc);
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "3600";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+    };
+    for (const [name, form] of [["Spot", LIVE], ["Margin", "margin=long&form=margin&type=limit&" + LIVE]]) { // prettier-ignore
+        it(`in the ${name} form "Send without asking" stands beside an order's time that asks: with the switch off and a time chosen, not before a time is chosen, and not with the switch on`, async () => {
+            let doc = await page(form + "&background=off");
+            const before = besideTime(doc);
+            await anHourOn(doc);
+            expect([before, besideTime(doc), said(doc, "#exp-does")?.slice(0, 7)]).toEqual([[], ["Send without asking"], "asks at"]);
+            await act(async () => root?.unmount());
+            doc = await page(form);
+            await anHourOn(doc);
+            expect([besideTime(doc), said(doc, "#exp-does")?.slice(0, 10)]).toEqual([[], "cancels at"]);
+        });
+    }
+
+    it("pressed beside an order's time and allowed, the form says the order is cancelled then and the button is gone from beside it; answered no, it stays there with where the switch is changed under it, and the form still says the order asks", async () => {
+        let doc = await page(LIVE + "&background=off"), asked = vi.spyOn(mockOf(), "allow_auto"); // prettier-ignore
+        await anHourOn(doc);
+        await press(doc, "#exp-allow [data-allow]");
+        await until(() => asked.mock.calls.length === 1 && !!said(doc, "#exp-does")?.startsWith("cancels at"));
+        expect([besideTime(doc), said(doc, "#exp-does")?.endsWith(" while Exchange is open on this device")]).toEqual([[], true]);
+        await act(async () => root?.unmount());
+        doc = await page(LIVE + "&background=no");
+        asked = vi.spyOn(mockOf(), "allow_auto");
+        await anHourOn(doc);
+        await press(doc, "#exp-allow [data-allow]");
+        await until(() => !!doc.querySelector("#acct [data-allow-where]"));
+        expect([asked.mock.calls.length, besideTime(doc), said(doc, "#exp-does")?.slice(0, 7)]).toEqual([1, ["Send without asking", "Change in Settings › Apps"], "asks at"]);
     });
 
     it('over the open orders "Send without asking" stands only where a row asks BECAUSE the switch is off: not with the switch on, though an order there asks by its own record; and with the switch off only while an order has a time or a stop waits', async () => {

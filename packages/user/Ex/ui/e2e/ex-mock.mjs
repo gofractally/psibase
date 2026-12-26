@@ -1482,8 +1482,8 @@ async function failures(context, narrow, tag) {
     await w.goes("0.01 BTC at 60,000");
     await play(ASKED, "blocked");
     await w.press("#go");
-    await w.toast("Blocked. Allow it in Home's Settings › Apps");
-    await w.until("the form says Blocked", async () => (await w.count("#msg .said")) === 1 && (await w.text("#msg .said")) === "Blocked. Allow it in Home's Settings › Apps");
+    await w.toast("Blocked. Allow it in Settings › Apps");
+    await w.until("the form says Blocked", async () => (await w.count("#msg .said")) === 1 && (await w.text("#msg .said")) === "Blocked. Allow it in Settings › Apps");
     await unseen("the order form");
     ok((await calm("#msg")) && (await w.value("#amount")) === "0.01" && !(await page.locator("#go").isDisabled()), "the form after a blocked question: not calm, or the amount gone, or the button off");
     await w.targets("the form after a press that failed");

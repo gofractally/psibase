@@ -28,14 +28,21 @@ export function kindOf(refused: string): { kind: Kind; text: string } {
 import type { PoolEntry, Quote, Undecided } from "../hooks";
 
 /**
+ * THE ONE NAME, ON THE WHOLE PAGE, OF THE PLACE WHERE THE PERSON CHANGES WHAT THIS APP MAY DO (the host's settings,
+ * under Apps): its questions blocked or allowed, and what it sends without asking. Plain words wherever they stand: the
+ * page has no address of the host's to open.
+ */
+export const SETTINGS_APPS = "Settings › Apps";
+
+/**
  * HOW THE WALLET'S QUESTION ENDED WITHOUT AN ANSWER, where Home says it (`hooks.ts`, a receipt's `undecided`): the
- * person closed it; another question was up; the person has blocked this app's questions (which Home's Settings,
+ * person closed it; another question was up; the person has blocked this app's questions (which the host's settings,
  * under Apps, undo); it could not be shown.
  */
 const UNDECIDED: Record<Undecided, string> = {
     closed: "Not approved",
     busy: "The wallet was asking something else. Try again",
-    blocked: "Blocked. Allow it in Home's Settings › Apps",
+    blocked: `Blocked. Allow it in ${SETTINGS_APPS}`,
     "cannot-show": "The wallet's question could not be shown",
 };
 /** The words for a question that ended undecided. How it ended not said: one plain line, and nothing of the text that came. */

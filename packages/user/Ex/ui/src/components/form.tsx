@@ -1033,7 +1033,10 @@ export function OrderForm(props: {
                 {/* what the app does later with no press, or that it asks then: by the person's switch (`timeSays`, `stopSays`) */}
                 {timeSays && <div className="note" id="exp-does">{timeSays.says}{timeSays.whileOpen && <> {timeSays.whileOpen}</>}</div>}
                 {stopSays && <div className="note" id="stop-does">{stopSays.says}{stopSays.whileOpen && <> {stopSays.whileOpen}</>}</div>}
-                {/* THE ONE QUESTION, beside what the stop will do, while the switch is off: put at this button's press alone */}
+                {/* THE ONE QUESTION, beside what the stop will do, while the switch is off: put at this button's press alone.
+                    AND BESIDE AN ORDER'S TIME, where the form says the order will ask then: who sets a time expects the
+                    order cancelled at it, and the one press that makes it so stands where they read that it is not. */}
+                {timeSays && page.sends === false && <div className="note" id="exp-allow"><Allow /></div>}
                 {type === "stop" && page.sends === false && <div className="note" id="stop-allow"><Allow /></div>}
                 <div id="r-avail"><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{fillsSays}</b></div>}

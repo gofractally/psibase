@@ -37,7 +37,7 @@ describe("how a failure is said", () => {
         expect(said(ASKED)).toEqual({ text: "The wallet's question was not answered", calm: true, raw: ASKED });
         expect(said(ASKED, null).text).toBe("The wallet's question was not answered");
         const each = (["closed", "busy", "blocked", "cannot-show"] as const).map((how) => said(ASKED, how));
-        expect(each.map((s) => s.text)).toEqual(["Not approved", "The wallet was asking something else. Try again", "Blocked. Allow it in Home's Settings › Apps", "The wallet's question could not be shown"]);
+        expect(each.map((s) => s.text)).toEqual(["Not approved", "The wallet was asking something else. Try again", "Blocked. Allow it in Settings › Apps", "The wallet's question could not be shown"]);
         expect(each.every((s) => s.calm && s.raw === ASKED)).toBe(true);
         // (how it ended is Home's word about the wallet's question: it changes nothing of another kind)
         expect(said("host: no network", "blocked").text).toBe("Could not be sent");

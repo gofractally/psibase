@@ -47,7 +47,7 @@ import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive, useNarrow, useShort } from "../lib/use";
 import { type Asked, CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
-import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
+import { Allow, Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, outsideSays, useFoldInRow, useGridPrice, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
@@ -1033,6 +1033,8 @@ export function MarginForm(props: {
             )}
             <div className="sum" id="mlines" ref={lines}>
                 {timeSays && <div className="note" id="exp-does">{timeSays.says}{timeSays.whileOpen && <> {timeSays.whileOpen}</>}</div>}
+                {/* THE ONE QUESTION, beside an order's time that will ask (the switch is off): as in the Spot form */}
+                {timeSays && page.sends === false && <div className="note" id="exp-allow"><Allow /></div>}
                 {type === "stop" && parsed && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(parsed.limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 {type !== "stop" && (
                     <>

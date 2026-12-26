@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, Stop, StopState, TokenId, TokenInfo } from "./hooks";
-import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
+import { NOT_READ, SETTINGS_APPS, type Said, failureSaid, unreadSaid } from "./lib/failure";
 import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -246,11 +246,13 @@ export const CANCEL_ON_ITS_DEVICE = "Cancel it on the device that placed it";
 /**
  * THE ONE QUESTION'S BUTTON, which stands only while the person's switch is off (`Page.sends` false), where a form or
  * a row says that something asks because of it. Pressed, the host puts its own question (`Page.allow`). After a
- * question answered no the button stays, and under it stands where the switch is changed, in the host's own name for
- * the place: plain words, for this page has no address of the host's to open.
+ * question answered no the button stays, and under it stands where the switch is changed, in the page's one name for
+ * the place (`SETTINGS_APPS`): plain words, for this page has no address of the host's to open. `SWITCH_ON_FOR_IT`:
+ * the switch by its own name and that place, as Details says the limit of what the app does by itself.
  */
 export const SEND_WITHOUT_ASKING = "Send without asking";
-export const CHANGE_IN_SETTINGS = "Change in Settings › Apps";
+export const CHANGE_IN_SETTINGS = `Change in ${SETTINGS_APPS}`;
+export const SWITCH_ON_FOR_IT = `"Background transactions" is on for it in ${SETTINGS_APPS}`;
 /** An order's time, on its row and in the form before it is placed: the app cancels it then, or asks then. Which, is the person's switch's to say. */
 export function expiryWords(auto: AutoState, at: string): { says: string; whileOpen: string | null } {
     if (auto === "NONE") return { says: "Until cancelled", whileOpen: null };
