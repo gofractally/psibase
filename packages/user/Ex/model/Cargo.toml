@@ -1,0 +1,24 @@
+[package]
+name = "ex-model"
+version = "0.29.0"
+edition = "2021"
+publish = false
+description = "The exchange `ex`, stage 1: the pure model of its rules, and the reader, runner and writer of the shared test vectors"
+
+# Not a member of packages/user (listed in its `exclude`): the model depends on
+# no chain crate. It declares no workspace of its own, because member crates
+# (the plugin, the mock backends) depend on it by path and cargo allows one root.
+
+[features]
+default = ["vectors"]
+# The vector files (JSON) and the scripts that make them. Without it the
+# library has no dependency at all (a plugin compiles the arithmetic in).
+vectors = ["dep:serde_json"]
+
+[dependencies]
+serde_json = { version = "=1.0.145", features = ["preserve_order"], optional = true }
+
+[[bin]]
+name = "ex-vec"
+path = "src/bin/ex_vec.rs"
+required-features = ["vectors"]

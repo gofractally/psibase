@@ -2258,6 +2258,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psio",
@@ -2346,6 +2347,7 @@ dependencies = [
  "async-graphql",
  "base16ct",
  "bitflags 2.13.2",
+ "brotli-decompressor",
  "chrono",
  "cipher",
  "crypto-common",
@@ -2390,8 +2392,17 @@ dependencies = [
  "syn 1.0.109",
  "syn 2.0.119",
  "typenum",
+ "wasm-encoder",
  "wasmparser",
  "zeroize",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
 ]
 
 [[package]]
@@ -3777,6 +3788,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-encoder"
+version = "0.215.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fb56df3e06b8e6b77e37d2969a50ba51281029a9aeb3855e76b7f49b6418847"
+dependencies = [
+ "leb128",
+ "wasmparser",
 ]
 
 [[package]]

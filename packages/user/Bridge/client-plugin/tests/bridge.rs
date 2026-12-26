@@ -1525,6 +1525,7 @@ impl Host {
             psio::to_pssz(&Applied {
                 id: format!("{:064x}", self.applied.len()),
                 block: None,
+                answers: None,
             }),
         )
     }
@@ -4887,7 +4888,7 @@ fn a_typed_token_is_read_whole_up_to_the_longest_label_and_longer_text_is_no_tok
     assert_eq!(tokens_core::name::MAX_LABEL, 47);
     let mut host = Host::start();
     host.tokens.push(token(20, longest, true, true));
-    let mut about = |host: &mut Host, token: &str| -> About {
+    let about = |host: &mut Host, token: &str| -> About {
         psio::from_pssz(
             &host
                 .view("about", psio::to_pssz(&(token.to_string(),)))

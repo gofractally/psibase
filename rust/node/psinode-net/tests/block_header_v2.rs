@@ -109,11 +109,9 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         term: if first { 0 } else { 3 },
         commitNum: if first { 0 } else { 5 },
         consensusState: sha256(b"psibase header v2 vector consensus"),
-        // (of a block without transactions: doc/consensus/block-sections.md, section 2)
-        trxHash: {
-            let empty = sha256(b"");
-            sha256(&[empty, empty].concat())
-        },
+        // (of a block without transactions: no root, and the hash of no
+        // proofs; doc/consensus/block-sections.md, section 2)
+        trxHash: sha256(&sha256(b"")),
         eventMerkleRoot: [0; 32],
         newConsensus: consensus.then(new_consensus),
         authCode: code.then(auth_code),

@@ -1,3 +1,5 @@
+use psibase_plugin_workspace_hack as _;
+
 #[allow(warnings)]
 mod bindings;
 use bindings::*;
@@ -630,7 +632,14 @@ impl PrivateApi for PackagesPlugin {
                         .unwrap();
                 assert!(data.vmType == 0);
                 assert!(data.vmVersion == 0);
-                SetCode::stage_service_code(&data.service.to_string(), data.id, &data.code)
+                // The staged code is the stream the package tool made,
+                // with the size it stated for it: handed on as they are.
+                SetCode::stage_service_code(
+                    &data.service.to_string(),
+                    data.id,
+                    data.inflatedSize,
+                    &data.code,
+                )
             } else if action.service == FilesService::SERVICE
                 && action.method == method!("putChunks")
                 && action.sender == user

@@ -11,19 +11,28 @@ const part = (text: string) => Buffer.from(text).toString("base64url");
 const jwt = (claims: unknown) => `${part('{"typ":"JWT"}')}.${part(JSON.stringify(claims))}.c2ln`;
 
 /** The vault's frame under this one: an account arrived for the app, with its sign-in; its keys are under this app's pages. */
-const vault = vi.hoisted(() => ({ asked: [] as { op: string; app: string }[] }));
+/** (`apart`: the browser keeps the vault's frame apart from the vault's own pages, and the frame says so.) */
+const vault = vi.hoisted(() => ({ asked: [] as { op: string; app: string }[], apart: false }));
+/** When the vault's frame says the account's keys were placed for the app. */
+const PLACED = vi.hoisted(() => 1797774710212);
 vi.mock("./vault-client", () => ({
     vaultRequest: async (_service: string, _account: string, request: { op: string; app: string }) => {
         vault.asked.push(request);
         if (request.op === "ks/arrived") return { ok: true, value: { account: "alice", login: part("the sign-in the vault's page signed") } };
-        if (request.op === "ks/held") return { ok: true, value: { partition: false, accounts: ["alice"] } };
+        if (request.op === "ks/held") return { ok: true, value: { partition: vault.apart, accounts: ["alice"], at: PLACED } };
         return { ok: false, code: "unavailable" };
     },
 }));
-/** The plugins, told who the app is entered as. */
+/** The plugins, told who the app is entered as; and what went with each telling (`handed`: the vault's frame's answer, for the note of what was taken up). */
 const entered = vi.hoisted(() => [] as [string, string][]);
+const handed = vi.hoisted(() => [] as unknown[]);
 vi.mock("./legacy-start", () => ({
-    startLegacySupervisor: async () => ({ arrivedAs: async (origin: string, account: string) => void entered.push([origin, account]) }),
+    startLegacySupervisor: async () => ({
+        arrivedAs: async (origin: string, account: string, held?: unknown) => {
+            entered.push([origin, account]);
+            handed.push(held);
+        },
+    }),
 }));
 
 /** The node: the session it answers the sign-in with, and every request it was sent. */
@@ -66,9 +75,39 @@ beforeEach(() => {
     window.localStorage.clear();
     node.seen.length = 0;
     vault.asked.length = 0;
+    vault.apart = false;
     entered.length = 0;
+    handed.length = 0;
 });
 afterEach(() => vi.useRealTimers());
+
+describe("WHOSE STORAGE THE ARRIVING FRAME SEES, by the word of the vault's frame beside it (signed-mark.ts `vaultSaid`; gofractally/psibase#3190)", () => {
+    const MARK = "psibase.own-page.v1";
+    it("the vault's frame is NOT kept apart: this frame's storage is the sign-in pages' own, and it leaves the mark that says so", async () => {
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        expect((await finish("shared")).type).toBe("arrive/done");
+        expect(vault.asked.map((asked) => asked.op)).toContain("ks/held");
+        expect(window.localStorage.getItem(MARK)).not.toBeNull();
+    });
+    it("the vault's frame IS kept apart: no mark is left, and the plugins are told who arrived all the same", async () => {
+        vault.apart = true;
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        await finish("apart");
+        expect(vault.asked.map((asked) => asked.op)).toContain("ks/held");
+        expect(entered).toEqual([[APP_ORIGIN, "alice"]]);
+        expect(window.localStorage.getItem(MARK)).toBeNull();
+    });
+    it("WHAT THE VAULT'S FRAME ANSWERED GOES WITH THE TELLING, as it came: the plugins' side notes the arrival as this storage's taking up from it (supervisor.ts `arrivedAs`)", async () => {
+        vault.apart = true;
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        await finish("apart, handed");
+        expect(handed).toEqual([{ partition: true, accounts: ["alice"], at: PLACED }]);
+        // (Where it is not kept apart its word is handed on all the same: the other side reads it, and notes nothing there.)
+        vault.apart = false;
+        await finish("shared, handed");
+        expect(handed[1]).toEqual({ partition: false, accounts: ["alice"], at: PLACED });
+    });
+});
 
 describe("AN ARRIVING ACCOUNT'S SESSION: the app host's cookie is set for as long as the token has left", () => {
     it("the node is asked to keep the session for exactly the seconds the token has left: an hour, a minute and a half, a quarter of a year, one second", async () => {

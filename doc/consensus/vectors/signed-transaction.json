@@ -1,0 +1,1100 @@
+{
+ "about": "gofractally/psibase#3275, change 3 (design: #3274): the transaction's header, its id, what a key signs, and the block one byte names. Bytes are lower-case hex; 64-bit integers are decimal text. The block ids are made up by the generator (doc/consensus/vectors/claim_vectors.py).",
+ "tag": "psibase:transaction:v1",
+ "rule": [
+  "id = SHA-256(transaction)",
+  "signedHash = SHA-256(tag | blockId | id): 22 + 32 + 32 = 86 bytes",
+  "refBlockIndex under 128 names the newest block whose number has those low 7 bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has those low 7 bits; the first block of a chain is 2, and it stands for the multiple 0 until block 1,048,576 takes that slot; a slot never written names nothing"
+ ],
+ "header": [
+  {
+   "expiration": "0",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00000000000000000000000000"
+  },
+  {
+   "expiration": "1",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "01000000000000000000000000"
+  },
+  {
+   "expiration": "4294967295",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "ffffffff000000000000000000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00f15365000000000000000000"
+  },
+  {
+   "expiration": "-9223372036854775808",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00000000000000800000000000"
+  },
+  {
+   "expiration": "9223372036854775807",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "ffffffffffffff7f0000000000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 1,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000100070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 2,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000200070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 3,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000300070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000000020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 2,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000020020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 127,
+   "claimBudget": 8192,
+   "packed": "00f153650000000000007f0020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 128,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000800020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 255,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000ff0020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 0,
+   "packed": "00f15365000000000000070000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 1,
+   "packed": "00f15365000000000000070100"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 8191,
+   "packed": "00f1536500000000000007ff1f"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 35243,
+   "packed": "00f1536500000000000007ab89"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 65535,
+   "packed": "00f1536500000000000007ffff"
+  }
+ ],
+ "signingHead": [
+  {
+   "name": "the newest final block is named",
+   "headNum": 390,
+   "headTime": "1800000000",
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "refBlockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "isFinal": true,
+   "claimGasLimit": "4294967296",
+   "claimGasSetup": "100000",
+   "packed": "428601000000d2496b000000000383010000000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9010000000001000000a086010000000000"
+  },
+  {
+   "name": "the head names itself",
+   "headNum": 387,
+   "headTime": "1800000000",
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "refBlockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "isFinal": false,
+   "claimGasLimit": "4294967296",
+   "claimGasSetup": "100000",
+   "packed": "428301000000d2496b000000000383010000000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9000000000001000000a086010000000000"
+  }
+ ],
+ "headNamed": [
+  {
+   "name": "3 blocks past the final block: it is named",
+   "headNum": 390,
+   "finalNum": 387,
+   "heldFrom": 2,
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "isFinal": true
+  },
+  {
+   "name": "1 block past",
+   "headNum": 388,
+   "finalNum": 387,
+   "heldFrom": 2,
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "isFinal": true
+  },
+  {
+   "name": "127 past: the last head whose record holds it",
+   "headNum": 514,
+   "finalNum": 387,
+   "heldFrom": 2,
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "isFinal": true
+  },
+  {
+   "name": "128 past: its slot holds the head, which is named",
+   "headNum": 515,
+   "finalNum": 387,
+   "heldFrom": 2,
+   "refBlockIndex": 3,
+   "refBlockNum": 515,
+   "isFinal": false
+  },
+  {
+   "name": "190 past",
+   "headNum": 390,
+   "finalNum": 200,
+   "heldFrom": 2,
+   "refBlockIndex": 6,
+   "refBlockNum": 390,
+   "isFinal": false
+  },
+  {
+   "name": "the head is final: it names itself, and is final",
+   "headNum": 390,
+   "finalNum": 390,
+   "heldFrom": 2,
+   "refBlockIndex": 6,
+   "refBlockNum": 390,
+   "isFinal": true
+  },
+  {
+   "name": "the record does not hold the final block: the head",
+   "headNum": 390,
+   "finalNum": 387,
+   "heldFrom": 388,
+   "refBlockIndex": 6,
+   "refBlockNum": 390,
+   "isFinal": false
+  },
+  {
+   "name": "no block is final yet (1)",
+   "headNum": 5,
+   "finalNum": 1,
+   "heldFrom": 2,
+   "refBlockIndex": 5,
+   "refBlockNum": 5,
+   "isFinal": false
+  },
+  {
+   "name": "no block is final yet (0)",
+   "headNum": 5,
+   "finalNum": 0,
+   "heldFrom": 2,
+   "refBlockIndex": 5,
+   "refBlockNum": 5,
+   "isFinal": false
+  },
+  {
+   "name": "the first block is final",
+   "headNum": 5,
+   "finalNum": 2,
+   "heldFrom": 2,
+   "refBlockIndex": 2,
+   "refBlockNum": 2,
+   "isFinal": true
+  },
+  {
+   "name": "the first block is the head and final",
+   "headNum": 2,
+   "finalNum": 2,
+   "heldFrom": 2,
+   "refBlockIndex": 2,
+   "refBlockNum": 2,
+   "isFinal": true
+  },
+  {
+   "name": "the first block is the head, nothing final",
+   "headNum": 2,
+   "finalNum": 0,
+   "heldFrom": 2,
+   "refBlockIndex": 2,
+   "refBlockNum": 2,
+   "isFinal": false
+  },
+  {
+   "name": "past a multiple of 8,192: the short slot is the one read",
+   "headNum": 8195,
+   "finalNum": 8192,
+   "heldFrom": 2,
+   "refBlockIndex": 0,
+   "refBlockNum": 8192,
+   "isFinal": true
+  },
+  {
+   "name": "a final number above the head is no final block",
+   "headNum": 390,
+   "finalNum": 391,
+   "heldFrom": 2,
+   "refBlockIndex": 6,
+   "refBlockNum": 390,
+   "isFinal": false
+  }
+ ],
+ "loginData": [
+  {
+   "rootHost": "psibase.io",
+   "nonce": 16909060,
+   "method": "000000801be8b212",
+   "packed": "080000000800000004030201707369626173652e696f"
+  },
+  {
+   "rootHost": "psibase.io",
+   "nonce": 0,
+   "method": "000000801be8b212",
+   "packed": "080000000800000000000000707369626173652e696f"
+  },
+  {
+   "rootHost": "",
+   "nonce": 7,
+   "method": "000000801be8b212",
+   "packed": "080000000800000007000000"
+  },
+  {
+   "rootHost": "m\u00fcnchen.example",
+   "nonce": 4294967295,
+   "method": "000000801be8b212",
+   "packed": "0800000008000000ffffffff6dc3bc6e6368656e2e6578616d706c65"
+  }
+ ],
+ "transactions": [
+  {
+   "name": "one action, one claim, a recent block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "signedHash": "410089b6751d5402f9d0357e878bfe2cca18833349cc4a11571602604e34e081"
+  },
+  {
+   "name": "the same transaction on a fork with another block 387",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "namedBlock": 387,
+   "blockId": "00000183c7708199814088c6d3c1923e7fdabc68cc5d32238006c446a8ad16ba",
+   "preimage": "707369626173653a7472616e73616374696f6e3a763100000183c7708199814088c6d3c1923e7fdabc68cc5d32238006c446a8ad16ba460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "signedHash": "51083d4c4e777a7ab43c49acaf43ec4b584b054e96afc37e7587cdbd875e32d2",
+   "note": "the id is the same; what a key signs is not"
+  },
+  {
+   "name": "sequenced, an old block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 2,
+    "refBlockIndex": 129,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000200810020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "a301721501b97c2bcff8edef6bff1e7378b1340e362b66e359b1d523c2cccdb8",
+   "namedBlock": 8192,
+   "blockId": "00002000eff5c19f0972751ba3150028f041d4a3558bf3ea28f354294ce9b985",
+   "preimage": "707369626173653a7472616e73616374696f6e3a763100002000eff5c19f0972751ba3150028f041d4a3558bf3ea28f354294ce9b985a301721501b97c2bcff8edef6bff1e7378b1340e362b66e359b1d523c2cccdb8",
+   "signedHash": "db7ebb3eb4be38cfbac62752f42421c075afc0af9b2a81cf851325978d3b4a04"
+  },
+  {
+   "name": "two actions, two claims",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 16384
+   },
+   "transaction": "1500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c0000000102",
+   "id": "dd107d2858b7982141af52f285fb00697e2153b05aa398abdca438f8a62f3053",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9dd107d2858b7982141af52f285fb00697e2153b05aa398abdca438f8a62f3053",
+   "signedHash": "f98f9c502e6d2e1af7e1e01c781016c0acaea0bb78d560620464aa0e8c2b2c4e"
+  },
+  {
+   "name": "no claim",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 0
+   },
+   "transaction": "1500000008d2496b000000000000030000150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff",
+   "id": "78fc8f33b8dc717c8dc5e31c06f067ff69f89a8f036f42cc0cf208e33429bd6c",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e978fc8f33b8dc717c8dc5e31c06f067ff69f89a8f036f42cc0cf208e33429bd6c",
+   "signedHash": "254f4a532dcd9ef021feb2bf91500f9ee5211d6bddd26c00bc797a0c87f95912",
+   "note": "nothing signs it, and its budget is 0"
+  },
+  {
+   "name": "a sign-in: it names no block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 1,
+    "refBlockIndex": 0,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000100000020150000004f000000040000001c00000000000000008f1709000000b8f5f1d21f000000801be8b2121c000000080000000800000004030201707369626173652e696f040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "2faf6244d3a54ce00ce6e537684e5cef2985568a0340c05314efea7442a1b306",
+   "namedBlock": null,
+   "blockId": "0000000000000000000000000000000000000000000000000000000000000000",
+   "preimage": "707369626173653a7472616e73616374696f6e3a763100000000000000000000000000000000000000000000000000000000000000002faf6244d3a54ce00ce6e537684e5cef2985568a0340c05314efea7442a1b306",
+   "signedHash": "fe4d1324e5a443eb36796d4feed3d56a8a1b616ee07343a229c12aaf36624a83",
+   "note": "32 zero bytes stand where a block's id would; it carries flag 1 (do not broadcast) and is never in a block"
+  }
+ ],
+ "signedTransaction": [
+  {
+   "name": "no claim, no proof",
+   "transaction": "1500000008d2496b000000000000030000150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff",
+   "proofs": [],
+   "packed": "08000000080000004a0000001500000008d2496b000000000000030000150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff"
+  },
+  {
+   "name": "one proof of 64 bytes",
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "proofs": [
+    "fd7e93ef18a5b05e2528d5b5c83aac7c3cfb3b18f880db5e6c7fc89d9752184b6a10c6bdc08625df753d49c96e8916c9f51e7b38368b32996ef945029af14393"
+   ],
+   "packed": "0800000008000000960000001500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb8204000000fd7e93ef18a5b05e2528d5b5c83aac7c3cfb3b18f880db5e6c7fc89d9752184b6a10c6bdc08625df753d49c96e8916c9f51e7b38368b32996ef945029af14393"
+  },
+  {
+   "name": "two proofs, 64 and 3 bytes",
+   "transaction": "1500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c0000000102",
+   "proofs": [
+    "fd7e93ef18a5b05e2528d5b5c83aac7c3cfb3b18f880db5e6c7fc89d9752184b6a10c6bdc08625df753d49c96e8916c9f51e7b38368b32996ef945029af14393",
+    "010203"
+   ],
+   "packed": "0800000008000000d00000001500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c00000001020800000048000000fd7e93ef18a5b05e2528d5b5c83aac7c3cfb3b18f880db5e6c7fc89d9752184b6a10c6bdc08625df753d49c96e8916c9f51e7b38368b32996ef945029af14393010203"
+  },
+  {
+   "name": "one empty proof",
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "proofs": [
+    ""
+   ],
+   "packed": "0800000008000000960000001500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb8204000000"
+  },
+  {
+   "name": "an empty proof before one of 64 bytes",
+   "transaction": "1500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c0000000102",
+   "proofs": [
+    "",
+    "2a39a74722f38389f606761fec9d45a248a4f3f138486c2c97bff7d440f910c1fe3e4d10c3ad151edc94067585ccc1d7f50d734ffbac74d3193b32ac8e44aee4"
+   ],
+   "packed": "0800000008000000d00000001500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c000000010208000000080000002a39a74722f38389f606761fec9d45a248a4f3f138486c2c97bff7d440f910c1fe3e4d10c3ad151edc94067585ccc1d7f50d734ffbac74d3193b32ac8e44aee4"
+  }
+ ],
+ "namedBlock": [
+  {
+   "head": 2,
+   "refBlockIndex": 0,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 3,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 127,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 0,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 127,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 1,
+   "names": 129
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 1,
+   "names": 129
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 2,
+   "names": 130
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 0,
+   "names": 384
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 1,
+   "names": 385
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 2,
+   "names": 386
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 3,
+   "names": 259
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 127,
+   "names": 383
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 0,
+   "names": 384
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 1,
+   "names": 385
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 2,
+   "names": 386
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 3,
+   "names": 387
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 127,
+   "names": 383
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 0,
+   "names": 8064
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 1,
+   "names": 8065
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 0,
+   "names": 8192
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 1,
+   "names": 8065
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 0,
+   "names": 8192
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 1,
+   "names": 8193
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 0,
+   "names": 16384
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 1,
+   "names": 16257
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 2,
+   "names": 16258
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 3,
+   "names": 16259
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 127,
+   "names": 16383
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 0,
+   "names": 1048448
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 1,
+   "names": 1048449
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 2,
+   "names": 1048450
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 3,
+   "names": 1048451
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 127,
+   "names": 1048575
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 128,
+   "names": 2
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 255,
+   "names": 1040384
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 0,
+   "names": 1048576
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 1,
+   "names": 1048449
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 2,
+   "names": 1048450
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 3,
+   "names": 1048451
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 127,
+   "names": 1048575
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 128,
+   "names": 1048576
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 255,
+   "names": 1040384
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 0,
+   "names": 1056768
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 1,
+   "names": 1056641
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 2,
+   "names": 1056642
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 3,
+   "names": 1056643
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 127,
+   "names": 1056767
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 128,
+   "names": 1048576
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 129,
+   "names": 1056768
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 255,
+   "names": 1040384
+  }
+ ]
+}

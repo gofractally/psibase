@@ -650,6 +650,7 @@ pub fn applied_in(block: u32) -> Vec<u8> {
             number: block,
             id: String::new(),
         }),
+        answers: None,
     })
 }
 

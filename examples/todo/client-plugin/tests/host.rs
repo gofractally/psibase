@@ -94,6 +94,7 @@ impl Host {
                         psio::to_pssz(&Applied {
                             id: "ab".repeat(32),
                             block: None,
+                            answers: None,
                         })
                     }
                     "tx_add" => {

@@ -374,8 +374,9 @@ TEST_CASE("methods: a call packed in place has the bytes of the two-step encodin
       at.action            = Action{alice, bob, MethodNumber{"move"}, {'\x01', '\xfe', '\x00'}};
       at.rawRetval         = {'\x7f'};
       at.totalTime         = std::chrono::nanoseconds{1234567};
-      at.innerTraces.push_back({ConsoleTrace{"line \"one\"\n"}});
-      at.innerTraces.push_back({ActionTrace{.action = Action{bob, alice, MethodNumber{"look"}, {}}}});
+      at.innerTraces.emplace_back(ConsoleTrace{"line \"one\"\n"});
+      at.innerTraces.emplace_back(
+          ActionTrace{.action = Action{bob, alice, MethodNumber{"look"}, {}}});
       trace.error = "failed: \\ \u00e9";
 
       const auto text = psio::to_ijson(trace);
@@ -645,7 +646,7 @@ TEST_CASE("methods: the error callback's argument list keeps its width", "[metho
 TEST_CASE("methods: a signed transaction holds its transaction packed", "[methods][transaction]")
 {
    Transaction trx;
-   trx.tapos.refBlockSuffix = 0x01020304;
+   trx.tapos.claimBudget = 0x0102;
    trx.actions.push_back(Action{AccountNumber{"alice"}, AccountNumber{"tokens"},
                                 MethodNumber{"credit"}, {1, 2, 3}});
    trx.claims.push_back(Claim{AccountNumber{"verify-k1"}, {9, 8}});
@@ -662,7 +663,7 @@ TEST_CASE("methods: a signed transaction holds its transaction packed", "[method
    CHECK(sha256(signedTrx.transaction.data(), signedTrx.transaction.size()) == sha256(trx));
 
    // Read through the member, without unpacking.
-   CHECK(signedTrx.transaction->tapos().refBlockSuffix() == 0x01020304);
+   CHECK(signedTrx.transaction->tapos().claimBudget() == 0x0102);
    CHECK(signedTrx.transaction->actions().size() == 1);
    CHECK(signedTrx.transaction->actions()[0].sender() == AccountNumber{"alice"});
    CHECK(signedTrx.transaction->claims()[0].service() == AccountNumber{"verify-k1"});

@@ -22,6 +22,7 @@ aead = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 async-graphql = { version = "7" }
 base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
+brotli-decompressor = { version = "4" }
 chrono = { version = "0.4" }
 cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
 crypto-common = { version = "0.1", default-features = false, features = ["std"] }
@@ -60,6 +61,7 @@ smallvec = { version = "1", default-features = false, features = ["const_generic
 spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 subtle = { version = "2", default-features = false, features = ["i128", "std"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
+wasm-encoder = { version = "0.215", default-features = false, features = ["wasmparser"] }
 wasmparser = { version = "0.215" }
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
@@ -68,6 +70,7 @@ aead = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 async-graphql = { version = "7" }
 base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
+brotli-decompressor = { version = "4" }
 chrono = { version = "0.4" }
 cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
 crypto-common = { version = "0.1", default-features = false, features = ["std"] }
@@ -108,6 +111,7 @@ subtle = { version = "2", default-features = false, features = ["i128", "std"] }
 syn-dff4ba8e3ae991db = { package = "syn", version = "1", features = ["extra-traits", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
+wasm-encoder = { version = "0.215", default-features = false, features = ["wasmparser"] }
 wasmparser = { version = "0.215" }
 zeroize = { version = "1", features = ["zeroize_derive"] }
 

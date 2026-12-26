@@ -557,9 +557,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "4.0.1"
+version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a45bd2e4095a8b518033b128020dd4a55aab1c0a381ba4404a472630f4bc362"
+checksum = "a334ef7c9e23abf0ce748e8cd309037da93e606ad52eb372e4ce327a0dcfbdfd"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
@@ -3755,6 +3755,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psibase_signer",
@@ -3955,6 +3956,22 @@ dependencies = [
  "paste",
  "psio",
  "ratatui",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "psibase_code_c"
+version = "0.29.0"
+dependencies = [
+ "psibase_code",
+ "serde_json",
 ]
 
 [[package]]
@@ -5637,7 +5654,6 @@ dependencies = [
 name = "tpack-admin"
 version = "0.29.0"
 dependencies = [
- "psibase",
  "psibase-rust-workspace-hack",
  "wit-bindgen-rt 0.26.0",
 ]
@@ -5646,7 +5662,6 @@ dependencies = [
 name = "tpack-plugin"
 version = "0.29.0"
 dependencies = [
- "psibase",
  "psibase-rust-workspace-hack",
  "wit-bindgen-rt 0.26.0",
 ]

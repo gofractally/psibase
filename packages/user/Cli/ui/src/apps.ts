@@ -6,8 +6,8 @@
 // and nothing answers that today (the sites service says whether ONE named account has a file; the host's `views`
 // is asked about names, 32 at most). It needs a query that lists them.
 
-/** The names asked about, in the order they are offered. (clpsi's own list, rust/clpsi/src/apps.rs `candidates`, and the apps since.) */
-export const CANDIDATES: readonly string[] = ["www", "tokens", "bridge", "profiles", "vserver", "nft", "sites", "contacts", "ipfs", "invite"];
+/** The names asked about, in the order they are offered. (clpsi's own list, rust/clpsi/src/apps.rs `candidates`, and the apps since: `psi`, `accounts`.) */
+export const CANDIDATES: readonly string[] = ["www", "tokens", "bridge", "profiles", "vserver", "nft", "sites", "contacts", "ipfs", "invite", "psi", "accounts"];
 
 /** How many names the host answers about in one question (Supervisor host.ts `views`). */
 export const ASKED_AT_MOST = 32;

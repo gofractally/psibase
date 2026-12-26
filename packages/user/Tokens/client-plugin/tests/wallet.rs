@@ -356,6 +356,7 @@ fn a_command_is_a_request_one_transaction_and_its_outcome() {
         psio::to_pssz(&host::Applied {
             id: "ab".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     let out = sent();
@@ -1197,6 +1198,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
             psio::to_pssz(&host::Applied {
                 id: "ab".repeat(32),
                 block: None,
+                answers: None,
             }),
         );
         let out = sent();
@@ -3389,6 +3391,7 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
         psio::to_pssz(&host::Applied {
             id: "ab".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     let reply = sent()
@@ -3510,6 +3513,7 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
         psio::to_pssz(&host::Applied {
             id: "cd".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     let reply = sent()
@@ -4085,6 +4089,7 @@ fn applied_in(block: u32) -> Vec<u8> {
             number: block,
             id: String::new(),
         }),
+        answers: None,
     })
 }
 
@@ -4171,6 +4176,7 @@ fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind
         psio::to_pssz(&host::Applied {
             id: "cd".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     assert_eq!(reply_to(&sent(), 42).0, OK);
@@ -4335,6 +4341,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         psio::to_pssz(&host::Applied {
             id: "ab".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 91).1).unwrap();
@@ -5586,6 +5593,7 @@ fn applied(submit: u64) -> Vec<Envelope> {
         psio::to_pssz(&host::Applied {
             id: "ab".repeat(32),
             block: None,
+            answers: None,
         }),
     );
     sent()

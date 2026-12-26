@@ -1,0 +1,33 @@
+[package]
+name = "ex-pkg"
+description = "Ex: the exchange. One pool and one pooled limit book per market, custody in the token service's rows"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Ex"
+services = ["ex", "ex-index"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
+HttpServer = "0.29.0"
+# Files: the site is the folder `site` of the `ex` account's files
+# (service/Cargo.toml, `site-store`).
+Ipfs = "0.29.0"
+Tokens = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+ex = { path = "service", version = "0.29.0" }
+r-ex = { path = "query-service", version = "0.29.0" }
+ex-index = { path = "index-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

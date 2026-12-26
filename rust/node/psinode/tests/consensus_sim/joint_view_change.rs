@@ -132,6 +132,7 @@ fn the_view_change_of_a_joining_producer_is_valid_at_its_peers() {
             transactions: vec![set_producers_trx(&bft(&AFTER))],
             commit_num: Some(block1.num()),
             confirm: Some(make_block_confirm(&block1, &["a", "c", "d"], None)),
+            ..Default::default()
         },
     );
     node.send_block(&block1);
@@ -316,6 +317,7 @@ fn a_joining_producer_tests_both_lists_of_prepares() {
             transactions: vec![set_producers_trx(&bft(&AFTER))],
             commit_num: Some(block1.num()),
             confirm: Some(make_block_confirm(&block1, &["a", "c", "d"], None)),
+            ..Default::default()
         },
     );
     let joint = make_block(&start, "e", 3);

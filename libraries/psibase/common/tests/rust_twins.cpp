@@ -505,7 +505,8 @@ namespace
       const Action action{AccountNumber{"alice"}, AccountNumber{"tokens"}, MethodNumber{"credit"},
                           bytes};
       const Claim  claim{AccountNumber{"verify-k1"}, bytes};
-      const GenesisService genesisService{AccountNumber{"transact"}, 3, 1, 1, bytes};
+      // (a sample of the form: the bytes are no stream, and nothing here inflates them)
+      const GenesisService genesisService{AccountNumber{"transact"}, 3, 1, 1, 9, bytes};
       const Producer       producer{AccountNumber{"prod1"}, claim};
       f.add<Action>("Action", {Action{}, action});
       f.add<GenesisService>("GenesisService", {GenesisService{}, genesisService});
@@ -545,7 +546,7 @@ namespace
       f.add<CodeRow>("CodeRow", {CodeRow{}, CodeRow{AccountNumber{"transact"}, CodeRow::isPrivileged,
                                                     digest, 1, 1}});
       f.add<CodeByHashRow>("CodeByHashRow",
-                           {CodeByHashRow{}, CodeByHashRow{digest, 1, 1, {0x00, 0x61, 0x73, 0x6d}}});
+                           {CodeByHashRow{}, CodeByHashRow{digest, 1, 1, 9, {0x00, 0x61, 0x73, 0x6d}}});
       f.add<BlockDataRow>("BlockDataRow",
                           {BlockDataRow{}, BlockDataRow{digest, std::nullopt},
                            BlockDataRow{digest, bytes}});
@@ -634,7 +635,7 @@ namespace
       // arguments are the services to install); the second is a boot
       // transaction: `transact::startBoot` with the ids of the transactions
       // that follow, then calls of the services the boot sets up.
-      const Tapos        tapos{TimePointSec{Seconds{1700000000}}, 0x01020304, 0, 7};
+      const Tapos        tapos{TimePointSec{Seconds{1700000000}}, 0, 7, 0x89ab};
       const Transaction  genesis{Tapos{tapos.expiration, 0, 0, 0},
                                  {Action{AccountNumber{}, AccountNumber{}, MethodNumber{"boot"},
                                          psio::to_pssz(GenesisActionData{"", {genesisService}})}},
@@ -658,9 +659,9 @@ namespace
       f.builder.insert_interface<twins::SetCode>();
       f.builder.insert_interface<twins::AuthDelegate>();
       CALL(SetCode, "setcode", init);
-      CALL(SetCode, "setcode", setCode, alice, 1, 1, bytes);
+      CALL(SetCode, "setcode", setCode, alice, 1, 1, 9, bytes);
       CALL(SetCode, "setcode", authCode, alice, digest, 1, 1);
-      CALL(SetCode, "setcode", stageCode, alice, 7, 1, 1, bytes);
+      CALL(SetCode, "setcode", stageCode, alice, 7, 1, 1, 9, bytes);
       CALL(SetCode, "setcode", unstageCode, alice, 7);
       CALL(SetCode, "setcode", setCodeStaged, alice, 7, 1, 1, digest);
       CALL(SetCode, "setcode", setFlags, alice, CodeRow::isPrivileged);

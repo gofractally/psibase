@@ -13,7 +13,9 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
+import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
@@ -465,6 +467,143 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
         const board = await h.page();
         expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: String(long), mine: true });
         expect(await board.call("account", { spelling: "alice" })).toEqual({ number: null, me: String(long), mine: false });
+        h.host.end();
+    });
+});
+
+// WHAT A PLUGIN IS HANDED OF ITS OWN ACTIONS' ANSWERS, THROUGH THE SAME TWO REAL MODULES (gofractally/psibase#3303;
+// ./answers.ts; host.ts `submit`). The board's `answered(actions, places)` sends that many actions `stamp` of its own
+// in one transaction for the page that asks, and says what the library hands it at each of the first `places` places
+// (`Applied::answer::<u32>`): the number, `none`, or `error: ` and the library's words.
+// REAL HERE, and made by hand nowhere: the `own` the broker writes in its submit (rust/psibase_broker/src/broker.rs,
+// `Submit::own`), the host's reading of it and what the host answers (`{ id, block, answers: [hex text] }`), the
+// broker's own packing of that answer into `Applied` (rust/psibase_broker/src/wasm.rs, `host_reply`), and the
+// plugin's reading of it. STOOD IN FOR: whoever signs and pushes (`submit`), which says what EVERY action of the
+// pushed transaction answered, in bytes, as supervisor.ts hands it to the host (`Submitted.answers`).
+// NOT SHOWN HERE: fuel in front of the plugin's actions (the fuel app's plugin and the wallet's), and an action another app's plugin joined.
+describe.skipIf(!built)("what a plugin's own actions answered, through the real supervisor.wasm and a real plugin", () => {
+    /** What the first action of a pushed transaction answers here: a number that is another in each of its bytes, so that bytes turned or cut are not it. */
+    const NUMBER = 0x01020304;
+    /** A u32 as a service packs it: four bytes, the least first. */
+    const u32 = (n: number) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, n >>> 24);
+    /** Every action of the pushed transaction answered a u32: the first NUMBER, each next one more. */
+    const numbers = (request: SubmitRequest) => request.actions.map((_, place) => u32(NUMBER + place));
+    const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    /** The account's first-contact key and the user's keys in an app as this vault makes them (made up; the check compares bytes: host-answers.test.ts). */
+    const FIRST = "03" + hexOf(new TextEncoder().encode("first this".padEnd(64, ".")));
+    const PLAIN = "02" + hexOf(new TextEncoder().encode("plain this".padEnd(32, ".")));
+    const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
+
+    /**
+     * A host for alice (no fuel app, no node) whose app `board` has the plugin, with the board's own page open.
+     * `answers`: what whoever signs and pushes says each action of the pushed transaction answered; undefined: it
+     * does not say. `vault`: this browser's vault says the account's keys, so THE HOST'S OWN ACTION (the account's
+     * row, `key-roots.publishAccount`) rides the transaction after the plugin's, as in host-answers.test.ts.
+     */
+    const signedIn = async (answers: (request: SubmitRequest) => Uint8Array[] | undefined, vault = false) => {
+        const submitted: SubmitRequest[] = [];
+        const rows = new Map<string, string>();
+        const got: Payload[] = [];
+        /** Looked at again each time the host says something to the page. */
+        const looks: (() => void)[] = [];
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        const { host } = made(PLUGIN, {
+            user: "alice",
+            tables: {
+                get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
+                apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
+                    for (const w of writes) {
+                        if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
+                        else rows.set(`${app}/${w.table}/${w.key}`, w.value);
+                    }
+                    return true;
+                },
+            },
+            ...(vault
+                ? {
+                      appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
+                          if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: FIRST } };
+                          if (request.op === "ks/app-pub") return { ok: true, value: { key: PLAIN } };
+                          if (request.op === "ks/app-xpub") return { ok: true, value: { key: EXTENDED } };
+                          // (This vault says the keys and no older roots.)
+                          return { ok: false, code: "invalid-input" };
+                      },
+                  }
+                : {}),
+            submit: async (request: SubmitRequest) => {
+                submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
+                const said = answers(request);
+                return { id: "tx1", block: 12, ...(said ? { answers: said } : {}) };
+            },
+            headStamp: async () => 12,
+            query: async (service: string, _type: string, body: Uint8Array) => {
+                const query = new TextDecoder().decode(body);
+                const text = (answer: unknown) => new TextEncoder().encode(JSON.stringify(answer));
+                // (The network does not bill; its key directory has nothing of alice yet: no older roots, no account row.)
+                if (service === "vserver") return text({ data: { getBillingConfig: { enabled: false }, newAccountFuel: null } });
+                if (service !== "key-roots") throw new Error("refused: the node refused the query (400)");
+                if (query.includes("roots(account:")) return text({ data: { roots: { account: "alice", state: "no-roots", roots: null } } });
+                return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
+            },
+        } as unknown as Partial<HostDeps>);
+        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its JSON says it: read here on the way to the host, which reads the same text. */
+        const owns: unknown[] = [];
+        const inner = host as unknown as { hostCall(call: HostCall): void };
+        const hostCall = inner.hostCall.bind(host);
+        inner.hostCall = (call) => {
+            if (call.method === "submit") owns.push((JSON.parse(call.json) as { own?: unknown }).own);
+            hostCall(call);
+        };
+        const channel: Channel = { app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) };
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        let last = 100;
+        /** The board's page asks its plugin `answered`: what the plugin said of each place; where the call failed, the reply as it is. */
+        const answered = async (actions: number, places: number) => {
+            const id = ++last;
+            host.call(channel, id, "answered", JSON.stringify({ actions, places }));
+            const reply = await until(() => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id));
+            return reply.ok ? (JSON.parse(reply.json) as unknown) : reply;
+        };
+        /** Each transaction that was handed on to be signed: its actions in order (the board's with their one byte). */
+        const pushed = () => submitted.map((request) => request.actions.map((a) => (a.service === "board" ? `board.${a.method} ${[...a.data]}` : `${a.service}.${a.method}`)));
+        return { host, owns, pushed, answered };
+    };
+
+    it("ONE ACTION OF ITS OWN, WHICH ANSWERED A NUMBER: the page's call is answered with that number; the broker said the action's place, and the transaction handed on is that one action", async () => {
+        const h = await signedIn(numbers);
+        expect([await h.answered(1, 1), h.owns, h.pushed()]).toEqual([[String(NUMBER)], [[0]], [["board.stamp 0"]]]);
+        h.host.end();
+    });
+
+    it("WHOEVER PUSHED DID NOT SAY what the actions answered: the plugin is told none, and its call is answered all the same", async () => {
+        const h = await signedIn(() => undefined);
+        expect([await h.answered(1, 1), h.owns]).toEqual([["none"], [[0]]]);
+        h.host.end();
+    });
+
+    it("AN ENTRY THAT IS NOT A NUMBER (3 bytes): the plugin is told so of that place in the library's words, reads the next as it is, and its call is answered", async () => {
+        const h = await signedIn((request) => request.actions.map((_, place) => (place === 0 ? Uint8Array.of(4, 3, 2) : u32(NUMBER + place))));
+        expect(await h.answered(2, 2)).toEqual([expect.stringMatching(/^error: an action's answer could not be read: /), String(NUMBER + 1)]);
+        h.host.end();
+    });
+
+    it("TWO ACTIONS OF ITS OWN AND THE HOST'S OWN AFTER THEM: the plugin is handed its two, in its order, and nothing at the place after them, though the host's action answered too", async () => {
+        const h = await signedIn(numbers, true);
+        // (The transaction that was pushed has three actions, and whoever pushed it said what each of the three answered.)
+        expect([await h.answered(2, 3), h.owns, h.pushed()]).toEqual([
+            [String(NUMBER), String(NUMBER + 1), "error: the transaction has 2 answers of this plugin's actions, and none numbered 2"],
+            [[0, 1]],
+            [["board.stamp 0", "board.stamp 1", "key-roots.publishAccount"]],
+        ]);
         h.host.end();
     });
 });

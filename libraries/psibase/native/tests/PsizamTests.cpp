@@ -519,9 +519,9 @@ namespace
                                           psibase::CodeRow::allowCallbackMode |
                                           psibase::CodeRow::allowSubjectiveMode};
             block.db.kvPut(row.db, row.key(), row);
-            psibase::setCode(
-                block.db, account, 0, 0,
-                std::span<const char>(reinterpret_cast<const char*>(code.data()), code.size()));
+            const auto stated = psibase::compressCode(
+                {reinterpret_cast<const char*>(code.data()), code.size()}, true);
+            psibase::setCode(block.db, account, 0, 0, stated.inflatedSize, stated.code);
          }
       }
       psibase::Action action(std::uint64_t sender = 0) const
@@ -666,6 +666,11 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    psibase::DeltaCommitRow      commitRow{producer, 7, {}};
    commitRow.commit.fill(9);
    psibase::DeltaAttestRow attestRow{.changes = {{2, 2}}};
+   // (block 133 writes slot 5)
+   psibase::RecentBlockRow recentRow{.slot = 5};
+   recentRow.blockId.fill(9);
+   recentRow.blockId[0] = recentRow.blockId[1] = recentRow.blockId[2] = 0;
+   recentRow.blockId[3]                                               = 133;
    struct Row
    {
       const char*       name;
@@ -675,6 +680,8 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    const std::vector<Row> rows{
        {"the commit row", keyOf(psibase::deltaCommitKey(7, producer)), psio::to_pssz(commitRow)},
        {"the attest row", keyOf(psibase::deltaAttestKey()), psio::to_pssz(attestRow)},
+       {"a row of the record of recent blocks", keyOf(psibase::recentBlockKey(5)),
+        psio::to_pssz(recentRow)},
        {"a row of table 27", keyOf(std::tuple{std::uint16_t{27}, std::uint8_t{0}}), {'\x01'}},
    };
    for (const auto& row : rows)
@@ -989,9 +996,9 @@ TEST_CASE("A span of no bytes is checked where it starts in a 16-bit memory only
    {
       psibase::CodeRow row{.codeNum = account};
       fixture.block.db.kvPut(row.db, row.key(), row);
-      psibase::setCode(
-          fixture.block.db, account, 0, 0,
-          std::span<const char>(reinterpret_cast<const char*>(code->data()), code->size()));
+      const auto stated = psibase::compressCode(
+          {reinterpret_cast<const char*>(code->data()), code->size()}, true);
+      psibase::setCode(fixture.block.db, account, 0, 0, stated.inflatedSize, stated.code);
    }
    // What the service is told when it hands setRetval `length` bytes at
    // `start`: how many were taken, or the cause and the text of the failure.
@@ -1064,9 +1071,31 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
        psio::shared_pssz<psibase::Transaction>{unsignedTransaction},
        {{'p', 'r', 'o', 'o', 'f'}}};
    auto id     = psibase::sha256(transaction.transaction.data(), transaction.transaction.size());
-   auto verify = psibase::makeVerify(transaction, id, 0);
-   auto token  = psibase::sha256(PreverifiedToken{true, psibase::RunMode::verify, verify,
-                                                  fixture.block.getVerifyContextId()});
+   // The transaction names slot 0 of the record of recent blocks. What
+   // its verify code is handed is the hash over the tag, that block's
+   // whole id and the transaction's id (doc/consensus/claims-build.md,
+   // 2.3), written out here byte by byte.
+   psibase::RecentBlockRow named{.slot = 0};
+   named.blockId.fill(0x5a);
+   named.blockId[0] = named.blockId[1] = named.blockId[2] = 0;
+   named.blockId[3]                                       = 128;
+   fixture.block.db.kvPut(named.db, named.key(), named);
+   auto handedFor = [&](const psibase::Checksum256& blockId)
+   {
+      std::string bytes = "psibase:transaction:v1";
+      bytes.append(reinterpret_cast<const char*>(blockId.data()), blockId.size());
+      bytes.append(reinterpret_cast<const char*>(id.data()), id.size());
+      REQUIRE(bytes.size() == 86);
+      return psibase::sha256(bytes.data(), bytes.size());
+   };
+   auto tokenFor = [&](const psibase::Checksum256& handed)
+   {
+      return psibase::sha256(
+          PreverifiedToken{true, psibase::RunMode::verify,
+                           psibase::makeVerify(transaction, handed, 0),
+                           fixture.block.getVerifyContextId()});
+   };
+   auto token = tokenFor(handedFor(named.blockId));
    psibase::TransactionTrace accepted;
    // The fixture is deliberately not marked as a verifier. A valid token must
    // skip execution; any request miss must fail the normal verifier admission.
@@ -1079,6 +1108,56 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
    CHECK_THROWS(fixture.block.verifyProof(transaction, rejected, 0, std::chrono::milliseconds(200),
                                           nullptr, invalid));
    CHECK(rejected.error.has_value());
+   // A token for the transaction's id alone, which was what the verify
+   // code was handed before, matches nothing now
+   {
+      psibase::TransactionTrace trace;
+      CHECK_THROWS(fixture.block.verifyProof(transaction, trace, 0, std::chrono::milliseconds(200),
+                                             nullptr, tokenFor(id)));
+      CHECK(trace.error.has_value());
+   }
+   // The slot holds another block whose id ends with the same 4 bytes
+   // (all a transaction named of its block before): the token for the
+   // first block is no token for it, and the one for this block is.
+   {
+      auto other = named;
+      other.blockId[4] ^= 1;
+      REQUIRE(std::equal(other.blockId.end() - 4, other.blockId.end(), named.blockId.end() - 4));
+      fixture.block.db.kvPut(other.db, other.key(), other);
+      psibase::TransactionTrace trace;
+      CHECK_THROWS(fixture.block.verifyProof(transaction, trace, 0, std::chrono::milliseconds(200),
+                                             nullptr, token));
+      CHECK(trace.error.has_value());
+      psibase::TransactionTrace taken;
+      CHECK_NOTHROW(fixture.block.verifyProof(transaction, taken, 0,
+                                              std::chrono::milliseconds(200), nullptr,
+                                              tokenFor(handedFor(other.blockId))));
+      CHECK(taken.actionTraces.empty());
+      fixture.block.db.kvPut(named.db, named.key(), named);
+   }
+   // A transaction that names a slot never written is refused before any
+   // token is looked at, with the text both nodes have
+   {
+      auto elsewhere                = unsignedTransaction;
+      elsewhere.tapos.refBlockIndex = 7;
+      psibase::SignedTransaction naming{psio::shared_pssz<psibase::Transaction>{elsewhere},
+                                        {{'p', 'r', 'o', 'o', 'f'}}};
+      psibase::TransactionTrace  trace;
+      CHECK_THROWS_WITH(fixture.block.verifyProof(naming, trace, 0, std::chrono::milliseconds(200),
+                                                  nullptr, token),
+                        Catch::Matchers::Equals(
+                            "the transaction names a block this chain does not hold"));
+      CHECK(trace.error ==
+            std::optional<std::string>{"the transaction names a block this chain does not hold"});
+      // The other way a transaction's claim is checked
+      // (TransactionContext::execVerifyProof) refuses it the same
+      psibase::TransactionTrace   other;
+      psibase::TransactionContext context{fixture.block, naming, other,
+                                          psibase::DbMode::verify()};
+      CHECK_THROWS_WITH(context.execVerifyProof(0),
+                        Catch::Matchers::Equals(
+                            "the transaction names a block this chain does not hold"));
+   }
    transaction.proofs[0].push_back('!');
    psibase::TransactionTrace changed;
    CHECK_THROWS(fixture.block.verifyProof(transaction, changed, 0, std::chrono::milliseconds(200),
@@ -1276,7 +1355,8 @@ namespace
 
       static psibase::CodeByHashRow row(const std::vector<std::uint8_t>& code)
       {
-         return {.codeHash = psibase::sha256(code.data(), code.size()), .code = code};
+         // (the code as it is stored: the module in a stream)
+         return psibase::codeRowOfModule(code, 0, 0);
       }
       void put(psibase::DbId db, const psibase::CodeByHashRow& value)
       {
@@ -2544,12 +2624,8 @@ TEST_CASE("The chain's debug status is the genesis record's")
          const auto&                     stored = last ? code : none;
          psibase::GenesisActionData      genesis;
          genesis.debug = records[i];
-         genesis.services.push_back(
-             {.service   = psibase::transactionServiceNum,
-              .flags     = psibase::CodeRow::isPrivileged,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(stored.data()),
-                            reinterpret_cast<const char*>(stored.data()) + stored.size()}});
+         genesis.services.push_back(psibase::genesisServiceOfModule(
+             psibase::transactionServiceNum, psibase::CodeRow::isPrivileged, 0, stored));
          psibase::Transaction transaction;
          transaction.actions.push_back(psibase::Action{.rawData = psio::to_pssz(genesis)});
          psibase::SignedTransaction signedTransaction;
@@ -4522,6 +4598,65 @@ TEST_CASE("storage billing vectors: the node counts a row of every size as the f
    // 0 to 300, and the eleven above them that fit a row of the default
    // limits (up to 8 MiB)
    CHECK(counted == 312);
+}
+
+// A row of code the chain runs (vmType 0), put by a service inside a
+// transaction on a chain that has its status row (any block after the
+// first). Admission reads that row between the reading of the row that
+// is replaced and the count, so the count has to hold what it read.
+//
+// The count is the rule's (doc/consensus/claims.md, section 5), worked
+// out here by hand: the key is 37 bytes, the module 438, so the row
+// counts as 37 + 4 * 438 = 1789 bytes, and past the curve a row of n
+// bytes costs n + 136 (vectors/stored-code.json, "a module of 1000
+// bytes": 37 + 4000 + 136 = 4173). 1789 + 136 = 1925.
+TEST_CASE("stored code: a row put through a transaction is counted once, and not when removed",
+          "[stored-code]")
+{
+   using psibase::DbId;
+   // (a module the chain admits that is not the fixture's own code)
+   auto module = psizam::read_wasm(PSIBASE_PSIZAM_SERVICE_WASM);
+   module.insert(module.end(), {0, 5, 4, 'c', 'o', 'd', 'e'});  // a custom section
+   REQUIRE(module.size() == 438);
+   const std::uint64_t counted = 1925;
+   const auto          row     = CodeWriter::row(module);
+   REQUIRE(row.vmType == 0);
+   REQUIRE(row.inflatedSize == 438);
+   const auto key   = psio::encode(psio::key{}, row.key());
+   const auto value = psio::to_pssz(row);
+   REQUIRE(key.size() == 37);
+   // (counted by the size it states: its own length would count less)
+   REQUIRE(4 * std::uint64_t{row.inflatedSize} > value.size());
+
+   NativeService fixture;
+   {
+      psibase::StatusRow status;
+      fixture.block.db.kvPut(status.db, status.key(), status);
+   }
+   CodeWriter writer{fixture};
+   auto&      host   = writer.host;
+   auto       handle = host.kvOpen(static_cast<uint32_t>(DbId::native), {},
+                                   static_cast<uint32_t>(psibase::KvMode::readWrite));
+   const auto before = storageUsage(host);
+   host.kvPut(handle, key, value);
+   const auto first = storageUsage(host);
+   CHECK(first.objectiveAdded - before.objectiveAdded == counted);
+   CHECK(first.objectiveRemoved == before.objectiveRemoved);
+   // the same row again: nothing more
+   host.kvPut(handle, key, value);
+   const auto again = storageUsage(host);
+   CHECK(again.objectiveAdded == first.objectiveAdded);
+   CHECK(again.objectiveRemoved == first.objectiveRemoved);
+   // removed: nothing is counted
+   host.kvRemove(handle, key);
+   const auto removed = storageUsage(host);
+   CHECK(removed.objectiveAdded == again.objectiveAdded);
+   CHECK(removed.objectiveRemoved == again.objectiveRemoved);
+   // and it is gone: written after that, it is counted again
+   host.kvPut(handle, key, value);
+   const auto after = storageUsage(host);
+   CHECK(after.objectiveAdded - removed.objectiveAdded == counted);
+   CHECK(after.objectiveRemoved == removed.objectiveRemoved);
 }
 
 namespace

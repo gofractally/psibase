@@ -40,9 +40,10 @@
 //
 // WHAT IT HOLDS (each is a line "ok"/"FAIL"; the first failure ends the view):
 //   1. sign-up from Home's own button ends IN HOME AS THE PERSON, and the walk pressed nothing that a person who
-//      had just signed up should not have to: no "Continue as", no "Sign in here as", no name typed twice.
-//   2. the node refused nothing on the way (no 4xx to the two posts a sign-in ends with), and Home does not say
-//      that this browser cannot act as them.
+//      had just signed up should not have to: no "Continue as", no press at a note of Home's, no name typed twice.
+//   2. the node refused nothing on the way (no 4xx to the two posts a sign-in ends with), and Home does not hold
+//      up its note for an account this browser cannot act as. THAT NOTE IS KNOWN BY ITS OWN ELEMENT (`noteUp`: the
+//      dock's note with a press that carries `data-continue`), never by its words, which are Home's to change.
 //   3. going to the wallet, which a new account does not have yet: the App Store's page for it, in Home's dock,
 //      adds it as them (their first transaction), and the wallet opens with their balance (a read the network
 //      answers only to them).
@@ -279,6 +280,13 @@ const walk = async (view) => {
     const account = (p) => p.evaluate(() => window.__home?.account).catch(() => undefined);
     const atHomeAs = async (p, who) => hostOf(p) === `home.${root}` && !new URL(p.url()).pathname.startsWith("/common/enter") && (await account(p)) === who;
     const text = async (p) => (await p.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+    /**
+     * Home's note for an account this browser cannot act as, where it is up: what it reads ("": it is not up). Known
+     * by its element, the dock's note holding a press that carries `data-continue`. (Each of the two checks on it was
+     * held against a Home built to take this device to hold nobody at that moment: the check fails and says what the
+     * note reads.)
+     */
+    const noteUp = async (p) => ((await visible(p, "#note:not([hidden]) [data-continue]")) ? (await p.locator("#note").innerText().catch(() => "")).replace(/\s+/g, " ").trim() || "(a note with no words)" : "");
 
     /** Home's welcome, as its dock says it (`window.__home.welcome`), waited for `ms`; undefined when there is none. */
     const welcomeOf = async (p, ms = 20000) => {
@@ -435,13 +443,12 @@ const walk = async (view) => {
             return `${kindOf(A)}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
         });
 
-        await step(`the node refused nothing of the sign-in, and Home does not say this browser cannot act as them`, async () => {
+        await step(`the node refused nothing of the sign-in, and Home holds up no note that this browser cannot act as them`, async () => {
             // (Home settles: its host answers who the app is entered as a moment after the page is up.)
             await page.waitForTimeout(4000);
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
-            const says = await text(page);
-            check(!/cannot act as/i.test(says), `Home says: "${says.match(/[^.]*cannot act as[^.]*\./i)?.[0] ?? says.slice(0, 200)}"`);
-            check(!(await visible(page, `button:has-text("Sign in here as")`)), `Home offers "Sign in here as ${A}": the person has one more press to make`);
+            const note = await noteUp(page);
+            check(!note, `Home holds up its note, and the person has one more press to make: "${note.slice(0, 200)}"`);
             check((await account(page)) === A, `Home is ${await account(page)}'s`);
             return `Home is ${A}'s`;
         });
@@ -649,7 +656,8 @@ const walk = async (view) => {
             check(asks.every((a) => new URL(a.top).host === `vault.${root}` && new URL(a.origin).host === `vault.${root}`), `the passkey was asked for at ${asks.map((a) => `${a.origin} under ${a.top}`).join(", ")}`);
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
             await page.waitForTimeout(3000);
-            check(!/cannot act as/i.test(await text(page)), "Home says this browser cannot act as them");
+            const note = await noteUp(page);
+            check(!note, `Home holds up its note that this browser cannot act as them: "${note.slice(0, 200)}"`);
             return `${keptSaid}; ${did.join(", ")}; the passkey was presented at the vault's page`;
         });
 
@@ -719,6 +727,17 @@ const walk = async (view) => {
             const deviceB = await softPasskeys(context, { prf: true, needsPress: true });
             await firstContact(context);
             hear(context);
+            // (Whether Home's dock ever held its apps back in this person's browser, on any page of it: said by the
+            // dock's own mark of that state, as it is set and not by words. The document itself is watched: when this
+            // runs it has no element yet.)
+            let heldBack = 0;
+            await context.exposeBinding("__walkHeldBack", () => void (heldBack += 1));
+            await context.addInitScript(() => {
+                if (window.top !== window) return;
+                new MutationObserver(() => {
+                    if (document.body?.dataset.device === "apart") window.__walkHeldBack?.();
+                }).observe(document, { attributes: true, subtree: true, attributeFilter: ["data-device"] });
+            });
             if (stale)
                 await context.addInitScript(() => {
                     if (!location.host.startsWith("supervisor.") || localStorage.getItem("walk.stale")) return;
@@ -728,6 +747,7 @@ const walk = async (view) => {
                 });
             page = await context.newPage();
             const heard = said.length;
+            const wentFrom = went.length;
             try {
                 await step(
                     `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome has all three pages, Contacts and Favor about @${maker}`,
@@ -756,7 +776,27 @@ const walk = async (view) => {
                         // whether a request of Home's waited (none does: no page of Home was passed before the account).
                         const empty = said.slice(heard).filter((line) => /^404 POST vault\/common\/transit\//.test(line));
                         check(empty.every((line) => line === "404 POST vault/common/transit/otk/home/peek") && empty.length <= 1, `the vault asked the node for what could not be there: ${empty.join(", ")}`);
-                        return `${B}: "${words.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
+                        // HOME MADE NO ROUND BY ITSELF ON THE WAY IN (gofractally/psibase#3208). The supervisor's frame
+                        // under Home cannot say at first who the dock is entered as (on WebKit the key of its record is
+                        // not in this browser yet: nothing of the supervisor's had needed it before this page), and says
+                        // exactly that; its host names the account a moment later. Taken for "nobody", it sent the tab
+                        // through the sign-in page once more, unasked: the dock held its apps back, the plugins' files
+                        // being fetched under Home were cut off, and the sign-in page could not sign a login and said so.
+                        const byItself = went.slice(wentFrom).filter((to) => {
+                            const at = new URL(to);
+                            return at.host === `supervisor.${root}` && at.pathname === "/sign-in.html" && at.searchParams.get("quiet") === "1" && !at.searchParams.has("vg");
+                        });
+                        const complained = said.slice(heard).filter((line) => /^error: /.test(line) && /host:login|No key for this account|not known to this device|Error fetching .* of plugin/.test(line));
+                        // (Three marks of that one round, each looked for by itself and all that are found said together.
+                        // Held against Home's carry.ts taking the frame's "cannot say" for nobody at once, built and
+                        // installed in place of the tree's page.)
+                        const unasked = [
+                            byItself.length ? `HOME SENT THE TAB THROUGH THE SIGN-IN PAGE BY ITSELF ${byItself.length} time(s) on the way in from the invite: nobody needed that round` : "",
+                            heldBack ? `HOME'S DOCK HELD ITS APPS BACK ${heldBack} time(s) on the way in (its mark that this browser cannot act as ${B}): the supervisor's frame had only not said yet who the dock is entered as` : "",
+                            complained.length ? `on the way in the pages' consoles said ${complained.length} time(s) that a login could not be signed or a plugin not fetched: ${[...new Set(complained.map((line) => line.replace(/[A-Za-z0-9_:#]{10,}/g, "…").slice(0, 80)))].join(" | ")}` : "",
+                        ].filter(Boolean);
+                        check(unasked.length === 0, unasked.join("; AND "));
+                        return `${B}: "${words.words.slice(0, 120)}"; Home made no round by itself and never held its apps back; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
                     },
                 );
             } finally {

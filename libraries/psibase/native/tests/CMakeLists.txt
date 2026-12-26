@@ -31,6 +31,10 @@ target_link_directories(LightRecordsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
+# False positives of GCC 15: an append to a std::vector.
+set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
+
 # State deltas: the canonical form, the merge, the delta set, the schedule
 # (doc/consensus/state-deltas.md and its vectors, which the Rust node reads too).
 add_executable(StateDeltaTests StateDeltaTests.cpp StateDeltaPruneTests.cpp)
@@ -40,6 +44,16 @@ target_compile_definitions(StateDeltaTests PRIVATE
 target_link_directories(StateDeltaTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StateDeltaTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StateDeltaTests COMMAND StateDeltaTests)
+
+# Stored code: what a stream is, a stream held to its stated size, a row of
+# code and what it counts, over doc/consensus/vectors/stored-code.json (the
+# Rust node and library run the same file).
+add_executable(StoredCodeVectorsTests StoredCodeVectorsTests.cpp)
+target_compile_definitions(StoredCodeVectorsTests PRIVATE
+    PSIBASE_STORED_CODE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/stored-code.json")
+target_link_directories(StoredCodeVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(StoredCodeVectorsTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME StoredCodeVectorsTests COMMAND StoredCodeVectorsTests)
 
 # Attesting a delta set: the rules a block is held to, over the cases of
 # doc/consensus/vectors/delta-attest-rules.json (the Rust node runs the
@@ -131,6 +145,14 @@ target_link_directories(ServeRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(ServeRefusalTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME ServeRefusalTests COMMAND ServeRefusalTests)
 set_tests_properties(ServeRefusalTests PROPERTIES TIMEOUT 120)
+
+# The record of recent blocks as a node writes it, block by block
+# (doc/consensus/claims-build.md, 2.2).
+add_executable(RecentBlocksTests RecentBlocksTests.cpp)
+target_link_directories(RecentBlocksTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(RecentBlocksTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME RecentBlocksTests COMMAND RecentBlocksTests)
+set_tests_properties(RecentBlocksTests PROPERTIES TIMEOUT 120)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE

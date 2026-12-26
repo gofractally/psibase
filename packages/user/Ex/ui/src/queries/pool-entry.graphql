@@ -1,0 +1,1 @@
+query($market: Int!, $base: UInt64!, $quote: UInt64!) { poolEntry(market: $market, base: $base, quote: $quote) { shares sold { base quote } bought { base quote } fee paidIn { base quote } returned { base quote } priceBefore { quote base } priceAfter { quote base } levels whole refused } }

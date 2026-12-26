@@ -1337,11 +1337,14 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
         }],
     };
     chain.fill_tapos(&mut trx, 2);
+    trx.tapos.claimBudget = chain.signature_budget(1);
     let tx_packed = psio::to_pssz(&trx);
     let signing_key =
         SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;
+    // The key signs for the block the header names (the head), by its
+    // whole id (gofractally/psibase#3275)
     let signature: Signature = signing_key
-        .sign_prehash(&psibase::sha256(&tx_packed))
+        .sign_prehash(&chain.signed_hash(&tx_packed))
         .map_err(|e| psibase::Error::new(e))?;
     // The verifiers only accept the low-S form.
     let signature = signature.normalize_s().unwrap_or(signature);

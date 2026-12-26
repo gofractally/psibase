@@ -4264,7 +4264,7 @@ fn a_schema_is_read_when_its_app_is_asked_and_a_read_that_dies_ends_that_call(
         .unwrap()
         .expect("the test app's code is kept");
     SetCode::push_from(&chain, packages)
-        .setCode(packages, 0, 0, code.code.clone().into())
+        .setCode(packages, 0, 0, code.inflatedSize, code.code.clone().into())
         .get()?;
     chain.start_block();
 

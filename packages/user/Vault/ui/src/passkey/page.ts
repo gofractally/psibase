@@ -71,10 +71,12 @@ import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
 import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
+import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
+import { askHead } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -671,7 +673,7 @@ const signUp = async (via: Channel) => {
         }
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
-            login = await signedLogin(account, app, keys.active.key, active);
+            login = await signedLogin(account, app, keys.active.key, active, askHead);
             firstKey = active.slice();
         } finally {
             active.fill(0);
@@ -736,7 +738,7 @@ const signUp = async (via: Channel) => {
     if (firstKey) {
         try {
             const claim = readClaim(await via.ask("claim", {}, 20_000));
-            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey) }, 30_000);
+            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey, askHead) }, 30_000);
         } catch (e) {
             console.warn("The gift was not taken:", e);
         } finally {
@@ -928,7 +930,8 @@ const openVault = async () => {
 };
 
 const start = async () => {
-    void store.markOwnPage();
+    // (The mark, and no key of an account that left since it was kept, BEFORE this page asks what is kept here: own-page.ts.)
+    await ownPageStarts();
     $("host").textContent = location.hostname;
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;

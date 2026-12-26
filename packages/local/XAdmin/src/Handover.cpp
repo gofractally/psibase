@@ -480,16 +480,27 @@ namespace LocalService::Handover
                                     psio::to_pssz(std::tuple{AuthSig::AuthSig::service})));
          actions.push_back(actionAs(founderKeyAccount, Accounts::service, "setAuthServ",
                                     psio::to_pssz(std::tuple{AuthNone::service})));
-         auto head                            = to<Transact>().headBlock();
-         auto [refBlockIndex, refBlockSuffix] = to<Transact>().headTapos();
-         Transaction       trx{.tapos   = {.expiration     = hashExpiration(head.time),
-                                           .refBlockSuffix = refBlockSuffix,
-                                           .refBlockIndex  = refBlockIndex},
+         // The head, read once: the block the transaction names, the
+         // time its expiration is counted from, and the pair its budget
+         // (one check of a signature) is counted in.
+         auto       head   = to<Transact>().headBlock();
+         const auto naming = to<Transact>().signingHead();
+         const std::uint64_t need[] = {claim_gas::signatureCheck};
+         const auto          budget = claim_gas::budget(naming.pair(), need);
+         if (!budget)
+            return refusal(HttpStatus::serviceUnavailable,
+                           "the chain's limit for proofs does not cover one signature");
+         Transaction       trx{.tapos   = {.expiration    = hashExpiration(head.time),
+                                           .refBlockIndex = naming.refBlockIndex,
+                                           .claimBudget   = *budget},
                                .actions = std::move(actions),
                                .claims  = {Claim{.service = requireVerifierFor(claimKey.bytes),
                                                  .rawData = claimKey.bytes}}};
          SignedTransaction signedTrx{.transaction{trx}};
          auto              id = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+         // What the key signs: not the id alone but the hash over it and
+         // the whole id of the block the transaction names
+         const auto toSign = naming.signedHash(id);
 
          // THE ROW IS USED UP before its signature is asked for: once.
          bool mine = false;
@@ -513,7 +524,7 @@ namespace LocalService::Handover
              NodeVault::vaultCall({.method  = "sign-granted",
                                    .name    = std::string{producerKey},
                                    .text    = std::string{purpose},
-                                   .bytes   = std::vector<char>(id.begin(), id.end()),
+                                   .bytes   = std::vector<char>(toSign.begin(), toSign.end()),
                                    .entropy = std::vector<char>(binding.begin(), binding.end())});
          // (No grant, a grant that was used or ran out, a vault that was
          // locked since: the admin's touch is wanted again.)

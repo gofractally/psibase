@@ -12,6 +12,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/indexRequests.hpp>
@@ -461,16 +462,24 @@ namespace psibase
             return;
          auto code = psio::pssz_view<CodeByHashRow>(
              value);
+         // Every code row holds one Brotli stream that inflates to exactly
+         // the size stated for it (doc/consensus/claims.md, section 5); a
+         // module the chain runs (vmType 0) is then held to the admission
+         // rule.
+         std::span<const char> stream = psio::bytes(code.code());
+         const auto            module = storedCodeModule(
+             {reinterpret_cast<const std::uint8_t*>(stream.data()), stream.size()},
+             code.inflatedSize());
          if (code.vmType() != 0)
             return;
-         std::span<const char> bytes = psio::bytes(code.code());
          // The caller counts this write as database time. What admitCode
          // does unbilled (compiling) is no more database time than it is
          // billed time.
          const auto billed = context.getBillableTime();
          const auto start  = std::chrono::steady_clock::now();
-         context.admitCode(code.codeHash(), {bytes.data(), bytes.size()}, code.vmVersion(),
-                           local);
+         context.admitCode(code.codeHash(),
+                           {reinterpret_cast<const char*>(module.data()), module.size()},
+                           code.vmVersion(), local);
          context.databaseTime -= (std::chrono::steady_clock::now() - start) -
                                  (context.getBillableTime() - billed);
       }
@@ -1009,11 +1018,35 @@ namespace psibase
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
                Cause::argument, "DeltaAttestRow has incorrect key");
       }
+
+      // A row of the record of recent blocks (table 30,
+      // doc/consensus/claims-build.md, 2.2), which the node alone writes
+      // at the end of a block: its form, its key, and that the block its
+      // id names is one that writes the row's slot. An id begins with its
+      // block's number, most significant byte first; no block has a
+      // number under the chain's first.
+      void verifyRecentBlockRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<RecentBlockRow>(psio::pssz{}, value).ok(),
+               Cause::argument, "RecentBlockRow has invalid format");
+         auto row          = psio::from_pssz<RecentBlockRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(row.key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               Cause::argument, "RecentBlockRow has incorrect key");
+         std::uint32_t num = 0;
+         for (std::size_t i = 0; i < sizeof(num); ++i)
+            num = (num << 8) | row.blockId[i];
+         const auto slots = recentBlockSlots(num);
+         check(num >= firstBlock &&
+                   (row.slot == slots.recent || slots.old == std::optional{row.slot}),
+               Cause::argument, "RecentBlockRow's block does not write its slot");
+      }
    }  // namespace
 
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
-   // verifyWriteConstrained and the two the node alone writes; each is
+   // verifyWriteConstrained and the three the node alone writes; each is
    // held to the write check of its table, whose text this throws as it
    // is. Of the code table that is the form and the key (what
    // verifyCodeRow adds needs the block: which auth services it changed).
@@ -1027,7 +1060,17 @@ namespace psibase
       else if (table == codeTable)
          verifySubjectiveCodeRow(key, value);
       else if (table == codeByHashTable)
+      {
          verifyCodeByHashRow(key, value);
+         // The stored-code rule, as a write in a block holds a row to it:
+         // the size within the limit, one Brotli stream, and that stream
+         // inflating to exactly the size. The module is not kept: nothing
+         // is admitted here.
+         auto                  code   = psio::pssz_view<CodeByHashRow>(value);
+         std::span<const char> stream = psio::bytes(code.code());
+         storedCodeModule({reinterpret_cast<const std::uint8_t*>(stream.data()), stream.size()},
+                          code.inflatedSize());
+      }
       else if (table == configTable)
          verifyConfigRow(key, value);
       else if (table == transactionWasmConfigTable || table == proofWasmConfigTable)
@@ -1045,10 +1088,14 @@ namespace psibase
          verifyDeltaCommitRow(key, value);
       else if (table == deltaAttestTable)
          verifyDeltaAttestRow(key, value);
+      else if (table == recentBlockTable)
+         verifyRecentBlockRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
+   // (A row of the record of recent blocks is never removed: its table is
+   // not among these.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
@@ -1866,6 +1913,44 @@ namespace psibase
 
    namespace
    {
+      // Whether the key is of a row of stored code: table 3 of `native`
+      bool isStoredCode(DbId db, std::span<const char> fullKey)
+      {
+         return db == DbId::native && fullKey.size() >= sizeof(NativeTableNum) &&
+                nativeTableOf(fullKey) == codeByHashTable;
+      }
+   }  // namespace
+
+   std::uint64_t storedRowCost(DbId db, std::span<const char> fullKey, std::span<const char> value)
+   {
+      std::uint64_t valueLen = value.size();
+      if (isStoredCode(db, fullKey) &&
+          psio::validate_strict<CodeByHashRow>(psio::pssz{}, value).ok())
+      {
+         auto code = psio::pssz_view<CodeByHashRow>(value);
+         valueLen  = std::max(valueLen, 4 * std::uint64_t{code.inflatedSize()});
+      }
+      return storageCost(fullKey.size(), valueLen);
+   }
+
+   CountedChange countedChange(DbId                                    db,
+                               std::span<const char>                   fullKey,
+                               const std::optional<std::span<const char>>& before,
+                               const std::optional<std::span<const char>>& after)
+   {
+      const auto cost = [&](const std::optional<std::span<const char>>& value)
+      { return value ? storedRowCost(db, fullKey, *value) : std::uint64_t{0}; };
+      const auto old = cost(before);
+      const auto now = cost(after);
+      if (now >= old)
+         return {now - old, 0};
+      if (isStoredCode(db, fullKey))
+         return {0, 0};
+      return {0, old - now};
+   }
+
+   namespace
+   {
       // kvPut once its answer is known. `write` false: every check of the
       // arguments is made and nothing is written or counted (a put whose
       // condition does not hold).
@@ -1905,34 +1990,41 @@ namespace psibase
             // function of the two sizes, the same on every chain.
             // Nothing is read from the chain's configuration for it.
             auto& usage = transactionContext.storageUsage;
-            auto  cost  = storageCost(fullKey.size(), value.size());
             if (w.refundable)
             {
                auto existing = database.kvGetRaw(bucketDb, fullKey);
-               if (existing)
-               {
-                  auto old = storageCost(fullKey.size(), existing->size());
-                  if (cost > old)
-                     usage.objectiveAdded += cost - old;
-                  else
-                     usage.objectiveRemoved += old - cost;
-               }
-               else
-                  usage.objectiveAdded += cost;
-               // nativeConstrained is both refundable and chargeable
+               // nativeConstrained is both refundable and chargeable: its
+               // rows are held to their rules before they are counted (a
+               // row of stored code is counted by what it states).
+               //
+               // The row that is replaced lies in the database's one
+               // buffer, and the checks read other rows through it
+               // (admission reads the chain's status row): the checks
+               // and the count are given bytes of their own.
+               std::vector<char> held;
                if (bucketDb == DbId::native)
                {
+                  if (existing)
+                  {
+                     held.assign(existing->begin(), existing->end());
+                     existing = std::span<const char>{held};
+                  }
                   verifyWriteConstrained(transactionContext, fullKey,
                                          {value.data(), value.size()}, existing);
                   admitStoredCode(transactionContext, fullKey, {value.data(), value.size()},
                                   false);
                }
+               const auto change =
+                   countedChange(bucketDb, fullKey, existing,
+                                 std::span<const char>{value.data(), value.size()});
+               usage.objectiveAdded += change.added;
+               usage.objectiveRemoved += change.removed;
             }
             else
             {
                // The write-only database: the row a put replaces is
                // never read, so every put is a new row.
-               usage.writeOnlyAdded += cost;
+               usage.writeOnlyAdded += storageCost(fullKey.size(), value.size());
             }
          }
          else if (bucketDb == DbId::nativeSubjective)
@@ -1979,8 +2071,9 @@ namespace psibase
                {
                   verifyRemoveConstrained(transactionContext, fullKey, *existing);
                }
+               // (a row of stored code is never counted as removed)
                transactionContext.storageUsage.objectiveRemoved +=
-                   storageCost(fullKey.size(), existing->size());
+                   countedChange(bucketDb, fullKey, existing, std::nullopt).removed;
             }
          }
          if (bucketDb == DbId::nativeSubjective)
@@ -2366,7 +2459,8 @@ namespace psibase
       // the keys and (when values are asked for) the values.
       std::vector<char> packed;
       packed.reserve(size);
-      packed.push_back(more ? 1 : 0);
+      // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+      packed.assign(1, more ? 1 : 0);
       put32(packed, need);
       put32(packed, scanResultFixed);
       put32(packed, 0);

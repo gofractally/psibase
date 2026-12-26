@@ -31,16 +31,22 @@
 // Run from a directory that holds this file, signin-lib.mjs and the
 // Tokens suite's chain-cli.mjs, welcome.mjs and groups.mjs (or name their
 // directory with TOKENS_E2E), and a node_modules with playwright-core.
+// The node's head is one packed record (doc/consensus/claims.md): it is
+// read by the shared library's own reader, from its source, which imports
+// nothing (run from elsewhere, name that source's directory with
+// COMMON_LIB_SRC, as an address that ends in a slash).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 process.env.APP ??= "tokens";
-const { S, SIGN_IN, T, app, browser, carryOn, check, person, port, rand, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
+const { S, SIGN_IN, T, accounts, app, browser, carryOn, check, person, port, readableName, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { findCli } = await import(new URL("chain-cli.mjs", tokensE2e).href);
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
+const commonLibSrc = process.env.COMMON_LIB_SRC ?? new URL("../../../CommonApi/common/packages/common-lib/src/", import.meta.url).href;
+const { readSigningHead, signatureBudget } = await import(new URL("transaction-bytes.ts", commonLibSrc).href);
 
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
@@ -88,8 +94,18 @@ const txSequence = async (p, account) => {
     if (!r.ok()) throw new Error(`the accounts query answered ${r.status()}: ${(await r.text()).slice(0, 120)}`);
     return (await r.json()).data.getAccount.txSequence;
 };
-/** The node's head, as a signer reads it. */
-const head = async (p) => (await p.context.request.get(`${S}://supervisor.${root}/common/tapos/head`)).json();
+/** The node's answer for its head, asked as a signer asks (`GET /common/tapos/head`). */
+const headAnswer = (p) => p.context.request.get(`${S}://supervisor.${root}/common/tapos/head`);
+/**
+ * The head in that answer: ONE PACKED RECORD, read by the shared library's reader, which takes only bytes that
+ * are the record and hold together (its index names its block; the block's id begins with its number).
+ */
+const headOf = async (r) => {
+    if (r.status() !== 200) throw new Error(`the node answered ${r.status()} for its head: ${(await r.text()).slice(0, 120)}`);
+    return readSigningHead(new Uint8Array(await r.body()));
+};
+/** The node's head, as a signer reads it: asked now, once where it is wanted. */
+const head = async (p) => headOf(await headAnswer(p));
 
 /** An account of `name` held by a new secp256k1 key file, with fuel and a welcome that waits. */
 const heldByKeyFile = (name) => {
@@ -183,21 +199,26 @@ const transfer = async (p, to, amount, memo) => {
 
 // ------------------------------------------------------------------ run
 
-const K = `rs${rand()}1`; // the account of the walk: on two devices
-const R = `rr${rand()}1`; // who is paid: the command line's
-const O = `ro${rand()}1`; // the account whose owner key signs (step 6)
+const K = readableName("rs1"); // the account of the walk: on two devices
+const R = readableName("rr1"); // who is paid: the command line's
+const O = readableName("ro1"); // the account whose owner key signs (step 6)
+accounts({ K, R, O });
 const key = heldByKeyFile(K);
 cli.account(R);
 
 const a = await device("A");
 const b = await device("B");
 
-await step("0", "the node says its head as a signer needs it: the reference block, the head's number and its time, of one block", a, async () => {
-    const h = await head(a);
-    check(typeof h.refBlockIndex === "number" && typeof h.refBlockSuffix === "number" && typeof h.blockNum === "number", JSON.stringify(h));
-    check(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(h.time), `the head's time is written ${JSON.stringify(h.time)}`);
-    check(h.refBlockIndex === (h.blockNum & 0x7f), `the reference block is not the head: ${JSON.stringify(h)}`);
-    return JSON.stringify(h);
+await step("0", "the node says its head as a signer needs it, as one packed record: the head's number and time, the block to name with its index and whole id, and the pair the budget for proofs is counted in", a, async () => {
+    const r = await headAnswer(a);
+    const h = await headOf(r);
+    const type = r.headers()["content-type"] ?? "";
+    check(type.split(";")[0].trim() === "application/octet-stream", `the head is answered as ${JSON.stringify(type)}`);
+    // (Which block the head names is the node's business: a signer takes the index and the id as given.)
+    // Every transaction of this walk carries one signature: the chain's limit must cover its check.
+    const budget = signatureBudget(h.claimGasLimit, h.claimGasSetup, 1);
+    check(budget !== null, `the chain's limit for proofs (${h.claimGasLimit}, setup ${h.claimGasSetup}) does not cover one signature`);
+    return `head ${h.headNum} at ${h.headTime}; a signer names block ${h.refBlockNum} by the index ${h.refBlockIndex}${h.isFinal ? ", final" : ""}; the budget for one signature is ${budget}`;
 });
 
 await step("1a", `${K}, held by a key file, is brought to device A with its key`, a, async () => {
@@ -209,7 +230,7 @@ await step("1a", `${K}, held by a key file, is brought to device A with its key`
 await step("1b", `${K} accepts psi and claims its welcome in the wallet: a sequenced transaction, and the account's txSequence on the chain is the sequence the plugin signed with`, a, async (page) => {
     check((await txSequence(a, K)) === 0, `a new account's txSequence is ${await txSequence(a, K)}`);
     const before = a.signed.length;
-    const at = Date.parse((await head(a)).time) / 1000;
+    const at = Number((await head(a)).headTime);
     await claimWelcome(page, { root, psi: PSI });
     check(a.signed.length > before, "the plugin did not say which sequence it signed with");
     const [sequence, account] = a.signed[a.signed.length - 1];
@@ -346,7 +367,7 @@ await step("6", `the owner key's transaction from the sign-in pages (${O}: "Chan
     const page = c.page;
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${O}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
-    const at = Date.parse((await head(c)).time) / 1000;
+    const at = Number((await head(c)).headTime);
     const before = await txSequence(c, O);
     await page.click("text=Change it to your passkey");
     await page.waitForSelector("#import-key", { timeout: T });
@@ -369,7 +390,8 @@ if (process.env.SIGNUP !== "0")
     await step("7", "a visitor signs up with a passkey (the sign-up service creates the account)", null, async () => {
         const { signUp } = await import("./signin-lib.mjs");
         const d = await device("D");
-        const name = `rn${rand()}1`;
+        const name = readableName("rn1");
+        accounts({ name });
         const refused = [];
         d.page.on("response", async (r) => {
             if (r.status() >= 400 || /finali[sz]e|create/.test(r.url())) refused.push(`${r.status()} ${r.url().slice(0, 100)} ${(await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);

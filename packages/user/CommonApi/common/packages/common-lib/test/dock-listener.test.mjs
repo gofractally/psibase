@@ -89,3 +89,50 @@ test("where the browser lists no ancestors, a hello forged by a parent that is n
     framed.hear({ source: framed.parent, origin: DOCK, data: { dock: 1, type: "shown", shown: false } });
     assert.equal(dock.visible(), true);
 });
+
+// A PLACE ON THIS SAME PAGE IS NO OTHER PAGE (src/dock.ts `ownPath`: what `dock.go` and a pressed link of the page
+// are both judged by). The frame goes to it itself, at once, as a browser does for any page: nothing is loaded, and
+// the dock is not asked. AN EMPTY FRAGMENT IS ONE (`href="#"`, a page's way back to its first view): a browser moves
+// within the page for it and loads nothing, and the address keeps its `#`. The same path with NO fragment is the
+// page loaded afresh, which is the dock's to do.
+const inDockAt = (pathname, hash) => {
+    const framed = windowOf({ framed: true, ancestors: undefined });
+    const went = [];
+    Object.assign(framed.w.location, { origin: "https://tokens.net.example:8443", pathname, hash, assign: (to) => went.push(to) });
+    framed.w.__psibaseDock = { inDock: true, hello: { account: "alice", supervisor: true }, word: "w1", lastHeight: 0, windows: new Map(), nextWindow: 1 };
+    use(framed);
+    // (The page's one listener, which hears what the dock answers.)
+    dock.visible();
+    return { framed, went, asked: () => framed.posted.filter((p) => p.message?.type === "go").map((p) => p.message.path) };
+};
+
+test("in the dock, a place on this same page is gone to at once, and the dock is not asked", async () => {
+    const { went, asked } = inDockAt("/new.html", "#new");
+    const gone = dock.go("#how");
+    gone.catch(() => undefined);
+    // (Looked at before the promise is awaited: where the dock is asked, the promise waits for the dock.)
+    assert.deepEqual(went, ["/new.html#how"]);
+    assert.deepEqual(asked(), []);
+    await gone;
+});
+
+test("an EMPTY fragment (`#`) is a place on this same page too: gone to at once with its `#` kept, and the dock is not asked", async () => {
+    const { went, asked } = inDockAt("/new.html", "#new");
+    const gone = dock.go("#");
+    gone.catch(() => undefined);
+    assert.deepEqual(went, ["/new.html#"]);
+    assert.deepEqual(asked(), []);
+    await gone;
+});
+
+test("the same path with NO fragment is the page loaded afresh, and another path is another page (an empty fragment after it is not sent): the dock is asked for each, and the frame loads nothing itself", async () => {
+    const { framed, went, asked } = inDockAt("/new.html", "#new");
+    const afresh = dock.go("/new.html"), other = dock.go("/"), top = dock.go("/other.html#"); // prettier-ignore
+    assert.deepEqual(asked(), ["/new.html", "/", "/other.html"]);
+    assert.deepEqual(went, []);
+    // (The dock refuses them here, so that nothing is left waiting: each then says the dock's refusal.)
+    for (const path of ["/new.html", "/", "/other.html"]) framed.hear({ source: framed.parent, origin: DOCK, data: { dock: 1, type: "refused", path, why: "not-shown" } });
+    await assert.rejects(afresh, (e) => e.path === "/new.html");
+    await assert.rejects(other, (e) => e.path === "/");
+    await assert.rejects(top, (e) => e.path === "/other.html");
+});

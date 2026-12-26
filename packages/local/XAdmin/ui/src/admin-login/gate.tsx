@@ -7,6 +7,7 @@
 //   the node has no such route (an older node)       the admin pages, as before
 //   signed in by passkey                              the admin pages
 //   a passkey is enrolled, not signed in by it        "Sign in with your passkey", and nothing else
+//   none is enrolled, development password enabled    the development password
 //   none is enrolled, enrolment is armed              the one-time password, and nothing else
 //   none is enrolled, enrolment is not armed,
 //     the node takes the visitor for an admin         the admin pages (a node run without a passkey)
@@ -98,7 +99,13 @@ import {
     setNewBuildLocked,
     workHeld,
 } from "../lib/new-build-page";
-import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
+import {
+    DevPasswordScreen,
+    EnrollScreen,
+    NotArmedScreen,
+    Screen,
+    SignInScreen,
+} from "./screens";
 
 /** The tab's own storage, where the browser gives one. */
 const tabStore = () => {
@@ -331,6 +338,8 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             </Screen>
         );
 
+    if (state && screen === "dev-password")
+        return <DevPasswordScreen state={state} node={node} onDone={signedIn} />;
     if (state && screen === "enroll")
         return <EnrollScreen state={state} node={node} onDone={signedIn} />;
     if (state && screen === "not-armed") return <NotArmedScreen state={state} />;

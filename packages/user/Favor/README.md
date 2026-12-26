@@ -161,7 +161,7 @@ real invite service passed need an `InviteService` package built with that
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
-| `create_request(hash, unit, amount, expires_at, payer)` | you | A request of yours: whoever holds its secret may record a favor you showed them, once. Refused only where YOU have a request of that name already. |
+| `create_request(hash, unit, amount, expires_at, payer)` | you | A request of yours: whoever holds its secret may record a favor you showed them, once (and so may whoever can read the route key or saw the secret on its way: see "What the key and a request's secret protect"). Refused only where YOU have a request of that name already. |
 | `revoke_request(hash)` | you | Withdraws your request of that name: its row is deleted. |
 | `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor, in `PSI`. |
 | `rotate_key(secret)` | the account `favor` | Provisions the key quotes are sealed with. |
@@ -616,27 +616,37 @@ asked of the plugin.
 
 ## The page
 
-> THE PAGE IS NOT BROUGHT OVER TO UNITS YET. `ui/` is still written against
-> the earlier plugin interface (a symbol and decimal text), which this
-> plugin no longer has: it does not work against this plugin until its own
-> change, which follows. What is said below is the page as it was.
-
 `ui/` is the web view: a React page that is a view of the client plugin and
 nothing else (`clientPlugin()` of the host's library). It asks no service,
 no other app's host and no GraphQL; names and pictures come through
 `profiles` above, and a picture's file through the page's own host.
 
 It is people-centred. It opens on everyone you have a tie with, in every
-denomination at once (a symbol is a label on a figure, never a choice that
-could hide somebody), so an invite's favor shows to both people the moment
-it is accepted.
+denomination at once (a unit's letters are a label on a figure, never a
+choice that could hide somebody), so an invite's favor shows to both people
+the moment it is accepted.
+
+EVERY CALL IT MAKES IS TYPED BY THE PLUGIN'S INTERFACE (`ui/src/plugin.ts`:
+each method's arguments and result, as `client-plugin/api/src/lib.rs`
+declares them), and nothing is handed on untyped: a call the plugin does
+not have, or an argument it does not take, stops the page's build (`tsc`).
+A unit goes to the plugin by its code and an amount as a whole number of
+the unit's smallest steps, sent as its digits. What the plugin gives is
+read in one place (`ui/src/record.ts`) into what the page holds: every
+amount a BigInt, each record with its unit's letters and places, taken from
+the plugin's `units()` (read once). A person types a unit by its letters
+(`usd`, `PSI`) and an amount as they would write it (`19.5`); the page
+looks the unit up among the plugin's and reads the amount by THAT unit's
+places (`ui/src/money.mjs`), and says what is not a unit of Favor's, or not
+an amount of it, before anything is asked of the plugin. Nothing is a
+floating-point number and nothing is rounded.
 
 | Place | Path | What it has |
 | --- | --- | --- |
 | People | `/` | Each person (picture or identicon, name, account, "Invited you" / "You invited") with, for each denomination: favors they have shown you, favors you have shown them, good will you extend, good will they extend, can flow to you, can flow (back) to them. "Extend good will" to anyone by account name; "Record a favor" from anyone. |
 | A person | `/person/<account>` | The same figures larger, how favors pass through, the history with them, and: extend, change or end good will; record a favor they showed you (a quote is shown first); record a favor they returned (only where you have shown them favors); good will in another denomination. |
 | History | `/history` | Everything recorded for you, the newest first, a page at a time; an invite's entry is marked. |
-| Requests | `/requests` | Ask someone to record a favor: make a request, share its link (also as a code to scan) or its secret, revoke it. |
+| Requests | `/requests` | Ask someone to record a favor: make a request, share its link (also as a code to scan) or its secret, revoke it. One that ran out stays listed, marked so, until it is revoked (the service keeps it until then). |
 | Settings | `/settings` | "Only favors I asked to be recorded"; and, while `routing_ready` is false, the line that favors cannot be recorded on this network yet. |
 
 A person's history is filtered in the page from the history pages read so
@@ -652,11 +662,16 @@ is shown is read again from the chain.
 
 `ui/welcome.html` is one step of a new account's welcome, shown by the dock
 (Home's README, decision 21): the favor the inviter showed (`tie(inviter,
-"PSI")`), and "Extend 200 PSI" (`extend`) or "Not now".
+1002)`: PSI, by its code), and "Extend 200 PSI" (`extend`) or "Not now".
 
-A request's link is `https://favor.<network>/#record?from=<account>&symbol=<SYMBOL>&amount=<amount>&request=<secret>`:
-the secret is in the fragment, which is sent to no server. It opens "Record
-a favor @account showed you", filled in.
+A request's link is `https://favor.<network>/#record?from=<account>&unit=<code>&amount=<steps>&request=<secret>`:
+the unit by its code and the amount in whole steps of it, as the plugin has
+them (`unit=1002&amount=50000` is 5 PSI; no `amount`: any amount), and the
+secret as its 64 hex digits. All of it is in the fragment, which is sent to
+no server. It opens "Record a favor @account showed you", filled in, once
+the plugin's units are read (the form writes the amount by the unit's
+places). A link of the earlier form (`symbol=`, a decimal amount) opens
+nothing.
 
 The page is built by itself with npm from `ui/` (its own `node_modules`:
 React, Vite, TypeScript, `qrcode`; it is not one of the yarn workspace's
@@ -701,10 +716,47 @@ in one transaction. It never searches. A used `(payer, reference)` records
 once: the second is refused (see "The reference, and what a repeated one
 does"). Changing a tie's settings ends the quotes that used it.
 
-The key is 32 random bytes in the service's protected state, provisioned by
-the account `favor`; it is in no wasm, page, query answer or log. Rotating it
-ends outstanding quotes. Validators and node operators who can read that
-state are inside the trust boundary: this is not privacy from validators.
+The key is 32 random bytes in the service's state, provisioned by the
+account `favor`. It is in no wasm, page or query answer. IT IS IN THE CHAIN:
+as a row of the service's state, and as the argument of the `rotate_key`
+transaction that set it, in that transaction's block. Rotating it ends
+outstanding quotes. Validators and node operators who can read that state
+or that block are inside the trust boundary: this is not privacy from them.
+
+### What the key and a request's secret protect
+
+Whoever can read the key (anybody who runs a full node can) is able to:
+
+- read the way of every favor: each step of a quote's envelope is sealed
+  under a key made from it, and the envelope is an argument of `pay`;
+- seal an envelope of their own that `pay` accepts, with themselves as the
+  one who records: a way that is valid but not the cheapest, good for up to
+  300 seconds where a quote gives 60;
+- USE A REQUEST FROM ITS NAME ALONE. `pay` never sees a request's secret: it
+  checks that the envelope names a request that fits and that the
+  envelope's tag is the key's. That a quote was given only to somebody who
+  showed the secret is the query service's doing, and the key is the only
+  thing on chain that says so.
+
+A request's secret is also SENT TO THE NODE when a quote is asked for under
+it (the plugin puts it in the query; the query service hashes it and looks
+the request up). The chain's state never has it; the node that answers the
+quote does, and so does whoever runs that node.
+
+So a request that names nobody ("for whoever holds its secret") can be used
+up by somebody its maker never gave the secret to: by a reader of the key,
+or by the node a quote went through. They record, as themselves, a favor
+the payee showed THEM, once, also where the payee takes only favors asked
+for; the request's row is then gone and the person it was meant for is
+refused. A request made for a named account can be used by that account
+only, in either case.
+
+What neither a reader of the key nor of a secret can do, because `pay`
+checks these from the ties' rows and not from the envelope: record a favor
+beyond a tie's room, pass one on over a side that does not pass favors on,
+keep another part than a side set, go twice through one account, or record
+as another account. This is as the code is today; whether it should stay so
+is gofractally/psibase#3162.
 
 Queries answer only about the caller's own ties and history. Somebody who
 passed a favor on sees the two people next to them, the amounts and what they
@@ -840,7 +892,7 @@ The page, before and after:
 | A tie was set, changed and ended on a "circle" screen. | "Extend good will" (to anyone, from People), "Change good will" and "End good will" (a person's page; `0` in the form ends it too). |
 | Recording went by a preview and a confirmation. | "Record a favor @x showed you": the quote (the favor, what those who pass it on keep, what goes on record on your side), then one press. From a person's page, or for anyone by account name. |
 | Passing favors on, on or off, and the part kept, were fields of the tie. | The same two, in the good will form: "Let favors pass through" and "What you keep of a favor you pass on (%)"; a person's page says both sides' in a sentence. |
-| A note and a reference could be given. | Note in the form; reference (and a request's secret) under "More options". |
+| A note and a reference could be given. | Note in the form; a request's secret under "More options". The reference is the plugin's own (16 bytes of its host's randomness), and nobody types one. |
 | Returns were recorded from the tie. | "Record a favor @x returned", offered where you have shown them favors. |
 | Requests: made, listed, shared as a link and a code to scan, revoked. The page made and kept the secret. | The same four; the plugin makes and keeps the secret. The link's form changed (see "The page"). |
 | "Request only" was a setting. | Settings: "Only favors I asked to be recorded". |

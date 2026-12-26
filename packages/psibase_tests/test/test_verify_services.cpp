@@ -88,10 +88,12 @@ TEST_CASE("SetCode: code is kept while referenced and erased with its last refer
    auto setCode = [&](AccountNumber account, const char* filename)
    {
       transactor<SetCode> setCode{account, SetCode::service};
-      auto                code = filename ? readWholeFile(filename) : std::vector<char>{};
+      // (no file removes the account's code: no bytes, and no size)
+      auto stated = filename ? notCompressed(readWholeFile(filename)) : StatedCode{};
       // A new block each time: the same action is pushed more than once.
       t.startBlock();
-      return t.pushTransaction(t.makeTransaction({setCode.setCode(account, 0, 0, code)}));
+      return t.pushTransaction(t.makeTransaction(
+          {setCode.setCode(account, 0, 0, stated.inflatedSize, stated.code)}));
    };
 
    t.addService(first, file);
@@ -125,8 +127,9 @@ TEST_CASE("SetCode: code is kept while referenced and erased with its last refer
    // A staged upload is a reference too.
    {
       transactor<SetCode> stage{stager, SetCode::service};
-      expect(t.pushTransaction(
-          t.makeTransaction({stage.stageCode(second, 7, 0, 0, readWholeFile(file))})));
+      const auto stated = notCompressed(readWholeFile(file));
+      expect(t.pushTransaction(t.makeTransaction(
+          {stage.stageCode(second, 7, 0, 0, stated.inflatedSize, stated.code)})));
    }
    expect(setCode(second, nullptr));
    CHECK(stored());
@@ -200,9 +203,12 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
        wasm({1,   13,  2,   0x60, 1,   0x7e, 0, 0x60, 5,  0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0, 3, 2, 1,
              1,   7,   10,  1,    6,   'c',  'a',
              'l', 'l', 'e', 'd',  0,   0,    10, 4,   1,  2,    0,    0x0b});
-   auto stored = [&](const std::vector<char>& code)
+   // (`code` is a module: it is uploaded in a stream, not compressed, and
+   // stored under the hash of that stream)
+   auto stored = [&](const std::vector<char>& module)
    {
       // Under whichever version the chain deploys by default.
+      const auto code = codeNotCompressed(std::span<const char>{module});
       const auto hash = sha256(code.data(), code.size());
       for (std::uint8_t version : {0, 1})
          if (t.kvGet<CodeByHashRow>(CodeByHashRow::db, codeByHashKey(hash, 0, version)))
@@ -213,30 +219,39 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
    transactor<SetCode> setCode{account, SetCode::service};
    transactor<SetCode> stage{stager, SetCode::service};
    std::uint64_t       id = 1;
+   auto set = [&](const std::vector<char>& module)
+   {
+      const auto stated = notCompressed(module);
+      return setCode.setCode(account, 0, 0, stated.inflatedSize, stated.code);
+   };
+   auto staged = [&](std::uint64_t id, const std::vector<char>& module)
+   {
+      const auto stated = notCompressed(module);
+      return stage.stageCode(account, id, 0, 0, stated.inflatedSize, stated.code);
+   };
    for (const auto& [code, reason] : refused)
    {
       t.startBlock();
-      expect(t.pushTransaction(t.makeTransaction({setCode.setCode(account, 0, 0, code)})), reason);
+      expect(t.pushTransaction(t.makeTransaction({set(code)})), reason);
       CHECK(!stored(code));
       CHECK(!t.kvGet<CodeRow>(CodeRow::db, codeKey(account)).has_value());
       // Staged code is stored the same way and refused the same way.
-      expect(t.pushTransaction(t.makeTransaction({stage.stageCode(account, id++, 0, 0, code)})),
-             reason);
+      expect(t.pushTransaction(t.makeTransaction({staged(id++, code)})), reason);
       CHECK(!stored(code));
    }
 
    // A module without `start` is stored.
    t.startBlock();
-   expect(t.pushTransaction(t.makeTransaction({setCode.setCode(account, 0, 0, onlyCalled)})));
+   expect(t.pushTransaction(t.makeTransaction({set(onlyCalled)})));
    CHECK(stored(onlyCalled));
    CHECK(t.kvGet<CodeRow>(CodeRow::db, codeKey(account)).has_value());
 
    // What is admissible is stored by either route, and the account runs it.
    const auto valid = readWholeFile("AbortService.wasm");
    t.startBlock();
-   expect(t.pushTransaction(t.makeTransaction({stage.stageCode(account, id, 0, 0, valid)})));
+   expect(t.pushTransaction(t.makeTransaction({staged(id, valid)})));
    CHECK(stored(valid));
-   expect(t.pushTransaction(t.makeTransaction({setCode.setCode(account, 0, 0, valid)})));
+   expect(t.pushTransaction(t.makeTransaction({set(valid)})));
    CHECK(t.kvGet<CodeRow>(CodeRow::db, codeKey(account)).has_value());
    expect(t.pushTransaction(t.makeTransaction(
               {transactor<AbortService>{account, account}.abort("admitted and running")})),
@@ -268,8 +283,8 @@ TEST_CASE("Verify service tracking")
    auto setCode = [&](AccountNumber account, const char* filename = nullptr)
    {
       transactor<SetCode> setCode{account, SetCode::service};
-      auto                code = filename ? readWholeFile(filename) : std::vector<char>{};
-      return setCode.setCode(account, 0, 0, code);
+      auto stated = filename ? notCompressed(readWholeFile(filename)) : StatedCode{};
+      return setCode.setCode(account, 0, 0, stated.inflatedSize, stated.code);
    };
    auto setFlags = [&](AccountNumber account, std::uint64_t flags)
    {

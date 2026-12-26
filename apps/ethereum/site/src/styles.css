@@ -436,8 +436,10 @@ input[type="checkbox"]:focus-visible {
     padding: 0;
     list-style: none;
 }
+/* (A transaction of a review names Ethereum addresses, which have no place to break: as `.call p`.) */
 .list li {
     padding: 6px 0;
+    overflow-wrap: anywhere;
 }
 
 .stat {

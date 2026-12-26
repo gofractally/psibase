@@ -49,6 +49,15 @@ interface! {
         /// The account the host finds under `spelling` (its `account_of`),
         /// the signed-in user's own number, and whether the two are one.
         fn account(spelling: String) -> Account;
+        // ---- what the board's own actions answered, as a plugin reads it
+        // (`Applied::answer`) ----
+        /// Sends `actions` actions `stamp` of the board's own in ONE
+        /// transaction, for the page that asks (`submit`; the n-th
+        /// action's data is the one byte n), and says what the library
+        /// hands the board at each of the first `places` places: the number
+        /// that action answered (`answer::<u32>`), `none` where no answers
+        /// were handed, or `error: ` and the library's words.
+        fn answered(actions: u32, places: u32) -> Vec<String>;
     }
 }
 
@@ -176,6 +185,20 @@ impl ApiHandler for Board {
             me: me.value,
             mine: found == Some(me),
         })
+    }
+    async fn answered(&self, actions: u32, places: u32) -> Result<Vec<String>> {
+        let mut tx = host::transaction();
+        for n in 0..actions {
+            tx.add("stamp", vec![n as u8]);
+        }
+        let applied = tx.submit().await?;
+        Ok((0..places as usize)
+            .map(|place| match applied.answer::<u32>(place) {
+                Ok(Some(number)) => number.to_string(),
+                Ok(None) => "none".to_string(),
+                Err(error) => format!("error: {error}"),
+            })
+            .collect())
     }
 }
 

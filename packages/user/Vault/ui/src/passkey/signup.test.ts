@@ -1,8 +1,13 @@
 // How the vault's page has an account made and the sign-in it signs
 // (signup.ts; gofractally/psibase#2390, #2532).
-import { describe, expect, it, vi } from "vitest";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type Outcome, createAccount, loginData } from "./signup";
+import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { VERIFIER, accountNumber, publicKeyHex } from "./account-keys";
+import { FILE_HEAD, FILE_SIGN_IN, LOGIN_DATA, askOf, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
+import type { SigningHead } from "./signing";
+import { type Outcome, createAccount, signedLogin } from "./signup";
 
 describe("having the account made", () => {
     const made: Outcome = { created: true };
@@ -65,8 +70,98 @@ describe("having the account made", () => {
     });
 });
 
-describe("the sign-in's argument", () => {
-    it("is the root host as a record of one string", () => {
-        expect(Array.from(loginData("ab"))).toEqual([4, 0, 0, 0, 4, 0, 0, 0, 0x61, 0x62]);
+// THE SIGN-IN, as doc/consensus/claims.md has it (sections 3 and 8): a transaction that names no block, signed for
+// 32 zero bytes, with flag 1 and a budget counted in the pair the head gives. Read back here with psio's records
+// (new-form.testkit.ts), not with the module that packed it; its data is held to the bytes the node side wrote
+// into doc/consensus/vectors/signed-transaction.json (the list `loginData`, read from the file).
+describe("the sign-in the page signs", () => {
+    const secret = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const publicHex = publicKeyHex(secret);
+    /** The computer's clock: 750 ms into a second. */
+    const NOW = 1_800_000_000_750;
+    /** A millisecond of the computer's clock whose low 32 bits are `nonce`. */
+    const millisecondOf = (nonce: number) => 419 * 0x1_0000_0000 + nonce;
+    /** The same chain with twice the limit: another pair. */
+    const OTHER_PAIR: SigningHead = { ...FILE_HEAD, claimGasLimit: FILE_HEAD.claimGasLimit * 2n };
+    /** The file's cases of a sign-in's data on a network that has a name, and the one on a network that has none. */
+    const NAMED = LOGIN_DATA.filter((c) => c.rootHost);
+    const UNNAMED = LOGIN_DATA.filter((c) => !c.rootHost);
+    if (!NAMED.length || !UNNAMED.length) throw new Error("the file's list `loginData` lacks a case with a name or the case with none");
+
+    /** One sign-in of alice to chat, at `now` of the computer's clock, on a network that names itself `network`; `log`: every asking, in order. */
+    const signIn = async ({ head = FILE_HEAD, log = [] as string[], account = "alice", app = "chat", network = "psibase.io", now = NOW } = {}) => {
+        vi.spyOn(Date, "now").mockReturnValue(now);
+        vi.stubGlobal("fetch", async (path: string) => {
+            log.push(path);
+            return { ok: true, json: async () => network };
+        });
+        return readSigned(await signedLogin(account, app, publicHex, secret, askOf(head, log)));
+    };
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("has the 13-byte header of a sign-in: good for five minutes of this computer's clock, flag 1, no block named", async () => {
+        const { tapos } = await signIn();
+        expect({ expiration: tapos.expiration, flags: tapos.flags, refBlockIndex: tapos.refBlockIndex }).toEqual({ expiration: 1_800_000_300n, flags: 1, refBlockIndex: 0 });
+    });
+
+    for (const head of [FILE_HEAD, OTHER_PAIR])
+        it(`states the smallest budget that covers one setup and one signature check under the head's pair (limit ${head.claimGasLimit})`, async () => {
+            const { tapos } = await signIn({ head });
+            expect(budgetOutcome(head.claimGasLimit, head.claimGasSetup, tapos.claimBudget, [SIGNATURE_CHECK_GAS]).refused).toBeNull();
+            expect(budgetOutcome(head.claimGasLimit, head.claimGasSetup, tapos.claimBudget - 1, [SIGNATURE_CHECK_GAS]).refused).toBe("a run is over the budget");
+        });
+
+    for (const c of NAMED)
+        it(`has one action, loginSys of the app as the account, whose data is the file's bytes for the network's name and the millisecond it was made in (${c.rootHost}, ${c.nonce})`, async () => {
+            const { actions } = await signIn({ network: c.rootHost, now: millisecondOf(c.nonce) });
+            expect(actions.map((a) => [wireOf(a.sender), wireOf(a.service), wireOf(a.method), toHex(a.rawData)])).toEqual([
+                [wireOf(accountNumber("alice")), wireOf(accountNumber("chat")), c.method, c.packed],
+            ]);
+        });
+
+    it("signs nothing on a network that does not say its name (the file's case with no name is no sign-in of this page)", async () => {
+        await expect(signIn({ network: UNNAMED[0].rootHost })).rejects.toThrow("the network did not say its name");
+    });
+
+    it("names the account, the app and the method by the numbers the file's own sign-in has for alice, transact and loginSys", async () => {
+        const [inFile] = readTransaction(FILE_SIGN_IN).actions;
+        const { actions } = await signIn({ app: "transact" });
+        expect(actions.map((a) => [wireOf(a.sender), wireOf(a.service), wireOf(a.method)])).toEqual([[wireOf(inFile.sender), wireOf(inFile.service), wireOf(inFile.method)]]);
+    });
+
+    it("has one claim: the active key, checked by verify-k1 (its account number, least significant byte first)", async () => {
+        const { claims } = await signIn();
+        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[wireOf(VERIFIER.k1), publicHex]]);
+    });
+
+    it("is signed for NO BLOCK: the one proof is the key's signature of signedHash with 32 zero bytes in the block's place", async () => {
+        const { transaction, proofs } = await signIn();
+        expect(proofs.map((proof) => proof.length)).toEqual([64]);
+        expect(secp256k1.verify(proofs[0], signedHashOf(transaction, null), secp256k1.getPublicKey(secret, true))).toBe(true);
+    });
+
+    it("reads the head once, after everything else it asks the network", async () => {
+        const log: string[] = [];
+        await signIn({ log });
+        expect(log).toEqual(["/common/rootdomain", "head"]);
+    });
+
+    it("reads the head again for the next sign-in: none is kept", async () => {
+        const log: string[] = [];
+        await signIn({ log });
+        await signIn({ log });
+        expect(log.filter((asked) => asked === "head")).toHaveLength(2);
+    });
+
+    it("signs nothing where the chain's limit does not cover one signature", async () => {
+        await expect(signIn({ head: { ...FILE_HEAD, claimGasLimit: SIGNATURE_CHECK_GAS } })).rejects.toThrow("the chain's limit for proofs does not cover one signature");
+    });
+
+    it("signs nothing for a name that is no account's", async () => {
+        await expect(signIn({ account: "Alice" })).rejects.toThrow("Alice is not an account's name");
+        await expect(signIn({ app: "no app" })).rejects.toThrow("no app is not an account's name");
     });
 });
