@@ -184,7 +184,9 @@ fn status(
 #[psio::graphql_object(name = "Query")]
 impl Root {
     /// The sign-in and security of `account`, as the key service holds it;
-    /// of the signed-in account when `account` is empty. Null with no
+    /// of the signed-in account when `account` is empty. `account` is a
+    /// name, or the text of an account's number as a list says it (`#...`
+    /// for an account whose name does not fit its number). Null with no
     /// error: the service holds no record of the account (it does not sign
     /// with a key). The sets of new keys that wait are said by their ids
     /// alone. The signed-in account's own, and that of an account whose
@@ -193,17 +195,18 @@ impl Root {
     /// plugin nothing: its status is read when a query on it is opened,
     /// and the answer says that it is not followed. Only auth-sig's own
     /// view may open a query of it. It fails with `not-signed-in` if
-    /// nobody is signed in, with the reason if `account` is no account
-    /// name, and with the reason, in words, if it could not be read.
+    /// nobody is signed in, with the reason if `account` is no account,
+    /// and with the reason, in words, if it could not be read.
     fn status(&self, account: String) -> Result<Option<Status>, String> {
         self.signed_in()?;
-        // (Under the name it was asked by, as "no record" is.)
+        // (Under the text it was asked by, as "no record" is. The text of
+        // a number is taken as a name is: a list names an account whose
+        // name is hashed by it, and a view asks with what a list said.)
         let (asked, number) = if account.is_empty() {
             (self.user.clone(), self.me)
         } else {
             let number = AccountNumber::from_text(&account)
-                .filter(|_| crate::is_account(&account))
-                .ok_or_else(|| format!("{account:?} is not an account name"))?
+                .ok_or_else(|| format!("{account:?} is not an account"))?
                 .value;
             (account, number)
         };

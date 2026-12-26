@@ -32,6 +32,7 @@ use common::{
 };
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::kind;
+use psibase_client_plugin::AccountNumber;
 use serde_json::{json, Value};
 
 // ------------------------------------------------------------ the queries
@@ -761,6 +762,55 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
     for open in [page, second] {
         assert_eq!(host.item(open).answer, item.answer);
     }
+}
+
+/// THE FAULTS THIS CATCHES: an account whose name is hashed that a view
+/// cannot open the status of (a list names it by the text of its number,
+/// `#...`, and that is what a view asks with); that text read as another
+/// account's number; text that is no account asked of the service as some
+/// number, or failing without words.
+#[test]
+fn the_status_of_an_account_is_asked_by_its_name_or_by_the_text_of_its_number() {
+    const HASHED: &str = "abcdefghijklmnopqrstuvwx";
+    let as_listed = AccountNumber::from_text(HASHED).unwrap().text();
+    assert!(as_listed.starts_with('#'), "{as_listed}");
+    let (mut host, _) = signed_in("heidi");
+    // (The request is made here from the spelling. The service holds no
+    // record of that account.)
+    let request = own_request(HASHED);
+    host.answers(&request, no_record());
+    let state = Prepared::new("query ($account: String!) { status(account: $account) { state } }");
+
+    for asked in [as_listed.as_str(), HASHED] {
+        let page = host.watch(&state, &json!({ "account": asked }).to_string());
+        let item = host.item(page);
+        assert_eq!(host.read_since(), [now(&request)], "{asked}");
+        assert_eq!(state.failure(&item.answer), None, "{asked}");
+        assert_eq!(
+            state.data(&item.answer),
+            json!({ "status": null }),
+            "{asked}"
+        );
+        host.withdraw(page);
+    }
+
+    // Text that is no account: the field fails in words, and nothing is
+    // asked of the service.
+    for none in ["#frank", "Not A Name", "frank,grace"] {
+        let page = host.watch(&state, &json!({ "account": none }).to_string());
+        let item = host.item(page);
+        assert_eq!(
+            state.data(&item.answer),
+            json!({ "status": null }),
+            "{none}"
+        );
+        assert_eq!(
+            state.failure(&item.answer),
+            Some(format!("{none:?} is not an account")),
+            "{none}"
+        );
+    }
+    assert!(host.read_since().is_empty());
 }
 
 /// WHAT A CALLER THE LIVE QUERY IS NOT FOR IS ANSWERED: this sentence and
