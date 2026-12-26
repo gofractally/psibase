@@ -20,11 +20,15 @@
 //! account's number and is never written as a name. What a person is SHOWN
 //! is the account that holds that code now, where one of the chain's
 //! checker accounts does: a name for showing, looked up by the id.
+//!
+//! WHO IS ANSWERED: auth-sig's own view, and nobody else ([`own_view_only`],
+//! gofractally/psibase#3383). Every read here is made as the signed-in
+//! person, signed in to auth-sig; none of it leaves by another app's plugin.
 
 pub use auth_sig_client_api as api;
 
 use api::{ApiHandler, KeyInfo, Pending, Status};
-use psibase_client_plugin::{host, kind, AccountNumber, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
 
 struct AuthSig;
 
@@ -400,12 +404,38 @@ fn signed_in() -> Result<String> {
     Ok(user)
 }
 
+/// WHO IS ANSWERED: auth-sig's own view, and nobody else
+/// (gofractally/psibase#3383).
+///
+/// The broker delivers a plugin's request to another app's plugin, so who
+/// is answered is this plugin's own rule. The service answers a partner's
+/// two lists to the partner alone, signed in to auth-sig, and this plugin
+/// reads as exactly that: answered to anybody, it would hand any app the
+/// person has open which accounts they are the recovery partner of and
+/// which of those wait. An account's record is held the same way, so that
+/// nothing read here as the signed-in person leaves by another app.
+///
+/// The check is the one the plugins of accounts and of auth-multi make: the
+/// chain of requests began at a view of this app (`origin`, which the
+/// broker writes), and it is that view that asks (`sender`). It comes
+/// first in a read: who it is not for is told so, and nothing is asked of
+/// the host on their behalf.
+fn own_view_only() -> Result<()> {
+    if host::origin() == host::service() && envelope::is_view(&host::sender()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        "this is for auth-sig's own view: the account's sign-in and security page",
+    ))
+}
+
 impl ApiHandler for AuthSig {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
     }
 
     async fn status(&self, account: String) -> Result<Status> {
+        own_view_only()?;
         let account = if account.is_empty() {
             signed_in()?
         } else {
@@ -426,6 +456,7 @@ impl ApiHandler for AuthSig {
     }
 
     async fn partner_of(&self) -> Result<Vec<String>> {
+        own_view_only()?;
         let user = signed_in()?;
         Ok(read_records(Asked::PartnerOf(&user))
             .await?
@@ -435,6 +466,7 @@ impl ApiHandler for AuthSig {
     }
 
     async fn waiting(&self) -> Result<Vec<Status>> {
+        own_view_only()?;
         let user = signed_in()?;
         let records = read_records(Asked::WaitingOn(&user)).await?;
         if records.is_empty() {
