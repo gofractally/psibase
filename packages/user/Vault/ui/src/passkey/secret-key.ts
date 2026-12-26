@@ -115,8 +115,11 @@ export type Maker = { createElement(tag: string): HTMLElement };
  *
  * The button is enabled only while the field holds exactly a key. `onKey` is given the 64 bytes, once, and the
  * field is emptied as they are read.
+ *
+ * `backWords`: what the way back says, where the page that draws the form does something else on it than ask for a
+ * passkey (the terminal sign-in page goes back to its first screen: cli-login/page.ts).
  */
-export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
+export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void, backWords: string = WORDS.back): HTMLFormElement | undefined => {
     if (!place.own) return undefined;
     const form = page.createElement("form") as HTMLFormElement;
     form.noValidate = true;
@@ -135,7 +138,7 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
     const back = page.createElement("button") as HTMLButtonElement;
     back.type = "button";
     back.id = "sk-back";
-    back.textContent = WORDS.back;
+    back.textContent = backWords;
     let given = false;
     field.addEventListener("input", () => {
         const typed = asTyped(field.value);

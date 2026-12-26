@@ -54,20 +54,31 @@
 //   terminal and talks somebody into typing HIS code and sending him the
 //   text), so it is offered only after the delivery was tried, and behind
 //   a warning that says what the text gives away.
+// - AN ACCOUNT THAT IS OPENED WITH ITS SECRET KEY, typed in a passkey's place, has no passkey
+//   (gofractally/psibase#3314): its approval asks for the key, on this page, and asks no device for anything.
+//   Which of the two is asked first is what the record of the account's vault says (ways.ts), read as the name is
+//   typed; the other is the small link under the button. What the terminal is handed is the same either way
+//   (handed.ts), and what is refused above is refused of a typed key exactly as of a passkey. Where the key is
+//   asked for, nothing says "passkey" (words.ts).
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { accountNumber, bytesToHex, ownerSecret, publicKeyHex, vaultSecretOf } from "../passkey/account-keys";
-import { wifEncode } from "../passkey/common-lib";
+import { accountNumber, bytesToHex, ownerSecret, publicKeyHex } from "../passkey/account-keys";
 import { accountOfUserId } from "../passkey/labels";
+import { namedPasskey } from "../passkey/named-passkey";
 import { activeKeyOf, adopt } from "../passkey/ops";
-import { Cancelled, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
+import { Cancelled, type PrfResult, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
+import { WORDS as KEY_WORDS, inPlaceOfPasskey, secretKeyForm } from "../passkey/secret-key";
 import { ownPageStarts } from "../own-page";
+import { here } from "../place";
 import { idOf, rootHost } from "../session";
 import * as store from "../store";
 
 void store.markOwnPage();
 import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
 import { NotTheTerminalsCode, type TerminalLink, VERSION, deliveryUrl, isTheTerminalsCode, otherVersion, parseLink, sealForTerminal } from "./cli-login-link";
+import { handedOver } from "./handed";
 import { secretForTerminal } from "./terminal-secret";
+import { type Pressed, type Way, offered, wayPressed } from "./ways";
+import { terminalWords } from "./words";
 
 /**
  * How long a sealed record can still sign the terminal in, in seconds. The
@@ -82,10 +93,6 @@ const ACCOUNT_NAME = accountNamePattern;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-/** WHAT THE TERMINAL IS GIVEN, in the same words wherever this page says it. */
-const whatItGets = (who: string) =>
-    `act as ${who} until you replace the account's signing key. It will also be able to read everything sealed to ${who} on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. It is handed your passkey's secret for ${who}: while the terminal's vault is unlocked it can open your apps' sealed data and settings, and your wallets could be derived from that secret. Replacing the signing key does not take that back. The terminal's vault keeps that secret in its memory only, never in a file: it is gone when that vault stops or you sign the terminal out.`;
-
 /** What is said when the code typed is not the code of the link's terminal for the account. */
 const notTheCode = (who: string) =>
     `That is not the code of the terminal this link is from, for ${who}. Look at the terminal you started: it shows its code under the link, for the account you told it. If its code is a different one, this link was not made by your terminal: close this page. Nothing was handed over.`;
@@ -95,7 +102,7 @@ const rootName = root.replace(/:\d+$/, "");
 
 // ------------------------------------------------------------------ views
 
-const VIEWS = ["bad", "start", "password", "working", "send", "paste", "expired"] as const;
+const VIEWS = ["bad", "start", "password", "key", "working", "send", "paste", "expired"] as const;
 type View = (typeof VIEWS)[number];
 
 const show = (view: View) => {
@@ -187,10 +194,43 @@ interface Approved {
     b: string;
     /** Seconds since 1970, after which the terminal refuses it. */
     expires: number;
+    /** It was approved with the account's secret key, typed: what follows says nothing of a passkey (words.ts). */
+    byKey: boolean;
 }
 
 let approved: Approved | undefined;
 let busy = false;
+
+/** The person went back from the screen that asks for the key: no key was given and no device was asked. */
+class WentBack extends Error {}
+
+/**
+ * THE SCREEN THAT ASKS FOR THE ACCOUNT'S SECRET KEY, in a passkey's place: what is being handed, and the one field
+ * (../passkey/secret-key.ts `secretKeyForm`: made on the vault's own page only, a quiet field, emptied as it is
+ * read). Its 64 bytes, for `unlockWith`, which wipes them. `WentBack` where the person leaves the screen.
+ */
+const typedKey = (name: string) =>
+    new Promise<Uint8Array>((resolve, reject) => {
+        const words = terminalWords(true);
+        $("key-title").textContent = words.confirm;
+        $("key-detail").textContent = words.handing(name);
+        $("key-lede").textContent = KEY_WORDS.lede(window.location.hostname);
+        const form = secretKeyForm(
+            here(),
+            document,
+            (secret) => {
+                working("Preparing the key", "Sealing it on this device.");
+                resolve(secret);
+            },
+            () => reject(new WentBack()),
+            // (The way back goes to the first screen, where the button and its link are: it asks for no passkey.)
+            "Back",
+        );
+        if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
+        $("cl-sk").replaceChildren(form);
+        show("key");
+        form.querySelector("input")?.focus();
+    });
 
 /** Why nothing was handed over, in words; `signIn` when signing in to the account here is the way on. */
 class Refused extends Error {
@@ -205,9 +245,10 @@ class Refused extends Error {
 /**
  * The account's signing key, sealed for the terminal of `link`. Throws
  * `Refused` with the reason, in words, when this vault cannot hand it
- * over, and leaves no key behind either way.
+ * over, and leaves no key behind either way. `way`: what the approval is
+ * given with, the account's passkey or its secret key typed here (ways.ts).
  */
-const sealFor = async (link: TerminalLink, name: string, code: string): Promise<Approved> => {
+const sealFor = async (link: TerminalLink, name: string, code: string, way: Way): Promise<Approved> => {
     working("Checking this vault");
     const chain = bytesToHex(await fetchChainId());
     // What this browser knows without asking anyone: whether it has a vault
@@ -240,41 +281,42 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
 
     asking = name;
     passwordWasUsed = false;
-    working("Confirm with your passkey", `Handing the signing key of ${name}, and your passkey's secret for ${name} (what reads everything sealed to ${name} in every app, opens your apps' sealed data, and what your wallets could be derived from), to the terminal whose code you typed. It stays in that terminal's vault until the vault stops or you sign the terminal out.`);
+    const byKey = way === "key";
+    const words = terminalWords(byKey);
+    // (The page's standing line, in the words of what this approval is given with.)
+    $("cl-about").textContent = words.about;
     let unlocked: Unlocked | undefined;
-    let secret: Uint8Array | undefined;
     try {
-        // Anew, whether or not the vault is unlocked. The passkey this
-        // vault was made with is asked for where there is one.
-        const known = vault.wrappers.length === 1 ? vault.wrappers[0].credentialId : undefined;
-        unlocked = await unlockWith(await readPasskey(known));
+        // Anew, whether or not the vault is unlocked.
+        let given: PrfResult;
+        if (byKey) {
+            // THE ACCOUNT'S SECRET KEY, typed here in a passkey's place: no device is asked for anything.
+            given = inPlaceOfPasskey(await typedKey(name));
+        } else {
+            working(words.confirm, words.handing(name));
+            // The passkey this vault was made with is asked for where there is one. (None is named where the vault's
+            // record says the key opens it: the id it is kept under only stands in for a passkey's. named-passkey.ts.)
+            given = await readPasskey(namedPasskey(vault, "passkey"));
+        }
+        unlocked = await unlockWith(given);
         working("Preparing the key", "Sealing it on this device.");
-        // The account's keys under this passkey, for the sequence numbers
-        // the chain has now. The passkey is the account's if it makes the
-        // account's owner key; the key handed over is the chain's.
-        const keys = await adopted(unlocked, name, record);
-        secret = activeKeyOf(unlocked, name, record.owner.seq, record.active.seq);
-        const publicKey = publicKeyHex(secret);
-        if (!sameKey(publicKey, keys.active)) throw new Error("the key is not the one that was checked");
+        // The account's keys under what was given, for the sequence numbers
+        // the chain has now. It is the account's if it makes the account's
+        // owner key; the key handed over is the chain's.
+        const keys = await adopted(unlocked, name, record, byKey);
         const expires = Math.floor(Date.now() / 1000) + LIFETIME_S;
-        // The vault secret this passkey makes (the passkey was just checked
-        // to be the account's): what the terminal's vault is handed.
-        const p = vaultSecretOf(unlocked.chainId, unlocked.root, accountNumber(name));
+        // The signing key, and the vault secret that what was given makes (it was just checked to be the
+        // account's): what the terminal's vault is handed, the same on both ways (handed.ts).
+        // (P is written out here and by no other caller: terminal-secret.ts.)
+        const { publicKey, handOff } = handedOver(unlocked, name, { owner: record.owner.seq, active: record.active.seq }, chain, expires, secretForTerminal);
+        if (!sameKey(publicKey, keys.active)) throw new Error("the key is not the one that was checked");
         let b: string;
         try {
             // Sealed for the terminal whose code was typed, and for no other (cli-login-link.ts).
-            b = await sealForTerminal(link, code, {
-                chain,
-                account: name,
-                privateKey: wifEncode(secret),
-                expires,
-                secret: secretForTerminal(p),
-            });
+            b = await sealForTerminal(link, code, handOff);
         } catch (e) {
             if (e instanceof NotTheTerminalsCode) throw new Refused(notTheCode(name));
             throw e;
-        } finally {
-            p.fill(0);
         }
         // From here on a terminal may hold the key: noted, so that it is
         // said where the key is replaced, whether or not it arrives.
@@ -283,9 +325,8 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
             at: Math.floor(Date.now() / 1000),
             publicKey,
         } satisfies store.TerminalRecord);
-        return { account: name, b, expires };
+        return { account: name, b, expires, byKey };
     } finally {
-        secret?.fill(0);
         unlocked?.wipe();
     }
 };
@@ -295,9 +336,11 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
  * the account's, makes the vault keep the account's PRESENT signing key (as
  * a log-in does: `adopt`). Gives the public key that was checked. Throws
  * `Refused` in words when the passkey is not the account's, or does not
- * make the key the chain has.
+ * make the key the chain has. `byKey`: what was given is the account's
+ * secret key, typed, and the same tests are said of that (words.ts).
  */
-const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord): Promise<{ active: string }> => {
+const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, byKey: boolean): Promise<{ active: string }> => {
+    const words = terminalWords(byKey);
     // Nothing is kept until both keys are known to be the chain's: the
     // public keys first (pk/account-keys does the same derivation).
     const owner = (() => {
@@ -324,23 +367,16 @@ const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord): P
                 `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
             );
         }
-        const labelled = accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
+        // (A passkey says whose it is; a typed key says nothing of that.)
+        const labelled = byKey ? undefined : accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
         throw new Refused(
             labelled && labelled.here && labelled.account !== name
                 ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
-                : `That passkey does not open ${name}.`,
+                : words.notOpened(name),
         );
     }
-    if (!ownsIt) {
-        throw new Refused(
-            `This passkey does not hold the owner key of ${name}, so it cannot hand its signing key to a terminal.`,
-        );
-    }
-    if (!signsForIt) {
-        throw new Refused(
-            `The signing key ${name} has on the network is not one this passkey makes, so there is nothing here to hand over.`,
-        );
-    }
+    if (!ownsIt) throw new Refused(words.notOwner(name));
+    if (!signsForIt) throw new Refused(words.notSigning(name));
     // The account's, and its present key: the vault keeps it from here on
     // (and no older one), whatever it kept before.
     await adopt(unlocked, name, record.owner.seq, record.active.seq);
@@ -381,7 +417,7 @@ const showSend = (sent: boolean) => {
     const account = approved?.account ?? "";
     $("send-title").textContent = sent ? "Look at your terminal" : "Approved. One more step";
     $("send-text").textContent = sent
-        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then ${whatItGets(account)} ("Sign out other devices" in the account's settings replaces the signing key.)`
+        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then ${terminalWords(approved?.byKey === true).whatItGets(account)} ("Sign out other devices" in the account's settings replaces the signing key.)`
         : `Press the button to tell your terminal. A new tab opens and speaks to the terminal on this computer.`;
     $("cl-send").hidden = sent;
     $("send-again").hidden = !sent;
@@ -407,16 +443,41 @@ const expire = () => {
 
 const wire = (link: TerminalLink) => {
     const name = $<HTMLInputElement>("cl-name");
-    const what = () => {
-        const typed = name.value.trim().toLowerCase();
-        const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
-        $("cl-what").textContent = `The terminal whose code you type will be able to ${whatItGets(who)}`;
+    /** What the record of the vault this browser has for `typed` says: the account's secret key opens it (../store.ts `opensByKey`). */
+    const opensByKey = async (typed: string): Promise<boolean> => {
+        if (!ACCOUNT_NAME.test(typed)) return false;
+        try {
+            return store.opensByKey(await store.load(await idOf(typed)));
+        } catch {
+            // Nothing could be read of it: asked as an account of which nothing is kept is.
+            return false;
+        }
     };
-    name.addEventListener("input", what);
-    what();
+    /** Whether the first screen, as it is drawn, asks for the key first. */
+    let keyFirst = false;
+    /**
+     * THE FIRST SCREEN'S WORDS FOR THE ACCOUNT NAMED, as its name is typed: what the terminal is given, the button and
+     * the small link under it (ways.ts), the page's standing line; each by what opens that account's vault here.
+     */
+    const what = async () => {
+        const typed = name.value.trim().toLowerCase();
+        const byKey = await opensByKey(typed);
+        // (The name was typed on while its vault was looked up: that name's answer draws the screen.)
+        if (typed !== name.value.trim().toLowerCase()) return;
+        keyFirst = byKey;
+        const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
+        const words = terminalWords(byKey);
+        $("cl-what").textContent = `The terminal whose code you type will be able to ${words.whatItGets(who)}`;
+        $("cl-about").textContent = words.about;
+        const { button, link: other } = offered(byKey);
+        $("cl-approve").textContent = button;
+        $("cl-other-way").textContent = other;
+    };
+    name.addEventListener("input", () => void what());
+    void what();
 
-    $("start-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
+    /** A press of the first screen's button, or of the small link under it. */
+    const approve = async (pressed: Pressed) => {
         if (busy) return;
         notice();
         const typed = name.value.trim().toLowerCase();
@@ -425,7 +486,7 @@ const wire = (link: TerminalLink) => {
             name.focus();
             return;
         }
-        // THE TERMINAL'S CODE, before anything else is done and before the passkey is asked for.
+        // THE TERMINAL'S CODE, before anything else is done and before the passkey or the key is asked for.
         const code = $<HTMLInputElement>("cl-code").value;
         if (!(await isTheTerminalsCode(link, typed, code))) {
             notice(code.trim() ? notTheCode(typed) : `Type the code your terminal shows for ${typed}. It shows it under the link, after you told it the account.`);
@@ -434,10 +495,16 @@ const wire = (link: TerminalLink) => {
         }
         busy = true;
         try {
-            approved = await sealFor(link, typed, code);
+            // (The screen as it stands for this very name, before anything is asked: what was pressed means what it says.)
+            await what();
+            approved = await sealFor(link, typed, code, wayPressed(keyFirst, pressed));
         } catch (err) {
             show("start");
-            if (err instanceof Cancelled) {
+            // (The first screen again, in the words of what opens this account's vault.)
+            void what();
+            if (err instanceof WentBack) {
+                // Nothing was asked of anybody, and nothing is said: the first screen is as it was.
+            } else if (err instanceof Cancelled) {
                 notice("No passkey was used, so nothing was handed over.");
             } else if (err instanceof Refused && err.signIn) {
                 notice(err.message, {
@@ -462,7 +529,13 @@ const wire = (link: TerminalLink) => {
         } else {
             showSend(false);
         }
+    };
+    $("start-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        void approve("button");
     });
+    // THE OTHER OF THE TWO WAYS, from the small link under the button: the same name, the same code, the same tests.
+    $("cl-other-way").addEventListener("click", () => void approve("link"));
 
     const send = () => {
         if (!approved) return;
@@ -480,7 +553,7 @@ const wire = (link: TerminalLink) => {
         const warning = $("paste-warning");
         warning.textContent = "";
         const lead = document.createElement("strong");
-        lead.textContent = `This text lets whoever has it act as ${account} until its signing key is replaced, and read everything sealed to ${account}, in every app, which cannot be taken back. It carries your passkey's secret for ${account}: your apps' sealed data opens with it, and your wallets could be derived from it.`;
+        lead.textContent = terminalWords(approved.byKey).pasteLead(account);
         warning.append(
             lead,
             " Paste it only into the terminal that showed you the code. Anybody who asks you to send it to them is trying to take the account. If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them.",
@@ -592,8 +665,10 @@ const start = async () => {
     // The one thing shown that came with the link, as what it is.
     $("cl-machine").textContent = `The terminal that made this link says its computer is named "${link.machine}". That is the terminal's own word: this page cannot check it.`;
     wire(link);
-    // (The form can be pressed only from here: not inside another page, not for a page that opened this one.)
+    // (The form can be pressed only from here: not inside another page, not for a page that opened this one. The
+    // small link under its button is the other of the two ways, and is there only where the button can be pressed.)
     $<HTMLButtonElement>("cl-approve").disabled = false;
+    $("cl-other").hidden = false;
     show("start");
     $("cl-name").focus();
 };

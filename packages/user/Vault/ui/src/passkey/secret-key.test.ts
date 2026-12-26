@@ -250,6 +250,12 @@ describe("the form the key is typed in", () => {
         expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", WORDS.go, "button", WORDS.back]);
     });
 
+    it("says of the way back what the page that draws it says it is, where that is not the way to a passkey", () => {
+        const { made, page } = fakePage();
+        secretKeyForm({ own: true }, page, () => undefined, () => undefined, "Back");
+        expect(made.filter((el) => el.tag === "button")[1].textContent).toBe("Back");
+    });
+
     it("has a field a browser and a password manager leave alone: text, no name, an example, nothing completed", () => {
         const { field } = drawn();
         expect(field.attributes.type).toBe("text");
