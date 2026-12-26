@@ -13,8 +13,10 @@
 //     PART_ONE         the file of part 1 (default: this tree's)
 //     WALK             the walk run on the chain part 1 leaves (default: signed-log.mjs beside this file); "none":
 //                      part 1 alone. Started as `node <WALK> <https-port>` with PSIBASE_HOST, PSIBASE_CA and
-//                      NODE_EXTRA_CA_CERTS (that CA's certificate); the rest of the environment is passed on as it is
-//                      (LAST_STEP, CHROME, SHOTS, ...).
+//                      NODE_EXTRA_CA_CERTS (that CA's certificate), and with CHAIN_DIR (the node's directory, where
+//                      its socket is) and PSIBASE (the build's command-line client), both as part 1 hands them over,
+//                      for a walk that has a check by the command line; the rest of the environment is passed on as
+//                      it is (LAST_STEP, CHROME, SHOTS, ...).
 //     HAND_OVER=1, PACKAGE_SET   as part 1's own program takes them
 //     KEEP=<dir>       where what a failure left is copied before the run folder goes: part 1's picture and text of
 //                      each failed step, and the node's log. Nothing is copied over a file that is there. What is
@@ -147,7 +149,7 @@ try {
     else if (!walkFile) green = true;
     else if (!handOff.signup.open) state.red.push(`sign-up is not open on this chain (${handOff.signup.openWhy}): no walk was run on it`);
     else {
-        const env = { ...process.env, PSIBASE_HOST: handOff.network.host, PSIBASE_CA: ca, NODE_EXTRA_CA_CERTS: handOff.network.caCert, ...(core ? { PLAYWRIGHT_CORE: core } : {}) };
+        const env = { ...process.env, PSIBASE_HOST: handOff.network.host, PSIBASE_CA: ca, NODE_EXTRA_CA_CERTS: handOff.network.caCert, CHAIN_DIR: handOff.network.chainDir, PSIBASE: handOff.tools.psibase, ...(core ? { PLAYWRIGHT_CORE: core } : {}) };
         console.log(`the walk on that chain: node ${path.basename(walkFile)} ${port}\n`);
         const ended = await new Promise((resolve) => {
             state.child = spawn(process.execPath, [...process.execArgv, walkFile, String(port)], { stdio: "inherit", env });
