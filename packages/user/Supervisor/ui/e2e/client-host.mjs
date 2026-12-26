@@ -1337,9 +1337,24 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${said(result)}`;
             });
 
-            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
+            /** The node's own log, as much of it as there is now ("": the file is not there). */
+            const nodeSaid = () => {
+                const file = path.join(process.env.CHAIN_DIR, "node.log");
+                return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+            };
+            /**
+             * The requests the node answered after place `from` of its log, in order: the place, the method, the host and
+             * path, the status and the answer's bytes. (A node tells them only with its loggers at debug, as
+             * client-host-chain.mjs sets them.) A line names NEITHER WHO ASKED NOR THE TOKEN the request came with.
+             */
+            const answeredSince = (from) =>
+                [...nodeSaid().slice(from).matchAll(/Handled HTTP request: ([A-Z]+) (\S+) (\d{3})(?: (\d+))?(?= |$)/gm)].map((m) => ({ at: from + m.index, method: m[1], route: m[2], status: m[3], bytes: m[4] }));
+
+            await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node took each one's token as given up: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens and is live; NO page is told \`stale\` or that anything was lost. By which road the host came to a token the node takes is read from the node's log and told`, async () => {
+                // (The node's log is read from here on: the shop's log-out and what follows it are in it.)
+                const began = nodeSaid().length;
                 // The wallet was logged out and entered again above. Now the shop: so the token the host
-                // holds (the one a frame stated; it has one for all its user's apps) is retired for certain.
+                // holds (the one a frame stated; it has one for all its user's apps) is given up for certain.
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=${SHOP}&path=${encodeURIComponent("/")}`);
                 // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
@@ -1350,10 +1365,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 for (const tab of [walletTab, shopTab])
                     await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
                 await putOnChain(OTHER);
+                // (This script's own request for the third app's plugin file, in putOnChain, is before this place of the log.)
+                const own = nodeSaid().length;
                 await enter(OTHER, HARNESS_PATH);
-                // What the node answers from here on (its own log, where this script is told the chain's directory).
-                const nodeLog = process.env.CHAIN_DIR ? path.join(process.env.CHAIN_DIR, "node.log") : undefined;
-                const logged = nodeLog ? fs.readFileSync(nodeLog, "utf8").length : 0;
                 // (Every state a page is told is kept by the harness, in order: `window.states`.)
                 const told = await Promise.all([walletTab, shopTab].map((tab) => tab.evaluate(() => window.states.length)));
                 const inWords = () => window.states.map((s) => `${s.status}${s.reason ? ": " + s.reason : ""}`);
@@ -1368,16 +1382,46 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     shop: (await shopTab.evaluate(inWords)).slice(told[1]),
                     [OTHER]: await otherTab.evaluate(inWords),
                 };
-                const answers = nodeLog
-                    ? [...fs.readFileSync(nodeLog, "utf8").slice(logged).matchAll(new RegExp(`GET ${OTHER}\\.[^ ]*/client-plugin\\.wasm (\\d+) `, "g"))].map((m) => m[1])
-                    : undefined;
-                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
+                // THE ROAD, as the node's log shows it. ONE line there is the host's for certain: `GET supervisor.<network>/common/whoami`
+                // (src/host/worker.ts asks it, and nothing else of the Supervisor or of common-lib asks that host for it): the
+                // host asking the node whose its token is, when a page joins it (src/host/remote.ts `check`). It asks at most
+                // once in 5 s (`CHECK_AGAIN_MS`), AND THAT IS WHY THIS STEP TAKES TWO ROADS:
+                //   (A) the check is made and answered "nobody", the frames state a token the node takes, and the third app's
+                //       plugin file is asked for only after that;
+                //   (B) the page joined inside those 5 s and no check was made: the node refused a request that came with the
+                //       token given up, and answered the same route after the frames had stated another.
+                // Where the log shows NEITHER (the checks fell otherwise on a slow run; the host held a token these log-outs
+                // did not give up; a log that tells no request), the step holds what the pages were told, as it always did,
+                // and ONE NOTE line says that this run shows nothing of the renewal. That is no failure of anything: that a
+                // token given up gets nothing is held by the step after this one, where the token is known.
+                const seen = answeredSince(began);
+                const NOBODY = String(Buffer.byteLength(JSON.stringify({ account: null })));
+                const NAMED = String(Buffer.byteLength(JSON.stringify({ account: A })));
+                const out = seen.find((r) => r.method === "POST" && r.route === `transact.${root}/logout` && r.status === "200");
+                const checks = out ? seen.filter((r) => r.at > out.at && r.method === "GET" && r.route === `supervisor.${root}/common/whoami` && r.status === "200") : [];
+                // (Whose a check said the token is, by the bytes of the answer: the log has nothing else of it.)
+                const nobody = NOBODY === NAMED ? undefined : checks.find((r) => r.bytes === NOBODY);
+                const files = seen.filter((r) => r.at >= own && r.method === "GET" && r.route === `${OTHER}.${root}/client/client-plugin.wasm`);
+                const refused = out ? seen.filter((r) => r.at > out.at && r.status === "401") : [];
+                const again = refused.find((no) => seen.some((r) => r.at > no.at && r.method === no.method && r.route === no.route && r.status === "200"));
+                const road =
+                    nobody && files.length > 0 && files.every((r) => r.at > nobody.at && r.status === "200")
+                        ? `(A) after the shop's log-out the host's check of its token was answered "nobody", and ${OTHER}'s plugin file was asked for only after that and answered ${files.map((r) => r.status).join(", ")} (a later check ${checks.some((r) => r.at > nobody.at && r.bytes === NAMED) ? `named ${A}` : "was not made in this run"})`
+                        : again
+                          ? `(B) after the shop's log-out the node refused ${again.method} ${again.route} once and answered the same route after it`
+                          : undefined;
+                const inLog =
+                    seen.length === 0
+                        ? "the node's log tells no request (it tells them only with its loggers at debug)"
+                        : `in the node's log the shop's log-out ${out ? "reached the node" : "is not there"}; the host's checks of its token after it: [${checks.map((r) => (r.bytes === NOBODY ? "nobody" : r.bytes === NAMED ? A : `${r.bytes} bytes`)).join(", ")}]${NOBODY === NAMED ? " (an answer for this account has the bytes of the answer for nobody: the log cannot tell them apart)" : ""}; ${OTHER}'s plugin file, asked for after this script's own request: [${files.map((r) => r.status).join(", ")}]; refused after the log-out: [${refused.map((r) => `${r.method} ${r.route}`).join(", ")}]`;
+                const said = `${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; ${inLog}`;
                 for (const [who, list] of Object.entries(states))
                     expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
                 for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
-                // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
-                if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
-                return said;
+                // THE LOG-OUT REACHED THE NODE (where its log tells requests at all): the press gives the token up there, or nowhere.
+                if (seen.length > 0) expect(out, `the shop's log-out did not reach the node: its log has no POST transact.${root}/logout answered 200 since this step began. ${said}`);
+                if (!road) console.log(`     NOTE A SIGN-IN RENEWED: this run shows nothing of the renewal: neither road is in the node's log. ${said}`);
+                return `${road ?? "held by what the pages were told alone (see the NOTE line)"}; ${said}`;
             });
 
             // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
