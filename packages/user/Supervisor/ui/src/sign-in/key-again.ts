@@ -38,7 +38,8 @@
 // the person is their own press, not a clean-up.
 //
 // WHERE THE PAGE DOES NOT ASK BY ITSELF it says so on a screen of its own (`noKeyWords`), with ONE press. That press
-// is the person's, on the network's own page: it asks, whatever the mark holds.
+// is the person's, on the network's own page: it asks, whatever the mark holds. (For an account that signs in here
+// with its secret key it asks for the key, and says so: gofractally/psibase#3310.)
 //
 // WHO THIS PAGE'S GUARD IS FOR, beside the dock's: an app's page in a tab of its own (nothing above it counts, and a
 // page that asks for a signature as it loads would send the tab round for ever), and this page's own two retries of
@@ -47,6 +48,7 @@
 // Nothing here touches the page: the tab's storage, the frame's notes and the network are handed in, so that the
 // rules are tested without a browser.
 import { DOCK_APP } from "../host/origin";
+import type { SignsInBy } from "../opened-by";
 
 /** The tab's own storage. */
 type Tab = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -229,5 +231,14 @@ export type Refreshed = "first-screen" | "kept-apart" | "goes-on";
 
 export const refreshed = (accepted: boolean, shared: boolean): Refreshed => (!accepted ? "first-screen" : shared ? "goes-on" : "kept-apart");
 
-/** The page's screen where it does not ask by itself: the reason, in the words of the dock's note, and the one press. */
-export const noKeyWords = (account: string): { said: string; press: string } => ({ said: `This device has no key for ${account}.`, press: "Use your passkey" });
+/**
+ * The page's screen where it does not ask by itself: the reason, in the words of the dock's note, and the one press.
+ * THE PRESS NAMES WHAT IT ASKS FOR. `by`: how the account signs in on this browser (../opened-by.ts). An account that
+ * signs in here with its secret key is never asked for a passkey by these pages (gofractally/psibase#3310), and the
+ * press asks for the key (main.ts `askPasskey`), so it says the key. For every other account the passkey, word for
+ * word as it was.
+ */
+export const noKeyWords = (account: string, by: SignsInBy): { said: string; press: string } => ({
+    said: `This device has no key for ${account}.`,
+    press: by === "key" ? "Use your secret key" : "Use your passkey",
+});

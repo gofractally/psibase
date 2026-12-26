@@ -63,7 +63,7 @@ import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, takesLoginBack, tellsVault } from "./quiet-entry";
-import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
+import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -1032,11 +1032,13 @@ const TRY_AGAIN_KEY = tryAgainKey(destination.app);
  * to be needed (once-more.ts `refusedWords`). "TRY AGAIN" IS THE PERSON'S OWN
  * PRESS: it is noted for the one load that follows, which is a round they
  * pressed for and makes the app's login anew (`loginAnew`).
+ * (Of an account that signs in here with its secret key the sentence says the
+ * key, not a passkey: device.ts `signsInHere`.)
  */
 const showRefused = (account: string, keyKept: boolean | undefined) => {
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = `You are signed in as ${account}`;
-    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept);
+    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept, signsInHere(account));
     $("refused-detail").hidden = false;
     $("btn-refused-retry").textContent = "Try again";
     $("btn-refused-retry").onclick = () => {
@@ -1148,9 +1150,10 @@ const keyNow = async (account: string): Promise<KeyNow | undefined> => {
  * THE PAGE DOES NOT ASK FOR THE PASSKEY BY ITSELF (key-again.ts): it asked for this key of the account already, or
  * the network could not say which key that is. It says what is so, in the words of the dock's note, with ONE press
  * (`press`) and the accounts as the other way. The press is the person's: it asks, whatever the tab keeps.
+ * (It asks an account that signs in here with its secret key for the key, and its label says so: `signsInHere`.)
  */
 const showNoKey = (account: string, press: () => void) => {
-    const words = noKeyWords(account);
+    const words = noKeyWords(account, signsInHere(account));
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = words.said;
     // (One sentence says it: no second line, and no empty one in its place.)
@@ -2182,13 +2185,14 @@ const begin = async () => {
     // account's name filled in and its passkey offered. ONE SCREEN FOR THE STATE, whoever found it: the accounts
     // (sent here with `why=replaced`) and the page an app sent the visitor straight back to (once-more.ts). The
     // log-in pressed on it is noted as such (`signIn`).
+    // (The sentence names what that log-in asks for: the secret key of an account that signs in here with its key,
+    // the passkey of every other. once-more.ts `replacedWords`.)
     const showReplaced = (account: string) => {
         replacedShown = account;
         renderWelcome();
         startName.value = account;
         onNameChange();
-        $("lede").textContent =
-            `The keys of ${account} were replaced on another device, so this browser can no longer sign as ${account}. Log in with ${account}'s passkey to use it here again.`;
+        $("lede").textContent = replacedWords(account, signsInHere(account));
     };
 
     $("start-form").addEventListener("submit", (e) => {

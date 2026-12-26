@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isQuietRound } from "./quiet";
-import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, refusedWords, renewedLogIn, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
+import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 
 const storage = () => {
     const kept = new Map<string, string>();
@@ -30,11 +30,34 @@ describe("what the page does with a visitor an app sent straight back", () => {
 
 describe("what the screen says where the page stops", () => {
     it("a key is kept: the passkey is not needed again, and the screen says so", () => {
-        expect(refusedWords("tokens.example.org", true)).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your passkey is not needed again.");
+        expect(refusedWords("tokens.example.org", true, "passkey")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your passkey is not needed again.");
     });
     it("NO KEY IS KEPT, or the vault could not be asked: that sentence is not shown, and none stands in its place", () => {
-        expect(refusedWords("tokens.example.org", false)).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
-        expect(refusedWords("tokens.example.org", undefined)).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+        expect(refusedWords("tokens.example.org", false, "passkey")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+        expect(refusedWords("tokens.example.org", undefined, "passkey")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+    });
+    // (gofractally/psibase#3310: of an account that signs in on this browser with its secret key nothing is said of
+    // a passkey.)
+    it("AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY, a key kept: the sentence names the secret key", () => {
+        expect(refusedWords("tokens.example.org", true, "key")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your secret key is not needed again.");
+    });
+    it("such an account, no key kept: nothing in that sentence's place, as for any other", () => {
+        expect(refusedWords("tokens.example.org", false, "key")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+    });
+    it("an account of which this browser does not know how it signs in, a key kept: the passkey's sentence, as ever", () => {
+        expect(refusedWords("tokens.example.org", true, "unknown")).toBe("tokens.example.org did not accept the sign-in and sent you back here. Your passkey is not needed again.");
+    });
+});
+
+describe("the screen that says an account's keys were replaced, in words: it names what the log-in under it asks for", () => {
+    it("an account with a passkey: the sentence, word for word what it was", () => {
+        expect(replacedWords("alice", "passkey")).toBe("The keys of alice were replaced on another device, so this browser can no longer sign as alice. Log in with alice's passkey to use it here again.");
+    });
+    it("AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY: the way back in is its secret key", () => {
+        expect(replacedWords("alice", "key")).toBe("The keys of alice were replaced on another device, so this browser can no longer sign as alice. Log in with alice's secret key to use it here again.");
+    });
+    it("an account of which this browser does not know how it signs in: the passkey's sentence, as ever", () => {
+        expect(replacedWords("bobby2", "unknown")).toBe("The keys of bobby2 were replaced on another device, so this browser can no longer sign as bobby2. Log in with bobby2's passkey to use it here again.");
     });
 });
 
@@ -57,7 +80,7 @@ describe('"a key is kept", once a kept key that was replaced is counted', () => 
         expect(onceMore(false, keyKeptNow(true, true))).toBe("goes-on");
     });
     it("and its screen does not say that the passkey is not needed, where the passkey is what is needed", () => {
-        expect(refusedWords("tokens.example.org", keyKeptNow(true, true))).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
+        expect(refusedWords("tokens.example.org", keyKeptNow(true, true), "passkey")).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
     });
 });
 

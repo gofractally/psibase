@@ -429,7 +429,15 @@ describe("R1: what an arrival with `refresh=1` that is about no key comes to", (
 
 describe("WHERE THE PAGE DOES NOT ASK BY ITSELF, it says so", () => {
     it("in the words of the dock's note, naming the account, with ONE press", () => {
-        expect(noKeyWords("alice")).toEqual({ said: "This device has no key for alice.", press: "Use your passkey" });
+        expect(noKeyWords("alice", "passkey")).toEqual({ said: "This device has no key for alice.", press: "Use your passkey" });
+    });
+    // (gofractally/psibase#3310: an account that signs in on this browser with its secret key is never asked for a
+    // passkey, and the press asks for the key.)
+    it("AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY: the press names the key, and nothing of a passkey", () => {
+        expect(noKeyWords("alice", "key")).toEqual({ said: "This device has no key for alice.", press: "Use your secret key" });
+    });
+    it("an account of which this browser does not know how it signs in: the passkey, as ever", () => {
+        expect(noKeyWords("alice", "unknown")).toEqual({ said: "This device has no key for alice.", press: "Use your passkey" });
     });
 });
 
