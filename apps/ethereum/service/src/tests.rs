@@ -700,6 +700,34 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
             .get()?
             .is_none());
     }
+    // WHAT A WALLET SHOWS OF EACH, as the token service answers anybody
+    // (the words spelled out here, not the bridge's own constants; the two
+    // contracts as a second program wrote them in the checksum form): what
+    // ETH is, each coin by the contract it stands for, none with a display
+    // name or words for a coin's rim; and the name of what the bridge
+    // holds for an account, its one kind.
+    let shown = ask(
+        chain,
+        Tokens::SERVICE,
+        Some(&chain.login(alice, Tokens::SERVICE)?),
+        &format!(
+            "query {{ tokensDisplay(ids: [{eth}, {coin}, {tether}]) {{ tokenId displayName description rim }} \
+             kindNames(trustees: [\"eth\"]) {{ trustee kind name }} }}"
+        ),
+    );
+    let words = |token: u32, description: &str| json!({ "tokenId": token, "displayName": "", "description": description, "rim": "" });
+    assert_eq!(
+        shown["data"],
+        json!({
+            "tokensDisplay": [
+                words(eth, "Ether, kept 1 for 1 by the bridge"),
+                words(coin, "Ethereum coin 0x5b1869D9A4C187F2EAa108f3062412ecf0526b24"),
+                words(tether, "Ethereum coin 0xCfEB869F69431e42cdB54A4F4f105C19C080A601"),
+            ],
+            "kindNames": [{ "trustee": "eth", "kind": 16, "name": "Held for you" }],
+        }),
+        "{shown}"
+    );
 
     // The deposits (the vault's block 2): 1,000,000 units of ETH, 5
     // TestCoin and 250 TetherLike, each for alicesmith, each proven by the
