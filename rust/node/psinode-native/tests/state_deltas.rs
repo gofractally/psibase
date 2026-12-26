@@ -2327,7 +2327,9 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     let scratch = Scratch::new("deployment-join");
     let (shared, system) = context(&scratch, OpenMode::CreateNew);
     let writer = shared.create_writer();
-    let make = |root: Option<Checksum256>, row: Option<Checksum256>| {
+    // `root` is the head's, `after` the root of the header that names the
+    // delta, `row` what the state's root row says.
+    let make = |root: Option<Checksum256>, after: Option<Checksum256>, row: Option<Checksum256>| {
         let mut delta = state_delta::Writer::new(2, 2);
         let header = BlockHeader {
             blockNum: 2,
@@ -2338,7 +2340,7 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
         let next = BlockHeader {
             blockNum: 3,
             previous: head.blockId,
-            deploymentRoot: root,
+            deploymentRoot: after,
             ..Default::default()
         };
         let status = StatusRow {
@@ -2371,7 +2373,7 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     // A head whose header names a root the state's tree does not have: no
     // root row, or another root.
     for row in [None, Some([8; 32])] {
-        let (bytes, next) = make(Some([7; 32]), row);
+        let (bytes, next) = make(Some([7; 32]), Some([7; 32]), row);
         for err in [
             state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
             state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
@@ -2386,22 +2388,33 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     }
     // A head whose header has no root, with a tree in the state or
     // without: no state is taken under such a header, by a delta or a set.
+    // The header that names the delta has a root here, so that it is the
+    // head's own header that is refused.
     for row in [None, Some([9; 32])] {
-        let (bytes, next) = make(None, row);
-        for err in [
-            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
-            state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
-        ] {
-            let message = err
-                .expect("a state whose head has no root was taken")
-                .to_string();
-            assert!(message.contains(NO_ROOT), "{message}");
-            assert!(state_of(&shared, &shared.get_head()).is_empty());
-        }
+        let (bytes, next) = make(None, Some(deployments::empty()), row);
+        // (each call is judged before the next is made)
+        let refused = |what: &str, err: Option<String>| {
+            let message =
+                err.unwrap_or_else(|| panic!("{what}: a state whose head has no root was taken"));
+            assert!(message.contains(NO_ROOT), "{what}: {message}");
+            assert!(state_of(&shared, &shared.get_head()).is_empty(), "{what}");
+        };
+        refused(
+            "a delta",
+            state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
+                .err()
+                .map(|e| e.to_string()),
+        );
+        refused(
+            "a set",
+            state_deltas::apply_set(&system, &writer, &[&bytes], 2)
+                .err()
+                .map(|e| e.to_string()),
+        );
     }
     // The header of the block after, which names the delta: the same
     // rule, for one delta and for a set that comes with its last delta.
-    let (bytes, mut next) = make(Some(deployments::empty()), None);
+    let (bytes, mut next) = make(Some(deployments::empty()), Some(deployments::empty()), None);
     next.deploymentRoot = None;
     let err = state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None)
         .err()
