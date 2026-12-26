@@ -38,7 +38,7 @@ class TestWif(unittest.TestCase):
                 private = PrivateKey(v['wif'])
                 point = bytes.fromhex(v['publicKeyCompressed' if v['compressed'] else 'publicKeyUncompressed'])
                 self.assertEqual(private.spki_der(), spki(point))
-                self.assertEqual(private.claim(), {'service': 'verify-k1', 'rawData': spki(point)})
+                self.assertEqual(private.checker(), 'verify-k1')
                 self.assertEqual(verifier_for(private.spki_der()), 'verify-k1')
                 self.assertEqual(private.wif(network=v['network']), v['wif'])
                 other = bytes.fromhex(v['publicKeyUncompressed' if v['compressed'] else 'publicKeyCompressed'])
