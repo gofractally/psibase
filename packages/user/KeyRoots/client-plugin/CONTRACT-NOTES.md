@@ -34,7 +34,10 @@ key in another app's name.
 
 THE ACCOUNT'S OWN KEY is one row for every app (`AccountKey`): an app
 asking about its own app is answered `changed` where that key changed, and
-`review_key` asks the person about it, whichever app finds it.
+`review_key` asks the person about it, whichever app finds it. So that the
+one row tells an app nothing more, `key_of` answers an app's plugin `block`
+0 and no `was`: the block a key was first read at on this device, and the
+key that was used before, are answered to the directory's own view alone.
 
 `roots_of` is open to every plugin: it reads the chain and says nothing of
 this device.

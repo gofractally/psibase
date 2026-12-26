@@ -235,10 +235,17 @@ pub struct KeyOf {
     /// chain holds now; empty where it holds none.
     pub first_contact: Vec<u8>,
     /// The block this device first read that published key at (0: the
-    /// node did not say).
+    /// node did not say). ANSWERED TO THE DIRECTORY'S OWN VIEW ONLY: an
+    /// app's plugin is answered 0. (The account's key is remembered once
+    /// for every app, so the block would tell an app that the person
+    /// dealt with the account in another app, and since when.)
     pub block: u32,
     /// [`key_state::CHANGED`] only: the key this device used before (the
-    /// account's, 65 bytes; or the app's row's).
+    /// account's, 65 bytes; or the app's row's). ANSWERED TO THE
+    /// DIRECTORY'S OWN VIEW ONLY: an app's plugin is answered none
+    /// (empty). It is told `changed` and which key changed, which is
+    /// what stops it sealing; the person sees both fingerprints in their
+    /// account's panel.
     pub was: Vec<u8>,
     /// THE KEY IS THE CHAIN'S AND THIS DEVICE DID NOT REMEMBER IT: the
     /// asking app has made the device remember as many keys as one app

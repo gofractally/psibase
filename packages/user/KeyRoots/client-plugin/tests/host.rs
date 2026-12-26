@@ -370,6 +370,43 @@ fn key_of_answers_the_directorys_own_view_for_any_app() {
     );
 }
 
+/// What `from` is answered about bob in `notes` on a device that knows him there: while his published key is the
+/// one remembered (the state, the block), and once it is another (the state, which key changed, the block, the
+/// key that was used before). The played node stamps every read with block 7.
+fn told_of_bob(from: &str) -> ((u8, u32), (u8, u8, u32, Vec<u8>)) {
+    let (mut host, _, _) = with_bob();
+    let known = host.key_of(from, "bob", APP);
+    host.chain.insert("bob".into(), published(1));
+    let other = host.key_of(from, "bob", APP);
+    (
+        (known.state, known.block),
+        (other.state, other.changed, other.block, other.was),
+    )
+}
+
+#[test]
+fn an_apps_plugin_is_told_neither_the_block_a_key_was_first_read_at_nor_the_key_used_before() {
+    // (`changed` it is told, and which key changed: that is what stops it sealing to a changed key.)
+    assert_eq!(
+        told_of_bob(APP),
+        (
+            (key_state::KEY, 0),
+            (key_state::CHANGED, changed::ACCOUNT, 0, Vec::new())
+        )
+    );
+}
+
+#[test]
+fn the_directorys_own_view_is_told_the_block_and_the_key_used_before() {
+    assert_eq!(
+        told_of_bob(PANEL),
+        (
+            (key_state::KEY, 7),
+            (key_state::CHANGED, changed::ACCOUNT, 7, published(0))
+        )
+    );
+}
+
 #[test]
 fn review_key_is_refused_to_another_apps_plugin_and_the_person_is_asked_nothing() {
     let mut host = with_bobs_changed_row();
@@ -711,13 +748,14 @@ fn a_differing_answer_is_listed_and_the_person_adopts_it_or_dismisses_it() {
     );
     host.opens_as = Some((key_kind::PLAIN, one.clone()));
     host.came("bob", &answer_to(&ask, 1));
-    // ANOTHER KEY than the one in use: `changed`, with no key; listed in the panel as an answer.
+    // ANOTHER KEY than the one in use: `changed`, with no key (and the app is not told the key that was in use:
+    // the panel shows it); listed in the panel as an answer.
     host.opens_as = Some((key_kind::PLAIN, two.clone()));
     host.came("bob", &answer_to(&ask, 2));
     let said = host.key_of(APP, "bob", APP);
     assert_eq!(
-        (said.state, said.changed, said.key.len(), &said.was[..]),
-        (key_state::CHANGED, changed::ANSWER, 0, &one[..])
+        (said.state, said.changed, said.key.len(), said.was.len()),
+        (key_state::CHANGED, changed::ANSWER, 0, 0)
     );
     let listed = host.changed_keys();
     assert_eq!(listed.keys.len(), 1);
