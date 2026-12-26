@@ -33,7 +33,7 @@ MAX_PACKED = 16 + 38 * MAX_ENTRIES
 
 FORMAT = "CodeEntriesRow has invalid format"
 KEY = "CodeEntriesRow has incorrect key"
-ACCOUNT_ZERO = "CodeEntriesRow is of account 0, which is no account"
+NO_ACCOUNT = "CodeEntriesRow is of an account whose primary is 0, which is no account"
 NO_ENTRY = "CodeEntriesRow has no entry: an account with no entry has no row"
 KIND_ZERO = "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row"
 ZERO_HASH = "CodeEntriesRow has an entry whose hash is all zeros"
@@ -46,6 +46,13 @@ BOB = 6655686930555994112       # 0x5c5dc00000000000
 
 def u32(n):
     return struct.pack("<I", n)
+
+
+def primary_of(account):
+    """The primary of an account: its number with the last byte made zero. The last byte numbers
+    the accounts of one primary (0 for the primary itself), so the accounts whose primary is 0
+    are 0 and 1 to 255."""
+    return account & ~0xFF
 
 
 def key_of(account, table=TABLE):
@@ -92,17 +99,17 @@ def read(value):
 def check(key, value):
     """None where `value` under `key` is a row in canonical form, else the words of the first
     rule it breaks, in the order the rules are looked at: the format; the key; the account
-    (0 is no account); that there is an entry; and then ENTRY BY ENTRY, in the row's order, of
-    each entry its kind 0, its hash of zeros, and its kind against the kind of the entry before
-    it."""
+    (one whose primary is 0 is no account); that there is an entry; and then ENTRY BY ENTRY, in
+    the row's order, of each entry its kind 0, its hash of zeros, and its kind against the kind
+    of the entry before it."""
     row = read(value)
     if row is None:
         return FORMAT
     account, entries = row
     if key != key_of(account):
         return KEY
-    if account == 0:
-        return ACCOUNT_ZERO
+    if primary_of(account) == 0:
+        return NO_ACCOUNT
     if not entries:
         return NO_ENTRY
     before = 0
@@ -286,13 +293,21 @@ def cases():
         KEY, ALICE, ONE)
     row("no key", b"", one, KEY, ALICE, ONE)
 
-    # -- the account: 0 is no account, and only 0
+    # -- the account: one whose primary is 0 is no account. Those are 0 and 1 to 255 (which
+    # would be the numbered accounts of account 0), and no others: 256 is a primary.
     zero = key_of(0)
     assert hx(zero) == "0022" "00" "0000000000000000"
-    packed("account 0 under its own key", 0, zero, ONE, ACCOUNT_ZERO)
-    packed("account 0 with two entries", 0, zero, TWO, ACCOUNT_ZERO)
-    packed("the account numbered 1 under its own key: only 0 is refused", 1, key_of(1), ONE,
-           None)
+    packed("account 0 under its own key", 0, zero, ONE, NO_ACCOUNT)
+    packed("account 0 with two entries", 0, zero, TWO, NO_ACCOUNT)
+    assert [primary_of(n) for n in (0, 1, 255, 256, 257, ALICE + 7)] == [0, 0, 0, 256, 256, ALICE]
+    assert hx(key_of(255)) == "0022" "00" "00000000000000ff"
+    assert hx(key_of(256)) == "0022" "00" "0000000000000100"
+    packed("the account numbered 1 under its own key: its primary is 0", 1, key_of(1), ONE,
+           NO_ACCOUNT)
+    packed("the account numbered 255 under its own key: the last whose primary is 0", 255,
+           key_of(255), ONE, NO_ACCOUNT)
+    packed("the account numbered 256 under its own key: the first whose primary is not 0", 256,
+           key_of(256), ONE, None)
     most = 2 ** 64 - 1
     packed("the account of the greatest number under its own key", most, key_of(most), ONE,
            None)
@@ -324,11 +339,15 @@ def cases():
         pack(ALICE, []), KEY, ALICE, [])
     row("two rules: a row of account 0 under another account's key: the key", alice,
         pack(0, ONE), KEY, 0, ONE)
-    packed("two rules: account 0 with no entry: the account", 0, zero, [], ACCOUNT_ZERO)
+    row("two rules: a row of the account numbered 1 under account 0's key: the key", zero,
+        pack(1, ONE), KEY, 1, ONE)
+    packed("two rules: account 0 with no entry: the account", 0, zero, [], NO_ACCOUNT)
+    packed("two rules: the account numbered 255 with no entry: the account", 255, key_of(255),
+           [], NO_ACCOUNT)
     packed("two rules: account 0 with one entry of kind 0 and a hash of zeros: the account", 0,
-           zero, [(0, h(0))], ACCOUNT_ZERO)
+           zero, [(0, h(0))], NO_ACCOUNT)
     packed("two rules: account 0 with a kind twice: the account", 0, zero,
-           [(1, h(0xAB)), (1, h(0xAB))], ACCOUNT_ZERO)
+           [(1, h(0xAB)), (1, h(0xAB))], NO_ACCOUNT)
     packed("two rules: kind 0 with a hash of zeros, in one entry: kind 0", ALICE, alice,
            [(0, h(0))], KIND_ZERO)
     packed("two rules: a hash of zeros and a kind that falls, in one entry: the hash", ALICE,
@@ -351,7 +370,7 @@ def cases():
 
 CHANGES = (0x01, 0x04, 0x80, 0xFF)
 TAILS = (b"\x00", b"\x01", b"\x00\x00\x00\x00", b"\x04\x00\x00\x00")
-LETTERS = (("a", None), ("f", FORMAT), ("k", KEY), ("o", ACCOUNT_ZERO), ("n", NO_ENTRY),
+LETTERS = (("a", None), ("f", FORMAT), ("k", KEY), ("o", NO_ACCOUNT), ("n", NO_ENTRY),
            ("z", KIND_ZERO), ("h", ZERO_HASH), ("r", NOT_RISING))
 
 
@@ -446,7 +465,10 @@ def code_entries_file():
             "and a value longer than `maxPacked` bytes is refused for its format before "
             "anything of it is read",
             "2. the key is the key of the row's account",
-            "3. the account is not 0: 0 is no account, and it has no row",
+            "3. the account's primary is not 0. An account's primary is its number with the "
+            "last byte made zero (the last byte numbers the accounts of one primary). An "
+            "account whose primary is 0 is no account, and it has no row: that is account 0 "
+            "and the numbers 1 to 255, which would be its numbered accounts",
             "4. the row has at least one entry: an account with no entry has no row",
             "5. no entry has kind 0, and none a hash of 32 zero bytes",
             "6. the kinds strictly rise: one entry a kind, in one order",
@@ -462,7 +484,7 @@ def code_entries_file():
         "entryCap": ENTRY_CAP,
         "maxEntries": MAX_ENTRIES,
         "maxPacked": MAX_PACKED,
-        "refusals": {"format": FORMAT, "key": KEY, "accountZero": ACCOUNT_ZERO,
+        "refusals": {"format": FORMAT, "key": KEY, "noAccount": NO_ACCOUNT,
                      "noEntry": NO_ENTRY, "kindZero": KIND_ZERO, "zeroHash": ZERO_HASH,
                      "kindsNotRising": NOT_RISING},
         "put": {

@@ -3520,12 +3520,15 @@ fn a_privileged_service_writes_an_accounts_code_entries() {
 fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
     const FORMAT: &str = "CodeEntriesRow has invalid format";
     const KEY: &str = "CodeEntriesRow has incorrect key";
-    const ACCOUNT_ZERO: &str = "CodeEntriesRow is of account 0, which is no account";
+    const NO_ACCOUNT: &str =
+        "CodeEntriesRow is of an account whose primary is 0, which is no account";
     const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
     const KIND_ZERO: &str =
         "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
     const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
     const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    const NUMBER_255: &str = "#aaaaaaaaaaaaa+255";
+    assert_eq!(entries_key(NUMBER_255)[3..], [0, 0, 0, 0, 0, 0, 0, 255]);
     let key = entries_key("alice");
     let good = entries_row("alice", &[(1, 0xab), (2, 0xcd)]);
     let mut longer = good.clone();
@@ -3549,18 +3552,26 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
             KEY,
         ),
         ("a key that goes on", longer_key, good.clone(), KEY),
-        // (account 0, whose name is the empty one, is no account)
+        // (account 0, whose name is the empty one, is no account; nor is
+        // a number whose primary is 0: the last of them, 255, is written
+        // as the primary 0 in 13 letters and its last byte)
         (
             "account 0",
             entries_key(""),
             entries_row("", &[(1, 0xab), (2, 0xcd)]),
-            ACCOUNT_ZERO,
+            NO_ACCOUNT,
         ),
         (
             "account 0 with no entry",
             entries_key(""),
             entries_row("", &[]),
-            ACCOUNT_ZERO,
+            NO_ACCOUNT,
+        ),
+        (
+            "the account numbered 255",
+            entries_key(NUMBER_255),
+            entries_row(NUMBER_255, &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
         ),
         ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
         (
@@ -3667,7 +3678,7 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         assert_eq!(native_stored(&chain, &at), None, "{name}");
     }
     assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
-    assert!(taken >= 9 && refused >= 39 && elsewhere == 3);
+    assert!(taken >= 9 && refused >= 43 && elsewhere == 3);
 }
 
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what

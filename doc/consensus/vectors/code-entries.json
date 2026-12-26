@@ -6,7 +6,7 @@
   "an entry's size of its fixed part is one byte because the type states that an entry packs to at most `entryCap` bytes; both node programs state the same cap",
   "1. the value is EXACTLY the packing of a row: no member the type does not have (a reader that skips what it does not know must not be the check: the cases with `skipping` are rows such a reader takes), no byte too many, none too few; and a value longer than `maxPacked` bytes is refused for its format before anything of it is read",
   "2. the key is the key of the row's account",
-  "3. the account is not 0: 0 is no account, and it has no row",
+  "3. the account's primary is not 0. An account's primary is its number with the last byte made zero (the last byte numbers the accounts of one primary). An account whose primary is 0 is no account, and it has no row: that is account 0 and the numbers 1 to 255, which would be its numbered accounts",
   "4. the row has at least one entry: an account with no entry has no row",
   "5. no entry has kind 0, and none a hash of 32 zero bytes",
   "6. the kinds strictly rise: one entry a kind, in one order",
@@ -21,7 +21,7 @@
  "refusals": {
   "format": "CodeEntriesRow has invalid format",
   "key": "CodeEntriesRow has incorrect key",
-  "accountZero": "CodeEntriesRow is of account 0, which is no account",
+  "noAccount": "CodeEntriesRow is of an account whose primary is 0, which is no account",
   "noEntry": "CodeEntriesRow has no entry: an account with no entry has no row",
   "kindZero": "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
   "zeroHash": "CodeEntriesRow has an entry whose hash is all zeros",
@@ -3417,7 +3417,7 @@
    "key": "0022000000000000000000",
    "value": "0c00000000000000000000000c000000040000002101abababababababababababababababababababababababababababababababab",
    "outcome": "refused",
-   "why": "CodeEntriesRow is of account 0, which is no account",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "0",
    "entries": [
     {
@@ -3431,7 +3431,7 @@
    "key": "0022000000000000000000",
    "value": "0c00000000000000000000000c000000080000002a0000002101abababababababababababababababababababababababababababababababab2102cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
    "outcome": "refused",
-   "why": "CodeEntriesRow is of account 0, which is no account",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "0",
    "entries": [
     {
@@ -3445,11 +3445,39 @@
    ]
   },
   {
-   "name": "the account numbered 1 under its own key: only 0 is refused",
+   "name": "the account numbered 1 under its own key: its primary is 0",
    "key": "0022000000000000000001",
    "value": "0c00000001000000000000000c000000040000002101abababababababababababababababababababababababababababababababab",
-   "outcome": "accepted",
+   "outcome": "refused",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "1",
+   "entries": [
+    {
+     "kind": 1,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    }
+   ]
+  },
+  {
+   "name": "the account numbered 255 under its own key: the last whose primary is 0",
+   "key": "00220000000000000000ff",
+   "value": "0c000000ff000000000000000c000000040000002101abababababababababababababababababababababababababababababababab",
+   "outcome": "refused",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
+   "account": "255",
+   "entries": [
+    {
+     "kind": 1,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    }
+   ]
+  },
+  {
+   "name": "the account numbered 256 under its own key: the first whose primary is not 0",
+   "key": "0022000000000000000100",
+   "value": "0c00000000010000000000000c000000040000002101abababababababababababababababababababababababababababababababab",
+   "outcome": "accepted",
+   "account": "256",
    "entries": [
     {
      "kind": 1,
@@ -3675,12 +3703,35 @@
    ]
   },
   {
+   "name": "two rules: a row of the account numbered 1 under account 0's key: the key",
+   "key": "0022000000000000000000",
+   "value": "0c00000001000000000000000c000000040000002101abababababababababababababababababababababababababababababababab",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has incorrect key",
+   "account": "1",
+   "entries": [
+    {
+     "kind": 1,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    }
+   ]
+  },
+  {
    "name": "two rules: account 0 with no entry: the account",
    "key": "0022000000000000000000",
    "value": "0c00000000000000000000000c000000",
    "outcome": "refused",
-   "why": "CodeEntriesRow is of account 0, which is no account",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "0",
+   "entries": []
+  },
+  {
+   "name": "two rules: the account numbered 255 with no entry: the account",
+   "key": "00220000000000000000ff",
+   "value": "0c000000ff000000000000000c000000",
+   "outcome": "refused",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
+   "account": "255",
    "entries": []
   },
   {
@@ -3688,7 +3739,7 @@
    "key": "0022000000000000000000",
    "value": "0c00000000000000000000000c0000000400000021000000000000000000000000000000000000000000000000000000000000000000",
    "outcome": "refused",
-   "why": "CodeEntriesRow is of account 0, which is no account",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "0",
    "entries": [
     {
@@ -3702,7 +3753,7 @@
    "key": "0022000000000000000000",
    "value": "0c00000000000000000000000c000000080000002a0000002101abababababababababababababababababababababababababababababababab2101abababababababababababababababababababababababababababababababab",
    "outcome": "refused",
-   "why": "CodeEntriesRow is of account 0, which is no account",
+   "why": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "account": "0",
    "entries": [
     {
@@ -3846,7 +3897,7 @@
    "a": "accepted",
    "f": "CodeEntriesRow has invalid format",
    "k": "CodeEntriesRow has incorrect key",
-   "o": "CodeEntriesRow is of account 0, which is no account",
+   "o": "CodeEntriesRow is of an account whose primary is 0, which is no account",
    "n": "CodeEntriesRow has no entry: an account with no entry has no row",
    "z": "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
    "h": "CodeEntriesRow has an entry whose hash is all zeros",

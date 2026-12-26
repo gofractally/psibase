@@ -4111,7 +4111,20 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
 // account gave its consent to (`authEntry`), for exactly one write.
 
 const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
-const ENTRY_ACCOUNT_ZERO: &str = "account 0 is no account: it has no code entries";
+const ENTRY_NO_ACCOUNT: &str =
+    "an account whose primary is 0 is no account: it has no code entries";
+// Account 0 (the empty name is its name) and numbers whose primary is 0. A
+// number that has no name is written `#`, its primary in 13 letters, and
+// its last byte.
+const NO_ACCOUNTS: [&str; 4] = [
+    "",
+    "#aaaaaaaaaaaaa+1",
+    "#aaaaaaaaaaaaa+7",
+    "#aaaaaaaaaaaaa+255",
+];
+// 256, the first primary that is not 0. No name is its spelling, so no
+// account has this number: the tests run an action with it by itself.
+const NUMBER_256: &str = "#aaaaaaaaaaaia";
 const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
 const ENTRY_AUTH_BY: &str =
     "only the account itself, or the primary account of a sub-account, may authorise its code entries";
@@ -4536,51 +4549,75 @@ fn setcode_another_account_sets_no_entry_of_an_account() {
     assert_eq!(entries_of(&chain, "alice+1"), Some(vec![(site, h2)]));
 }
 
-/// ACCOUNT 0 IS NO ACCOUNT AND HAS NO ENTRIES: `setEntry` for it is refused
-/// before anything else is looked at. Whoever sends it: account 0 is the
-/// sender of what the node runs by itself, so "the sender is the account"
-/// would let such an action through. Whatever the kind and the hash, also
-/// kind 0, and also a write that would change nothing.
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT AND HAS NO ENTRIES: account
+/// 0, and the numbers 1 to 255, which would be its numbered accounts.
+/// `setEntry` for one of them is refused before anything else is looked
+/// at. Whoever sends it: account 0 is the sender of what the node runs by
+/// itself, so "the sender is the account" would let such an action through
+/// for account 0, and the number itself as sender for each of the others.
+/// Whatever the kind and the hash, also kind 0, and also a write that
+/// would change nothing. NO OTHER NUMBER: 256 is a primary.
 #[test]
-fn setcode_sets_no_entry_of_account_0() {
-    let mut chain = Chain::new("setcode-entries-account-0");
+fn setcode_sets_no_entry_of_an_account_whose_primary_is_0() {
+    let mut chain = Chain::new("setcode-entries-no-account");
     let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
     let site = psibase::SITE_KIND;
-    // (the empty name is the name of the number 0)
-    assert_eq!(account("").value, 0);
-    for sender in ["", "alice", "setcode"] {
-        for (kind, hash) in [(site, h1), (site, zero), (0, h1), (200, zero)] {
-            let did = set_entry(&mut chain, sender, "", kind, hash);
-            refused_by("setcode", did.answer, ENTRY_ACCOUNT_ZERO);
-            assert_eq!(did.changed, Vec::new());
+    assert_eq!(NO_ACCOUNTS.map(|name| account(name).value), [0, 1, 7, 255]);
+    for name in NO_ACCOUNTS {
+        for sender in ["", name, "alice", "setcode"] {
+            for (kind, hash) in [(site, h1), (site, zero), (0, h1), (200, zero)] {
+                let did = set_entry(&mut chain, sender, name, kind, hash);
+                refused_by("setcode", did.answer, ENTRY_NO_ACCOUNT);
+                assert_eq!(did.changed, Vec::new(), "{name:?} by {sender:?}");
+            }
         }
+        let key = psio::to_key(&psibase::code_entries_key(account(name)));
+        let row = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
+        assert!(row.is_none(), "{name:?} has no row");
     }
-    let key = psio::to_key(&psibase::code_entries_key(account("")));
-    let row = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
-    assert!(row.is_none(), "account 0 has no row");
-    // (the account's own write of its entry is done on this chain)
+    // no other number: the write is done
+    assert_eq!(account(NUMBER_256).value, 256);
+    let did = set_entry(&mut chain, NUMBER_256, NUMBER_256, site, h1);
+    assert_eq!(did.answer, Ok(Vec::new()));
+    assert_eq!(did.changed, vec![(account(NUMBER_256), site, h1)]);
+    assert_eq!(entries_of(&chain, NUMBER_256), Some(vec![(site, h1)]));
+    // (and an account's own write of its entry is done on this chain)
     let did = set_entry(&mut chain, "alice", "alice", site, h1);
     assert_eq!(did.answer, Ok(Vec::new()));
 }
 
-/// NO CONSENT IS TAKEN FOR ACCOUNT 0, from whoever sends it (account 0
-/// would be "the account itself"), whatever the kind and the hash: refused
-/// before anything else is looked at.
+/// NO CONSENT IS TAKEN FOR AN ACCOUNT WHOSE PRIMARY IS 0, from whoever
+/// sends it. Account 0 as sender would be "the account itself" for account
+/// 0 and "the account's primary" for the numbers 1 to 255, and each of
+/// those numbers "the account itself" for its own. Whatever the kind and
+/// the hash: refused before anything else is looked at. NO OTHER NUMBER:
+/// the consent of 256 for itself is taken.
 #[test]
-fn setcode_takes_no_consent_for_account_0() {
-    let mut chain = Chain::new("setcode-entries-consent-account-0");
+fn setcode_takes_no_consent_for_an_account_whose_primary_is_0() {
+    let mut chain = Chain::new("setcode-entries-consent-no-account");
     let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
     let site = psibase::SITE_KIND;
-    for sender in ["", "alice", "setcode"] {
-        for (kind, hash) in [(site, h1), (site, zero), (0, h1)] {
-            refused_by(
-                "setcode",
-                sc(&mut chain, sender, "authEntry", entry("", kind, hash)),
-                ENTRY_ACCOUNT_ZERO,
-            );
+    for name in NO_ACCOUNTS {
+        for sender in ["", name, "alice", "setcode"] {
+            for (kind, hash) in [(site, h1), (site, zero), (0, h1)] {
+                refused_by(
+                    "setcode",
+                    sc(&mut chain, sender, "authEntry", entry(name, kind, hash)),
+                    ENTRY_NO_ACCOUNT,
+                );
+            }
         }
     }
-    // (the account's own consent is taken on this chain)
+    assert_eq!(
+        sc(
+            &mut chain,
+            NUMBER_256,
+            "authEntry",
+            entry(NUMBER_256, site, h1)
+        ),
+        Ok(Vec::new())
+    );
+    // (and an account's own consent is taken on this chain)
     assert_eq!(
         sc(&mut chain, "alice", "authEntry", entry("alice", site, h1)),
         Ok(Vec::new())
@@ -5245,13 +5282,14 @@ fn setcode_builds_on_no_row_of_entries_that_is_not_in_canonical_form() {
     // (that the file's rows were tried: rows of every rule, and rows in
     // the form)
     assert!(built_on >= 7, "{built_on} rows in the form");
-    // (but the rule of account 0: such a row stands under no account's
-    // key, and the service refuses that account before it reads a row)
+    // (but the rule of the account: a row of an account whose primary is 0
+    // stands under no account's key, and the service refuses such an
+    // account before it reads a row)
     let rules: Vec<&str> = file["refusals"]
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(name, _)| *name != "accountZero")
+        .filter(|(name, _)| *name != "noAccount")
         .map(|(_, words)| words.as_str().unwrap())
         .collect();
     assert_eq!(rules.len(), 6);

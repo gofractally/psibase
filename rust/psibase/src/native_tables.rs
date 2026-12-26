@@ -2969,7 +2969,7 @@ mod code_entries_tests {
     const ALL_REFUSALS: [(&str, NotCodeEntries); 7] = [
         ("format", NotCodeEntries::Format),
         ("key", NotCodeEntries::Key),
-        ("accountZero", NotCodeEntries::AccountZero),
+        ("noAccount", NotCodeEntries::AccountZero),
         ("noEntry", NotCodeEntries::NoEntry),
         ("kindZero", NotCodeEntries::KindZero),
         ("zeroHash", NotCodeEntries::ZeroHash),
@@ -3415,54 +3415,73 @@ mod code_entries_tests {
         assert_eq!(CodeEntriesRow::canonical(&[], &packed), wrong);
     }
 
-    /// ACCOUNT 0 IS NO ACCOUNT: a row of account 0 is refused under
-    /// account 0's own key, the one key it could stand under, whatever
-    /// its entries. Only 0: the accounts numbered 1 and 2^64 - 1 have rows
-    /// as any. WHERE THE ACCOUNT IS LOOKED AT: after the format and the
-    /// key (a row of account 0 under another key is refused for the key),
-    /// before anything of the entries (with no entry, with an entry of
-    /// kind 0, with a hash of zeros, with a kind twice, the answer is the
-    /// account).
+    /// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT. An account's primary
+    /// is its number with the last byte made zero (`AccountNumber::base`),
+    /// so these are account 0 and the numbers 1 to 255, which would be its
+    /// numbered accounts. A row of one of them is refused under its own
+    /// key, the one key it could stand under, whatever its entries. NO
+    /// OTHER NUMBER: 256 is a primary, and its row, the rows of its
+    /// numbered accounts and the row of 2^64 - 1 are rows as any. WHERE
+    /// THE ACCOUNT IS LOOKED AT: after the format and the key (a row of
+    /// such an account under another key is refused for the key), before
+    /// anything of the entries (with no entry, with an entry of kind 0,
+    /// with a hash of zeros, with a kind twice, the answer is the account).
     #[test]
-    fn a_row_of_account_0_is_refused_after_its_key_and_before_its_entries() {
-        const WORDS: &str = "CodeEntriesRow is of account 0, which is no account";
+    fn a_row_of_an_account_whose_primary_is_0_is_refused_after_its_key_and_before_its_entries() {
+        const WORDS: &str =
+            "CodeEntriesRow is of an account whose primary is 0, which is no account";
         let said = |row: &CodeEntriesRow| checked(row).map_err(|why| why.to_string());
-        let no_account = AccountNumber::new(0);
-        assert_eq!(key_of(no_account), [0, 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        for entries in [&[(1u8, 0xabu8)][..], &[(1, 0xab), (2, 0xcd)], &[(255, 1)]] {
-            assert_eq!(said(&row(no_account, entries)), Err(WORDS.to_string()));
-        }
-        for number in [1, u64::MAX] {
-            let one = row(AccountNumber::new(number), &[(1, 0xab)]);
-            assert_eq!(said(&one), Ok(one.clone()), "account {number}");
-        }
-        // after the format: bytes that are no row, under account 0's key
         let refused = |key: &[u8], value: &[u8]| {
             CodeEntriesRow::canonical(key, value).map_err(|why| why.to_string())
         };
-        assert_eq!(
-            refused(&key_of(no_account), &[1, 2, 3]),
-            Err("CodeEntriesRow has invalid format".to_string())
-        );
-        // after the key: a row of account 0 under alice's key
-        let packed = psio::to_pssz(&row(no_account, &[(1, 0xab)]));
-        assert_eq!(
-            refused(&key_of(alice()), &packed),
-            Err("CodeEntriesRow has incorrect key".to_string())
-        );
-        // before "no entry", and before every rule of an entry
-        for entries in [
-            &[][..],
-            &[(0u8, 0xabu8)],
-            &[(0, 0)],
-            &[(1, 0)],
-            &[(1, 0xab), (1, 0xab)],
-        ] {
+        let zeros = [0, 0x22, 0, 0, 0, 0, 0, 0, 0, 0];
+        for number in [0u64, 1, 2, 128, 254, 255] {
+            let no_account = AccountNumber::new(number);
+            assert_eq!(no_account.base().value, 0, "account {number}");
+            assert_eq!(key_of(no_account), [&zeros[..], &[number as u8]].concat());
+            for entries in [&[(1u8, 0xabu8)][..], &[(1, 0xab), (2, 0xcd)], &[(255, 1)]] {
+                assert_eq!(
+                    said(&row(no_account, entries)),
+                    Err(WORDS.to_string()),
+                    "account {number}"
+                );
+            }
+            // after the format: bytes that are no row, under its key
             assert_eq!(
-                said(&row(no_account, entries)),
-                Err(WORDS.to_string()),
-                "{entries:?}"
+                refused(&key_of(no_account), &[1, 2, 3]),
+                Err("CodeEntriesRow has invalid format".to_string())
             );
+            // after the key: its row under alice's key, and under the key
+            // of another number whose primary is 0
+            let packed = psio::to_pssz(&row(no_account, &[(1, 0xab)]));
+            for other in [alice(), AccountNumber::new(number ^ 1)] {
+                assert_eq!(
+                    refused(&key_of(other), &packed),
+                    Err("CodeEntriesRow has incorrect key".to_string()),
+                    "account {number} under the key of {}",
+                    other.value
+                );
+            }
+            // before "no entry", and before every rule of an entry
+            for entries in [
+                &[][..],
+                &[(0u8, 0xabu8)],
+                &[(0, 0)],
+                &[(1, 0)],
+                &[(1, 0xab), (1, 0xab)],
+            ] {
+                assert_eq!(
+                    said(&row(no_account, entries)),
+                    Err(WORDS.to_string()),
+                    "account {number}: {entries:?}"
+                );
+            }
+        }
+        // no other number
+        for number in [256u64, 257, 511, 512, 1 << 56, u64::MAX] {
+            let one = row(AccountNumber::new(number), &[(1, 0xab)]);
+            assert_ne!(one.account.base().value, 0, "account {number}");
+            assert_eq!(said(&one), Ok(one.clone()), "account {number}");
         }
     }
 
@@ -3509,7 +3528,7 @@ mod code_entries_tests {
             (NotCodeEntries::Key, "CodeEntriesRow has incorrect key"),
             (
                 NotCodeEntries::AccountZero,
-                "CodeEntriesRow is of account 0, which is no account",
+                "CodeEntriesRow is of an account whose primary is 0, which is no account",
             ),
             (
                 NotCodeEntries::NoEntry,
@@ -3542,7 +3561,8 @@ mod code_entries_tests {
     /// against the one before. One case for each two rules next to each
     /// other, and the case that tells "entry by entry" from "rule by
     /// rule". (The account's place among them has a test of its own:
-    /// `a_row_of_account_0_is_refused_after_its_key_and_before_its_entries`.)
+    /// `a_row_of_an_account_whose_primary_is_0_is_refused_after_its_key_and_
+    /// before_its_entries`.)
     #[test]
     fn a_row_that_breaks_two_rules_is_refused_by_the_first_looked_at() {
         let bob = key_of("bob".parse().unwrap());
