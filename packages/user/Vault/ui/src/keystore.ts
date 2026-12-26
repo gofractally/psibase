@@ -125,16 +125,23 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
 };
 
 /**
- * Forgets the active key kept for `account` on this chain, whichever key it
- * is: when the account is signed out of this browser. (By account, not by
- * public key: the key kept here may be one from before the account's
- * signing key was replaced, which nobody else can name.)
+ * Forgets EVERY key record kept for `account`, whichever key it is: when the
+ * account is signed out of this browser. (By account, not by public key: the
+ * key kept here may be one from before the account's signing key was
+ * replaced, which nobody else can name.)
+ *
+ * THE NETWORK IS NOT ASKED WHICH CHAIN THIS IS. It was, to spare a record kept
+ * under the same name for another chain, and with no network that question
+ * fails: nothing was deleted, and somebody leaving a shared machine off-line
+ * left their key in it. The sparing kept nothing worth keeping:
+ * `keepAccountKey` deletes every other record of the name whatever its chain,
+ * and a record that names another chain (the host was moved to a new one) is
+ * still a key this store signs with (`signWithKept` asks no chain): it goes
+ * with the rest. A key a caller handed in names no account and stays.
  */
 export const forgetAccountKey = async (account: string): Promise<void> => {
-    const chain = bytesToHex(await chainId());
     for (const id of await store.idsWith("key:")) {
-        const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) await store.deleteRecord(id);
+        if ((await store.getRecord<Kept>(id))?.account === account) await store.deleteRecord(id);
     }
 };
 
