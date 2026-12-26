@@ -29,6 +29,7 @@ import { account, preferences } from "@psibase/common-lib/account";
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
+import { protocolRoute } from "./protocol-launch";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
 import { offerPasses } from "./passes";
@@ -70,7 +71,7 @@ const startedAt = Date.now();
 const firstOfSession = store.get(SESSION_KEY, sessionStorage) === null;
 store.set(SESSION_KEY, "1", sessionStorage);
 {
-    const to = resumeAt({ standalone: standalone(), first: firstOfSession, path: location.pathname, search: location.search, hash: location.hash, last: store.get(LAST_KEY) });
+    const to = protocolRoute(location) ?? resumeAt({ standalone: standalone(), first: firstOfSession, path: location.pathname, search: location.search, hash: location.hash, last: store.get(LAST_KEY) });
     if (to) history.replaceState(null, "", to);
 }
 // (`at.active`: the app the dock has in front, as it last drew itself; an address the dock frames nothing for has none.)
