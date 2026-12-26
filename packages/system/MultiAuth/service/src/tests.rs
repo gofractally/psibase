@@ -3007,6 +3007,11 @@ fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
     let mut members = approvers(&[ALICE]);
     members.push(key_member(&k, "a key"));
     role_with(&chain, team, members, 2, 2, false);
+    // Two accounts and one key, and two are needed.
+    let of_keys = account!("keyseats");
+    let mut with_a_key = approvers(&[ALICE, BOB]);
+    with_a_key.push(key_member(&k, "a key"));
+    role_with(&chain, of_keys, with_a_key, 2, 2, false);
     // Two of three accounts.
     let of_three = account!("seatsthree");
     role_with(
@@ -3047,6 +3052,12 @@ fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
         closes(team, &[DAVE]),
     ));
     seen.push(("its account member rejects for it", closes(team, &[ALICE])));
+    // A KEY IS A SEAT: with one account gone, the other account and the key
+    // are the two that are needed.
+    seen.push((
+        "one account rejects for the team of two accounts and one key",
+        closes(of_keys, &[ALICE]),
+    ));
     seen.push((
         "one member rejects for the team that needs two of three",
         closes(of_three, &[ALICE]),
@@ -3071,6 +3082,10 @@ fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
         ),
         ("somebody who is no member rejects for it", said(false)),
         ("its account member rejects for it", said(true)),
+        (
+            "one account rejects for the team of two accounts and one key",
+            said(false),
+        ),
         (
             "one member rejects for the team that needs two of three",
             said(false),
