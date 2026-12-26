@@ -223,13 +223,28 @@ pub(crate) const RUN_MODE_VERIFY: u64 = 3;
 /// the code, a limit, a trap), this service's run ends, as after a call
 /// to an account with no code.
 ///
-/// `id` MUST COME FROM THE CHAIN'S RECORD OF THE KEY, read at the time of
-/// asking: the id a service stored beside the key (`auth-sig`), or, for a
-/// key no service stored, an id [is_current_checker] accepts. Never an id
-/// handed in by whoever asks to be let in: the node runs whatever stored
-/// code an id names, and code that accepts everything is one upload away.
-/// A node-local service reads the id from the chain's state each time;
-/// it does not keep one in its own data.
+/// WHAT A `true` PROVES. The node runs whatever stored code `id` names,
+/// and code that accepts everything is one upload away: `true` says that
+/// THAT code accepted, and by itself nothing about anybody.
+///
+/// A caller that takes `true` as proof of an ACCOUNT's key must first
+/// have had this id and this key matched against the chain's record of
+/// the account, read at the time of asking: the answer of the account's
+/// auth service for the claim (`auth-sig` takes a claim only where it
+/// stored the key beside this same id). A caller that takes it as proof
+/// of a key no service stored must have the id from the chain's state
+/// itself: the id of a checker this chain has for the key's type now
+/// ([checker_id] of an allowed verifier; an id [is_current_checker]
+/// accepts).
+///
+/// A `true` from code that only the request names proves nothing about
+/// anybody: a claim the account's auth service did not need, any claim of
+/// an account whose auth service takes every claim, an id handed in by
+/// whoever asks to be let in. A caller may ask such code (a sign-in asks
+/// the code of every claim it carries, and is refused where one says no)
+/// and must let nobody in on its yes. A node-local service reads an id
+/// from the chain's state each time; it does not keep one in its own
+/// data.
 ///
 /// `signed_hash`: the 32 bytes that were signed. `key`: the key as a
 /// claim holds it. An answer here is this run's: it does not say what the

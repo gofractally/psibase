@@ -893,7 +893,8 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 **May still move** (none of it changes the bytes of a transaction):
 
 - the numbers: `L`, `setup`, the 500 and the 1, and what each standard checker needs. They
-  come from measurement before this lands on the integration head;
+  come from measurement (made, on two hosts: `claims-build.md`, 4.1, "The numbers") and
+  may be measured again before this lands on the integration head;
 - the form of the head's answer in step 2, and the names of the node's new calls (how a
   service asks for a checker to be run, the numbers of the node's three new tables);
 - the member names in section 2 (`claimBudget`, `verifier`, `signedHash`), if review asks;
@@ -903,8 +904,10 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- a claim naming code by its id, in the signers, the relay and the node-local services
-  that check a signature themselves. (Built and run in Rust: the binding of an id to its
+- a claim naming code by its id, in the relay (with step 5) and in the node-local
+  services that check a signature themselves (written in C++, not built or run). The
+  signers have moved (`claims-build.md`, 3.4, which says what holds each and that none
+  was run against a node here). (Built and run in Rust: the binding of an id to its
   hash, the node's check of a claim by the code its id names, `verify-k1`, `verify-r1`,
   `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
   and `auth-multi`: a member that is a key, the direct path with one key one member as

@@ -564,13 +564,14 @@ name the id of the checker's code too, in the action and in the claim they hand 
 (`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
 runs a claim's code, by id, and an account's number there is refused (V2) before any
 code runs. Of `auth-multi` the service is
-built, and what else of its package forms or shows a member's key has moved (below),
-EXCEPT ITS PAGES: its client plugin and terminal side, run by their own tests with a
+built, and what else of its package forms or shows a member's key has moved (below):
+its client plugin and terminal side, run by their own tests with a
 played host; its plugin (the component the browser's host calls), whose rules are run by
 its own tests as plain functions, with NO host (the lines of its glue that read the
 node's list and the record and hand them to those rules are held by reading only:
 `packages/system/MultiAuth/plugin/src/lib.rs`, `current_checkers`, `wrap`,
-`propose_set_record`); and its query service, compiled. Its pages have NOT moved. Its own
+`propose_set_record`); its query service, compiled; and its pages, run by their own
+tests with the plugins played (their walks against a node are not run). Its own
 tests in the tester are mended, compiled and not run.
 WRITTEN IN C++ AND NOT BUILT OR RUN YET (the whole build is their first check):
 `verify-br1` (it has a C++ build only), the C++ builds of `verify-k1`, `verify-r1` and
@@ -867,7 +868,7 @@ PLUGINS, ITS TERMINAL SIDE, ITS QUERY SERVICE AND ITS PAGES HAVE MOVED.** A
 member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients formed
-the stored claim from a checker account's name (the pages still do): on a chain of 3.2
+the stored claim from a checker account's name: on a chain of 3.2
 such a member can
 never approve (its 8 bytes name no code), and its 8 bytes are an unbound id that code
 could be made for on purpose ("Before it joins"). The rule, as the service has it:
@@ -1289,27 +1290,30 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   So a definer that aborts, or the time taken, can show somebody who is not shown a
   proposal that its id is open, and somebody who is not signed in that an account has a
   record.
-  NOT MOVED: the pages that read and propose such a record
+  THE PAGES that read and propose such a record HAVE MOVED
   (`packages/system/MultiAuth/ui/site/hooks.js`, and the People tab that calls it,
-  `packages/system/AuthSig/ui/site/main.js`). They still carry a key's checker as an
-  account's name in text. What they do against these plugins until they move, BY READING
-  (no page was run against them):
-  - They read a member by `key_service`, which the client plugin's answer no longer has
-    (it has `checker`, the 8 bytes). So a member that is a key reaches the page as NEITHER
-    an account NOR a key: its level and its label, and nothing else.
-  - They never make a NEW key a member (somebody added there is an account, by
-    invitation). The only keys they hand in are those of the record, and by the line above
-    such a member is handed back as neither an account nor a key. The plugin refuses the
-    whole change in words (`A member is a key or an account, one of the two.`) and nothing
-    is sent: through these pages the record of an account that has a key member cannot be
-    changed. A record without one is read and changed as before.
-  - Where they hand a key's bytes in, they hand them with `keyService` and NO `checker`.
-    No key's bytes reach that line today (the line above). Should they, the plugin would
-    take the key for a NEW one and give it the id its type's checker account holds now,
-    also where the record holds the key under another id: the plugin does not look at the
-    record. Nothing the service's rule refuses is stored either way.
-  The pages are moved by the change that moves the browser's host and its pages, not by
-  this one. (The service's own tests in the tester are mended: "shown by no test yet".)
+  `packages/system/AuthSig/ui/site/main.js`):
+  - They read a member's key with `checker` (the 8 bytes, as hex text from the client
+    plugin) and hand a key that stays back to the plugin with the 8 bytes it was read
+    with. The name the plugin answers beside it (`checker_account`) is for showing only:
+    it is not carried into the page, and never back.
+  - A NEW key goes to the plugin with NO checker, and the plugin gives it the id its
+    type's checker account holds now. No page hands in a new key yet (somebody added
+    there is an account, by invitation); the hook does it so, and a test holds it at the
+    hook.
+  - `auth-sig`'s own tab says "Checked by" in a key's Details: the checker account's
+    name where the plugin hands one, else that no checker account holds that code any
+    more, with the id (`packages/system/AuthSig/ui/site/security-data.js`). A key that
+    comes without an id of 8 bytes is not shown.
+  - The page that asks before a send (`packages/system/MultiAuth/ui/site/ask.js`) shows
+    a failed read of the account's rule in the plugin's words, never as "no rule".
+  SHOWN by the pages' own tests, which run the pages' modules as they are with the
+  plugins played (`packages/system/MultiAuth/ui/new/account-page/key-member.test.ts`,
+  `security.test.ts`, `ask-page.test.ts`): run by their author, not in this tree's
+  runs. NOT RUN: the walks against a node
+  (`packages/system/MultiAuth/ui/e2e/shared-account.mjs`,
+  `packages/system/AuthSig/ui/e2e/account-page.mjs`).
+  (The service's own tests in the tester are mended: "shown by no test yet".)
   LEFT FOR LATER in the plugins and the queries, BY READING (no code now):
   - The client plugin's `read_record` refuses only a member that cannot be read; a record
     that comes without its numbers, or as null, still reads as 0 for each of them with
@@ -1351,8 +1355,7 @@ every reader of a claim's 8 bytes has moved, or refuses outright, before this se
   set, an account's first record included: `settle_keys` ends in `holdCode`). The C++
   build has none yet;
 - `auth-multi` by the rule above (its service has moved, and so have its plugins, its
-  terminal side and its query service; its pages, which have not, are with the last item
-  of this list);
+  terminal side, its query service and its pages);
 - the relay's four places (below), or the relay refusing every claim until step 5;
 - the services that check a signature themselves and called a checker's account for it
   (`RTransact`'s sign-in and guest sign-in, `XSignup`'s list write, `XKeys::askAs`):
@@ -1963,9 +1966,19 @@ the Ethereum relayer. What holds them is not the same for all:
 - not compiled: the deprecated bridge's relayer, changed alike (its manifest names a
   folder this tree does not have).
 
-NOT done: no tool has been run against a node. NOT built: the pages' side (the browser's hosts,
-the plugins, the vault's pages, the terminal's vault daemon), which this section was read
-twice against by the session that builds them. What the tools do beyond the table is under
+NOT done: no tool has been run against a node. THE PAGES' SIDE HAS MOVED TOO, built by the
+session that owns it and joined here as its two branches. The terminal's vault daemon
+and host (`rust/clpsi`): a key no record holds is claimed by the id of the code its
+type's checker account holds, read from `/common/checkers` at every signing; a piece of
+evidence is claimed by the id of the code its account holds; the host gives a client
+plugin the node's list (`key_checkers`). The browser's hosts and pages (Supervisor ui,
+Home ui, Vault ui, Invite ui, Accounts ui, MultiAuth ui, AuthSig ui, the common
+library): a role's key comes with the id of its checker's code, never with a name; a key
+no auth service stored is claimed with the code its checker account holds now; the
+host answers a plugin's `key_checkers` from the node every time. What holds them is
+their author's own tests and walks, as each commit says; of this tree's own runs only
+the compile of the `rust/` workspace reaches `rust/clpsi`, and no page test or walk
+is among them. What the tools do beyond the table is under
 "The terminal's tools, as built" below.
 
 No byte of the chain changes here but one path (below): this is
@@ -2203,8 +2216,9 @@ byte of a transaction or a row.
 What a comparison of the two testers shows until then (`rust/node/psitest/compare.py`).
 The node program written in C++ lacks the flag's value AND the rule of 3.2: it still
 reads a claim's 8 bytes as an account. Until it has that rule, every case that pushes a
-transaction signed by a key passes on the Rust tester and not on the other, and a
-comparison run of such cases shows only that lack: they are not listed by name. The
+transaction signed by a key is expected to pass on the Rust tester and not on the other
+(by reading: no comparison has been run since the rule), and a
+comparison run of such cases would show only that lack: they are not listed by name. The
 cases `RUST_ONLY` names for this are those about the DOORS (a service that has a
 checker's code asked) and the library's function.
 

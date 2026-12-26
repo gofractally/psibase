@@ -126,12 +126,13 @@ FILES_REPLY = ("waits on the C++ files reply (paused): the C++ HttpSocket takes 
 # WHAT THE LINES OF `CALL_VERIFY` DO NOT COVER. The node program written in
 # C++ does not have the rule that a transaction's claim names its checker's
 # CODE by its id either (doc/consensus/claims-build.md, 3.2): it reads the 8
-# bytes as an account. Every signer of the tree forms a claim by id, so
-# EVERY case that pushes a transaction signed by a key passes under the Rust
-# tester and not under the C++ tester, in every module. Those cases are NOT
+# bytes as an account. Every signer of a transaction forms a claim by id, so
+# EVERY case that pushes a transaction signed by a key is expected to pass
+# under the Rust tester and not under the C++ tester, in every module (by
+# reading: no comparison has been run since the rule). Those cases are NOT
 # listed here: until that program has the rule of 3.2, a comparison run of
-# key-signed cases shows only that lack (each is reported DIFFERENT, cpp
-# fail, rs pass, and the run ends with status 1). The lines of
+# key-signed cases would show only that lack (each reported DIFFERENT, cpp
+# fail, rs pass, and the run ending with status 1). The lines of
 # `CALL_VERIFY` are the cases about the DOORS: a C++ service that has a
 # checker's code asked (sign-in, guest sign-in, x-signup's list write,
 # x-keys' askAs), and the library's function itself.
