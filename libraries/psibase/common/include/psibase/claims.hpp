@@ -285,8 +285,11 @@ namespace psibase
       };
 
       /// The pair a transaction is held to: the one in force at the block
-      /// it names, which is the one its signer read. A transaction that
-      /// names no block is held to the current pair.
+      /// it names, which is the one its signer read. With no block named
+      /// the answer is the current pair: what a node holds a service's
+      /// question to (doc/consensus/claims-build.md, 4.3). A sign-in names
+      /// no block either, and is not held through this: the door that
+      /// checks it goes by the pair of its node's signing head (3.5 there).
       constexpr Pair inForce(const Record& record, std::optional<std::uint32_t> namedBlock)
       {
          if (namedBlock && *namedBlock < record.changeBlock)

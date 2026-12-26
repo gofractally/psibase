@@ -335,7 +335,7 @@ test("the smallest pattern whose gas covers a need; none where the whole limit d
     assert.equal(smallestBudget(1_000_000_000n, 1_000_000_000n), 0xffff);
 });
 
-test("a transaction is held to the pair in force at the block it names; a sign-in to the current pair", () => {
+test("a transaction is held to the pair in force at the block it names; with no block named the answer is the current pair", () => {
     for (const c of gas.inForce)
         assert.deepEqual(pairInForce(recordOf(c), c.namedBlock), { limit: BigInt(c.limitInForce), setup: BigInt(c.setupInForce) }, `${c.record}, block ${c.namedBlock}`);
 });

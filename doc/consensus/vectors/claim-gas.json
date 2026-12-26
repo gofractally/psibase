@@ -3,7 +3,7 @@
  "rule": [
   "e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; e > 0: value = (8192 + m) << (e - 1)",
   "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
-  "a transaction that names a block at or after changeBlock, or no block, is held to (limit, setup); one that names an earlier block to the previous pair",
+  "a transaction that names a block at or after changeBlock is held to (limit, setup); one that names an earlier block to the previous pair; with no block named (`namedBlock` null) the answer is (limit, setup), which is what a node holds a service's question to; a sign-in names no block either and is not held by this rule: the node that checks it goes by the pair of its own signing head",
   "the pair may change in a block only if the current and the previous pair are equal (it never changed) or the last change is at least 1,048,576 blocks back",
   "a transaction with no claim states the budget 0",
   "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`",

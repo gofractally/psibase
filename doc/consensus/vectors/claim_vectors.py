@@ -220,8 +220,11 @@ def smallest(limit, needed):
 
 
 def in_force(record, named):
-    """record: (limit, setup, previousLimit, previousSetup, changeBlock). A transaction that
-    names no block (named is None) is held to the current pair."""
+    """record: (limit, setup, previousLimit, previousSetup, changeBlock). The pair in force at
+    the block a transaction names. With no block named (named is None) the answer is the
+    current pair: what a node holds a service's question to. A sign-in names no block either
+    and is not held through this: the node that checks it goes by the pair of its own signing
+    head (doc/consensus/claims-build.md, 3.5)."""
     limit, setup, p_limit, p_setup, change = record
     if named is None or named >= change:
         return limit, setup
@@ -813,8 +816,11 @@ def claim_gas_file():
         "rule": ["e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; "
                  "e > 0: value = (8192 + m) << (e - 1)",
                  "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
-                 "a transaction that names a block at or after changeBlock, or no block, is held "
-                 "to (limit, setup); one that names an earlier block to the previous pair",
+                 "a transaction that names a block at or after changeBlock is held to (limit, "
+                 "setup); one that names an earlier block to the previous pair; with no block "
+                 "named (`namedBlock` null) the answer is (limit, setup), which is what a node "
+                 "holds a service's question to; a sign-in names no block either and is not held "
+                 "by this rule: the node that checks it goes by the pair of its own signing head",
                  "the pair may change in a block only if the current and the previous pair are "
                  "equal (it never changed) or the last change is at least 1,048,576 blocks back",
                  "a transaction with no claim states the budget 0",

@@ -363,7 +363,7 @@ export const signatureBudget = (limit: bigint, setup: bigint, signatures: number
 /** What a node keeps of the chain's settings: the current pair, the previous one, and the block where they changed. */
 export type BudgetRecord = { limit: bigint; setup: bigint; previousLimit: bigint; previousSetup: bigint; changeBlock: number };
 
-/** The pair a transaction is held to: the one in force at the block it names (`named`; null for a sign-in, which is held to the current pair). */
+/** The pair a transaction is held to: the one in force at the block it names (`named`). With null, no block named, the answer is the current pair: what a node holds a service's question to. A sign-in names no block either and is not held through this: the node that checks it goes by the pair of its own signing head. */
 export const pairInForce = (record: BudgetRecord, named: number | null): { limit: bigint; setup: bigint } =>
     named === null || named >= record.changeBlock ? { limit: record.limit, setup: record.setup } : { limit: record.previousLimit, setup: record.previousSetup };
 
