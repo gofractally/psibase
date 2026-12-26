@@ -17,7 +17,10 @@
 //     closes with 1013): the answer stands as a snapshot, the state is "not
 //     live", and NO APP DATA IS ASKED AGAIN BECAUSE TIME PASSED: see below;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
-//     the blocks since the answer (`EventsGap`): the socket stays.
+//     the blocks since the answer (`EventsGap`): the socket stays;
+//   - the node no longer takes the token the connection said (it closes it
+//     with 4401, ../token-ended.ts): NOT MADE AGAIN ON A TIMER. See THE
+//     TOKEN'S END below.
 //
 // A NODE THAT HAS NO PLACE IS NOT ASKED ITS QUERIES AGAIN BECAUSE TIME
 // PASSED. It said it is full; every subscription asked once more on a timer
@@ -71,11 +74,34 @@
 // connection like any other. No second socket is opened at a node that is
 // short of them.
 //
+// THE TOKEN'S END. A connection the node closed because it no longer takes
+// the token it said (after a `token` message it refuses, when it says no
+// `EventsSubscribed` first; or at a query, when the token has ended since)
+// would be closed the same way if it were made again with that token: on a
+// timer that is a loop, with every page told "stale" and "starting" in turn
+// for as long as the tab lives. So:
+//   - what was subscribed ends in the words of a refused read
+//     (`SIGN_IN_REFUSED`: nothing was lost, the sign-in is not taken), and
+//     the state told is "stale" with them;
+//   - WHOEVER HOLDS THE SOCKET IS TOLD (`refused`), once for the close: it
+//     has the token asked for again (host.ts; remote.ts `ask`);
+//   - NOTHING IS SCHEDULED then. The next connection is `reconnect`'s, when
+//     another token is there; or there is none (`stop`: the session ended);
+//   - only where the holder answers that it did NOT ask (it asked a moment
+//     ago and does not ask again so soon; or nobody is there to tell), the
+//     connection is made again after the pause of a drop: the socket is
+//     never left with no connection and nothing that makes one.
+// What the node last said of its places it said to that token's connection:
+// it is forgotten, and neither a probe nor a moment connects with the token
+// the node refused. A probe closed so is not a probe that came to nothing.
+//
 // THE TIMERS, and what each asks:
-//   - after a DROPPED connection (any close but 1013, or one that could not
-//     be made): the next one, after a pause that grows to 10 s. A connection
-//     that was lost is being made again; it is no poll of a node that said
-//     no.
+//   - after a DROPPED connection (any close but 1013 and the token's end,
+//     or one that could not be made): the next one, after a pause that grows
+//     to 10 s. A connection that was lost is being made again; it is no poll
+//     of a node that said no.
+//   - after THE TOKEN'S END: none; unless the holder did not ask, then the
+//     pause of a drop.
 //   - after a close for HAVING NO PLACE: the probe, 30 to 60 s on, and the
 //     next after each probe that came to nothing. THIS IS THE ONE TIMER THAT
 //     ASKS A NODE THAT SAID NO, by the owner's word; what it asks is whether
@@ -95,7 +121,9 @@
 //                 listeners alone) is live the same way: their filters are
 //                 a subscription, and a socket the node subscribed stays
 //                 subscribed for the queries asked on it later;
-//   "stale"       the connection dropped: it is made again after the pause;
+//   "stale"       the connection dropped: it is made again after the pause.
+//                 Or, with the words of a refused read for its reason, the
+//                 node no longer takes the token: THE TOKEN'S END, above;
 //   "not live"    the node closed it for having no place (1013). It stays
 //                 so, through every probe and every attempt a moment
 //                 makes, until the node says a connection is subscribed
@@ -139,7 +167,8 @@
 // that is no query either, no timer caused it, and it is told a block with
 // the next connection.
 import { fullWaitMs } from "../node-full";
-import { failure } from "./failure";
+import { CLOSE_TOKEN_ENDED } from "../token-ended";
+import { SIGN_IN_REFUSED, failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI, eventOf } from "./codec";
 
 export type SocketState =
@@ -216,6 +245,14 @@ export type EventSocketHandlers = {
     ended(sub: number, reason: string): void;
     /** The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it. */
     reset?(block: number): void;
+    /**
+     * THE NODE NO LONGER TAKES THE TOKEN THIS CONNECTION SAID (it closed it with `CLOSE_TOKEN_ENDED`): told ONCE for
+     * each such close, after the subscriptions ended and the state was told. THE ANSWER SAYS WHETHER THE TOKEN IS
+     * BEING ASKED FOR AGAIN. True: the socket schedules nothing, and the next connection is `reconnect`'s (another
+     * token), or there is none (`stop`). Anything else (it was asked for a moment ago and is not again so soon):
+     * the socket connects again after the pause of a drop. Not given: as if it answered so.
+     */
+    refused?(): boolean | void;
 };
 
 /** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
@@ -255,6 +292,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
      * timer (bare), at a moment (`moment`) or for a query the node was not asked in that time (`subscribe`).
      */
     let noPlace: { at: number; reason: string } | undefined;
+    /**
+     * THE NODE CLOSED THE LAST CONNECTION BECAUSE IT NO LONGER TAKES THE TOKEN, AND NOTHING IS SCHEDULED: the holder
+     * has the token asked for again (`tokenRefused`). While it is set there is no connection and no timer of this
+     * socket's, and `reconnect` makes the next connection. Unset by every connection that is made.
+     */
+    let tokenAwaited = false;
     /**
      * THE CONNECTION UNDER WAY IS A PROBE: bare. Who this is and the listeners' filters (the request every connection
      * opens with, the block's among them; and a service's filter again if a listener of it is registered meanwhile)
@@ -367,6 +410,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         );
     };
 
+    /** The pause before a connection is made again after one that failed: it grows with each failure in a row, to 10 s. */
+    const pause = () => Math.min(10_000, 500 * 2 ** Math.min(failures, 5));
+
     const lost = (reason: string, notLive: boolean) => {
         if (stopped) return;
         const probe = probing;
@@ -399,7 +445,37 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         endAll(reason);
         failures += 1;
         on.state({ status: "stale", reason });
-        deps.setTimeout(connect, Math.min(10_000, 500 * 2 ** Math.min(failures, 5)));
+        deps.setTimeout(connect, pause());
+    };
+
+    /**
+     * THE NODE CLOSED THE CONNECTION BECAUSE IT NO LONGER TAKES THE TOKEN IT SAID (THE TOKEN'S END, at the top). A
+     * probe's too: the node answered who the probe said it is, which is not a probe that came to nothing.
+     */
+    const tokenRefused = () => {
+        if (stopped) return;
+        socket = undefined;
+        open = false;
+        live = false;
+        notHeard();
+        // (What the node last said of its places it said to this token's connection: forgotten, so that neither the
+        // probe's timer nor a moment connects with the token it refused. BEFORE anybody is told: whoever is told may
+        // subscribe again in the same turn, and what it asks then is held for the next connection.)
+        noPlace = undefined;
+        asked.clear();
+        endAll(SIGN_IN_REFUSED);
+        on.state({ status: "stale", reason: SIGN_IN_REFUSED });
+        // THE HOLDER IS TOLD, once for this close. (Noted first that the next connection is `reconnect`'s: the
+        // holder may know another token already, and say so from inside this call.)
+        tokenAwaited = true;
+        const asks = on.refused?.() === true;
+        // It has the token asked for: nothing is scheduled. (Or a connection was made, or the socket stopped,
+        // from inside that call: nothing is left to do either.)
+        if (asks || !tokenAwaited || stopped) return;
+        // NOBODY ASKS FOR THE TOKEN NOW: the connection is made again after the pause of a drop.
+        tokenAwaited = false;
+        failures += 1;
+        deps.setTimeout(connect, pause());
     };
 
     const received = (data: ArrayBuffer) => {
@@ -495,6 +571,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     /** `probe`: a bare connection (see the top); made only where the node's last word is that it has no place. */
     function connect(probe = false) {
         if (stopped) return;
+        tokenAwaited = false;
         // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
         if (!noPlace) on.state({ status: "connecting" });
         probing = probe;
@@ -538,6 +615,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             if (socket !== mine) return;
             const text = event?.reason ?? "";
             switch (event?.code) {
+                // (By the number alone: the words that come with it are the node's to change.)
+                case CLOSE_TOKEN_ENDED:
+                    return tokenRefused();
                 case 1013:
                     return lost(failure("no-place", `the node is busy (${text}): what is shown is not live`), true);
                 case 1008:
@@ -646,8 +726,14 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
          * was, and the state told is "connecting", not "stale": no page is told that something was
          * lost. A connection that has not said who it is yet (not open, or none before the next
          * attempt) is left alone: it reads the token when it opens.
+         *
+         * WHERE THE NODE CLOSED THE LAST CONNECTION FOR ITS TOKEN and nothing is scheduled (`tokenRefused`),
+         * there is no connection and no next attempt: THIS MAKES THE CONNECTION, at once. What was subscribed
+         * ended at that close; what was asked for since goes with this one.
          */
         reconnect(why: string) {
+            // (After `stop` nothing is connected: `connect` makes no connection then.)
+            if (tokenAwaited) return connect();
             const mine = socket;
             if (!mine || !open || stopped) return;
             mine.onclose = null;

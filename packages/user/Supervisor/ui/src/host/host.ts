@@ -358,6 +358,14 @@ export type HostDeps = {
     chain: string;
     /** The user's token as it is now (it is replaced when the node refuses it). */
     token(): string | undefined;
+    /**
+     * THE NODE NO LONGER TAKES THE TOKEN, as the host itself found out: it closed the event socket for it (events.ts,
+     * THE TOKEN'S END). The frames are asked for the token again (remote.ts `ask`), as they are where a read or a
+     * plugin's file is refused (deps.ts asks by itself there). TRUE: they were asked now, and what follows is
+     * `renewed` or the session's end. Anything else (they were asked a moment ago and are not again so soon), or
+     * not given: nobody is asked now, and the socket connects again after its ordinary pause.
+     */
+    refused?(): boolean | void;
     /** Numbers this host among those a page may have talked to. */
     session: number;
     /** `supervisor.wasm`, compiled. Asked for when the first plugin is (or before), so that both are on their way at once. */
@@ -3241,6 +3249,10 @@ export class ClientHost {
                     this.subs.delete(number);
                     this.fail(sub.call, reason);
                 },
+                // The node closed the socket because it no longer takes the token: the frames are asked for it
+                // again, and the socket is told whether they were (it schedules nothing then: `renewed` makes
+                // the next connection, or the session ends).
+                refused: () => this.deps.refused?.() === true,
             },
         );
     }

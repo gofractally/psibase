@@ -10,6 +10,7 @@ import { registerLiveApps } from "./feed";
 import { ACCESS_WORDS } from "./grants";
 import { type AsPage, HOME_PAGE_APP, NeedsUser, NotAllowed } from "./home-page";
 import { liveCodec } from "./psio";
+import { createLiveSocket } from "./socket";
 
 // The network is called "net"; the home page is the app `www`.
 vi.mock("../utils", () => ({
@@ -212,6 +213,10 @@ const setUp = () => {
 
     const world = {
         user: "alice" as string | undefined,
+        /** What the node admits the socket with, as a turn reads it now. */
+        admission: ADMISSION as string | undefined,
+        /** What every turn waits for before it runs (and fails with, if it fails); none: nothing. */
+        gate: undefined as Promise<void> | undefined,
         plugins: { tokens: plugin("{ wallet }"), chat: plugin("{ inbox }") } as Record<
             string,
             Plugin
@@ -227,7 +232,7 @@ const setUp = () => {
     };
     const asPage: AsPage = async (origin, app, run) => {
         world.turns.push({ origin, app });
-        await Promise.resolve();
+        await (world.gate ?? Promise.resolve());
         if (app && !world.plugins[app]) throw new Error("Plugin download failed.");
         // The page's app, as the supervisor reads its origin.
         const first = new URL(origin).hostname.split(".")[0];
@@ -242,7 +247,7 @@ const setUp = () => {
                 return true;
             },
             user: world.user,
-            admission: () => ADMISSION,
+            admission: () => world.admission,
             token: (world.user && app && SESSION_TOKENS[`${app}:${world.user}`]) || undefined,
             loadMs: 3,
             view: (method, params) => {
@@ -1335,6 +1340,175 @@ describe("the connection", () => {
         await run(60_000);
         expect(FakeSocket.all).toHaveLength(1);
         expect(t.posted).toHaveLength(told);
+    });
+
+    // THE NODE NO LONGER TAKES THE TOKEN THE SOCKET SAID: it closes the socket with a code of its own. Made again
+    // with the same token, the socket would be closed the same way, round and round. (The node is stood in for:
+    // the number is written out as it sends it.)
+    describe("that the node closed because it no longer takes the token the socket said (4401)", () => {
+        const ENDED = { code: 4401 };
+        /** In real time: a feed that begins again loads its modules in turns of their own. */
+        const really = (ms: number) => {
+            vi.useRealTimers();
+            return new Promise((r) => setTimeout(r, ms));
+        };
+
+        it("the page is told `lost` as for any loss, and NO connection is made with that token again: not by a timer, and not by starting over (ONE new turn reads what the socket is admitted with now: the same). A minute on, the one socket", async () => {
+            const t = setUp();
+            const first = await subscribed(t);
+            say(first, result(1, 40, 200, "{}"));
+            await run();
+            const before = t.world.turns.length;
+            first.onclose!(ENDED);
+            await run();
+            expect(first.closed).toBe(true);
+            expect(t.feeds().at(-1)).toMatchObject({
+                connection: "lost",
+                apps: [{ app: "tokens", state: "installing" }],
+            });
+            await run(60_000);
+            await really(100);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(t.world.turns.slice(before)).toEqual([{ origin: HOME, app: undefined }]);
+            expect(t.feeds().at(-1).connection).toBe("lost");
+        });
+
+        it("with NO token there any more, nothing is begun either: the feed stays `lost` with no socket", async () => {
+            const t = setUp();
+            const first = await subscribed(t);
+            say(first, result(1, 40, 200, "{}"));
+            await run();
+            t.world.admission = undefined;
+            first.onclose!(ENDED);
+            await run(60_000);
+            await really(100);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(t.feeds().at(-1).connection).toBe("lost");
+        });
+
+        it("with ANOTHER token there (the person signed in again meanwhile) the feed begins again with it, from that ONE turn: a new socket admitted with the new token, and every app queried again", async () => {
+            const t = setUp();
+            const first = await subscribed(t);
+            say(first, result(1, 40, 200, "{}"));
+            await run();
+            t.world.admission = "SECRET-admission-2";
+            const before = t.world.turns.length;
+            first.onclose!(ENDED);
+            vi.useRealTimers();
+            const second = await t.socketNo(2);
+            second.onopen!();
+            await vi.waitFor(() =>
+                expect(second.read(1)).toMatchObject([
+                    { token: "SECRET-alice-tokens", query: { service: TOKENS } },
+                ]),
+            );
+            expect(second.read(0)[0]).toMatchObject({ token: "SECRET-admission-2" });
+            // Who is signed in and what the socket is admitted with were read ONCE: the start-over made no turn of its own for them.
+            expect(t.world.turns.slice(before).filter((turn) => turn.app === undefined)).toHaveLength(1);
+        });
+
+        /** The socket by itself, open, admitted with whatever `token.now` is (none: as nobody); what it tells is written down. */
+        const alone = async (first: string | undefined = "first") => {
+            FakeSocket.all = [];
+            vi.stubGlobal("WebSocket", FakeSocket);
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            const token = { now: first };
+            const told = { states: [] as string[], refused: 0 };
+            const socket = createLiveSocket(
+                await liveCodec(),
+                accountNumber,
+                {
+                    state: (state) => void told.states.push(state),
+                    message: () => undefined,
+                    refused: () => void (told.refused += 1),
+                },
+                () => token.now,
+            );
+            socket.open();
+            FakeSocket.all[0].onopen!();
+            return { socket, token, told };
+        };
+
+        it("the socket by itself tells `lost` and, ONCE, that the token was refused; and sets no timer: a minute on, the one socket. Any other close is made again after a second, and says nothing of the token", async () => {
+            const s = await alone();
+            FakeSocket.all[0].onclose!(ENDED);
+            expect(s.told).toEqual({ states: ["connecting", "open", "lost"], refused: 1 });
+            expect(vi.getTimerCount()).toBe(0);
+            await run(60_000);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(s.told.refused).toBe(1);
+
+            const other = await alone();
+            FakeSocket.all[0].onclose!({ code: 1006 });
+            expect(other.told).toEqual({ states: ["connecting", "open", "lost"], refused: 0 });
+            await run(1000);
+            expect(FakeSocket.all).toHaveLength(2);
+        });
+
+        it("asked to open again, the socket connects nothing while it would say the refused token (none after none is the same); with another token it connects, and says that one", async () => {
+            const s = await alone();
+            FakeSocket.all[0].onclose!(ENDED);
+            s.socket.open();
+            await run(60_000);
+            expect(FakeSocket.all).toHaveLength(1);
+            s.token.now = "second";
+            s.socket.open();
+            expect(FakeSocket.all).toHaveLength(2);
+            FakeSocket.all[1].onopen!();
+            expect(FakeSocket.all[1].read(0)[0]).toMatchObject({ token: "second" });
+
+            // Admitted as nobody, and refused: not opened again as nobody.
+            const nobody = await alone(undefined);
+            FakeSocket.all[0].onclose!(ENDED);
+            nobody.socket.open();
+            await run(60_000);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(nobody.told.refused).toBe(1);
+
+            // WHAT WAS REFUSED IS THE TOKEN THE CONNECTION SAID, not the one there is when it closes.
+            const late = await alone();
+            late.token.now = "second";
+            FakeSocket.all[0].onclose!(ENDED);
+            late.socket.open();
+            expect(FakeSocket.all).toHaveLength(2);
+        });
+
+        it("a page that STOPPED the feed while that one turn was under way is begun nothing for, though another token is there", async () => {
+            const t = setUp();
+            const first = await subscribed(t);
+            say(first, result(1, 40, 200, "{}"));
+            await run();
+            t.world.admission = "SECRET-admission-2";
+            let release!: () => void;
+            t.world.gate = new Promise<void>((resolve) => (release = resolve));
+            first.onclose!(ENDED);
+            t.ask(HOME, "feed", "stop");
+            await run();
+            const told = t.posted.length;
+            release();
+            t.world.gate = undefined;
+            await run(60_000);
+            await really(100);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(t.posted).toHaveLength(told);
+        });
+
+        it("that one turn FAILING changes nothing: the page is told no error, and the feed stays `lost` with no socket", async () => {
+            const t = setUp();
+            const first = await subscribed(t);
+            say(first, result(1, 40, 200, "{}"));
+            await run();
+            t.world.admission = "SECRET-admission-2";
+            const fails = Promise.reject<void>(new Error("no turn now"));
+            fails.catch(() => undefined);
+            t.world.gate = fails;
+            first.onclose!(ENDED);
+            await run(60_000);
+            await really(100);
+            expect(FakeSocket.all).toHaveLength(1);
+            expect(t.payloads().filter((payload) => payload.kind !== "feed")).toEqual([]);
+            expect(t.feeds().at(-1).connection).toBe("lost");
+        });
     });
 });
 
