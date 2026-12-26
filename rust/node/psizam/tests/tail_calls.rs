@@ -2136,6 +2136,37 @@ fn fuel_is_counted_through_tail_calls() {
     }
 }
 
+/// An engine counts fuel whichever way its options were asked: for fuel
+/// and then for tail calls, or for tail calls and then for fuel, as the
+/// node asks (`Runtimes::new`) and as every other test here does. An
+/// engine made the first way counts the 805 of `down` from 100. (With
+/// `with_tail_calls()` made to turn the count of fuel off, every other
+/// test passed: `metered()`, asked after, turned it on again.)
+#[test]
+fn an_engine_counts_fuel_whichever_way_its_options_are_asked() {
+    let plain = EngineOptions::unpooled(FloatProfile::Performance, false);
+    let fuel_first = plain.metered().with_tail_calls();
+    assert!(fuel_first.fuel && fuel_first.tail_calls);
+    assert_eq!(fuel_first, version_2_engine().metered());
+
+    let runtime = Runtime::<()>::new(fuel_first, &[]).unwrap();
+    let wasm = assemble("recursion");
+    let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
+        .unwrap()
+        .costs;
+    let module = runtime
+        .engine()
+        .compile_metered(&wasm, &costs, None)
+        .unwrap();
+    let limits = InstanceLimits::of(&VmOptions::default());
+    let mut instance = runtime.instantiate(&module, (), limits).unwrap();
+    instance.init_without_start(1 << 20).unwrap();
+    const AMPLE: u64 = 1 << 40;
+    instance.set_fuel(AMPLE);
+    instance.call_dynamic("down", &[Value::I32(100)]).unwrap();
+    assert_eq!(instance.fuel(), Some(AMPLE - (8 * 100 + 5)));
+}
+
 /// A host function that takes gas (`HostContext::charge_gas`) is charged
 /// alike by a call and by a tail call: what the instructions before it
 /// counted, the tail call itself among them, is in what it sees left.
