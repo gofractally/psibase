@@ -663,6 +663,8 @@ export class ClientHost {
      */
     private socketSpoke = false;
     private head = 0;
+    /** The time of `head`, seconds since 1970; none while there is no head. */
+    private headTime: number | null = null;
     /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
     private wasLost = false;
     private timer: unknown;
@@ -2921,10 +2923,11 @@ export class ClientHost {
     // On a cache miss the first answer waits for Accounts. Events and later
     // answers on this subscription stay ordered. Never stall another app or
     // deliver to a replacement subscription if this one has ended.
-    private next(number: number, sub: Sub, block: number, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
+    // `time`: the block's, seconds since 1970; none where the host does not know it.
+    private next(number: number, sub: Sub, block: number, time: number | null, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
         const send = (bytes: Uint8Array | null) => {
             if (this.subs.get(number) === sub)
-                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events });
+                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
         };
         if (!sub.pending && !(answer instanceof Promise)) return send(answer);
         const failed = () => {
@@ -2994,7 +2997,10 @@ export class ClientHost {
                     }
                     this.socketState = state;
                     if (state.status !== "connecting") this.socketSpoke = true;
-                    if (state.status !== "live") this.head = 0;
+                    if (state.status !== "live") {
+                        this.head = 0;
+                        this.headTime = null;
+                    }
                     // THE PAGES ARE TOLD WHAT CHANGED FOR THEM, and nothing twice: not the first connection being made,
                     // and not "live" when it is subscribed (`socketWord`). (Told both, a page saw "starting, live" a
                     // second time at every load, and whoever asks once at each "live" asked twice.)
@@ -3004,14 +3010,15 @@ export class ClientHost {
                         if (this.plugins.has(channel.app) && !this.apart.has(channel))
                             channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
-                head: (block) => {
+                head: (block, time) => {
                     this.head = block;
+                    this.headTime = time;
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const [number, sub] of [...this.subs]) {
                         if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
-                            this.next(number, sub, block, null, []);
+                            this.next(number, sub, block, time, null, []);
                     }
                 },
                 answer: (number, block, status, body) => {
@@ -3050,9 +3057,10 @@ export class ClientHost {
                     this.raise(this.pagesFor(sub.app, 0), block);
                     // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
                     sub.at = this.deps.now();
-                    this.next(number, sub, block, answer, []);
+                    // An answer says its block and not when that was: the time is known only if it is the head's block.
+                    this.next(number, sub, block, block === this.head ? this.headTime : null, answer, []);
                 },
-                events: (number, block, bodies) => {
+                events: (number, block, time, bodies) => {
                     const sub = this.subs.get(number);
                     if (sub?.answered === undefined) return;
                     // AN EVENT OF BLOCK `block` IS DELIVERED: the floor of every page view open now rises to
@@ -3064,7 +3072,7 @@ export class ClientHost {
                     if (bodies.length > 0) this.raise(this.channels, block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
-                    this.next(number, sub, block, null, bodies.map(toHex));
+                    this.next(number, sub, block, time, null, bodies.map(toHex));
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
                 // and what each app's file was known to be of, and what was told of its site, were of that branch.
@@ -3207,7 +3215,7 @@ export class ClientHost {
             // nothing is asked of the node for it.
             this.events().start();
             this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request: "" });
-            return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
+            return this.reply(call.id, "next", { block: this.head, answer: "", events: [], time: this.headTime });
         }
         const asks = sameAs(request);
         if (!this.deps.user) {

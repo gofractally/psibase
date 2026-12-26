@@ -25,7 +25,7 @@ const { record, field, list, nested, variant, bytes, fixedBytes, u16, u32, u64, 
 const UiEventBody = record("UiEventBody", { service: u64, type: u64, data: field(bytes, { max: 2048 }) });
 const Message = variant({
     EventsSubscribed: record("EventsSubscribed", { block: u32 }),
-    EventsOfBlock: record("EventsOfBlock", { block: u32, sub: u32, events: list(nested(UiEventBody)) }),
+    EventsOfBlock: record("EventsOfBlock", { block: u32, sub: u32, events: list(nested(UiEventBody)), time: u32 }),
     EventsReset: record("EventsReset", { block: u32 }),
     QueryResult: record("QueryResult", { sub: u32, block: u32, status: u16, body: bytes }),
     EventsGap: record("EventsGap", { sub: u32, oldest: u32 }),
@@ -84,7 +84,7 @@ const nodeOf = (says: (type: string, value: object) => void) => {
                 const to = filters.find((f) => f.service === each.service && (each.type & f.mask & ~TYPE_BITS) !== 0n && (each.type & f.mask & TYPE_BITS) !== 0n);
                 if (to) under.set(to.sub, [...(under.get(to.sub) ?? []), each]);
             }
-            for (const [sub, bodies] of under) says("EventsOfBlock", { block, sub, events: bodies });
+            for (const [sub, bodies] of under) says("EventsOfBlock", { block, sub, events: bodies, time: 0 });
         },
     };
 };
@@ -138,7 +138,7 @@ const setup = (listeners?: (log: string[]) => Listener[], hearsReset = true) => 
             state: (state) => void states.push(state.status),
             head: (block) => void log.push(`head ${block}`),
             answer: () => undefined,
-            events: (sub, block, bodies) => void log.push(`plugin ${sub} ${block} ${bodies.map(told).join(",")}`),
+            events: (sub, block, _time, bodies) => void log.push(`plugin ${sub} ${block} ${bodies.map(told).join(",")}`),
             ended: (sub, reason) => {
                 log.push(`ended ${sub} ${reason.split(":")[0]}`);
                 then.onEnded?.(sub);
@@ -184,7 +184,7 @@ describe("what is sent for a service is ONE filter (the node keeps one for a ser
         s.open(10);
         expect(s.sent()).toEqual([{ token: "the-token", subscribe: [BLOCKS] }]);
         // (As a node that sent it all the same.)
-        s.says("EventsOfBlock", { block: 11, sub: 0, events: [event("ipfs", KIND_UI, 2n), headIs(11)] });
+        s.says("EventsOfBlock", { block: 11, sub: 0, time: 0, events: [event("ipfs", KIND_UI, 2n), headIs(11)] });
         expect(s.next()).toEqual(["head 11"]);
     });
 
@@ -234,7 +234,7 @@ describe("an event is handed to a listener by its exact type", () => {
         s.open(10);
         s.next();
         // (As a node that sent them all under the host's number.)
-        s.says("EventsOfBlock", { block: 11, sub: 0, events: [event("ipfs", KIND_UI, 1n), event("ipfs", KIND_HISTORY, 2n), event("tokens", KIND_UI, 2n), event("sites", KIND_UI, 2n), event("ipfs", KIND_UI, 2n), event("sites", KIND_UI, 1n)] });
+        s.says("EventsOfBlock", { block: 11, sub: 0, time: 0, events: [event("ipfs", KIND_UI, 1n), event("ipfs", KIND_HISTORY, 2n), event("tokens", KIND_UI, 2n), event("sites", KIND_UI, 2n), event("ipfs", KIND_UI, 2n), event("sites", KIND_UI, 1n)] });
         expect(s.next()).toEqual(["files 11 ipfs/ui/2", "sites 11 sites/ui/1"]);
     });
 });
@@ -272,7 +272,7 @@ describe("a plugin's subscription to a service that has a listener", () => {
         s.socket.subscribe(1, "sites", "{ q }");
         s.socket.unsubscribe(1);
         // (As a node that sent block 12's before it took the request that ended the subscription.)
-        s.says("EventsOfBlock", { block: 12, sub: 1, events: [event("sites", KIND_UI, 1n), event("sites", KIND_UI, 2n)] });
+        s.says("EventsOfBlock", { block: 12, sub: 1, time: 0, events: [event("sites", KIND_UI, 1n), event("sites", KIND_UI, 2n)] });
         expect(s.next()).toEqual(["sites 12 sites/ui/1"]);
     });
 

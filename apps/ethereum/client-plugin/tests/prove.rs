@@ -144,6 +144,7 @@ fn start(user: &str) {
         block: 40,
         answer: None,
         events: vec![],
+        time: None,
     };
     broker::reply(plugin, subscribe.request, NEXT, psio::to_pssz(&update));
     assert!(sent().is_empty());

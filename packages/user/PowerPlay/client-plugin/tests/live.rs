@@ -239,6 +239,7 @@ fn everybodys_events_change_what_is_held_and_nothing_is_read() {
         block,
         answer: None,
         events: vec![said_by("other", PowerPlayUi::Gone { window: 999 })],
+        time: None,
     });
     assert_eq!(host.items(page).len(), 0);
     // NOTHING WAS READ for any of it.
