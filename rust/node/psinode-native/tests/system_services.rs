@@ -7943,20 +7943,36 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
                     .bytes(&args)
                     .u64(3)
                     .u32(8)
+                    // (and `getResult`, into 16 bytes, from the 9th byte
+                    // of what the call left as the service's result)
+                    .u32(1)
+                    .u32(16)
+                    .u32(8)
                     .0
                     .into(),
             },
         )
     };
-    // A signature of the hash by the key: the checker's `true`
+    // A signature of the hash by the key: the checker's `true`. (It is
+    // one byte: `getResult` has nothing after the 8th.)
     let answer = ask(&HASH, &curve.signature).unwrap();
     assert_eq!(answer[..8], 1u64.to_le_bytes());
-    assert_eq!(answer[8..], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    assert_eq!(answer[8..16], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    assert_eq!(answer[16..24], 1u64.to_le_bytes());
+    assert_eq!(answer[24..], [0xEE; 16]);
     // Another hash, and a changed signature: the checker's abort, which
     // is an answer. The service is told `-size - 1` for the 17 bytes of
     // "signature invalid", the first 8 of them at its destination, and
-    // its run is taken.
-    let told = [(-18i64).to_le_bytes().to_vec(), b"signatur".to_vec()].concat();
+    // its run is taken. The abort's bytes are the service's result as the
+    // value of any call is: `getResult` states the 17 and has the rest.
+    let told = [
+        (-18i64).to_le_bytes().to_vec(),
+        b"signatur".to_vec(),
+        17u64.to_le_bytes().to_vec(),
+        b"e invalid".to_vec(),
+        vec![0xEE; 7],
+    ]
+    .concat();
     assert_eq!(ask(&[0x5b; 32], &curve.signature), Ok(told.clone()));
     let mut changed = curve.signature.clone();
     changed[5] ^= 1;
@@ -8003,12 +8019,52 @@ fn the_library_asks_a_code_and_takes_only_true() {
     // first byte is 01)
     let aborts = says(&[1], true);
     let aborts_with_text = says(b"no", true);
+    let hash = [0x5au8; 32];
+    let question = (b"a key".to_vec(), b"a proof".to_vec());
+    // Code that accepts only a claim that names it: where the 8 bytes of
+    // the claim's `service` in its arguments are the id it was entered as.
+    // (Where those bytes lie in the packed arguments of this question is
+    // found with a number in their place that occurs nowhere else.)
+    let claim_names = |service: u64| {
+        psio::to_pssz(&(
+            hash,
+            Claim {
+                service: AccountNumber::new(service),
+                rawData: question.0.clone().into(),
+            },
+            question.1.clone(),
+        ))
+    };
+    let mark = 0x0123_4567_89ab_cdefu64;
+    let marked = claim_names(mark);
+    let places: Vec<usize> = (0..marked.len() - 7)
+        .filter(|at| marked[*at..*at + 8] == mark.to_le_bytes())
+        .collect();
+    assert_eq!(places.len(), 1);
+    let named_itself = wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param i64) (param $service i64) (param i64) (param $args i32) (param $len i32)
+    (if (i32.lt_u (local.get $len) (i32.const {}))
+      (then (return)))
+    (if (i64.eq (i64.load align=1 (i32.add (local.get $args) (i32.const {})))
+          (local.get $service))
+      (then (call $setRetval (i32.const 16) (i32.const 1))))))"#,
+        marked.len(),
+        places[0]
+    ))
+    .unwrap();
     let mut chain = Chain::with_services(
         "library-asks",
         wat::parse_str(TRANSACT_WAT).unwrap(),
         true,
         vec![
             ("asker", 0, ASKER_WASM.to_vec()),
+            ("code-named", 0, named_itself.clone()),
             ("code-yes", 0, yes.clone()),
             ("code-no", 0, no.clone()),
             ("code-longer", 0, longer.clone()),
@@ -8019,8 +8075,6 @@ fn the_library_asks_a_code_and_takes_only_true() {
         ],
         |_| {},
     );
-    let hash = [0x5au8; 32];
-    let question = (b"a key".to_vec(), b"a proof".to_vec());
     // What the service returned: a packed `bool` is one byte
     let accepts = |chain: &mut Chain, id: u64| {
         chain.call(
@@ -8041,6 +8095,42 @@ fn the_library_asks_a_code_and_takes_only_true() {
         ("an abort with a text", &aborts_with_text),
     ] {
         assert_eq!(accepts(&mut chain, id(module)), Ok(vec![0]), "{name}");
+    }
+
+    // THE CLAIM THE LIBRARY FORMS NAMES THE CODE THAT IS ASKED: its
+    // `service` is the id. The code that accepts only such a claim
+    // accepts the library's; asked with the same question under another
+    // number in that place, and under the number of the account that
+    // asks, it returns nothing.
+    assert_eq!(accepts(&mut chain, id(&named_itself)), Ok(vec![1]));
+    for (named, answer) in [
+        (id(&named_itself), 1u64),
+        (mark, 0),
+        (account("conformcap").value, 0),
+    ] {
+        let answered = chain.act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: Script::new()
+                    .u32(9)
+                    .u64(account("conformcap").value)
+                    .u64(id(&named_itself))
+                    .u64(MethodNumber::from("verifySys").value)
+                    .bytes(&claim_names(named))
+                    .u64(3)
+                    .u32(8)
+                    .0
+                    .into(),
+            },
+        );
+        assert_eq!(
+            answered.map(|output| output[..8].to_vec()),
+            Ok(answer.to_le_bytes().to_vec()),
+            "{named:#x}"
+        );
     }
 
     // TWO QUESTIONS IN ONE ACTION. A refusal does not end the action, and

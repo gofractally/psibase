@@ -40,6 +40,12 @@ pub use crate::ui_events::NUM_EVENT_KINDS;
 pub const EVENT_KIND_UI: u32 = 0;
 /// C++ `maxUiEventSize` (`UiEvent.hpp:80-82`).
 pub const MAX_UI_EVENT_SIZE: usize = 2 + 2 + 2 + 1 + 2 + 2 + 64 * 8 + (2 + 8 + 8 + 2 + 2048);
+/// The most bytes of an abort the node keeps: the first of what a service
+/// aborts with (doc/consensus/host-api.md, section 4). A caller is told of
+/// these and given these, `getResult` holds these and a trace shows these.
+/// A consensus number since an abort can be an answer
+/// (doc/consensus/claims-build.md, 3.5): every node has the same.
+pub const MAX_ABORT_BYTES: usize = 4096;
 
 /// What a store holds (C++ `ExecutionContextImpl : NativeFunctions`): the
 /// state of one service in one transaction.
@@ -1191,6 +1197,9 @@ impl NativeFunctions {
     fn abort(&self, tc: &TransactionContext, text: &[u8]) -> Error {
         // The service's bytes as they are: nothing is put before them
         // (host-api.md, section 4). Who it was is in the action's trace.
+        // The first `MAX_ABORT_BYTES` of them: the node keeps no more of
+        // an abort anywhere, and refuses none for its length.
+        let text = &text[..text.len().min(MAX_ABORT_BYTES)];
         let message = String::from_utf8_lossy(text).into_owned();
         // For the call that reached this service (NativeFunctions::call)
         tc.service_abort.set(true);
@@ -1357,18 +1366,22 @@ fn refuse_open(refused: OpenRefused) -> Error {
     }
 }
 
+/// Makes the call and leaves its answer as the caller's result: the
+/// callee's return value, or, where this answers `true`, the bytes of the
+/// callee's abort. Which of the two it is, is said here and by nothing
+/// else: no size and no sign of a number decides it.
 fn call_impl(
     cx: &mut HostContext<'_, NativeFunctions>,
     tc: &Rc<TransactionContext>,
     act: Action,
     flags_raw: u64,
-) -> Result<u32> {
+) -> Result<bool> {
     // An index service is alone with its database: its gas is counted in
     // its own instance, and what it stores depends on nothing else. The
     // one call it makes is the one every service's library makes for its
     // standard database, and the node answers that itself.
     if let Some(thread) = db_mode_of(tc).index {
-        return standard_open(cx, tc, act, flags_raw, thread);
+        return standard_open(cx, tc, act, flags_raw, thread).map(|_size| false);
     }
     if db_mode_of(tc).verify_by_id() {
         // Said before anything can refuse the call: a token of this run
@@ -1476,18 +1489,17 @@ fn call_impl(
         trace.raw_retval
     };
     if aborted? {
-        // -size(error) - 1: negative says this is the error and not the
-        // result, and an empty error (-1) is not an empty result (0).
         let error = if flags_raw == call_flags::RUN_MODE_VERIFY {
             // (an answer: nothing of it is kept for a later abort)
             std::mem::take(&mut *tc.abort_error.borrow_mut())
         } else {
             tc.abort_error.borrow().clone()
         };
-        let size = host.set_result(error);
-        return Ok((-(size as i32) - 1) as u32);
+        host.set_result(error);
+        return Ok(true);
     }
-    Ok(host.set_result(retval))
+    host.set_result(retval);
+    Ok(false)
 }
 
 /// On an index thread: the call `db::open(service, prefix, mode)` that an
@@ -2128,12 +2140,14 @@ impl Host for NativeFunctions {
             rawData: cx.memory().slice(args)?.to_vec().into(),
         };
         let saved = tc.remaining_stack.get();
-        let result = call_impl(cx, &tc, act, flags);
+        let aborted = call_impl(cx, &tc, act, flags);
         tc.remaining_stack.set(saved);
         // What `call_impl` left as the result is the return value, or the
-        // bytes of an abort when its size came back as `-size - 1`. It
-        // stays the result for `getResult` (what did not fit).
-        let aborted = (result? as i32) < 0;
+        // bytes of an abort where it says so. It stays the result for
+        // `getResult` (what did not fit). An abort is answered as
+        // -size(error) - 1: negative says this is the error and not the
+        // result, and an empty error (-1) is not an empty result (0).
+        let aborted = aborted?;
         let value = std::mem::take(&mut cx.host_mut().result_value);
         let answer = deliver(cx, &value, value.len(), dest, dest_size);
         cx.host_mut().result_value = value;

@@ -4386,6 +4386,48 @@ fn an_abort_by_the_code_a_service_asks_is_an_answer() {
         assert!(chain.last_cause.is_some_and(|cause| cause != 0));
     }
     assert_eq!(row(&mut chain, b"never").0, -1);
+    // The third way of going on is an event for the user interface, the
+    // one thing beside an abort that a service which was told may ask of
+    // the node. Verify code may send no event: the asked code is refused
+    // it by its mode, with the mode's text, told or not, and that ends the
+    // run of the service that asked. (Were the event let through, this
+    // code would abort in its turn and the service would be answered.) An
+    // event of another kind is going on, as any other host call is.
+    let sends_event = |kind: u32, told: bool| {
+        let first = if told {
+            format!("(drop {calls_no})")
+        } else {
+            String::new()
+        };
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "emitEvent" (func $emitEvent (param i32 i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {first}
+    (call $emitEvent (i32.const {kind}) (i32.const 0) (i32.const 4))
+    (call $abort (i32.const 2) (i32.const 2))))"#
+        ))
+        .unwrap()
+    };
+    const NO_EVENTS: &str = "events can only be emitted by a transaction";
+    for (kind, told, text) in [
+        (0, true, NO_EVENTS.to_string()),
+        (0, false, NO_EVENTS.to_string()),
+        (1, true, format!("{WENT_ON}: no")),
+    ] {
+        let code = store_code(&mut chain, &sends_event(kind, told), 0);
+        let trace = chain.run(puts(ask(o(), id_number(&code), b"-"), b"never").done());
+        assert_eq!(trace.error_text(), Some(text), "kind {kind}, told {told}");
+        assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    }
+    assert_eq!(row(&mut chain, b"never").0, -1);
 
     // A TRAP IN THE CODE, AND MEMORY IT DOES NOT HAVE, END THE RUN OF THE
     // SERVICE THAT ASKED, as before: neither is an abort made by the code.
@@ -4897,5 +4939,206 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
     assert_eq!(
         answered(&chain, overruled),
         Ok((1, [vec![0], vec![0xEE; 7]].concat()))
+    );
+}
+
+/// Code that says as many bytes as the number of its method: with `aborts`
+/// it aborts with them, without it returns them. The bytes are [`said`].
+fn says_as_many(aborts: bool) -> Vec<u8> {
+    let say = if aborts { "abortMessage" } else { "setRetval" };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "{say}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 60000))
+  (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
+    (local $i i32)
+    (loop $fill
+      (i32.store8 (i32.add (i32.const 1024) (local.get $i))
+        (i32.add (i32.const 97) (i32.rem_u (local.get $i) (i32.const 23))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $fill (i32.lt_u (local.get $i) (i32.const 40000))))
+    (call $say (i32.const 1024) (i32.wrap_i64 (local.get $method)))))"#
+    ))
+    .unwrap()
+}
+
+/// The first `count` bytes of what [`says_as_many`] says: a text that
+/// comes round every 23 bytes, so no two stretches of it that begin at
+/// neighbouring places are alike.
+fn said(count: usize) -> Vec<u8> {
+    (0..count).map(|i| b'a' + (i % 23) as u8).collect()
+}
+
+/// Test 13 of 3.5. AN ABORT IS ITS FIRST 4,096 BYTES AND NO MORE
+/// (doc/consensus/host-api.md, section 4, `MAX_ABORT_BYTES`). The bytes of
+/// an abort that is an answer are part of a transaction's outcome, so how
+/// many there can be is a number every node has to have. The node keeps
+/// the first 4,096 of whatever a service aborts with: the service that
+/// asked is told of 4,096 and given those, `getResult` holds those, and
+/// the trace shows those. An abort is not refused for its length.
+#[test]
+fn an_abort_is_its_first_4096_bytes_and_no_more() {
+    let mut chain = Chain::new("verify-call-long-abort");
+    chain.set_privileged(true);
+    let aborts = id_number(&store_code(&mut chain, &says_as_many(true), 0));
+    let returns = id_number(&store_code(&mut chain, &says_as_many(false), 0));
+    // Code that calls the code above by its id, with its own method, and,
+    // told of the abort, aborts in its turn with all it was given
+    let passes_on = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(local $told i64) \
+             (local.set $told (call $call (local.get $service) (i64.const {}) \
+               (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+               (i32.const 2048) (i32.const 8192))) \
+             (if (i64.lt_s (local.get $told) (i64.const 0)) \
+               (then (call $abort (i32.const 2048) \
+                 (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))",
+            aborts as i64
+        )),
+        0,
+    ));
+    chain.set_privileged(false);
+    let o = Ops::new;
+    // The service asks the code for `count` bytes, with room for `dest`
+    let asks = |ops: Ops, id: u64, count: u64, dest: u32| {
+        ops.call(conf().value, id, count, &[], RUN_MODE_VERIFY, dest)
+    };
+    // (a destination of `dest` bytes that was given these)
+    let given =
+        |bytes: &[u8], dest: usize| [bytes.to_vec(), vec![0xEE; dest - bytes.len()]].concat();
+    // What the service was answered with room for 5,000 bytes; its run is
+    // taken
+    let answered = |chain: &mut Chain, id: u64, count: u64| -> (i64, Vec<u8>) {
+        let trace = chain.run(asks(o(), id, count, 5000).done());
+        assert_eq!(trace.error_text(), None, "{count} bytes");
+        call_answer(&trace.action_traces[0].raw_retval, 0, 5000)
+    };
+    let first_4096 = (-4097, given(&said(4096), 5000));
+
+    // AN ABORT OF 4,097 BYTES: the service is told of 4,096 and has the
+    // first 4,096 of them, and nothing after them
+    assert_eq!(answered(&mut chain, aborts, 4097), first_4096);
+    // OF EXACTLY 4,096, and of one less: all of them
+    assert_eq!(answered(&mut chain, aborts, 4096), first_4096);
+    assert_eq!(
+        answered(&mut chain, aborts, 4095),
+        (-4096, given(&said(4095), 5000))
+    );
+    // (and of far more)
+    assert_eq!(answered(&mut chain, aborts, 40_000), first_4096);
+    // A VALUE IS NOT HELD TO IT: 4,097 bytes that were returned
+    assert_eq!(
+        answered(&mut chain, returns, 4097),
+        (4097, given(&said(4097), 5000))
+    );
+    // INSIDE THE CALL the code that called is told the same, and passes on
+    // what it was given
+    assert_eq!(answered(&mut chain, passes_on, 4097), first_4096);
+
+    // `getResult` HOLDS THE SAME BYTES. The service asks with room for 8
+    // and then reads its result, from the start and from near the end.
+    let script = asks(o(), aborts, 4097, 8)
+        .op(1)
+        .word(5000)
+        .word(0)
+        .op(1)
+        .word(16)
+        .word(4090)
+        .done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(call_answer(&root.raw_retval, 0, 8), (-4097, said(8)));
+    assert_eq!(
+        call_answer(&root.raw_retval, 16, 5000),
+        (4096, given(&said(4096), 5000))
+    );
+    assert_eq!(
+        call_answer(&root.raw_retval, 16 + 5008, 16),
+        (4096, given(&said(4096)[4090..], 16))
+    );
+    // THE TRACE of the call has them as the action's error
+    let errors: Vec<Option<String>> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, [Some(String::from_utf8(said(4096)).unwrap())]);
+
+    // AN ANSWERED ABORT THAT IS LONGER THAN THE ROOM GIVEN IT stays the
+    // service's result as the value of any call does: 17 bytes into room
+    // for 8, and `getResult` has the rest.
+    let script = asks(o(), aborts, 17, 8).op(1).word(16).word(8).done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (-18, said(8)));
+    assert_eq!(call_answer(output, 16, 16), (17, given(&said(17)[8..], 16)));
+
+    // EVERY ABORT IS KEPT SO, not only one that is an answer: the
+    // service's own abort of 4,097 bytes ends its run with the first 4,096
+    // as the error, and it is the service's abort still.
+    let trace = chain.run(o().op(4).bytes(&said(4097)).done());
+    assert_eq!(
+        trace.error_text(),
+        Some(String::from_utf8(said(4096)).unwrap())
+    );
+    assert_eq!(chain.last_cause, Some(0));
+}
+
+/// Test 14 of 3.5. AN ID AND AN ACCOUNT ARE COUNTED APART, even where the
+/// two are one number. The count of a group is of the services it entered
+/// by their names and of the codes run for it by their ids; an account
+/// named by the number of an id is not that code, and neither stands for
+/// the other in the count.
+#[test]
+fn an_id_and_an_account_of_one_number_are_counted_apart() {
+    const TWO: &str = "service limit exceeded: at most 2 services in one transaction";
+    const THREE: &str = "service limit exceeded: at most 3 services in one transaction";
+    let (mut chain, [x, _, _], idle) = counting_chain("verify-call-count-apart");
+    // An account whose name is the number of the id of `x`. It does
+    // nothing when called; `x`, asked by its id, returns `true`.
+    let same = AccountNumber::new(x);
+    let idle_code = psibase::CodeByHashRow::of_module(&wat::parse_str(IDLE_WAT).unwrap(), 0, 0);
+    give_code(&mut chain, &[same], &idle_code);
+    let o = Ops::new;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+    // The two are told apart by what they answer: the account nothing,
+    // the code `01`
+    let trace = chain.run(asks(enters(o(), &[same]), x).done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (0, vec![0xEE; 8]));
+    assert_eq!(
+        call_answer(output, 16, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+
+    // WITH ROOM FOR TWO the service that runs is the first. It enters the
+    // account: no room is left for the id, in either order.
+    put_services_limit(&mut chain, 2);
+    assert_eq!(run(&mut chain, enters(o(), &[same, same])), None);
+    assert_eq!(run(&mut chain, asks(asks(o(), x), x)), None);
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &[same]), x)).as_deref(),
+        Some(TWO)
+    );
+    assert_eq!(
+        run(&mut chain, enters(asks(o(), x), &[same])).as_deref(),
+        Some(TWO)
+    );
+    // WITH ROOM FOR THREE both are taken, each is then free, and the room
+    // is used up: a service the run has not entered is refused.
+    put_services_limit(&mut chain, 3);
+    let both = |ops: Ops| enters(asks(asks(enters(ops, &[same]), x), x), &[same]);
+    assert_eq!(run(&mut chain, both(o())), None);
+    assert_eq!(
+        run(&mut chain, enters(both(o()), &idle[..1])).as_deref(),
+        Some(THREE)
     );
 }
