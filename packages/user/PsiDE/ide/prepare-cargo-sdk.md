@@ -31,7 +31,7 @@ The second compilation stage runs `prepare-cargo-libraries.mjs` under Node with 
 
 After a successful Cargo run, add `--reuse` to repeat the second stage and pack validation from the same directory. Use a fresh directory whenever the compiler, checkout or Cargo graph changes.
 
-The full pack retains all 300 files (404,764,303 bytes) and the seven application build recipes. Its reference manifest has SHA-256 `8357547c0c6ab53a4f031c9a9cac8d4f1e568a5b687da898914f97f6373c55d3`. Keep every file listed in the manifest, including Rust compiler metadata and optional libraries.
+The earlier reference pack retained 300 files (404,764,303 bytes) and seven application build recipes. Its manifest has SHA-256 `8357547c0c6ab53a4f031c9a9cac8d4f1e568a5b687da898914f97f6373c55d3`. The compressed-code SDK adds the `psibase_code` library for 301 inputs. The current pack digest is pinned in [source-setup.json](source-setup.json) under `sdk/cargo/manifest.json`. Keep every file listed in the manifest, including Rust compiler metadata and optional libraries.
 
 ## Prepare the C++ service pack
 

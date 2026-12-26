@@ -1271,8 +1271,8 @@
       "sha256": "d543da81463bcc9fe22551fc2146c9dfcb9cc147a1f1d369a64f973975566eae"
     },
     "sdk/cargo/prefetch.json": {
-      "bytes": 14423,
-      "sha256": "fc6da15d7a43e0f42950c391ecad69f8cd3b987fad264c84bb6fbfd16176d29d"
+      "bytes": 14493,
+      "sha256": "afc8c06b620d55b953d6a1ed682a71f5fbd1a24d57b11e0bcd1598e764b1ba62"
     },
     "sdk/cargo/psidk.json": {
       "bytes": 246,
