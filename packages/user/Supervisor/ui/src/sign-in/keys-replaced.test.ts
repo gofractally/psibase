@@ -96,6 +96,10 @@ describe("from the record to what the page does: a kept key that was replaced, a
 // each was written by the running service), given to the prepared query at the service's `/pql` for the account
 // asked (`recordRequest`); no recovery request waits. So what the network names now is the file's, and a row says
 // what this browser's record has beside it (`made`, from the file's two numbers).
+// THE NODE ANSWERS BY DOOR: the record at the service's `/pql`, the recovery requests at its `/graphql`, and nothing
+// anywhere else. A request to any other address fails with words that name the address, and is noted (`strays`):
+// the accounts' check takes a read that failed as "could not ask" and leaves the entry, so every test also holds
+// that no request went astray. Without that, a read at the wrong address would pass for "not replaced".
 type Case = { account: string; answer: string; record: null | { owner: { seq: number }; active: { seq: number } } };
 const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -110,6 +114,13 @@ const ROWS: { name: string; what: string; made: (owner: number, active: number) 
 const DEVICE_KEY = "psibase.accounts.v1";
 const AUTH = "https://auth-sig.net.test";
 const net = { siblingOrigin: (service: string) => `https://${service}.net.test`, token: "t" };
+/** The addresses asked at that are no door of the stand-in's. */
+let strays: string[] = [];
+/** After every test: no request went to an address the node does not answer at, and the stand-in is taken away. */
+const noStrays = () => {
+    expect(strays, `asked at what is no door of the node's: ${[...new Set(strays)].join(", ")}`).toEqual([]);
+    vi.unstubAllGlobals();
+};
 
 /**
  * This browser's record of the rows' accounts, each with the row's numbers (`source`: and each with a key that was
@@ -117,6 +128,7 @@ const net = { siblingOrigin: (service: string) => `https://${service}.net.test`,
  */
 const standIn = (source?: "imported") => {
     window.localStorage.clear();
+    strays = [];
     const accounts = ROWS.map((row) => {
         const names = file.cases.find((each) => each.account === row.name)!.record!;
         const [ownerSeq, activeSeq] = row.made(names.owner.seq, names.active.seq);
@@ -131,14 +143,16 @@ const standIn = (source?: "imported") => {
                 const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
                 return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
             }
-            return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+            if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+            strays.push(url);
+            throw new Error(`The stand-in for the node has no door at ${url}.`);
         }),
     );
 };
 
 describe('ONE PREDICATE: the accounts\' check and the page an app sent the visitor back to say "replaced" for the same accounts', () => {
     beforeEach(() => standIn());
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(noStrays);
 
     it("THE ACCOUNTS' CHECK (`recheckDevice`): an account is marked as not held exactly where its keys were replaced", async () => {
         await recheckDevice(net);
@@ -159,7 +173,7 @@ describe('ONE PREDICATE: the accounts\' check and the page an app sent the visit
 // four, with the same numbers, each entry marked as one whose key was brought in.)
 describe('ONE PREDICATE, of a key that was brought in: neither place says "replaced", whatever the record names since', () => {
     beforeEach(() => standIn("imported"));
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(noStrays);
 
     it("THE ACCOUNTS' CHECK (`recheckDevice`) leaves every one of them held", async () => {
         await recheckDevice(net);

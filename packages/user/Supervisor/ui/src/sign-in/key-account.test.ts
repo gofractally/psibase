@@ -13,12 +13,14 @@
 // (packages/system/AuthSig/test/vectors/record-pql.json, read, not copied: each answer was written by the running
 // service). The node has two doors and answers each for what it is: the prepared query at the service's `/pql`, with
 // the file's packed bytes for the account asked, and the recovery requests at its `/graphql`, of which none waits. A
-// request to any other address fails with words that name the address. The vault's frame says the account's keys
-// under what was used are the two that record names, made with the record's two numbers.
+// request to any other address fails with words that name the address, and is noted (`strays`): the accounts' check
+// takes a read that failed as "could not ask" and leaves the entry, so every test also holds that no request went
+// astray. The vault's frame says the account's keys under what was used are the two that record names, made with the
+// record's two numbers.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PlainKey = { key: string; seq: number };
 type Case = { account: string; answer: string; record: null | { owner: PlainKey; active: PlainKey } };
@@ -94,10 +96,13 @@ const logIn = (name: string) =>
         return readPasskey(credentialFor(name), { kind: "signin", name }, false, name);
     });
 
+/** The addresses asked at that are no door of the stand-in's. */
+let strays: string[] = [];
 beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     leaveWayToVault();
+    strays = [];
     // (The chain, by door: the account's record as the auth service packed it, and no recovery request that waits.)
     vi.stubGlobal("fetch", async (url: string, init: { body: Uint8Array | string }) => {
         if (url === `${AUTH}/pql`) {
@@ -106,9 +111,11 @@ beforeEach(() => {
             return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
         }
         if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+        strays.push(url);
         throw new Error(`The stand-in for the node has no door at ${url}.`);
     });
 });
+afterEach(() => expect(strays, `asked at what is no door of the node's: ${[...new Set(strays)].join(", ")}`).toEqual([]));
 
 describe("the record of an account, by what opened it here (`claimByName`: a sign-in the chain bears out)", () => {
     it("SIGNED IN TO WITH ITS SECRET KEY: the account is marked as one that signs in here with its key", async () => {
