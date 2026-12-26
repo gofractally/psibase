@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psibase/Actor.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/verifier.hpp>
 #include <services/local/NodeVault.hpp>
 #include <services/system/Transact.hpp>
@@ -12,14 +13,33 @@
 // and why": the service tells its own caller that it cannot act now.
 namespace LocalService::VaultSign
 {
-   /// The claim of the service's key `name`: what a transaction names for
-   /// it, and what the account's auth service is set to.
+   /// The claim of the service's key `name`: the key, and the id of the code
+   /// that checks it (doc/consensus/claims-build.md, 3.2). The id is that
+   /// of the code the key type's default checker account holds NOW
+   /// (psibase/checker.hpp, checkerId), read from the chain's state each
+   /// time this is called: the vault gives a public key and signatures and
+   /// no id, and none is kept in the node's own data. It is what a
+   /// transaction signed with the key names, and what `XKeys::askAs` is
+   /// handed. Nothing, and why, where the vault gives no key or that
+   /// account holds no code the chain runs as a checker.
+   ///
+   /// An account's auth service takes the claim only where it stored the
+   /// key with this same id: a key that was settled before the checker's
+   /// account was given other code is set again at the auth service.
    inline std::optional<psibase::Claim> claim(std::string_view name, std::string& why)
    {
       auto spki = NodeVault::spki(name, why);
       if (!spki)
          return {};
-      return psibase::Claim{.service = psibase::requireVerifierFor(*spki), .rawData = *spki};
+      const auto checker = psibase::requireVerifierFor(*spki);
+      const auto id      = psibase::checkerId(checker);
+      if (!id)
+      {
+         why = "`" + checker.str() +
+               "` holds no code on this chain: no claim is formed for its keys";
+         return {};
+      }
+      return psibase::keyClaim(*id, *spki);
    }
 
    /// A transaction of `actions`, signed by the service's key `name`.

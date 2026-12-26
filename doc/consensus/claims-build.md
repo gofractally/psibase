@@ -564,9 +564,11 @@ reads the answer; `false` aborts it with `the claim's code did not accept the pr
 "it did not abort" is never taken for "it accepted". Built: `producers`, in both places
 where it has a checker's account check something: the proof of a candidate's key
 (`regCandidate`, `verifySys`) and the proof that a finality key is held (`regFinality`,
-`verifyPop`). Written in C++ the same way and not built or run yet: the sign-in and the
-guest sign-in of the transaction service's query side, `x-signup`'s write of its list,
-`x-keys`' `askAs`, and the C++ build of `producers`; each still asks by account. Until
+`verifyPop`). Written in C++ the same way and not built or run yet: the C++ build of
+`producers`, which still asks by account and moves with step 5. The other C++ callers
+that asked by account ask by id, through the library's function (3.5, "Who moves to
+it"): the sign-in and the guest sign-in of the transaction service's query side,
+`x-signup`'s write of its list, and `x-keys`' `askAs`; written, not built or run yet. Until
 the build of `verify-br1` that returns `true` has been built and run, a candidate's key
 that names it cannot be proven on a chain of Rust services, and that is the refusal
 meant. Verify code that
@@ -1022,8 +1024,9 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   them no key can be made a member, and nothing wrong is stored, until they move with
   3.4. (The service's own tests in the tester are mended: "shown by no test yet".)
 
-**The library (Rust; of it the C++ library has `checkerCode` and `checkerId`, in
-`psibase/checker.hpp`, written and not built or run yet).** `checker_code(account)`: the
+**The library (Rust; of it the C++ library has `checkerCode`, `checkerId` and
+`isCurrentChecker`, in `psibase/checker.hpp`, written and not built or run yet).**
+`checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
 `native`, which every service may read. `checker_id(account)`: the id of that code.
 `is_current_checker(id, key)`: whether an account the table allows for the key's type
@@ -1039,8 +1042,11 @@ bytes for an account's number and the node takes them for an id, the number of a
 checker's account is 8 bytes that no code is bound to yet, the same on every chain, and
 known to everyone: whoever makes a module whose hash begins with them (about 2^64 hashes,
 once, for all chains) binds them first and is then "the checker" for every reader that
-still goes by the account. So every reader of a claim's 8 bytes has moved, or refuses
-outright, before this set joins:
+still goes by the account. And the other way round: where a service calls the ACCOUNT
+whose number a claim's 8 bytes are, while the auth service takes the same bytes for an
+id, that account is nobody's until somebody makes it, and no rule keeps the number of an
+id from being an account's (found by reading the sign-in, which did so; not tried). So
+every reader of a claim's 8 bytes has moved, or refuses outright, before this set joins:
 
 - the other node's half of 3.1 and 3.2, and the C++ builds of the services above;
 - `setcode` with `holdCode`: on a chain whose `setcode` has none `auth-sig` can settle no
@@ -1050,9 +1056,11 @@ outright, before this set joins:
 - `auth-multi` by the rule above (its service has moved; its clients, which have not,
   are with the last item of this list);
 - the relay's four places (below), or the relay refusing every claim until step 5;
-- the node-local services that check a signature themselves by calling a checker's
-  account (`RTransact`'s sign-in, `XSignup`, `XKeys`): they need a checker run by id
-  from a service (3.5);
+- the services that check a signature themselves and called a checker's account for it
+  (`RTransact`'s sign-in and guest sign-in, `XSignup`'s list write, `XKeys::askAs`):
+  WRITTEN IN C++ to ask by id through the library's function (3.5, "Who moves to it"),
+  not built or run yet. The C++ build of `producers`, which no package carries, still
+  asks by account and moves with step 5;
 - `RAuthSig`, the plugins and the pages that show a key's `verifier` as an account's
   name, and everything that forms a claim (3.4).
 
@@ -1612,9 +1620,11 @@ BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests a
 (the fifteen listed there); in the Rust library, the one function
 that asks and reads the answer (`checker_accepts`), with a stand-in service the node's
 tests run (test 12). NOT built: the node program written in C++, which follows this text
-(it refuses the flag's value with `Invalid call flags: 3`); the move of the services
-named under "Who moves to it". WRITTEN AND NOT BUILT OR RUN YET: the C++ service
-library's function (`checkerAccepts`) and its refusal of the value in every other call. A
+(it refuses the flag's value with `Invalid call flags: 3`); the moves of node
+administration and of `Producers` ("Who moves to it"). WRITTEN AND NOT BUILT OR RUN YET:
+the C++ service library's function (`checkerAccepts`) and its refusal of the value in
+every other call; the moves of the sign-in, the guest sign-in, the sign-up's list write
+and the node's own keys ("Who moves to it"), which are C++ services. A
 hard-fork addition: one more value of `call`'s `flags`. No new call of the node and no new
 byte of a transaction or a row.
 
@@ -1923,16 +1933,86 @@ new instances each time; and its abort does not end the service's run. What the 
 gets is the answer the code gives, which is the node's answer for a claim only as far as
 "What an answer means" says.
 
-**Who moves to it. NOT BUILT, none has moved.** Each asks through the library's function,
-with an id from the chain's state at the time of asking:
+**Who moves to it.** Each asks through the library's function, with an id from the
+chain's state at the time of asking. WRITTEN IN C++, NOT BUILT OR RUN YET: the first four
+rows (the whole build is their first check, and they run only on the Rust node until the
+node program written in C++ has the flag's value). NOT BUILT: the last two.
 
 | Who | What it has checked | Where its id comes from |
 |---|---|---|
-| sign-in (`RTransact`'s sign-in, and its check of a kept key) | that the request is signed by a key of the account | the id stored beside that key in the record of the account's auth service (`auth-sig`), read when the request is checked |
-| sign-up (`XSignup`'s list write) | that the request is signed by the key it brings, which no service has stored | an id `is_current_checker` accepts for the key's type (K3) |
-| the node's own keys (`XKeys::askAs`) | a signature by a key the node holds | an id `is_current_checker` accepts for the key's type (K3), read from the chain's state when it asks: not an id kept with the key in the node's own data |
+| sign-in (`RTransact`, `POST /login`) | that the request is signed by keys of the account | each claim's own 8 bytes, AFTER the account's auth service has taken the claims as they are: for a stored key that service holds the id and the key to its record, read then (`auth-sig`) |
+| guest sign-in (`RTransact`, `POST /guest-login`) | that the request is signed by the key it brings, which no service has stored | the id of the code that an account the table allows for the key's type holds then (`checkerId`): the account the request names, or the type's default. No code there: refused in words |
+| sign-up (`XSignup`'s list write) | that the write is signed by the key it brings, which no service has stored | the same, of the default account for the key's type |
+| the node's own keys (`XKeys::askAs`) | a signature by a key the node holds | the claim's 8 bytes, where `isCurrentChecker` accepts them for the key (K3; otherwise `Claim must name a verifier allowed for its key`, before any code is asked); then the account's auth service is asked with the claim as it is. The caller forms the claim with the id of the code the key type's default checker account holds when it asks (`VaultSign::claim`): not an id kept with the key in the node's own data |
 | node administration (the administrator's key) | that a request to administer the node is signed by the administrator's key | the same: a current checker of the key's type by the chain's state when it asks, never an id kept in node-local data or sent with the request |
 | `Producers`, with step 5 | a candidate's proof of its key, and `verifyPop` | the id it settles for the key as `auth-sig` does (3.3); `verifyPop` needs a function of the library for that action |
+
+**The sign-in's order.** The account's auth service is asked FIRST (no account: 404; the
+claims refused: `Login failed`), and only then is each claim's proof put to the code its
+8 bytes name; that the sign-in is spent is recorded after all of it, as before. Why this
+order: the function's one condition is that the id comes from the chain's record of the
+key and never from whoever asks to be let in ("Where the id comes from"). The auth
+service has then just said, from its record read at that moment, that these claims (the
+id AND the key) are the account's, before any code runs; and a request that nobody paid
+for has no stored code run for an account whose auth service refuses its claims. Before,
+the sign-in called the ACCOUNT whose number a claim's 8 bytes are and asked the auth
+service afterwards, while `auth-sig` held the same bytes to an id: the mixed state of 3.3
+("Before it joins").
+
+What the order does not give. The auth service is handed all the claims together and
+says nothing of each one. A request that carries a claim the account's record has (the
+id and the key are public) passes it, whatever else the request carries, and the code of
+every claim is then asked in the request's order until one says no. So for an account
+with a stored key a request can still have stored code run by adding claims, with no
+signature of anybody's. That costs the node time and signs nobody in (every claim's code
+must say yes), and it is held to the bound below.
+
+**The bound on one request.** A sign-in's claims are held to its header's budget as a
+transaction's are (claims.md, section 7, which holds a sign-in to the current pair): the
+setups of all its claims are within the gas the header states under the pair in force
+now, or the request is refused before anything is asked (`the budget is under the setup
+of its claims`). So one request carries at most `L / setup` claims, 42,949 under the
+provisional pair, and each run is in the request's own time. `RTransact` reads the pair
+from `transact` (`signingHead`), which answers the default pair until the chain keeps one
+of its own. (The node holds a TRANSACTION to no number of claims in this tree: that is
+step 4.)
+
+An account whose auth service takes every claim (`auth-any`) lets a request have
+whatever stored code its claims name run, within that bound and the limits of the verify
+run itself (above), and is signed in where that code says yes. Such an account asks for
+no key.
+
+**A claim of 8 zero bytes** in a sign-in is the node's to refuse, as it refuses a
+transaction's (V1 of 3.2, `a transaction's claim names no code`): the request ends. (The
+rule that a claim which names no service has exactly the empty proof is a block's, for a
+producer without a key: header-v2.md, L4.)
+
+**A door's refusal.** The function answers `true` or `false`, and a checker's own abort
+text does not come through it. So each of the four refuses a proof in its own words,
+`the claim's code did not accept the proof`, where the node refuses a transaction's claim
+with the checker's text (V5). What the NODE refuses (an id no code has, a limit, a trap)
+ends the request with the node's words.
+
+**The node's own keys.** The node's vault gives a service a public key and signatures,
+and no id (`NodeVault`, a call of the node; everything else of this is C++ services).
+`VaultSign::claim` forms the claim, for `askAs` and for a transaction the node signs
+alike. It takes the id of the code the default checker account holds at that moment, not
+the id in the auth service's record (3.4 has a signer read the record): the two are the
+same until the checker's account is given other code, and from then on the account's
+auth service refuses the node's claim until the key is set again there.
+
+Tests (C++; WRITTEN, NOT BUILT OR RUN, the first whole build runs them, on the Rust
+tester). `Transact-test.cpp`: "A sign-in's claims are the account's by its auth service,
+then accepted by the code each names by id" (a claim by id with the stored key's
+signature; the old form, the number of the checker's account; stored code that says yes
+to whoever asks, refused by the auth service whatever the code would answer; a changed
+signature; every claim's code asked; an id no code has and the zero id; an account on
+`auth-any`, taken only for the one byte `01`; a header without the budget) and "A guest
+sign-in is taken only where the code its key's checker holds accepts the signature".
+`XSignup-test.cpp`: "x-signup: a list is written only where the code the key's checker
+holds accepts the signature". `XKeys-test.cpp`: "x-keys asks the code the key's checker
+holds now, and goes on only where it answers true" and "x-keys asks only under a claim
+that names the code a checker of the key's type holds now".
 
 `XRun::verify` posts a run in the mode `verify` already: its action's `service` becomes
 the id, as the node's pre-check has it (3.2).

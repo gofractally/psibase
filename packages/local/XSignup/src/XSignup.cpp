@@ -7,6 +7,7 @@
 #include <map>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/base64.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/verifier.hpp>
 #include <psio/json_value.hpp>
@@ -2940,13 +2941,22 @@ namespace
                         "The list is already at version " + std::to_string(existing->version) + ".");
       }
 
+      // The key is one no service has stored. What checks its signature is
+      // the code that the key type's checker account holds NOW, where the
+      // account is a verifier of the chain (psibase/checker.hpp,
+      // checkerId): the id is read from the chain's state while this write
+      // is answered, and kept nowhere in this node's own data. The node
+      // runs that code as it runs the code of a transaction's claim
+      // (doc/consensus/claims-build.md, 3.5).
+      const auto checker = checkerId(*verifier);
+      if (!checker)
+         return fail(req, HttpStatus::badRequest,
+                     "This chain holds no code that checks this kind of key.");
       // Aborts the request if the signature is not this key's over this
-      // write: the verify service aborts, or answers something that is not
-      // `true` (doc/consensus/claims-build.md, 3.3).
+      // write: only the code's `true` is a yes. Its abort, no value and
+      // every other value are a no.
       auto message = listMessage(locator, body.version, body.blob);
-      Actor<VerifyInterface> verify(XSignup::service, *verifier);
-      check(verify.verifySys(sha256(message.data(), message.size()), Claim{*verifier, body.key},
-                             body.sig),
+      check(checkerAccepts(*checker, sha256(message.data(), message.size()), body.key, body.sig),
             "the claim's code did not accept the proof");
 
       enum { stored, changed, full } result = stored;
