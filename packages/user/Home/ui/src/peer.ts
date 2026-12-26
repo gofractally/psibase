@@ -41,6 +41,11 @@
 // instance a blob is from, and the dock hands that to the page with it. A page may name the instance a blob is
 // FOR (one it was told a blob came from); none: every instance of that account. A label, not a key.
 //
+// THE SERVERS A CONNECTION MAY TRY (`ice-servers`; ./host-relay.ts) are asked of the dock by the same messages and pass
+// the same gate as `present`: a page the dock made, of an app it serves, with somebody signed in. No other rule says
+// which app may ask. They are the account's (its own host's relay, and what it configured itself), never the app's:
+// every app that asks is handed the same, and the relay counts what it carries to the account.
+//
 // Nothing here touches the document, the network or a clock of its own: tested without a browser.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { PageId } from "./carry";
@@ -49,6 +54,7 @@ import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, MAX_LABELS, isInstance } from "./intro-wire";
 import { peerCalls } from "./peer-calls";
 import type { SchemaCheck } from "./peer-schema";
+import type { HostRelay } from "./host-relay";
 
 /** An account's name. */
 const ACCOUNT = accountNamePattern;
@@ -112,6 +118,8 @@ export const peerRouter = (deps: {
     link(provider: string | undefined, delivery: (delivery: Delivery) => void, opened: (instance: string) => void): Link;
     /** The check of a blob's envelope against the schema its app publishes (./peer-schema.ts). */
     schema: SchemaCheck;
+    /** The servers a connection of the account's may try (./host-relay.ts). */
+    relay: HostRelay;
     /** The app's page is loaded in the background, where it is not open. */
     wake(app: string): void;
     /** What `held()` says changed. */
@@ -332,6 +340,7 @@ export const peerRouter = (deps: {
         opened.clear();
         instance = undefined;
         deps.schema.reset();
+        deps.relay.reset();
         contacts.clear();
         providers.clear();
         if (had) deps.changed();
@@ -367,6 +376,18 @@ export const peerRouter = (deps: {
             }
             if (typeof m.id !== "number") return true;
             if (!me) return no("signed-out", "nobody is signed in"), true;
+            if (m.op === "ice-servers") {
+                // (Past the gate above, as `present` is, and no other. Nothing is connected for it, and the node is
+                // not told: the page need not be present.)
+                const asked = era;
+                void Promise.resolve()
+                    .then(() => deps.relay.servers(me))
+                    .then(
+                        (servers) => (asked === era ? reply({ ok: true, value: servers }) : no("unavailable", "the account changed")),
+                        () => no("unavailable", "the servers could not be read"),
+                    );
+                return true;
+            }
             if (m.op === "present") {
                 presented.set(page, app);
                 seen.add(app);

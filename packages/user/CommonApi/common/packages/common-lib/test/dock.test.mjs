@@ -115,7 +115,7 @@ test("only a page of its own may take the tab somewhere without a press: a frame
 
 // ---------------------------------------------------------------------
 // THE PEER INTRODUCER, as a page has it (`dock.peer`, src/dock.ts `peerOf`).
-const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE, ICE_SERVERS_PATH } = await import("../src/dock.ts");
+const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES } = await import("../src/dock.ts");
 
 const inDock = { account: "alice", supervisor: true, carries: ["seal", "peer"] };
 /** A page's introducer over a made-up dock: what it posted, and the dock's answers fed back. */
@@ -142,6 +142,10 @@ test("peer: under a dock that does not carry it, or with nobody signed in, it is
     await refused(peerPage({ account: "alice", supervisor: true, carries: ["seal"] }).peer.present(), "unavailable");
     await refused(peerPage({ account: "alice", supervisor: true }).peer.present(), "unavailable");
     await refused(peerPage({ account: null, supervisor: false, carries: ["peer"] }).peer.present(), "signed-out");
+    // (The servers of a connection are given to nobody who is not signed in: the dock is not even asked.)
+    const visitor = peerPage({ account: null, supervisor: false, carries: ["peer"] });
+    await refused(visitor.peer.iceServers(), "signed-out");
+    assert.deepEqual(visitor.posted, []);
 });
 
 test("peer: present is asked of the dock once, and names no app", async () => {
@@ -285,10 +289,91 @@ test("peer: a call hears every reply, each with who sent it, and is over when th
     await refused(bad.replies, "bad-arguments");
 });
 
-test("peer: the ICE servers are empty lists today, and no node is asked (one constant says where it will be)", async () => {
-    assert.equal(ICE_SERVERS_LIVE, false);
-    assert.equal(ICE_SERVERS_PATH, "/common/ice-servers");
-    assert.deepEqual(await peerPage().peer.iceServers(), { stun: [], turn: [] });
+// THE SERVERS A CONNECTION MAY TRY (`iceServers`): the dock's word, asked of the dock each time.
+const HOST_GAVE = {
+    stun: ["stun:turn.host.example:3478"],
+    turn: [{ urls: ["turn:turn.host.example:3478?transport=udp", "turns:turn.host.example:5349?transport=tcp"], username: "1797146262:alice.home", credential: "c2VjcmV0IG9mIHRoZSByZWxheQ==", expires: 1797146262 }],
+};
+
+test("peer: the servers are asked of the dock, naming no app and no host, and are handed on as the dock gave them", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    const asked = peer.iceServers();
+    await settle();
+    assert.deepEqual(posted, [{ type: "peer", op: "ice-servers", id: 1 }]);
+    said({ type: "peer-reply", id: 1, ok: true, value: HOST_GAVE });
+    assert.deepEqual(await asked, HOST_GAVE);
+    // (Asked again for the next connection: nothing is kept on the page. The dock keeps what holds.)
+    const again = peer.iceServers();
+    await settle();
+    assert.deepEqual(posted[1], { type: "peer", op: "ice-servers", id: 2 });
+    said({ type: "peer-reply", id: 2, ok: true, value: { stun: ["stun:own.example:3478"], turn: [] } });
+    assert.deepEqual(await again, { stun: ["stun:own.example:3478"], turn: [] });
+});
+
+test("peer: where the person's host gave no servers the lists are empty and the dock's reason comes with them, each as its own word", async () => {
+    for (const why of ["no-host", "no-relay", "no-relay-secret", "locked", "too-often", "over-allowance", "refused", "unreachable", "unreadable"]) {
+        const { peer, said, settle } = peerPage();
+        const asked = peer.iceServers();
+        await settle();
+        said({ type: "peer-reply", id: 1, ok: true, value: { stun: [], turn: [], why } });
+        assert.deepEqual(await asked, { stun: [], turn: [], why });
+    }
+    // (The reason is about the host: what the person configured themselves comes all the same.)
+    const { peer, said, settle } = peerPage();
+    const asked = peer.iceServers();
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true, value: { stun: ["stun:own.example:3478"], turn: [], why: "unreachable" } });
+    assert.deepEqual(await asked, { stun: ["stun:own.example:3478"], turn: [], why: "unreachable" });
+});
+
+test("peer: an answer that is not a list of servers is refused whole, and nothing of it is handed on", async () => {
+    const turn = HOST_GAVE.turn[0];
+    const long = "stun:" + "x".repeat(252);
+    for (const value of [
+        undefined,
+        null,
+        "stun:turn.host.example:3478",
+        [],
+        { stun: [] },
+        { stun: "stun:turn.host.example:3478", turn: [] },
+        { stun: [7], turn: [] },
+        { stun: [""], turn: [] },
+        { stun: [long], turn: [] },
+        { stun: Array.from({ length: 17 }, (_, n) => `stun:s${n}.example:3478`), turn: [] },
+        { stun: [], turn: [null] },
+        { stun: [], turn: [{ ...turn, urls: 7 }] },
+        { stun: [], turn: [{ ...turn, urls: [] }] },
+        { stun: [], turn: [{ ...turn, urls: ["turn:a.example:3478", 7] }] },
+        { stun: [], turn: [{ ...turn, username: "" }] },
+        { stun: [], turn: [{ ...turn, credential: undefined }] },
+        { stun: [], turn: [{ ...turn, credential: "c".repeat(257) }] },
+        { stun: [], turn: [{ ...turn, expires: "1797146262" }] },
+        { stun: [], turn: [{ ...turn, expires: NaN }] },
+        { stun: [], turn: Array.from({ length: 17 }, () => turn) },
+        { stun: [], turn: [], why: "made-up" },
+        { stun: [], turn: [], why: 7 },
+    ]) {
+        const { peer, said, settle } = peerPage();
+        const asked = peer.iceServers();
+        await settle();
+        said({ type: "peer-reply", id: 1, ok: true, value });
+        await refused(asked, "unavailable");
+    }
+    // (At the bounds it is one: sixteen of each, a text of 256 letters.)
+    const most = { stun: Array.from({ length: 16 }, (_, n) => `stun:s${n}.example:3478`), turn: Array.from({ length: 16 }, () => ({ ...turn, urls: "turn:" + "y".repeat(251) })) };
+    const { peer, said, settle } = peerPage();
+    const asked = peer.iceServers();
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true, value: most });
+    assert.deepEqual(await asked, most);
+});
+
+test("peer: the dock's refusal to hand out servers comes as its code, as for every call", async () => {
+    const { peer, said, settle } = peerPage();
+    const asked = peer.iceServers();
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: false, code: "signed-out", message: "nobody is signed in" });
+    await refused(asked, "signed-out");
 });
 
 // ---------------------------------------------------------------------

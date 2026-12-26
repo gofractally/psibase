@@ -1020,7 +1020,9 @@ online. The second half of this section lists what of 6A that lets us delete.
   service `x-intro`). An app's page reaches it only through the dock (`dock.peer`, common-lib `dock.ts`). An
   address is (account, app label); the dock says which app a blob is from by the frame it made for it. A blob is
   at most 4096 bytes. WebRTC is what an app (Chat) sets up OVER it: the introducer carries the offer and the
-  answer. No outside STUN or TURN is asked today (`ICE_SERVERS_LIVE` is false).
+  answer. No STUN or TURN server is used today: an app is handed the dock's answer (`dock.peer.iceServers()`: the
+  relay of the person's own host and what the person configured), and the dock has no way to a host yet
+  (Home `ui/src/host-relay.ts`), so the lists are empty.
 - HOW AN ACCOUNT IS AUTHENTICATED ON IT: BY THE NODE'S WORD AND NOTHING ELSE. The supervisor's frame asks
   `x-intro/ticket` with the account's login token (`host/intro-ticket.ts`; the token never reaches a page); the
   ticket opens one socket within half a minute; the node then stamps `from` on every delivery

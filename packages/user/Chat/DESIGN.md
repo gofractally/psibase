@@ -194,13 +194,22 @@ mailbox carries, as when nobody is there.
 
 ### ICE servers
 
-`ice_servers()` (page): async, returns `{ stun: string[], turn: [{ urls, username, credential, expires }] }`; today
-empty lists; the future node endpoint is ONE constant (`/common/ice-servers`, not fetched while the constant
-`ICE_FROM_NODE` is false). Empty = host candidates only. The UI says "direct" or "relayed" from getStats.
+The servers a connection may try are `dock.peer.iceServers()` and nothing else: the page has no list of its own
+and asks no node and no host. It asks the dock AS EACH CONNECTION IS MADE (`rtc/live.ts`, `start`), not before and
+not by a clock, and keeps nothing: a relay's credential ends within the hour, and the dock hands out the one it
+holds. The answer is `{ stun: string[], turn: [{ urls, username, credential, expires }], why? }`: what the relay of
+the person's OWN host gave (each person uses their own host's relay and is counted there for their own end of a
+connection; `packages/local/XFiles/RELAY.md`), joined by the dock with what the person configured themselves.
+Empty lists = host candidates only, and a direct connection is tried; `why` then says why the host gave none: the
+account lists no host or its host runs no relay, or the host could not be asked, refused, or answered what could
+not be read (common-lib `dock.ts`, `IceWhy`). Chat shows nothing of `why`. The UI says "direct" or "relayed" from
+getStats.
 
-AS BUILT: the servers are `dock.peer.iceServers()` and nothing else (common-lib's `ICE_SERVERS_LIVE`, false today);
-the page has no list of its own. `Rtc.route(account)` is "direct" or "relayed" from the candidate pair in use;
-the head of a conversation says "Relayed" in place of "Direct" where a server carries a member's channel.
+AS BUILT (gofractally/psibase#3024): the dock's side is Home `ui/src/host-relay.ts`. THE DOCK HAS NO WAY TO A HOST
+YET (its own client plugin has no call that asks a host's `GET /v1/ice`), and there is no setting for a person's
+own servers, so the lists are empty for everybody: `why` is `no-host` for an account that lists no host and
+`unreachable` for one that does. `Rtc.route(account)` is "direct" or "relayed" from the candidate pair in use; the
+head of a conversation says "Relayed" in place of "Direct" where a server carries a member's channel.
 
 ## Calls
 

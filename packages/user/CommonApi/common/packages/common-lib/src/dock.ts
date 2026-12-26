@@ -876,6 +876,13 @@ export const takeDockPreferences = (said: unknown) => {
 // ONLY IN THE DOCK. A page at its own address has no introducer: every call rejects with a `PeerError` whose code
 // is "not-in-dock". There is no second way.
 //
+// THE SERVERS A CONNECTION MAY TRY (`iceServers`, STUN and TURN) are the dock's word too, by the same rule: a page
+// asks no node and no host for them, and nobody who is not signed in is given any. The dock's answer is what THE
+// PERSON'S OWN HOST gave (its relay, with a credential for the account that is signed in) joined with what the person
+// configured themselves (gofractally/psibase#3024; the dock's side is Home ui/src/host-relay.ts). AS BUILT THE DOCK
+// HAS NO WAY TO A HOST YET, AND NO SETTING FOR A PERSON'S OWN SERVERS: the lists are empty, and `why` says `no-host`
+// for an account that lists no host and `unreachable` (its host was not asked) for one that does.
+//
 // WHAT THE OTHER SIDE'S DOCK DOES WITH A BLOB (Home ui/src/peer.ts): from one of the account's contacts, or in
 // answer to something the account's app just sent: handed to the app. From anybody else: a few are let through
 // per sender (a request), the rest dropped, and the sender is told nothing either way. `isPresent` is answered
@@ -886,17 +893,48 @@ export const takeDockPreferences = (said: unknown) => {
 /** The most bytes of one blob (the node's `maxIntroBlob`). */
 export const PEER_MAX_BYTES = 4096;
 /**
- * WHERE A NODE WILL SAY ITS STUN AND TURN SERVERS. NOT ASKED TODAY (`ICE_SERVERS_LIVE` is false: no node answers
- * it yet, and `iceServers` gives empty lists without a request). The one place the address is written.
+ * WHY THE PERSON'S OWN HOST GAVE NO SERVERS (`IceServers.why`), in the dock's word (Home ui/src/host-relay.ts).
+ * THERE IS NONE, which is how most accounts are and no failure: `no-host` (the account lists no host), `no-relay`
+ * (its host runs none). EVERY OTHER WORD: A RELAY MAY BE THERE, AND NO SERVERS COULD BE HAD FROM IT NOW. The host's
+ * own word for its refusal: `no-relay-secret` (it names a relay that is not set up), `locked` (it cannot make a
+ * credential until its administrator signs in), `too-often` (asked too often: the last credential is still good),
+ * `over-allowance` (the account has used more there than it paid for and may run up). And the dock's:
+ * `refused` (the host refused in another way), `unreachable` (the account's list of hosts could not be read, its
+ * host was not asked, or no answer came in time), `unreadable` (its answer was not one, and nothing of it was passed
+ * on). A page never shows one of these as "no relay".
  */
-export const ICE_SERVERS_PATH = "/common/ice-servers";
-export const ICE_SERVERS_LIVE = false;
+export type IceWhy = "no-host" | "no-relay" | "no-relay-secret" | "locked" | "too-often" | "over-allowance" | "refused" | "unreachable" | "unreadable";
+const ICE_WHYS: ReadonlySet<unknown> = new Set(["no-host", "no-relay", "no-relay-secret", "locked", "too-often", "over-allowance", "refused", "unreachable", "unreadable"]);
 
-/** What `iceServers` gives: the servers a direct connection may try. Today: none. */
+/**
+ * What `iceServers` gives: the servers a connection may try beside a direct one. WHAT THE PERSON'S OWN HOST GAVE (its
+ * relay, with a credential that ends in an hour) AND WHAT THE PERSON CONFIGURED THEMSELVES, joined by the dock. Empty
+ * lists are an answer too: a direct connection is tried.
+ */
 export interface IceServers {
     stun: string[];
     turn: { urls: string | string[]; username: string; credential: string; /** Seconds since 1970: until when the credential holds. */ expires: number }[];
+    /** Why the person's own host gave none of them; absent: it gave some. */
+    why?: IceWhy;
 }
+
+/** The most servers of each kind, and the most letters of a text, that are taken of the dock's answer. */
+const ICE_MOST = 16;
+const ICE_TEXT = 256;
+/** The dock's answer to `ice-servers`, as a page takes it: lists of bounded size, text of bounded length, a reason only where it is one. None: not an answer. */
+const iceSaid = (said: unknown): IceServers | undefined => {
+    const of = said as { stun?: unknown; turn?: unknown; why?: unknown } | null;
+    if (!of || typeof of !== "object" || !Array.isArray(of.stun) || !Array.isArray(of.turn)) return undefined;
+    const text = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ICE_TEXT;
+    const turn = (t: { urls?: unknown; username?: unknown; credential?: unknown; expires?: unknown } | null): t is IceServers["turn"][number] =>
+        !!t && typeof t === "object" && (text(t.urls) || (Array.isArray(t.urls) && t.urls.length > 0 && t.urls.length <= ICE_MOST && t.urls.every(text))) && text(t.username) && text(t.credential) && typeof t.expires === "number" && Number.isFinite(t.expires);
+    if (of.stun.length > ICE_MOST || of.turn.length > ICE_MOST || !of.stun.every(text) || !of.turn.every(turn) || (of.why !== undefined && !ICE_WHYS.has(of.why))) return undefined;
+    return {
+        stun: [...of.stun],
+        turn: of.turn.map((t) => ({ urls: typeof t.urls === "string" ? t.urls : [...t.urls], username: t.username, credential: t.credential, expires: t.expires })),
+        ...(of.why === undefined ? {} : { why: of.why as IceWhy }),
+    };
+};
 
 export type PeerErrorCode =
     /** This page is not in the dock: it has no introducer. */
@@ -980,7 +1018,12 @@ export interface Peer {
     instance(): Promise<string>;
     /** Hears the blobs for this app. Returns how to stop hearing. Say `present()` to be sent any. */
     onMessage(handler: (message: PeerMessage) => void): () => void;
-    /** The STUN and TURN servers a direct connection may try: see `ICE_SERVERS_PATH`. Today: empty lists. */
+    /**
+     * The STUN and TURN servers a connection may try (`IceServers`). ASK WHEN A CONNECTION IS MADE, each time: the
+     * dock asks the person's own host when it has no credential that still holds, keeps it while it holds, and hands
+     * out the one it has to every app that asks meanwhile. Nobody who is not signed in is given any. Where the host
+     * gave none the lists are empty and `why` says so: never an error, so that a direct connection is still tried.
+     */
     iceServers(): Promise<IceServers>;
 }
 
@@ -1033,7 +1076,7 @@ export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown
  * The introducer as a page has it. `hello`: what the dock said to this page (null: the page is not in the dock);
  * `post`: to the dock, and to nobody else.
  */
-export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message: object): void; state(): PeerState; ice?(): Promise<IceServers> }): Peer => {
+export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message: object): void; state(): PeerState }): Peer => {
     const ready = async () => {
         const hello = await deps.hello();
         if (!hello) throw new PeerError("not-in-dock", "this page is not in the dock: an app reaches other accounts only through the dock");
@@ -1139,33 +1182,13 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
             return () => void state.handlers.delete(handler);
         },
         async iceServers() {
-            await ready();
-            return deps.ice ? deps.ice() : { stun: [], turn: [] };
+            // (The dock's word and nobody else's: this page asks no node and no host.)
+            const servers = iceSaid(await ask<unknown>("ice-servers"));
+            if (!servers) throw new PeerError("unavailable", "the dock's answer was not a list of servers");
+            return servers;
         },
     };
     return peer;
-};
-
-/** The node's own word on its STUN and TURN servers, once a node has one (`ICE_SERVERS_LIVE`). */
-const nodeIce = async (): Promise<IceServers> => {
-    const none: IceServers = { stun: [], turn: [] };
-    if (!ICE_SERVERS_LIVE) return none;
-    try {
-        const reply = await fetch(ICE_SERVERS_PATH, { cache: "no-store" });
-        if (!reply.ok) return none;
-        const said = (await reply.json()) as { stun?: unknown; turn?: unknown } | null;
-        const text = (v: unknown): v is string => typeof v === "string" && v.length <= 256;
-        return {
-            stun: Array.isArray(said?.stun) ? said.stun.filter(text).slice(0, 8) : [],
-            turn: Array.isArray(said?.turn)
-                ? said.turn
-                      .filter((t: { urls?: unknown; username?: unknown; credential?: unknown; expires?: unknown } | null): t is IceServers["turn"][number] => !!t && (text(t.urls) || (Array.isArray(t.urls) && t.urls.every(text))) && text(t.username) && text(t.credential) && typeof t.expires === "number")
-                      .slice(0, 8)
-                : [],
-        };
-    } catch {
-        return none;
-    }
 };
 
 /**
@@ -1358,7 +1381,7 @@ export const dock = {
      * THE PEER INTRODUCER (see `Peer`): this app's page and the same app's page of another account, both online,
      * pass each other a small sealed blob through their docks, with no transaction. Only in the dock.
      */
-    peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState(), ice: nodeIce }),
+    peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState() }),
     /** A HOST OUTSIDE THE NETWORK: the person's approval for this app, asked by the dock. Only in the dock. */
     hosts: hostsOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => hostsState() }),
     /**
