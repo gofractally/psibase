@@ -144,6 +144,12 @@ export const openWith = async (
      * made at random.
      */
     derived?: Uint8Array,
+    /**
+     * WHAT WAS JUST USED WAS THE ACCOUNT'S SECRET KEY, typed in a passkey's place (passkey/ops.ts `openedByKey`),
+     * and no passkey. Noted on the vault's record once it has made or opened the vault (store.ts `noteOpenedBy`):
+     * while the vault is locked its pages then ask for the key, and name no passkey to the device.
+     */
+    byKey = false,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     let record = await store.load(id);
@@ -199,6 +205,8 @@ export const openWith = async (
         }
     }
     if (!forNewAccount) await store.confirm(id);
+    // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
+    await store.noteOpenedBy(id, byKey);
     await store.remember(id, v);
     v.fill(0);
     if (fresh) await store.markProved(id);

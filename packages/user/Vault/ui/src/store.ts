@@ -99,7 +99,18 @@ export interface VaultRecord {
      * the passkey anew.
      */
     lockedAt?: number;
+    /**
+     * WHAT LAST OPENED THIS VAULT WAS NO PASSKEY: the account's secret key was typed in a passkey's place, and the id
+     * its wrapper is kept under only stands in for a passkey's (passkey/secret-key.ts). Kept in the clear, as the id
+     * is; it opens nothing, and says only which question the vault's pages ask first while the vault is locked: the
+     * key, with no passkey named to the device (gofractally/psibase#3314). Absent: a passkey, or a vault from before
+     * this was kept, which is asked for a passkey as ever. One writer (`noteOpenedBy`), one reader (`opensByKey`).
+     */
+    byKey?: true;
 }
+
+/** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
+export const opensByKey = (record: Pick<VaultRecord, "byKey"> | undefined): boolean => record?.byKey === true;
 
 /** What the encrypted state holds. */
 export interface Contents {
@@ -276,6 +287,18 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
     if (!record) throw new Error("No vault to add a passkey to.");
     await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
     await copied(id);
+};
+
+/**
+ * Notes what just opened (or made) the vault `id`: the account's secret key, typed (`byKey`), or a passkey. Written
+ * here and nowhere else, at every making and every unlock (session.ts `openWith`), so a passkey that opens the vault
+ * later takes the mark away, and a vault from before gets its mark the next time its key opens it.
+ */
+export const noteOpenedBy = async (id: string, byKey: boolean) => {
+    const record = await load(id);
+    if (!record || opensByKey(record) === byKey) return;
+    const { byKey: _was, ...rest } = record;
+    await save({ ...rest, ...(byKey ? { byKey: true as const } : {}) });
 };
 
 /** This vault's V was found to be P itself (a vault restored from a backup file of a vault made by the same passkey). */

@@ -96,6 +96,8 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
+import { unlockWords } from "../opened-with-words";
+import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -376,6 +378,15 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
 /** A secret key was typed in place of a passkey in this visit: no passkey was made, and none is spoken of. */
 let keyUsed = false;
 
+/**
+ * WHICH OF THE TWO THIS VISIT ASKS FOR FIRST (way-asked.ts): the sender's word in the address (`other=1` the key,
+ * `other=0` a passkey the person pressed for), and where nothing was said, what the record of this account's vault
+ * says opened it last. Set as the page starts (`start`), before anything is asked.
+ */
+let asked: Asked = "passkey";
+/** The record of the vault of the account this visit is about, as the page found it; none for an account being made. */
+let kept: store.VaultRecord | undefined;
+
 /** What a passkey, or the key typed in its place, gave: unlocked once. */
 type Obtained = { unlock(): Promise<Unlocked> };
 
@@ -395,6 +406,8 @@ const offerOther = (onPress: () => void) => {
 const askSecretKey = () =>
     new Promise<Uint8Array | undefined>((resolve, reject) => {
         screen(KEY_WORDS.title, KEY_WORDS.lede(location.hostname));
+        // (What the page's list says of a passkey is not said while the key is asked for, nor once it was used.)
+        $("about-passkey").hidden = true;
         const form = secretKeyForm(
             here(),
             document,
@@ -402,7 +415,10 @@ const askSecretKey = () =>
                 screen("One moment", "Making your keys.", true);
                 resolve(secret);
             },
-            () => resolve(undefined),
+            () => {
+                $("about-passkey").hidden = false;
+                resolve(undefined);
+            },
         );
         if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
         $("sk").append(form);
@@ -432,7 +448,7 @@ const obtain = async (label: string, draw: () => void, request: (signal: AbortSi
         offer: offerOther,
         withdraw: () => ($("other").hidden = true),
         key: askSecretKey,
-        keyFirst: query.get("other") === "1" && here().own,
+        keyFirst: asked === "key" && here().own,
         askFirst,
         userId,
     });
@@ -778,7 +794,10 @@ const signUp = async (via: Channel) => {
 };
 
 const withExisting = async () => {
-    const credential = query.get("credential");
+    // (No passkey is named to the device where the key is asked for, nor where this vault's record says the account's
+    // secret key opens it: the id it is kept under only stands in for a passkey's. named-passkey.ts says the same of
+    // the ids this page reads from the record itself.)
+    const credential = asked === "key" || store.opensByKey(kept) ? null : query.get("credential");
     const got = await obtain(
         "Use your passkey",
         () => screen("Checking your passkey", "Follow the prompt from your device.", true),
@@ -809,8 +828,8 @@ const exportActive = async () => {
     const confirming = () => screen("Confirm with your passkey", `Showing the signing key of ${account}.`, true);
     confirming();
     const record = await store.load(await idOf(account));
-    // (No passkey is named where the sender says the account's secret key is the way: named-passkey.ts.)
-    const known = namedPasskey(record, query.get("other") === "1");
+    // (No passkey is named where the key is asked for, nor where the vault's record says key: named-passkey.ts.)
+    const known = namedPasskey(record, asked);
     const unlocked = await (await obtain("Use your passkey", confirming, (signal) => readPasskey(known, false, undefined, signal))).unlock();
     let wif: string;
     let pem: string;
@@ -862,7 +881,8 @@ const openVault = async () => {
     const stop = async (title: string, detail: string, again: boolean) => {
         screen(title, detail);
         if (again) {
-            await button("Use your passkey", back ? () => location.replace(back.href) : undefined);
+            // (The button names what the next try asks for first: opened-with-words.ts.)
+            await button(unlockWords(asked === "key").again, back ? () => location.replace(back.href) : undefined);
             return attempt();
         }
         if (back) {
@@ -877,8 +897,8 @@ const openVault = async () => {
             opening();
             const record = await store.load(await idOf(account));
             // The passkeys this vault is wrapped for, where there is one.
-            // (And none where the sender says the account's secret key is the way: named-passkey.ts.)
-            const known = namedPasskey(record, query.get("other") === "1");
+            // (And none where the key is asked for, nor where the vault's record says key: named-passkey.ts.)
+            const known = namedPasskey(record, asked);
             // If the passkey the vault was made with is not on this
             // device (the account's passkey was replaced since), the
             // visitor picks from what the device has, and is told below
@@ -899,17 +919,13 @@ const openVault = async () => {
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
                 if (!mayMakeVault(unlocked, account, await readRecord(account).catch(() => undefined)))
-                    return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
+                    return await stop(unlockWords(keyUsed).notTheAccounts, unlockWords(keyUsed).notTheAccountsDetail(account), true);
             }
             try {
                 await openVaultWith(unlocked, account, fresh);
             } catch (e) {
-                if (e instanceof Error && e.message === "wrong-passkey")
-                    return await stop(
-                        "The vault was not opened",
-                        `${account}'s vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.`,
-                        false,
-                    );
+                // (A typed key that opens nothing may be typed again; a passkey that opens nothing is not mended by another try.)
+                if (e instanceof Error && e.message === "wrong-passkey") return await stop("The vault was not opened", unlockWords(keyUsed).notOpened(account), keyUsed);
                 throw e;
             }
             if (query.get("again") === "1" && back) {
@@ -917,15 +933,12 @@ const openVault = async () => {
                 // account's signature while its vault was locked. That was
                 // not sent, and the page cannot carry it on by itself (it
                 // is loaded anew): the visitor is told to do it again.
-                screen(
-                    "Your vault is unlocked",
-                    `What you were doing on ${back.hostname} was not sent, because the vault was locked. Go back and do it again: your passkey will not be asked for.`,
-                );
+                screen("Your vault is unlocked", unlockWords(keyUsed).notSent(back.hostname));
                 await button(`Back to ${back.hostname}`);
             }
             location.replace(done);
         } catch (e) {
-            if (e instanceof Cancelled) return stop("Open your vault", `Your passkey for ${account} opens it.`, true);
+            if (e instanceof Cancelled) return stop("Open your vault", unlockWords(asked === "key").opens(account), true);
             console.error(e);
             return stop("The vault was not opened", e instanceof Error ? e.message : String(e), true);
         } finally {
@@ -942,6 +955,13 @@ const start = async () => {
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
     const nothing = () => stuck("Nothing to do here", "This page is reached from signing in, from the vault or from an app.");
+    // WHICH OF THE TWO IS ASKED FOR FIRST (way-asked.ts): the sender's word, and where it said nothing, what the record
+    // of this account's vault says opened it last. A word that is none of the three is no address of ours. (A vault a
+    // sign-up left here says nothing of the account that is being made now.)
+    kept = what !== "create" && what !== "invite" && ACCOUNT_NAME.test(account) ? await store.load(await idOf(account)) : undefined;
+    const way = wayAsked(query.get("other"), kept);
+    if (!way) return nothing();
+    asked = way;
     if (!window.PublicKeyCredential || !navigator.credentials) {
         if (back && what !== "vault")
             return leave({ pk_error: "unsupported", pk_message: "Signing in here uses a passkey, and this browser doesn't offer them." });

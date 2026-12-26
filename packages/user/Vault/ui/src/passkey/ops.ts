@@ -189,7 +189,8 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     try {
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived);
+        // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept));
     } finally {
         key.fill(0);
         derived.fill(0);

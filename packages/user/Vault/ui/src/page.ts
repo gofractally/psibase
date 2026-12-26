@@ -30,7 +30,8 @@ import { raiseEpoch } from "./enter/epoch";
 import { checked, isSigned, peek } from "./enter/ticket";
 import { idOf } from "./session";
 import { ownPageStarts } from "./own-page";
-import { type Ticket, dropTicket, getRecord, markOwnPage, readTicket } from "./store";
+import { vaultPageWords } from "./opened-with-words";
+import { type Ticket, dropTicket, getRecord, load, markOwnPage, opensByKey, readTicket } from "./store";
 
 void markOwnPage();
 
@@ -83,17 +84,17 @@ const WORDS: Record<State, { state: string; lede: string; act: string }> = {
         lede: "This account's vault is made with its passkey, the one you sign in with. It holds the keys apps use for you.",
         act: "Continue with your passkey",
     },
-    locked: {
-        state: "Locked",
-        lede: "Use your passkey to unlock the vault. Apps you use can then ask it for signatures until it locks again.",
-        act: "Unlock with your passkey",
-    },
+    // (Its lede and its button say what opens this vault, a passkey or the account's secret key: `said`, below.)
+    locked: { state: "Locked", lede: "", act: "" },
     unlocked: {
         state: "Unlocked",
         lede: "Apps you use on this browser can ask this vault for signatures with their own keys. It stays unlocked until you lock it or sign out.",
         act: "",
     },
 };
+
+/** The page's words for this account's vault, by what its record says opens it (store.ts `opensByKey`). */
+const wordsHere = async () => vaultPageWords(opensByKey(await load(await idOf(account))));
 
 /** What the page is showing besides the vault's state. */
 let panel: "none" | "backup" | "restore" | "phrase" | "import" = "none";
@@ -121,7 +122,12 @@ const render = async () => {
         Object.assign(document.createElement("b"), { textContent: account }),
     );
     const state = await stateOf(account);
-    const words = WORDS[state];
+    // WHAT OPENS THIS VAULT, as its record keeps it: where the account's secret key opened it last, the page says
+    // "secret key" wherever it would say "passkey" (opened-with-words.ts; gofractally/psibase#3314).
+    const said = await wordsHere();
+    const words = state === "locked" ? { ...WORDS.locked, ...said.locked } : WORDS[state];
+    $("backup-note").textContent = said.backupNote;
+    $("opened-with").textContent = said.openedWith;
     $("state").hidden = false;
     $("state").dataset.state = state;
     $("state-text").textContent = words.state;
@@ -140,18 +146,18 @@ const render = async () => {
         const what = destroying()
             ? {
                   title: "Destroy keys",
-                  lede: `${asked.service} asks to destroy its keys "${asked.seed}". Everything they control is lost for good in this vault. A backup file saved before now still holds them. You will be asked for your passkey.`,
+                  lede: said.destroy(asked.service, asked.seed),
                   act: "Destroy these keys",
               }
             : taking()
               ? {
                     title: "Bring in a recovery phrase",
-                    lede: `${asked.service} asks to use keys you already have. You will be asked for your passkey, and then for their recovery phrase. It is kept in this vault; ${asked.service} does not receive it.`,
-                    act: "Continue with your passkey",
+                    lede: said.take(asked.service),
+                    act: said.takeAct,
                 }
               : {
                     title: "Show a recovery phrase",
-                    lede: `${asked.service} asks to show you the recovery phrase of its keys "${asked.seed}". It is shown on this page only; ${asked.service} does not receive it. You will be asked for your passkey.`,
+                    lede: said.show(asked.service, asked.seed),
                     act: "Show the phrase",
                 };
         $("title").textContent = what.title;
@@ -373,7 +379,7 @@ const start = async () => {
     await render();
     if (meant && go === "show" && showing()) await act();
     // DESTROYING KEYS IS NEVER DONE BY ITSELF: back from the passkey, the visitor presses for it once more, here.
-    if (meant && go === "destroy" && destroying()) say("notice", "Your passkey was used. Press the button again to destroy these keys: that is never done without your press on this page.");
+    if (meant && go === "destroy" && destroying()) say("notice", (await wordsHere()).destroyAgain);
 };
 
 void start().catch((e) => say("notice", e instanceof Error ? e.message : String(e)));

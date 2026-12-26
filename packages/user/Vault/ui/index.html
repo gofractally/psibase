@@ -53,7 +53,8 @@
                 <input id="backup-pass" type="password" autocomplete="new-password" minlength="12" required />
                 <label for="backup-pass2">The password again</label>
                 <input id="backup-pass2" type="password" autocomplete="new-password" minlength="12" required />
-                <p class="small">At least 12 characters. The file opens with this password alone, without your passkey: choose one nobody could guess, and keep the file where others cannot get it.</p>
+                <!-- (Says "secret key" where that is what opens this vault: src/opened-with-words.ts `backupNote`.) -->
+                <p class="small" id="backup-note">At least 12 characters. The file opens with this password alone, without your passkey: choose one nobody could guess, and keep the file where others cannot get it.</p>
                 <button class="primary" type="submit">Save the backup file</button>
                 <button type="button" id="backup-cancel">Cancel</button>
             </form>
@@ -74,7 +75,7 @@
             <button id="lock" hidden>Lock the vault</button>
             <a class="btn" id="back" hidden>Back</a>
             <ul>
-                <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by the passkey you sign in with.</li>
+                <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by the <span id="opened-with">passkey</span> you sign in with.</li>
                 <li>Apps never receive a key. They ask for a signature, and get only that.</li>
                 <li>A vault lives in the browser it was made in. Save a backup file, or write down an app's recovery phrase, before trusting it with anything you cannot afford to lose.</li>
             </ul>
