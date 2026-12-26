@@ -557,7 +557,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
-| `auth-multi`: `propose` and `approve` | which keys brought an approval: one number for each claim of its transaction (`claim_number`, over the key's bytes alone); not who approved | none asked, and none in the number. NOT CLOSED YET: the count of a proposal's approvals is not held to one key, one approver ("on a proposal", below) |
+| `auth-multi`: `propose` and `approve` | which keys made an approval, kept with it as numbers over the keys' bytes (`claim_number`): those the approver's own auth service takes for it; not who approved | none asked here and none in the number: the approver's auth service takes a claim by its own rule ("on a proposal", below) |
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
@@ -699,7 +699,7 @@ a key in an `auth-multi` record that this build of the service wrote (nothing ma
 before it is carried over: this set starts on a new chain), not of these two (nor of a
 key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 16 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 19 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -753,29 +753,60 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   keys to `validate`, to the pairing in `claims_meet` and to `claim_number` today. Two
   members that hold one key, one in each form (as two members that are keys, or as two
   accounts' own keys), are two approvals by its one holder.
-- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER: the rule. It is BUILT FOR
-  A TRANSACTION OF THE ACCOUNT (the direct path) and NOT YET FOR A PROPOSAL. A member is
-  met only by its own whole claim, the id and the key; what is COUNTED is keys, told
-  apart by their bytes alone (two keys taken for one would be fewer approvals, never
-  more).
+- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER: the rule, for a transaction
+  of the account (the direct path) and for a proposal. A member is met only by its own
+  whole claim, the id and the key; what is COUNTED is keys, told apart by their bytes
+  alone (two keys taken for one would be fewer approvals, never more).
   - In a transaction of the account, ONE KEY IS ONE MEMBER. The claims are taken key by
     key (`claims_meet`): the claims with the same key bytes are one thing a member is
     paired with, and a member is met by a key where one of that key's claims is the
     member's. So no claim that is rightly there is dropped, wherever in the list it
     stands.
-  - ON A PROPOSAL the count is NOT held to one key, one approver: NOT CLOSED YET. Each
-    claim of the transaction that brought an approval is kept with it as a number over
-    its key's bytes alone (`claim_number`), and approvals are paired with distinct
-    numbers. That counts two approvals once only where the two transactions carried the
-    same keys. Two ways around it, found by the second reading of this part:
-    (a) an approval keeps the numbers of ALL claims of its transaction, so an approver
-    that adds a claim of any other key (a key of nobody's; any bytes under code that
-    accepts everything) has a number of its own, and is a second approval by the one
-    key it shares;
-    (b) an approval brought with no key counts on its own, and a member that is itself
-    an account under this service approves through its own proposal with no key kept:
-    a key that is one member's, and also the sole approver's of such a member, is two
-    approvals.
+  - ON A PROPOSAL, AN APPROVAL CARRIES EXACTLY THE KEYS THAT MADE THE APPROVER'S
+    AUTHORIZATION, never a key that added nothing. They are kept with it as numbers over
+    the keys' bytes (`claim_number`), and approvals are paired with distinct numbers: no
+    two approvals count by the same one key (`approvals_of`). Which keys
+    (`approval_keys`), for `approve` and for the approval a proposal carries of the
+    approver that makes it:
+    - GIVEN IN A TRANSACTION OF THE APPROVER'S OWN (it sends one of the transaction's
+      actions, so its auth service has answered for these claims): of the transaction's
+      keys, those the approver's own auth service takes for it. The service asks it about
+      the action for the approver, as the direct path asks about a member: with no claim
+      (taken so, the approver needs no key and none is carried); then key by key, one
+      key's claims alone (the keys taken so are the approver's, and are carried); and if
+      none is taken alone, all together (an approver that needs several keys), then with
+      each key left out in turn, which stays out where the rest are still taken, so that
+      every key carried is needed. A key made for the purpose, and any bytes under code
+      that accepts everything, are not the approver's and add no number. The transaction
+      carries at most 8 claims, or the approval is refused with `the transaction of an
+      approval carries at most 8 claims`: the service reads no more, and behind them the
+      approver's key could stand, read by an auth service that reads them all. At most 18
+      questions an approval, each within the direct path's limits, in the approver's own
+      transaction.
+    - GIVEN BY A MEMBER TEAM THROUGH A PROPOSAL OF ITS OWN (a member that is an account
+      of this service; the approval is an action of that proposal, whoever sends it): the
+      keys of the approvals that passed THAT proposal (`keys_of`; the first 32), and so
+      on however deep, also where the team makes a proposal by a proposal of its own. A
+      key that is one member's, and also the key of the approver inside a member team, is
+      one approval. They are carried by what the service keeps while it runs a
+      proposal's actions: no row, and no change outside the service.
+    - An approval NO KEY MADE (the approver's auth service takes it with no claim)
+      carries none, and counts alone.
+    - NOT CLOSED YET: AN APPROVAL GIVEN ANY OTHER WAY, neither in a transaction of the
+      approver's own nor by a proposal of its own: a service that acts for the account
+      (`staged-tx` runs a staged transaction's actions as their senders, in the
+      transaction of whoever accepts last or executes it), `transact::runAs` by an
+      account that stands behind the approver, the approver's own code. The keys that
+      made such an authorization signed other transactions, or are another account's,
+      and the service cannot tell which. The approver's auth service is not asked (one
+      that answers only for a transaction of its account's own may abort: `auth-dyn`
+      does, and its accounts act through `staged-tx` alone), and the approval carries
+      every key of the transaction that runs it, whoever's, as before this mend. By
+      reading, not run: an approver whose key has approved already stages its approval,
+      another key executes that, and the two are two approvals. Closing it is a
+      decision: approvals are taken only in the approver's own transaction or by its own
+      proposal (then an account under `auth-dyn` cannot approve), or `staged-tx` keeps
+      the keys of the transactions that accepted and hands them on.
 
   On the direct path it closes two faults, both FOUND while the mend above was built:
   - A CLAIM A TRANSACTION LISTS TWICE. Nothing refuses such a transaction (the node
@@ -790,9 +821,18 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     the checker's account was given other code and one after), were two approvals by
     that key's one holder: in a transaction of the account that lists both claims, and
     as two approvals of a proposal. Both told claims apart by the 8 bytes and the key
-    together. Test 16: closed for a transaction of the account; for a proposal closed
-    only where each approver's transaction carries that key's claim and no other, which
-    is the test's case (not closed yet: "on a proposal", above).
+    together. Test 16.
+
+  On a proposal it closes three more, FOUND by the second reading of this part and
+  while its mend was built. An approval kept the number of EVERY claim of its
+  transaction: an approver whose key had approved already added a claim of any other key
+  (a key made for the purpose; any bytes under code that accepts everything), had a
+  number of its own, and was a second approval (test 17; and behind more claims than the
+  service reads, the same). An approval given by running a proposal carried no key and
+  counted alone: a key that is one member's, and also the key of the approver inside a
+  member team, was two approvals (test 18). And an approver that needs several keys
+  together, with such an added key, counted beside the members whose keys its own keys
+  are (test 19).
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -923,7 +963,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 16), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 19), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -999,6 +1039,33 @@ one set of members to every `authSet`).
     another key and it is sent. Then the first member leaves the record: the second's
     claim, listed after the claim of the same key under the other id, is still met; and
     the key under the id no member has it stored with is nobody's.
+17. `auth_multi_keeps_for_an_approval_only_the_keys_that_are_the_approvers_own`. On such
+    a chain (its second P-256 checker is code that accepts everything) four accounts are
+    the members of a team that needs two. Three have the same key: two under the
+    service, each with it stored under another id, and one under `auth-sig`. The fourth
+    has another key. Two different keys are two approvals, also where one approver's
+    transaction carries the other's key beside its own. Then the first member proposes,
+    and the second approves by the same key and a key that is nobody's: one approval,
+    and a member's send is refused with `proposal is not approved: 1 of 2 approvals`.
+    The member under `auth-sig` approves by the same key and bytes under the code that
+    accepts everything: still one. An approval whose transaction carries nine claims,
+    the approver's key the ninth, is refused; with its key the eighth of eight it is
+    taken and is the same one approval; the fourth member's key makes two, and it is
+    sent.
+18. `auth_multi_carries_the_keys_through_a_member_teams_own_proposal`. A team needs two
+    of three: an account with a key, an account with another key, and an inner team that
+    needs one of its two members, which are an account with the first key again and a
+    middle team whose one member is that account. The first member proposes, and the
+    inner team approves by a proposal of its own, made by its member by that key: sent
+    by the inner team itself, and (a second proposal) sent by its member, the team's
+    proposal has `1 of 2`. The same where the middle team, by a proposal of its own,
+    proposes the inner team's approval at the inner team: two teams deep, and a proposal
+    made by running a proposal. Where the member with the other key proposes and the
+    inner team approves, it is two, and sent.
+19. `auth_multi_keeps_for_an_approver_that_needs_several_keys_exactly_those`. A team needs
+    three of four: two accounts with one key each, an account that needs both those
+    keys, and an account with a third key. After the first two, the third approves by
+    both keys and a key that is nobody's: `2 of 3`. The fourth member's key makes three.
 
 How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
 against the module built from the service as
@@ -1025,6 +1092,13 @@ a member's send of it went through. Its last case but one, a member's claim list
 after the claim of the same key under another id, did NOT fail there (claims were paired
 one by one): it fails, alone, where a fault is put into the service that lets the first
 claim of a key stand for the key.
+
+17, 18 and 19 were run against the module of 16. In 17 the second member's approval by
+the same key and a key that is nobody's made the approvals two, and the send went
+through; the approval with nine claims was taken and made two as well. In 18 the team's
+three proposals were sent, each with the inner team's approval counted alone. In 19 the
+approval by both keys and a third made three. Their cases of two different keys passed
+there as they do now.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1059,6 +1133,12 @@ Said above and shown by no test yet:
   definer answers the id of the code its checker's account holds now; a `setRecord` that
   is proposed and carried out later (its keys are settled when it runs, by what the
   checkers' accounts hold then);
+- of `auth-multi`'s approvals: an approver that needs no key (it carries none); an
+  approval given another way than in the approver's own transaction or by its own
+  proposal (it carries every key of the transaction: "not closed yet", above); more than
+  32 keys behind a proposal; a team's approval given by its proposal while the team's own
+  send is in a transaction that carries its members' keys (the keys behind the proposal
+  are carried, not the transaction's);
 - `auth-multi`'s own tests, which run in the tester
   (`packages/system/MultiAuth/service/src/tests.rs`, `tests/invites.rs`): MENDED BY
   READING AND COMPILED, NOT RUN. Their `claim(chain, key)` takes the id of the code the
@@ -1086,7 +1166,8 @@ machine that built it. With `auth-multi`'s part: `auth-multi` 305,811 bytes (299
 built from the service as it was), new among the stored modules
 (`packages/system/MultiAuth/service/build.sh`); no folder path either. With the second
 reading's mend of it (one key, one member): 306,074. With a claim listed twice taken
-once: 306,327. With one key counted as one approver: 306,513.
+once: 306,327. With one key counted as one approver: 306,513. With an approval that
+carries exactly its approver's keys, and through a member team: 311,652.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
