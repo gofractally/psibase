@@ -411,6 +411,12 @@ namespace psibase
    /// body, and the block it was read at. The subscription the query
    /// started is sent the events of the blocks after that one.
    ///
+   /// One answer is x-events' own and not the service's: status 401 with
+   /// the body `invalid_token`, to a query that came in a message whose
+   /// token the node does not take (services/local/XEvents.hpp,
+   /// `tokenNotTakenStatus`). The service was not asked, `block` is the
+   /// head as for any answer, and that query started no subscription.
+   ///
    /// TODO (gofractally/psibase#2311): the body is what the service's
    /// server returned, which for GraphQL is JSON text. It is to become
    /// pjson (psio's packed form of a JSON value), so that this path

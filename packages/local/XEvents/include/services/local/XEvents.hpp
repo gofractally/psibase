@@ -69,19 +69,38 @@ namespace LocalService
    using EventSocketTable = psibase::Table<EventSocket, &EventSocket::socket>;
    PSIO_REFLECT_TYPENAME(EventSocketTable)
 
-   /// HOW A SOCKET IS CLOSED WHOSE TOKEN THE NODE DOES NOT TAKE: the close
-   /// frame's code and reason. One code of this service's own, so that a
-   /// client can tell this close from every other and signs in again; the
-   /// reason is the word a request is told the same thing with
-   /// (`WWW-Authenticate: Bearer error="invalid_token"`).
+   /// HOW A SOCKET IS TOLD THAT THE NODE DOES NOT TAKE A TOKEN. The word
+   /// is the one a request is told the same thing with (`WWW-Authenticate:
+   /// Bearer error="invalid_token"`), and the client signs in again.
    ///
-   /// It is the close for a `token` message whose value is no session, and
-   /// for a query on a socket whose token was a session and no longer is
-   /// (gofractally/psibase#2817): the token is looked at again each time
-   /// the socket asks a query. In both cases nothing else is said on the
-   /// socket first.
+   /// A MESSAGE WHOSE `token` IS NO SESSION IS REFUSED WHOLE. Nothing of it
+   /// is applied: the socket keeps whom it was signed in as and what it
+   /// was subscribed to, an `unsubscribe` or `subscribe` in the message is
+   /// not done, and no subscription is made for its query. Then:
+   /// - if the message carries a `query`, the query is answered in the
+   ///   ordinary answer frame (`QueryResult`): under the query's own
+   ///   `sub`, with the head block as any answer has, the status
+   ///   `tokenNotTakenStatus` and the body `tokenNotTakenReason`. The
+   ///   socket stays open. One socket serves every app of a page and each
+   ///   app's own token comes with that app's query: one app's ended
+   ///   token does not close the others' feed;
+   /// - if it carries no query, the socket is closed, with the close
+   ///   frame's code `tokenNotTakenCode` and reason `tokenNotTakenReason`.
+   ///   One code of this service's own, so that a client can tell this
+   ///   close from every other.
+   ///
+   /// A QUERY WITHOUT A TOKEN, on a socket whose own token was a session
+   /// and no longer is (gofractally/psibase#2817), closes the socket in
+   /// the same way: the socket's token is looked at again each time the
+   /// socket asks a query.
+   ///
+   /// Where the socket is closed nothing else is said on it first. What
+   /// comes before the token is looked at stays before it and closes the
+   /// socket as it did: a message that is not this record, and a query
+   /// over the sizes above.
    inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
+   inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
 
    /// A message from the client: binary, this record packed (pssz), with
    /// one or more of the members. They are applied in the order listed
@@ -96,7 +115,9 @@ namespace LocalService
       /// under: being signed in is per app, and one socket serves every
       /// app, so the token is sent again whenever the next app's user is a
       /// different one. An empty token: nobody (signed out). A token that
-      /// does not check out closes the socket (`tokenNotTakenCode`).
+      /// does not check out refuses the whole message: its query is
+      /// answered `tokenNotTakenStatus`, and a message without a query
+      /// closes the socket (`tokenNotTakenCode`).
       std::optional<std::string> token;
       /// Services to stop receiving events of
       std::optional<std::vector<psibase::AccountNumber>> unsubscribe;
@@ -108,7 +129,9 @@ namespace LocalService
       /// A query, and with it the subscription to what changes its answer.
       /// It replaces what the socket had subscribed to of that service.
       /// If the socket's token is no longer a session the query is not
-      /// answered: the socket is closed (`tokenNotTakenCode`).
+      /// answered: the socket is closed (`tokenNotTakenCode`). If the
+      /// message brings a token of its own that is no session, the query
+      /// is answered `tokenNotTakenStatus` and starts no subscription.
       std::optional<EventQueryRequest> query;
       PSIO_REFLECT(EventSocketRequest, token, unsubscribe, subscribe, query)
    };

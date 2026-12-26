@@ -55,6 +55,43 @@ namespace
       to<XHttp>().send(socket, closePayload(tokenNotTakenCode, tokenNotTakenReason),
                        WebSocketFlags::close);
    }
+
+   // The number of the head block: the block an answer is read at. A call
+   // sees one state, the head's. It is read from the node's own row, and
+   // no query has to be made for it.
+   BlockNum headBlock()
+   {
+      auto mode   = KvMode::read;
+      auto prefix = std::span<const char>();
+      auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
+      if (auto status = native.open<StatusTable>().get({}); status && status->head)
+         return status->head->header.blockNum;
+      return 0;
+   }
+
+   // The answer to a query, on the socket that asked it
+   void answer(std::int32_t socket, QueryResult result)
+   {
+      to<XHttp>().send(socket, psio::to_pssz(EventSocketMessage{std::move(result)}),
+                       WebSocketFlags::binary);
+   }
+
+   // A MESSAGE WHOSE TOKEN THE NODE DOES NOT TAKE IS REFUSED WHOLE
+   // (XEvents.hpp, tokenNotTakenCode). Where it asks a query, the query is
+   // answered `tokenNotTakenStatus` and the socket stays open: one socket
+   // serves every app of a page, each app's own token comes with that
+   // app's query, and one app's ended token is not to close the others'
+   // feed. Where it asks none, the socket is closed and told why. The
+   // caller returns at once, having applied nothing of the message.
+   void refuseTokenNotTaken(std::int32_t socket, const EventSocketRequest& request)
+   {
+      if (!request.query)
+         return closeTokenNotTaken(socket);
+      answer(socket, QueryResult{.sub    = request.query->sub,
+                                 .block  = headBlock(),
+                                 .status = tokenNotTakenStatus,
+                                 .body{tokenNotTakenReason.begin(), tokenNotTakenReason.end()}});
+   }
 }  // namespace
 
 auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> socket)
@@ -154,8 +191,10 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       {
          // Not "nobody instead": the client believes it is reading as an
          // account, and would wait for events that never come. Told why,
-         // and before anything else of this message is looked at.
-         closeTokenNotTaken(socket);
+         // and before anything else of this message is looked at: the
+         // socket keeps whom it was signed in as and what it was
+         // subscribed to, and its row is not written.
+         refuseTokenNotTaken(socket, request);
          return;
       }
       // What follows is read as this account (a guest's token: as nobody,
@@ -231,14 +270,8 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       }
       // The block the answer is read at: this call sees one state, the
       // head's, and the query below reads the same.
-      BlockNum block = 0;
-      {
-         auto mode   = KvMode::read;
-         auto prefix = std::span<const char>();
-         auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
-         if (auto status = native.open<StatusTable>().get({}); status && status->head)
-            block = status->head->header.blockNum;
-      }
+      const BlockNum block = headBlock();
+
       HttpRequest http{
           .host   = q.service.str() + "." + to<XHttp>().rootHost(row->host),
           .method = q.method.value_or(q.body ? "POST" : "GET"),
@@ -261,8 +294,7 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
          result.body = std::move(reply->body);
       // Before the subscription below is made, so that the answer is on
       // the socket ahead of the events that follow it
-      to<XHttp>().send(socket, psio::to_pssz(EventSocketMessage{std::move(result)}),
-                       WebSocketFlags::binary);
+      answer(socket, std::move(result));
 
       std::erase_if(row->filters, [&](const auto& f) { return f.service == q.service; });
       row->filters.push_back({q.service, mask, row->user, q.sub, block + 1});
