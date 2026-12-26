@@ -32,5 +32,17 @@ await copyFile(
   join(base, "appstore/img/icon.svg"),
   join(target, "site/icon.svg"),
 );
+for (const path of [
+  "files",
+  "git",
+  "git-exchange",
+  "github",
+  "github-full",
+  "github-vault",
+])
+  await copyFile(
+    join(base, "../PsiDE/ide", path + ".mjs"),
+    join(target, "site", path + ".mjs"),
+  );
 await mkdir(join(target, "client"));
 await copyFile(plugin, join(target, "client/client-plugin.wasm"));

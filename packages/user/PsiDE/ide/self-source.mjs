@@ -74,7 +74,11 @@ if (app === "pside") {
 } else {
   await tree(join(folder, "site"), "ui");
   await tree(join(folder, "appstore"), "release/appstore");
-  if (app === "github") await file("ui/icon.svg", join(folder,"appstore/img/icon.svg"));
+  if (app === "github") {
+    await file("ui/icon.svg", join(folder,"appstore/img/icon.svg"));
+    for (const path of ["files","git","git-exchange","github","github-full","github-vault"])
+      await file("ui/"+path+".mjs", join(home,path+".mjs"));
+  }
   if (app === "git") {
     for (const dir of ["service","query-service"]) {
       await file(dir + "/Cargo.toml");

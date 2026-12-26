@@ -23,6 +23,7 @@ fn grant_rotation_and_revocation_are_scoped() {
         who: "alice".into(),
         deciding: false,
         reviewed: None,
+        subject: None,
         app: "pside".into(),
         repo: REPO.into(),
         write: false,
@@ -171,6 +172,7 @@ fn ask_for(repo: &str, write: bool) -> Ask {
         who: "alice".into(),
         deciding: false,
         reviewed: None,
+        subject: None,
         app: "pside".into(),
         repo: repo.into(),
         write,
@@ -335,4 +337,95 @@ fn account_results_expose_only_names_and_privacy_not_grant_metadata() {
     assert!(reply(json!([{"full_name":"other/repo/xxx"}])).is_err());
     assert!(reply(json!([{"full_name":"https://github.com/owner/repo"}])).is_err());
     assert!(reply(json!(vec![json!({"full_name":REPO}); 101])).is_err());
+}
+
+#[test]
+fn identity_is_one_reviewed_answer_not_a_grant() {
+    let raw = json!({"id":87654,"login":"Octo-Cat","email":"private","name":"Test","followers":4,"plan":{"name":"private"}});
+    let profile = public_profile(&raw).unwrap();
+    assert_eq!(
+        profile,
+        json!({"login":"Octo-Cat","id":"87654","name":"Test","followers":4})
+    );
+    let mut ask = ask_for("", false);
+    ask.subject = Some(claim(&profile, 123).unwrap());
+    let mut cat = Catalog::default();
+    let v = random().unwrap();
+    cat.bind(ALL, &v, true).unwrap();
+    let c = identity_source(&cat).unwrap();
+    assert!(assertion(&ask, c).is_err());
+    ask.reviewed = Some((ALL.into(), v));
+    assert!(assertion(&ask, c).is_err());
+    ask.answer = Some(true);
+    let disclosure: Value = serde_json::from_str(&assertion(&ask, c).unwrap()).unwrap();
+    assert_eq!(
+        disclosure["identity"],
+        json!({"id":"87654","login":"Octo-Cat","provider":"github.com","checkedAt":123})
+    );
+    assert_eq!(disclosure["audience"], ask.app);
+    assert_eq!(disclosure["account"], ask.who);
+    assert!(cat.access(ALL, &ask.app).is_none());
+    cat.bind(ALL, &random().unwrap(), true).unwrap();
+    assert!(assertion(&ask, identity_source(&cat).unwrap()).is_err());
+    for bad in [
+        json!({"login":"invalid/a","id":4}),
+        json!({"login":"valid","id":0}),
+        json!({"login":"test"}),
+        json!({"id":9}),
+    ] {
+        assert!(public_profile(&bad).is_err());
+    }
+}
+#[test]
+fn profile_route_is_exact_read_only_and_separately_approved() {
+    for repo in [ALL, REPO] {
+        for write in [false, true] {
+            let legacy = json!({"ready":true,"policy":policy(repo,write)});
+            assert!(matches_policy(repo, write, &legacy) && !matches_profile(repo, write, &legacy));
+            let mut value = json!({"ready":true,"policy":with_profile(repo,write)});
+            assert!(matches_profile(repo, write, &value) && matches_policy(repo, write, &value));
+            assert!(!matches_policy(repo, !write, &value));
+            value["policy"]["routes"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["prefix"] = json!(true);
+            assert!(!matches_policy(repo, write, &value));
+            assert!(operation::request(repo, write, r#"{"op":"profile"}"#).is_err());
+        }
+    }
+}
+#[test]
+fn richer_owner_metadata_never_reaches_delegated_list() {
+    let data = json!({"status":200,"body":json!([{"full_name":"Studio/Test","owner":{"type":"Organization","login":"private"},"language":"Rust","private":true,"permissions":{"admin":true},"url":"https://example.org"}]).to_string()});
+    let read = |v: Value| serde_json::from_str::<Value>(v["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        read(owner_list(data.clone()).unwrap()),
+        json!([{"full_name":"studio/test","organization":true,"language":"Rust","private":true}])
+    );
+    assert_eq!(
+        read(discovery(data).unwrap()),
+        json!([{"full_name":"studio/test","private":true}])
+    );
+}
+
+#[test]
+fn clone_door_can_only_create_and_populate_new_local_branches() {
+    for q in [
+        json!({"op":"create","name":"hello"}),
+        json!({"op":"request","access":"create","name":""}),
+        json!({"op":"advance","name":"github/test","expected":null}),
+    ] {
+        assert!(clone_request(&q));
+    }
+    for q in [
+        json!({"op":"create","name":"git/test"}),
+        json!({"op":"grant","name":"github/test"}),
+        json!({"op":"request","access":"write","name":""}),
+        json!({"op":"get","name":"github/test"}),
+        json!({"op":"put","name":"pside/test"}),
+        json!({"op":"advance","name":"github/test","expected":"nonempty"}),
+    ] {
+        assert!(!clone_request(&q));
+    }
 }

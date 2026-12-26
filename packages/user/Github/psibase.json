@@ -2,9 +2,12 @@
   "account": "github",
   "site": {
     "single-page": false,
-    "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self';frame-src 'self' supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+    "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self';img-src 'self' data: https://avatars.githubusercontent.com/u/;connect-src 'self';frame-src 'self' supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
   },
   "dependencies": {
+    "git": {
+      "reason": "Save a selected branch as a new local Git repository after approval."
+    },
     "vault": {
       "reason": "Protect repository tokens and authorize scoped GitHub requests."
     },

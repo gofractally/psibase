@@ -200,6 +200,7 @@ struct Ask {
     // reviewed. Replacing it, or switching to a different slot, invalidates
     // the preview even when the requested repository has not changed.
     reviewed: Option<(String, String)>,
+    subject: Option<Value>,
     app: String,
     repo: String,
     write: bool,
@@ -239,12 +240,34 @@ async fn credential(repo: &str, mut command: Value) -> Result<Value> {
         .map_err(|_| refused())?;
     serde_json::from_str(&result).map_err(|_| refused())
 }
-fn matches_policy(repo: &str, write: bool, v: &Value) -> bool {
-    let desired = policy(repo, write);
+fn with_profile(repo: &str, write: bool) -> Value {
+    let mut p = policy(repo, write);
+    // Leave room for Supervisor's mandatory profile disclosure in Vault.
+    // The full repository is always visible in the exact route list.
+    if repo.len() > 119 {
+        p["label"] = json!(if write {
+            "Fetch and push in one repository"
+        } else {
+            "Fetch one repository"
+        });
+    }
+    p["routes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"method":"GET","path":"/user"}));
+    p
+}
+fn matches_profile(repo: &str, write: bool, v: &Value) -> bool {
+    matches_exact(&with_profile(repo, write), v)
+}
+fn matches_exact(desired: &Value, v: &Value) -> bool {
     v["ready"] == true
         && ["origin", "auth", "delegated", "routes"]
             .iter()
             .all(|k| v["policy"][*k] == desired[*k])
+}
+fn matches_policy(repo: &str, write: bool, v: &Value) -> bool {
+    matches_exact(&policy(repo, write), v) || matches_profile(repo, write, v)
 }
 async fn ready(c: &Connection) -> Result<Value> {
     let v = credential(&c.repo, json!({"action":"status"})).await?;
@@ -341,6 +364,128 @@ async fn revoke(repo: String, app: String) -> Result<()> {
     .await
 }
 
+// Only the owner view can reach this projection. Keep the delegated discovery
+// contract as name + privacy, and keep private account settings out of the UI.
+fn owner_list(mut result: Value) -> Result<Value> {
+    if result["status"] == 200 {
+        let mut rows: Vec<Value> =
+            serde_json::from_str(result["body"].as_str().ok_or_else(refused)?)
+                .map_err(|_| refused())?;
+        check(rows.len() <= 100)?;
+        for row in &mut rows {
+            let name = operation::repository(row["full_name"].as_str().ok_or_else(refused)?)?;
+            let org = row["owner"]["type"] == "Organization";
+            let private = row["private"].as_bool().unwrap_or(true);
+            row.as_object_mut().ok_or_else(refused)?.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "description"
+                        | "language"
+                        | "pushed_at"
+                        | "stargazers_count"
+                        | "fork"
+                        | "archived"
+                        | "default_branch"
+                )
+            });
+            row["full_name"] = json!(name);
+            row["private"] = json!(private);
+            row["organization"] = json!(org);
+        }
+        result["body"] = json!(Value::Array(rows).to_string());
+        result["headers"] = json!({});
+    }
+    Ok(result)
+}
+fn public_profile(user: &Value) -> Result<Value> {
+    let login = user["login"].as_str().ok_or_else(refused)?;
+    let id = user["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or_else(refused)?;
+    check(
+        (1..=100).contains(&login.len())
+            && login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+    )?;
+    let mut visible = json!({"id":id.to_string(),"login":login});
+    for key in [
+        "name",
+        "bio",
+        "location",
+        "company",
+        "public_repos",
+        "followers",
+        "following",
+        "created_at",
+    ] {
+        if user[key].is_string() || user[key].is_u64() {
+            visible[key] = user[key].clone();
+        }
+    }
+    Ok(visible)
+}
+fn claim(profile: &Value, time: u64) -> Result<Value> {
+    check(profile["login"].is_string() && profile["id"].is_string())?;
+    Ok(
+        json!({"provider":"github.com","login":profile["login"],"id":profile["id"],"checkedAt":time}),
+    )
+}
+async fn owner_profile(c: &Connection) -> Result<Value> {
+    let v = credential(&c.repo, json!({"action":"status"})).await?;
+    check(v["version"] == c.version && matches_policy(&c.repo, c.write, &v))?;
+    if !matches_profile(&c.repo, c.write, &v) {
+        return Ok(json!({"state":"upgrade"}));
+    }
+    let result = credential(
+        &c.repo,
+        json!({"action":"request","method":"GET","path":"/user","version":c.version,"job":random()?,
+        "headers":{"accept":"application/vnd.github+json","x-github-api-version":"2026-03-10"}}),
+    )
+    .await?;
+    check(
+        read()
+            .await?
+            .get(&c.repo)
+            .is_some_and(|now| now.version == c.version),
+    )?;
+    if result["status"] != 200 {
+        return Ok(json!({"state":"error","status":result["status"]}));
+    }
+    let raw: Value = serde_json::from_str(result["body"].as_str().ok_or_else(refused)?)
+        .map_err(|_| refused())?;
+    Ok(json!({"state":"ready","profile":public_profile(&raw)?}))
+}
+fn identity_source(catalog: &Catalog) -> Option<&Connection> {
+    catalog.get(ALL).or_else(|| catalog.connections.first())
+}
+fn assertion(ask: &Ask, c: &Connection) -> Result<String> {
+    check(ask.repo.is_empty() && !ask.write && reviewed(ask, c) && ask.answer == Some(true))?;
+    let identity = ask.subject.as_ref().ok_or_else(refused)?;
+    Ok(json!({"ready":true,"identity":identity,"account":ask.who,"audience":ask.app}).to_string())
+}
+// Narrow typed import of Git's repository method. No signing or grant API.
+mod local {
+    psibase_client_plugin::interface! {
+        pub trait Api = "git" {
+            fn repository(request: String) -> String;
+        }
+    }
+}
+fn clone_request(q: &Value) -> bool {
+    match q["op"].as_str() {
+        Some("request") => q["access"] == "create" && q["name"] == "",
+        Some("create") => q["name"].as_str().is_some_and(|s| !s.contains('/')),
+        Some("refs" | "put" | "has" | "advance") => {
+            q["name"].as_str().is_some_and(|s| {
+                s.strip_prefix(SERVICE)
+                    .is_some_and(|tail| tail.starts_with('/') && !tail[1..].contains('/'))
+            }) && (q["op"] != "advance" || q["expected"].is_null())
+        }
+        _ => false,
+    }
+}
 struct Github;
 impl ApiHandler for Github {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
@@ -364,10 +509,36 @@ impl ApiHandler for Github {
                     who: user()?,
                     deciding: false,
                     reviewed: None,
+                    subject: None,
                     app,
                     repo,
                     write,
                     expires: pcp::now_ms() + 600_000,
+                    answer: None,
+                },
+            );
+            Ok(id)
+        })
+    }
+    // The empty sentinel is disjoint from every valid repository scope.
+    // Identity never produces a repository grant or a durable permission.
+    async fn authorize_identity(&self) -> Result<String> {
+        let app = app()?;
+        requests(|q| {
+            q.retain(|_, a| !a.repo.is_empty() || a.app != app);
+            check(q.len() < 64 && q.values().filter(|a| a.app == app).count() < 8)?;
+            let id = random()?;
+            q.insert(
+                id.clone(),
+                Ask {
+                    who: user()?,
+                    deciding: false,
+                    reviewed: None,
+                    subject: None,
+                    app,
+                    repo: String::new(),
+                    write: false,
+                    expires: pcp::now_ms() + 300_000,
                     answer: None,
                 },
             );
@@ -388,6 +559,12 @@ impl ApiHandler for Github {
             Ok(a)
         })?;
         match ask.answer {
+            Some(true) if ask.repo.is_empty() => {
+                let catalog = read().await?;
+                let c = identity_source(&catalog).ok_or_else(refused)?;
+                check(ready(c).await?["ready"] == true)?;
+                assertion(&ask, c)
+            }
             Some(true) => status(&ask.repo, &app).await,
             Some(false) => Ok(json!({"ready":false,"state":"declined"}).to_string()),
             None => Ok(json!({"ready":false,"pending":true}).to_string()),
@@ -430,8 +607,89 @@ impl ApiHandler for Github {
         credential(&c.repo, json!({"action":"cancel","job":job})).await?;
         Ok(())
     }
+    async fn browse(&self, repo: String, operation: String) -> Result<String> {
+        owner()?;
+        let repo = scope(&repo)?;
+        let catalog = read().await?;
+        let c = catalog.connection(&repo).ok_or_else(refused)?;
+        let mut req = operation::request(&repo, false, &operation)?;
+        check(req["method"] == "GET")?;
+        req["version"] = json!(c.version);
+        req["job"] = json!(random()?);
+        let result = credential(&c.repo, req).await?;
+        check(
+            read()
+                .await?
+                .connection(&repo)
+                .is_some_and(|now| now.repo == c.repo && now.version == c.version),
+        )?;
+        response(if repo == ALL {
+            owner_list(result)?
+        } else {
+            result
+        })
+    }
+    async fn profile(&self, repo: String) -> Result<String> {
+        owner()?;
+        let catalog = read().await?;
+        let c = catalog.get(&scope(&repo)?).ok_or_else(refused)?;
+        Ok(owner_profile(c).await?.to_string())
+    }
+    async fn extend_profile(&self, repo: String, ticket: String) -> Result<String> {
+        owner()?;
+        let repo = scope(&repo)?;
+        let catalog = read().await?;
+        let c = catalog.get(&repo).ok_or_else(refused)?;
+        let (ticket, command) = if ticket.is_empty() {
+            let id = random()?;
+            (
+                id.clone(),
+                json!({"action":"setup","ticket":id,"reuse":true,"policy":with_profile(&repo,c.write)}),
+            )
+        } else {
+            check(valid(&ticket))?;
+            (ticket.clone(), json!({"action":"status","ticket":ticket}))
+        };
+        let v = credential(&repo, command).await?;
+        if v["pending"] == true {
+            return Ok(json!({"pending":true,"ticket":ticket}).to_string());
+        }
+        if v["state"] == "declined" {
+            return Ok(json!({"ready":false}).to_string());
+        }
+        check(v["version"] == c.version && matches_profile(&repo, c.write, &v))?;
+        Ok(json!({"ready":true}).to_string())
+    }
+    async fn git_repo(&self, request: String) -> Result<String> {
+        owner()?;
+        let q: Value = serde_json::from_str(&request).map_err(|_| refused())?;
+        check(clone_request(&q))?;
+        local::api::Proxy(pcp::Remote::new("git"))
+            .repository(q.to_string())
+            .await
+    }
     async fn settings(&self) -> Result<String> {
         let who = owner()?;
+        // Home can be closed between Vault committing the token and our
+        // final poll. Recover its exact scope without reviving old grants.
+        if let Ok(v) = credential(ALL, json!({"action":"status"})).await {
+            if let Some(version) = v["version"].as_str().filter(|s| valid(s)) {
+                if let Some(write) = [false, true]
+                    .into_iter()
+                    .find(|w| matches_policy(ALL, *w, &v))
+                {
+                    let before = read().await?;
+                    if !before.get(ALL).is_some_and(|c| c.version == version) {
+                        let old = before.get(ALL).map(|c| c.version.clone());
+                        edit(|cat| {
+                            check(cat.get(ALL).map(|c| c.version.clone()) == old)?;
+                            cat.bind(ALL, version, write)
+                        })
+                        .await?;
+                    }
+                }
+            }
+        }
         let repos = read()
             .await?
             .connections
@@ -454,6 +712,41 @@ impl ApiHandler for Github {
         let who = owner()?;
         let ask = pending(&id)?;
         let catalog = read().await?;
+        if ask.repo.is_empty() {
+            let source = identity_source(&catalog);
+            let result = if let Some(c) = source {
+                owner_profile(c).await?
+            } else {
+                json!({"state":"missing"})
+            };
+            let usable = result["state"] == "ready";
+            let identity = if usable {
+                Some(claim(&result["profile"], pcp::now_ms())?)
+            } else {
+                None
+            };
+            requests(|q| {
+                let pending = q
+                    .get_mut(&id)
+                    .filter(|a| a.answer.is_none() && !a.deciding)
+                    .ok_or_else(refused)?;
+                if pending.reviewed.is_some() {
+                    check(
+                        source.is_some_and(|c| reviewed(pending, c))
+                            && pending.subject.as_ref().is_some_and(|v| {
+                                v["id"] == result["profile"]["id"]
+                                    && v["login"] == result["profile"]["login"]
+                            }),
+                    )?;
+                }
+                pending.reviewed = source
+                    .filter(|_| usable)
+                    .map(|c| (c.repo.clone(), c.version.clone()));
+                pending.subject = identity.clone();
+                Ok(())
+            })?;
+            return Ok(json!({"user":who,"app":ask.app,"kind":"identity","identity":identity,"usable":usable,"state":result["state"],"connection":source.map(|c|&c.repo)}).to_string());
+        }
         let source = catalog.connection(&ask.repo);
         let usable = if let Some(c) = source {
             (!ask.write || c.write) && ready(c).await?["ready"] == true
@@ -483,6 +776,22 @@ impl ApiHandler for Github {
         let ask = pending(&id)?;
         if allow {
             let catalog = read().await?;
+            if ask.repo.is_empty() {
+                let c = identity_source(&catalog).ok_or_else(refused)?;
+                check(
+                    ask.subject.is_some() && reviewed(&ask, c) && ready(c).await?["ready"] == true,
+                )?;
+                return requests(|q| {
+                    let a = q
+                        .get_mut(&id)
+                        .filter(|a| {
+                            a.answer.is_none() && a.subject == ask.subject && reviewed(a, c)
+                        })
+                        .ok_or_else(refused)?;
+                    a.answer = Some(true);
+                    Ok(())
+                });
+            }
             let c = catalog.connection(&ask.repo).ok_or_else(refused)?;
             check(reviewed(&ask, c) && ready(c).await?["ready"] == true)?;
             // While the write is pending, polls still see a pending request.
@@ -522,7 +831,8 @@ impl ApiHandler for Github {
         let repo = scope(&repo)?;
         let (ticket, action) = if ticket.is_empty() {
             let ticket = random()?;
-            let action = json!({"action":"setup","ticket":ticket,"policy":policy(&repo,write)});
+            let action =
+                json!({"action":"setup","ticket":ticket,"policy":with_profile(&repo,write)});
             (ticket, action)
         } else {
             check(valid(&ticket))?;

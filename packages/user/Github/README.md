@@ -12,6 +12,26 @@ When an app requests access, Home opens GitHub. Verify the requesting account, r
 
 Existing PsiDE-owned credentials cannot transfer between owners. Issue a separate repository token for this app and revoke the old token on GitHub when no longer needed. Public GitHub access and temporary credentials in the standalone local editor are unaffected.
 
+## Explore your repositories
+
+After Vault closes, the owner view loads the first 100 repositories. Use **Load more repositories** to continue. Choose an organization or personal owner, filter by visibility or language, and select a repository. The branch menu, folder trail and **History** let you read files at a specific revision. Text previews are limited to 1 MiB. README previews render a safe Markdown subset without loading external images or executing embedded HTML.
+
+Previously saved repository credentials still work. **Connect profile** asks Vault to permit one additional authenticated GET to GitHub's user endpoint. The same credential and existing app permissions stay in place. GitHub shows the identity of the account connection, or the first saved single-repository connection if there is no account connection. Only the numeric account ID is used to request the public avatar from GitHub's avatar host, without a referrer.
+
+## Clone to local Git
+
+Open a repository, choose a branch, then choose **Clone to Git** and confirm a new local name. The first clone may require **Request access in Git**. Approve repository creation for GitHub, return and choose **Clone**. The Git app stores the branch under the GitHub app’s namespace for this Home user, network and browser. Existing branches cannot be overwritten. The clone uses Git objects verified against their original IDs and includes history reachable from the selected branch.
+
+GitHub REST can omit original commit bytes. The importer stops on incomplete history, unsupported file modes or transfer limits (512 commits, 12,000 objects, 96 MiB, 4,500 requests). Use a native Git checkout or exact Git bundle for those repositories.
+
+## Confirm a GitHub identity
+
+1. In the initiating client plugin, call `provider().authorize_identity()` in response to a user action. Open `dock.open("github", "/?request=" + id)` in your view.
+2. GitHub reads the authenticated profile directly from [GitHub](https://docs.github.com/en/rest/users/users#get-the-authenticated-user), displays the exact login and numeric ID, and asks to share them once. The user may decline.
+3. In the same plugin, use `provider().poll(id)` until the request is complete. For a successful answer inspect `identity.provider`, `identity.id` (decimal string), `identity.login`, `identity.checkedAt` (milliseconds), `account` (Home user), and `audience` (your app). Use the provider and numeric ID as your account reference. Logins can change.
+
+A successful poll consumes the answer. Requests expire after five minutes. Signing out or changing credentials invalidates the review. The answer is an authenticated client-plugin response within this Home session. A copied response is unsuitable for proving identity to an external server or smart contract. No access to repositories, private email, tokens or future lookups follows from sharing an identity.
+
 ## Integration
 
 Declare `github` as a dependency and import [github-client-api](client-plugin/api/src/lib.rs) from your own client plugin. Guard methods called from the page to accept only your own view. The broker must identify the immediate sender and initiating app as the same installed application. Forward typed calls, never credentials.
