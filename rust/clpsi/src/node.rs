@@ -968,6 +968,9 @@ impl Node {
     /// the service's `/pql` as the bytes it is, and the status and the body
     /// of its answer. Nothing is asked of how the service takes a question
     /// (no `/pql-schema`): the question was prepared when clpsi was built.
+    /// The request says what its body is in the one spelling a pql request
+    /// has on the wire, the plugin library's name for one (`host::PQL`);
+    /// the answer is bytes as before.
     async fn record_asked(
         &self,
         query: &[u8],
@@ -976,7 +979,7 @@ impl Node {
         let mut request = self
             .client
             .post(self.url("auth-sig", "/pql")?)
-            .header("Content-Type", "application/octet-stream")
+            .header("Content-Type", psibase_client_plugin::host::PQL)
             .body(query.to_vec());
         if let Some(token) = token {
             request = request.bearer_auth(token);
@@ -1981,6 +1984,25 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             .map_or(request.len(), |at| at + 4);
         request[end..].to_vec()
     }
+    /// The `Content-Type` lines of a request the test node kept: the value
+    /// of each BYTE FOR BYTE as it came (what follows the name and its
+    /// `: `; the name in whatever case the http library writes it). A
+    /// request that says once what its body is has one.
+    fn content_types_of(request: &[u8]) -> Vec<String> {
+        let end = request
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(request.len());
+        let head: String = request[..end]
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect();
+        head.split("\r\n")
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.to_string())
+            .collect()
+    }
     fn signed_in(request: &[u8]) -> Option<&'static str> {
         String::from_utf8_lossy(request)
             .to_ascii_lowercase()
@@ -2644,9 +2666,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// them). The request is the question prepared when clpsi was built,
     /// with the account's number after it, posted to the service's `/pql`
     /// as the bytes it is: the service is not asked first how it takes a
-    /// question (one request, and it is the question). THE FAULT: the
-    /// question sent as text, or to `/graphql`; another account asked
-    /// about; the schema asked for before it.
+    /// question (one request, and it is the question). The request says
+    /// what its body is, once and in the one spelling a pql request has on
+    /// the wire (`application/x-pql`): a door that takes pql requests may
+    /// refuse a body of any other type. THE FAULT: the question sent as
+    /// text, or to `/graphql`; another account asked about; the schema
+    /// asked for before it; the body said to be bytes of no stated kind
+    /// (`application/octet-stream`), or its type in another spelling.
     #[tokio::test]
     async fn the_stored_keys_are_asked_of_auth_sig_in_one_request_with_this_clients_token() {
         use crate::checker::tests::{
@@ -2664,7 +2690,6 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             (
                 seen.lock().unwrap().clone(),
                 head.contains("\r\nhost: auth-sig.psibase.localhost"),
-                head.contains("content-type: application/octet-stream\r\n"),
                 head.contains("authorization: bearer alices-session\r\n"),
                 body_of(&whole[0]),
             ),
@@ -2672,10 +2697,11 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 vec![RECORD_LINE.to_string()],
                 true,
                 true,
-                true,
                 the_question_for("alice"),
             )
         );
+        // (The value as it came, not folded to one case: byte for byte.)
+        assert_eq!(content_types_of(&whole[0]), ["application/x-pql"]);
     }
 
     /// A NODE THAT TELLS ITS CALLERS APART answers nobody 401, and a
@@ -2706,7 +2732,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let alice = AccountNumber::from_exact("alice").unwrap();
         let key = r1(0x11);
         let record = record_holding(&pem(&key), "verify-br1");
-        let (node, seen, _) = node_playing(move |line, request| {
+        let (node, seen, whole) = node_playing(move |line, request| {
             let as_guest = String::from_utf8_lossy(request)
                 .to_ascii_lowercase()
                 .contains("authorization: bearer a-guests-token\r\n");
@@ -2735,6 +2761,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     RECORD_LINE.to_string()
                 ]
             )
+        );
+        // The guest's asking is the same question, and says so in the same
+        // words as nobody's (byte for byte, each once).
+        let whole = whole.lock().unwrap().clone();
+        assert_eq!(
+            [content_types_of(&whole[0]), content_types_of(&whole[2])],
+            [["application/x-pql"], ["application/x-pql"]]
         );
         // The guest is refused as nobody was.
         let (node, seen, _) = node_playing(|line, _| match line {
