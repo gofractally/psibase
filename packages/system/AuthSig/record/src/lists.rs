@@ -16,6 +16,13 @@
 //! names the place the page before ended at, as the service gave it. There
 //! is no way to be handed a list that was cut short.
 //!
+//! WHICH LIST AN ANSWER IS OF, THE ANSWER DOES NOT SAY: an answer carries
+//! no field's name, and the two lists select the same members, so a page
+//! of one list reads as a page of the other. Only the request names the
+//! list. A page is therefore read by the [`Page`] that made its request,
+//! and what holds a plugin to the right list is its tests, which hold what
+//! it posts.
+//!
 //! HELD TO THE SERVICE'S OWN BYTES, as one account's record is: the two
 //! queries are prepared when this crate is built, their texts are the ones
 //! `recovery.lists` of `../test/vectors/record-pql.json` has, and every
