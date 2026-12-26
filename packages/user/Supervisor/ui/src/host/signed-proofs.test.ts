@@ -19,8 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { SocketLike } from "./events";
 import { ClientHost, type HostDeps } from "./host";
-import { BlockHeaderRecord, readHashedHeader } from "./inclusion-proof";
-import { rooted } from "./inclusion-proof-rooted";
+import { BlockHeaderRecord, InclusionProofRecord, readHashedHeader } from "./inclusion-proof";
 import { type Note, noteAnswered, noteSending, replyOf } from "./signed-log";
 import {
     type AskDeps,
@@ -47,14 +46,12 @@ import { memorySubscribed } from "./subscribed";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
 type Proves = { name: string; transactionId: string; blockId: string; packed: string; place: number; leaves: number; subjective: string[]; siblings: string; proofHash: string; header: string; headerBlockNum: number; subjectiveHash: string };
-/** The proofs' file AS IT IS: its headers have no deployment root, and neither have those of the proofs the answers' file carries. */
-const filedProofs = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/inclusion-proof.json"), "utf8")) as { proves: Proves[] };
 /**
- * Its cases WITH A ROOT GIVEN TO EACH HEADER HERE (./inclusion-proof-rooted.ts): the reader refuses a header without
- * one, so the blocks this file makes for a row's transaction are made from the first case's header with the root.
- * When the file's own headers carry roots, `rooted` changes nothing.
+ * The proofs' file AS IT IS: every header of it has a deployment root, as the header of every block has, and so have
+ * those of the proofs the answers' file carries. The blocks this file makes for a row's transaction are made from
+ * the first case's header, root and all.
  */
-const proofs = rooted(filedProofs);
+const proofs = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/inclusion-proof.json"), "utf8")) as { proves: Proves[] };
 const ONLY = proofs.proves.find((v) => v.name === "the only transaction of its block")!;
 
 type AskedCase = { name: string; id: string; block: number | null; have: string | null; packed: string };
@@ -85,17 +82,19 @@ const shown = (a: ProofAnswer | undefined) => a && { ...a, ...(a.proof ? { proof
 
 const up = (text: string) => text.toUpperCase();
 /**
- * A case of the answers' file that carries a proof, WITH A ROOT IN THE HEADER OF ITS PROOF. The proof is the proofs'
- * file's record of that name (a test below holds the two files to each other as they are), so with the root it is
- * that record as `rooted` gives it, of the block with that record's new id; `packed` is then this file's own packing
- * of the answer, and the JSON the node would write has the new header and id in upper case. AS THE FILE HAS THEM the
- * reader refuses these proofs for the root their headers have not (a test below holds that, and turns over when the
- * file's proofs are of headers with roots).
+ * A case of the answers' file that carries a proof, WITH THE ROOT TAKEN OFF THE HEADER OF ITS PROOF, by the records'
+ * own packing: an exact packing still, and the header of no block a node takes. The block the answer names is then
+ * the one those bytes would be the header of (its id by the rule's text: their SHA-256, the block's number, high
+ * byte first, in place of its first four), so that nothing but the root is amiss; `packed` is this file's own
+ * packing of that answer.
  */
-const withRoot = (c: AnsweredCase): AnsweredCase => {
-    const of = proofs.proves.find((v) => v.name === c.proofOf)!;
-    const block = { number: c.block!.number, id: of.blockId };
-    const moved = { ...c, proof: of.packed, block, json: { block: { number: block.number, id: up(block.id) }, proof: { ...(c.json.proof as Record<string, unknown>), header: up(of.header) } } };
+const withoutRoot = (c: AnsweredCase): AnsweredCase => {
+    const read = InclusionProofRecord.decode(unhex(c.proof!));
+    const was = BlockHeaderRecord.decode(read.header);
+    const header = BlockHeaderRecord.encodeChecked({ ...was, deploymentRoot: null });
+    const id = Uint8Array.from(sha256(header));
+    new DataView(id.buffer).setUint32(0, was.blockNum, false);
+    const moved = { ...c, proof: hex(InclusionProofRecord.encodeChecked({ ...read, header })), block: { number: c.block!.number, id: hex(id) } };
     return { ...moved, packed: hex(packAnswer(answerOf(moved))) };
 };
 const NO_ROOT = "the proof's header has no deploymentRoot, which the header of every block has";
@@ -196,11 +195,11 @@ describe("the request's and the answer's records, held to the node side's worked
         expect(hex(packAnswer(answerOf(c)))).toBe(c.packed);
     });
     it("the proof in an answer of the file is the proofs' file's record of that name, for that transaction", () => {
-        // (Both files as they are: the answers' file carries the proofs' file's records, whose headers have no root.)
+        // (Both files as they are: the answers' file carries the proofs' file's records, whose headers have a root.)
         const withProof = asking.answers.filter((c) => c.proof !== null);
         expect(withProof).toHaveLength(2);
         for (const c of withProof) {
-            const of = filedProofs.proves.find((v) => v.name === c.proofOf);
+            const of = proofs.proves.find((v) => v.name === c.proofOf);
             expect({ proof: c.proof, transactionId: c.transactionId, block: c.block?.id }).toStrictEqual({ proof: of?.packed, transactionId: of?.transactionId, block: of?.blockId });
         }
     });
@@ -284,15 +283,16 @@ describe("what is sent for a row", () => {
 });
 
 describe("what an answer makes of a row", () => {
-    it.each(asking.answers.filter((c) => c.proof !== null).map((c) => [c.name, c] as const))("an answer of the file, the header of its proof given a root, gives the row of that transaction its proof: %s", (_name, filed) => {
-        const c = withRoot(filed);
+    it.each(asking.answers.filter((c) => c.proof !== null).map((c) => [c.name, c] as const))("AS THE FILE HAS IT, an answer's own bytes give the row of that transaction its proof: %s", (_name, c) => {
         // (A row as the store may hold it: the transaction of the file was sent by nobody here.)
         const row: SignedRow = { ...sentRow(), id: c.transactionId! };
         const proof = afterAnswer(row, unhex(c.packed), NOW)?.proof;
         expect({ ...proof, packed: proof && hex(proof.packed) }).toStrictEqual({ packed: c.proof, block: c.block, at: NOW, ...(c.final ? { final: true } : {}) });
     });
-    it.each(asking.answers.filter((c) => c.proof !== null).map((c) => [c.name, c] as const))("AS THE FILE HAS IT, the answer's proof is refused for the root its header has not, and the row gets no proof: %s", (_name, c) => {
-        // (THIS TEST TURNS OVER when the file's proofs are of headers with roots: the file's own bytes then give the row its proof.)
+    it.each(asking.answers.filter((c) => c.proof !== null).map((c) => [c.name, c] as const))("the same answer with the root taken off the header of its proof: the proof is refused for the root its header has not, and the row gets no proof: %s", (_name, filed) => {
+        const c = withoutRoot(filed);
+        // (Nothing but the root is amiss: the answer reads back as it was packed, and names the block those bytes would be the header of.)
+        expect([shown(readAnswer(unhex(c.packed))), c.block!.id === filed.block!.id]).toStrictEqual([shown(answerOf(c)), false]);
         const row: SignedRow = { ...sentRow(), id: c.transactionId! };
         expect(said(afterAnswer(row, unhex(c.packed), NOW))).toStrictEqual({ proof: undefined, proofRefused: { step: "header", why: NO_ROOT, at: NOW }, proofUnchecked: undefined, withdrawn: undefined, unplaced: undefined });
     });
@@ -412,9 +412,8 @@ describe("a push's reply that writes a hash in upper case (as the node's JSON wr
     // (`PushReply` declares its ids as text of lower-case digits; the node's own document says of a hash in JSON that
     // a reader takes both cases. The seam takes either and KEEPS LOWER CASE: signed-log.ts `replyOf`. The first run
     // against a node does not depend on which of the two a node writes.)
-    /** The case as the file has it, and with a root in the header of its proof (`withRoot`): the block's id is then another, and is written and read the same ways. */
-    const filed = asking.answers.find((a) => a.proof !== null && a.json.block !== null)!;
-    const c = withRoot(filed);
+    /** The case as the file has it: its block's id, and its proof as the node writes it in JSON. */
+    const c = asking.answers.find((a) => a.proof !== null && a.json.block !== null)!;
     const reply = (id: string, blockId: string) => replyOf(200, JSON.stringify({ level: "block", outcome: "ok", id, block: { number: c.json.block!.number, id: blockId }, proof: c.json.proof }), 1500);
     /** Every second digit in the other case. */
     const mixed = (text: string) => Array.from(text, (digit, i) => (i % 2 ? digit.toUpperCase() : digit.toLowerCase())).join("");
@@ -425,9 +424,7 @@ describe("a push's reply that writes a hash in upper case (as the node's JSON wr
             ["both cases within the one id", mixed(text)],
         ] as const;
     it("the file writes that block's id in upper case, and it has letters", () => {
-        expect([filed.json.block!.id, filed.json.block!.id === filed.block!.id]).toStrictEqual([filed.block!.id.toUpperCase(), false]);
-        // (And so has the id of the block with the root, which the tests below write in each way.)
-        expect(c.block!.id === c.block!.id.toUpperCase()).toBe(false);
+        expect([c.json.block!.id, c.json.block!.id === c.block!.id]).toStrictEqual([c.block!.id.toUpperCase(), false]);
     });
     it.each(ways(c.block!.id))("the block is kept, with its id in lower case: %s", (_name, blockId) => {
         expect(reply(c.transactionId!, blockId).answer.block).toStrictEqual(c.block);

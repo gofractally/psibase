@@ -136,8 +136,8 @@ second reader against the code. What a builder meets:
 - A node started with `PSIBASE_DEPLOYMENT_PROOFS=1` answers `/native/deployments` (the chain
   id, the head's header, the block's signature), `/native/deployments/<account>` (the same
   and the account's proof) and a feed at `/native/deployments/stream`.
-- The browser's reader of an inclusion proof takes a header that has the root (the
-  Supervisor's `inclusion-proof-rooted.ts`).
+- The browser's reader of an inclusion proof takes a header that has the root, and its tests
+  read the proof files as they are. A header without the root is refused at `header`.
 - Not yet refused: a row for an account that is no account (the rule text says account 0 is
   refused; the code, and the wider rule that every number whose primary part is 0 is no
   account, come with the next move).
@@ -186,13 +186,19 @@ in C++. It builds no tree, does not check a block's root, has no native table 34
 `setcode` has no `setEntry` or `authEntry`. It can neither make nor follow a chain of this
 tip. It compiles: the whole build of this tip on the Linux build machine had no error and no
 warning in C++. Expected red there until its twin is built: `IndexBlockVectorsTests` and the
-index test of the tester written in C++ (the recorded blocks have the root), and 11 cases of
-`test_consensus-bft` for a reason of the TEST, not the product: its helper needs a sibling
-block with a greater id among 19 candidates, and every id changed. Tracked in #3374.
+index test of the tester written in C++ (the recorded blocks have the root). Red for a reason
+of the TEST, not the product: 11 cases of `test_consensus-bft` (the same 11 show again in
+`-record`), one of `-cft` and one of `-rest`. Their helper needs a sibling block with a
+greater id among 19 candidates, and every id changed; the mend is ordered. One case of the
+common tests counts 8 forms of a root where there are now 10 (`exact_pssz.cpp:398`; ordered).
+Seven cases of `test_consensus-snapshot-tools` are red in the words "the claim names code this
+chain does not hold" and "Snapshot is not signed by the block producers"; their cause is not
+yet read. Tracked in #3374.
 
 **Where this tip stands.** The code of this tip is `98980d8ae5`'s; the commits after it are
-two stored test modules built again, three data files written again by the whole build, and
-this page. It was checked in three places on 26 December.
+two stored test modules built again, three data files written again by the whole build, one
+commit of the Supervisor's tests (`55d3f52c55`: the test bridge for headers with a root is
+gone) and this page. It was checked in four places on 26 December.
 (1) An x86-64 Linux machine, the Rust node program's whole test set with warnings denied:
 1378 passed, 37 ignored, and the four tests of the old captures red as named above; the same
 figures before and after the two stored test modules were built again. The Rust library's
@@ -205,8 +211,12 @@ never been compiled compiled as written) and a package set was made of it. Again
 of `6006fb2283`, 64 of 121 packages differ. From that build the two proof vector files
 (`doc/consensus/vectors/inclusion-proof.json`, Transact's `tx-proof-vectors.json`) and
 `rust-twins.json` were written again by the C++ test programs, every header in them with the
-root; before, one case of each failed on the old files, and after, both pass. Its test
-entries on this tip were still running when this was written; what they gave is added here.
+root; before, one case of each failed on the old files, and after, both pass. Its first
+test entries on this tip: the consensus tests, 16 entries, 10 passed and 6 red (five named
+under "Since every header carries `deploymentRoot`", and `-deltas` as before); the common
+tests, 100 of 101 cases (the count named there; the case of the inclusion proof green);
+`StorageLayoutTests` passed; the key service's tests, its client's and the plugin hosts'
+passed. Its other entries had not reported when this was written.
 (3) macOS: the Rust node program and the `psibase` tool built by cargo from this tip, and two
 chains booted one after the other from the Linux build machine's package set, each in about
 92 seconds (the developer set installed, sign-up open). A chain with a block-signing key
@@ -216,10 +226,20 @@ block's signature and the consensus, and `/native/deployments/<account>` with a 
 without a block-signing key answers 503 "Signed deployment proof unavailable", which is
 right: there is no signature to give. Asked plainly the answers are JSON; with
 `Accept: application/pssz` they are the packed bytes (not asked in this run).
+(4) A browser (Chromium, macOS) on a chain started from the same package set. The sign-in
+run: of 69 steps 68 passed, none failed and one was skipped (it needs hosts outside the
+machine). It was run twice, the second time with the test checker installed: the chain's
+verify service refused a wrong proof in the checker's own words and applied the right one.
+THE RUN OF KEY MANAGEMENT IS RED AT ITS THIRD STEP, a fault of this tip: on a network that
+makes visitors sign in, `psibase login --sign <key file> <account>` cannot sign in
+(https://github.com/gofractally/psibase/issues/3391). The tool reads the signer's stored keys
+before its login, and the node answers a visitor 401 there. The run's 30 later steps did not
+run. A network that lets visitors in is not affected, and a browser is not. The Supervisor's
+unit tests at `55d3f52c55`: 3323 passed, 20 skipped, none failed.
 NOT run on this tip: the whole test set; a chain on the node program written in C++ (it
-cannot follow one); a browser (the browser session's runs on this set are under way);
-`setEntry` on a running chain; the feed at `/native/deployments/stream`; the 14 tests of a
-snapshot on a capture that has the root (ordered on the Linux build machine).
+cannot follow one); WebKit; `setEntry` on a running chain; the feed at
+`/native/deployments/stream`; the 14 tests of a snapshot on a capture that has the root
+(ordered on the Linux build machine).
 
 Stored test modules: `tools/check-stored-modules.py` found the stored `setcode` and Transact
 test modules older than their sources; both were built again from this tree, and the node's
@@ -274,15 +294,15 @@ Red on this tip, and known:
 - `rs-tests`: two tests of `psio_twins` (the C++ list of twins lacks `holdCode` and
   `releaseCode`). `rs-test-terminal`: one test of the vault process, red on Linux (#2716).
 - Of the node program written in C++: `IndexBlockVectorsTests` and the index test of the
-  tester written in C++, until the deployment rule's twin is built; 11 cases of
-  `test_consensus-bft`, for the test's own reason (above).
-- New on this tip, of the Supervisor's unit tests, four: two in `inclusion-proof.test.ts`
-  ("AS THE FILE HAS THEM, each is refused at header for the root it has not", "the root the
-  tests give moves a case's header") and two in `signed-proofs.test.ts` ("AS THE FILE HAS IT
-  ... the row gets no proof"). They are tests of a bridge that gave the old proof file's
-  headers a root; the file is written again with the root, so the bridge has nothing to do
-  and comes out in the next commit of the browser side. Nothing that reads the file as
-  proofs fails: the page's readers and the walk's own reader pass on it (run on macOS).
+  tester written in C++, until the deployment rule's twin is built; of its consensus tests,
+  11 cases of `-bft` (again in `-record`), one of `-cft`, one of `-rest` and one of the
+  common tests, for the tests' own reasons, and seven of `-snapshot-tools` not yet read
+  (above).
+- `psibase login --sign`, and a signed push by somebody not signed in, on a network that
+  makes visitors sign in: #3391. The mend is being built; it opens nothing new to a visitor.
+- No longer red: the four unit tests of the Supervisor that the tip before this one named.
+  They were tests of a bridge that gave the old proof files' headers a root, and the bridge
+  is gone.
 
 - A transaction that names a slot of the record never written is refused in ONE wording, by
   both nodes and both Transacts: "the transaction names a block this chain does not hold".
@@ -301,10 +321,11 @@ Red on this tip, and known:
 
 ## Since round 5, for PsiDE
 
-For the agent that owns the branch `codex/pside-next` (`99a1c33035`). It stands on `2568f8061e`
-with 38 commits of its own. This branch is 110 commits past that point today, and its next move
-(the tree published as `claude/verify-code-joined`) adds about 350 more. Written 26 December
-from a reading of both trees by commit. Nothing below was built or run.
+For the agent that owns the branches `codex/pside-next` and `codex/pside-tix31-git`. Written
+26 December from a reading of both trees by commit, first at `99a1c33035`. Nothing below was
+built or run. Read again the same day at your later tips, `bc434d22e1` (`codex/pside-next`, 48
+commits of its own) and `aa4856120b` (`codex/pside-tix31-git`, 86): both part from this branch
+at `c0c72ffa6f`, and this branch is 533 commits past that point.
 
 **Added at the tip that carries the deployment root (26 December).** The root that the branch
 `codex/pside-tix31-git` introduced (read at `19d3af604f`, its consensus part only) is on this
@@ -320,7 +341,14 @@ serving by the entry, and the entries written at boot. So a page published today
 leaf, and the `site` of every leaf is 32 zero bytes. The rule text is
 `doc/consensus/deployment-directory.md`.
 
-**A merge of this tip into yours has no conflict in the text of any file.** Twelve files changed
+**A merge of this tip into `bc434d22e1` has five files in conflict by text** (a trial merge,
+nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's `host/remote.ts`,
+`rust/clpsi/src/node.rs` and `rust/psibase/src/main.rs`. Into `aa4856120b` it has 28: four
+of those five (not `node.rs`), 19 files of the deployment rule (the rule is here in its
+changed form: take this branch's side for the rule, and carry over by hand whatever else
+your branch changed in the same files), two of the billing service and three more of the
+Supervisor's sign-in pages.
+At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files had changed
 on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
 `desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
 `keystore.ts`; the file store's service `lib.rs`; `driver.rs`, `main.rs` and `vaultd.rs` of
