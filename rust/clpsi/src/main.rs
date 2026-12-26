@@ -1423,10 +1423,12 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             ),
             false => error,
         })?;
-    context.session.chain = Some(chain.clone());
-    context.session.user = Some(account.to_string());
-    context.session.token = Some(token.clone());
-    context.session.key = Some(key.to_string());
+    // (A person's sign-in: it takes the next number of the home's
+    // sign-ins, which is what tells it from a token the host got again by
+    // itself.)
+    context
+        .session
+        .signed_in(&context.home, &chain, account, &token, key);
     context.args.token = Some(token);
     Ok(context.session.clone())
 }
@@ -1513,8 +1515,11 @@ async fn chain_of(context: &Context_) -> Result<String> {
 }
 
 /// What a broker process is started with, by name: what a terminal that
-/// comes to it must have the same of (see `brokerd`). The session's token
-/// is named by a digest of it, never itself.
+/// comes to it must have the same of (see `brokerd`). The session is
+/// named by WHICH SIGN-IN it is (the network, the account, the key and
+/// the number of the person's sign-in: [`config::WhichSignIn`]) and by
+/// nothing of its token: a token the host got again by itself (a quiet
+/// renewal) is the same sign-in, and its terminals go on being taken.
 fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> {
     let mut list = Vec::new();
     let mut put = |name: &str, value: String| {
@@ -1535,10 +1540,7 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
         "signed-in key",
         context.session.key.clone().unwrap_or_default(),
     );
-    put(
-        "sign-in (the session's token)",
-        brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()),
-    );
+    put("sign-in", context.session.which_sign_in().to_string());
     for (service, dir) in &context.dev {
         put(&format!("--dev {service}"), dir.display().to_string());
     }
@@ -2259,6 +2261,50 @@ mod tests {
             floor_file: None,
         };
         (context, crate::driver::tests::OwnHome(dir))
+    }
+
+    /// A TERMINAL THAT COMES AFTER A QUIET RENEWAL IS TAKEN BY ITS USER'S
+    /// BROKER PROCESS. The process was started with a list of settings,
+    /// and a terminal that comes to it names its own: any that differs,
+    /// and the terminal is refused or the process started again
+    /// (`brokerd::differing`). The setting that stands for the sign-in
+    /// says WHICH SIGN-IN it is (the network, the account, the key, the
+    /// number of the person's sign-in) and nothing of the token. So a
+    /// renewal, which gives the home another token, leaves the settings as
+    /// they were; a person's new sign-in has the next number and they
+    /// differ, by the setting `sign-in`. No setting holds the token. THE
+    /// FAULT: the setting made of the token (a digest of it); or of
+    /// nothing that tells one person's sign-in from the next.
+    #[test]
+    fn a_broker_processs_settings_say_which_sign_in_it_is_and_nothing_of_the_token() {
+        let (mut context, _home) = a_new_home("settings-sign-in");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        let token = "eyJ0b2tlbiI6InRoZS1zZXNzaW9uLXRva2VuIn0.c2VjcmV0";
+        context.session.chain = Some("c0ffee".to_string());
+        context.session.user = Some("alice".to_string());
+        context.session.key = Some("alice".to_string());
+        context.session.token = Some(token.to_string());
+        context.session.sign_in = Some(4);
+        let started_with = settings(&options, &context);
+        // A quiet renewal: another token, the sign-in it was.
+        context.session.token = Some("the-renewed-token".to_string());
+        let after_a_renewal = settings(&options, &context);
+        // A person signs in again: the next number.
+        context.session.sign_in = Some(5);
+        let after_a_persons_sign_in = settings(&options, &context);
+        let holds_the_token = started_with
+            .iter()
+            .any(|setting| setting.value.contains(token));
+        assert_eq!(
+            (
+                brokerd::differing(&started_with, &after_a_renewal),
+                brokerd::differing(&started_with, &after_a_persons_sign_in),
+                holds_the_token
+            ),
+            (None, Some("sign-in".to_string()), false)
+        );
     }
 
     /// What a person reads who signs in with tkbznonku's number's text.

@@ -1367,17 +1367,6 @@ async fn lock_let_go(dir: &Path) -> bool {
     matches!(tokio::time::timeout(LOCK_WAIT, taken).await, Ok(Ok(true)))
 }
 
-/// The session's token as a broker process's settings name it: a digest,
-/// never the token.
-pub fn token_digest(token: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// Whether somebody holds the user's lock now.
 fn lock_is_held(dir: &Path) -> bool {
     match std::fs::OpenOptions::new().write(true).open(lock_path(dir)) {
@@ -1706,9 +1695,18 @@ mod tests {
             .any(|window| window == text.as_bytes())
     }
 
+    /// What a terminal says of ITSELF to its user's broker process (its
+    /// hello) holds NOTHING OF THE SESSION'S TOKEN: its settings, made as a
+    /// terminal makes them (`crate::settings`), say which sign-in the
+    /// session is (the account, the key, the network, the number of the
+    /// person's sign-in), not the token and no digest of it (a digest
+    /// would change at every quiet renewal, and the terminal that came
+    /// next would not be taken). THE FAULT: the token, or a digest of it,
+    /// among the settings.
     #[test]
-    fn on_the_socket_the_token_is_a_digest_and_the_passphrase_goes_only_over_the_users_own_channel()
-    {
+    fn on_the_socket_nothing_of_the_token_is_sent_and_the_passphrase_goes_only_over_the_users_own_channel(
+    ) {
+        use clap::Parser;
         let home = std::env::temp_dir().join(format!(
             "cb{}h{}",
             std::process::id(),
@@ -1721,14 +1719,47 @@ mod tests {
             std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap()
         };
         let token = "eyJ0b2tlbiI6InRoZS1zZXNzaW9uLXRva2VuIn0.c2VjcmV0";
+        // (What the settings named the token by before: the first eight bytes of its SHA-256, in hex.)
+        let digest: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(token.as_bytes())
+                .iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        // alice's session on this home, by her sign-in 4, with that token: its settings as a terminal makes them.
+        let options = crate::Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        let api = "https://localhost:1".to_string();
+        let context = crate::Context_ {
+            home: crate::config::Home(home.clone()),
+            session: crate::config::Session {
+                api: Some(api.clone()),
+                chain: Some("00aa".to_string()),
+                user: Some("alice".to_string()),
+                token: Some(token.to_string()),
+                key: Some("alice".to_string()),
+                sign_in: Some(4),
+                ..Default::default()
+            },
+            args: crate::apps::NodeArgs {
+                api,
+                proxy: None,
+                ca: None,
+                local: false,
+                token: Some(token.to_string()),
+            },
+            dev: std::collections::HashMap::new(),
+            at_least: 0,
+            floor_file: None,
+        };
         let hello = Hello {
             version: VERSION,
             cols: 80,
             rows: 24,
-            settings: vec![
-                setting("sign-in (the session's token)", &token_digest(token)),
-                setting("signed-in user", "alice"),
-            ],
+            settings: crate::settings(&options, &context),
             passphrase: Some("correct horse battery".to_string()),
             // What the terminal keeps of passphrases clpsi made: lent the same way.
             stored: Some(Loan {
@@ -1751,13 +1782,18 @@ mod tests {
             crate::keep::Kept::Nothing
         ));
         // The user's own channel (0700, 0600): the passphrase is in the
-        // hello; the token is not, only its digest.
+        // hello, and which sign-in the session is; of the token nothing,
+        // not a digest of it either.
         mode(0o700);
         let bytes = hello_on_the_socket(&dir, hello.clone());
-        assert!(has(&bytes, "alice") && has(&bytes, &token_digest(token)));
-        assert!(
-            !has(&bytes, token) && !has(&bytes, &token[..12]),
-            "the token itself is never sent"
+        assert_eq!(
+            (
+                has(&bytes, "alice") && has(&bytes, "sign-in 4"),
+                has(&bytes, token) || has(&bytes, &token[..12]),
+                has(&bytes, &digest)
+            ),
+            (true, false, false),
+            "which sign-in it is; the token; a digest of the token"
         );
         assert!(
             has(&bytes, "correct horse battery")
@@ -1781,8 +1817,6 @@ mod tests {
         for made in [&dir, &home.join("00aa"), &sockets, &home] {
             let _ = std::fs::remove_dir(made);
         }
-        assert_ne!(token_digest(token), token_digest("another"));
-        assert_eq!(token_digest(token).len(), 16);
     }
 
     /// A home of the test's own whose terminal keeps a passphrase for

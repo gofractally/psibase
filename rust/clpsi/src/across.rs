@@ -891,6 +891,8 @@ pub fn asked(
         user: Some(driver.user.clone()),
         token: node.token.clone(),
         key: driver.key.clone(),
+        // (Which sign-in of the home's it is plays no part in a transfer.)
+        sign_in: None,
     };
     let here = Place {
         address: networks::address_of(&node.api),

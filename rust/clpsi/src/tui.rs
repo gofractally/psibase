@@ -207,6 +207,9 @@ pub struct App {
     esc_idle: u8,
     /// The sign-in screen was brought up once because the key was replaced.
     key_replaced_shown: bool,
+    /// The sign-in screen was brought up once because the network no
+    /// longer takes the sign-in and it could not be renewed here.
+    not_taken_shown: bool,
     /// The home's session was changed by another process: what it is now,
     /// how this terminal goes on, and since when this is shown.
     moved: Option<(String, String, Instant)>,
@@ -270,6 +273,7 @@ impl App {
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
+            not_taken_shown: false,
             moved: None,
             chooser: None,
         }
@@ -656,6 +660,25 @@ impl App {
             self.key_replaced_shown = true;
             self.notice = format!("{}'s key was replaced: sign in again", driver.user);
             let signin = self.sign_in_screen(driver, driver.accounts(), "").again();
+            self.signin = Some(signin);
+        }
+        // The network no longer takes the sign-in, and it could not be
+        // renewed here (the key is locked; the driver asked nobody for its
+        // passphrase): said on the frame, and the client's sign-in screen
+        // comes up, where the person signs in again. Once: a person who
+        // leaves the screen is not brought back to it by the next read.
+        if std::mem::take(&mut driver.terminal(self.seat).sign_in_not_taken)
+            && self.signin.is_none()
+            && !self.not_taken_shown
+        {
+            self.not_taken_shown = true;
+            self.notice = format!(
+                "the network no longer takes {}'s sign-in: sign in again",
+                driver.user
+            );
+            let signin = self
+                .sign_in_screen(driver, driver.accounts(), "")
+                .not_taken();
             self.signin = Some(signin);
         }
         // A module changed on the network. Its plugin was started again by
@@ -2560,6 +2583,47 @@ mod tests {
         poked(&mut app, &mut driver, "bank");
         let shown = app.grid(&driver).to_text();
         assert!(shown.contains("alice's key was replaced, so"), "{shown}");
+    }
+
+    /// A SIGN-IN THE NETWORK NO LONGER TAKES LEADS TO THE SIGN-IN SCREEN.
+    /// The driver said that the network no longer takes alice's sign-in
+    /// and that it could not be renewed here (her key is locked:
+    /// `driver/renewal.rs`). The terminal brings up the client's sign-in
+    /// screen of itself, which says so in its own words, and the notice
+    /// says the same. Nothing says that a key was replaced: none was. ONCE:
+    /// the person leaves the screen, the next refused read makes the
+    /// driver say the same again, and the screen does not come back over
+    /// what the person went to. THE FAULT: nothing comes up; or the words
+    /// of a replaced key; or a screen that comes back at every read.
+    #[test]
+    fn a_sign_in_the_network_no_longer_takes_brings_up_the_sign_in_screen_in_its_own_words() {
+        let (mut driver, _plugin, _home, mut app, _shop, _bank) = at_two_views("tui-not-taken");
+        driver.terminal(1).sign_in_not_taken = true;
+        app.settle(&mut driver);
+        let shown = app.grid(&driver).to_text();
+        // (The bar names what is in front first; the notice follows on it.)
+        let came_up = bar(&app, &driver).starts_with(SIGN_IN);
+        let notice = app.notice.clone();
+        press(&mut app, &mut driver, &["Esc"]);
+        driver.terminal(1).sign_in_not_taken = true;
+        app.settle(&mut driver);
+        let came_back = bar(&app, &driver).starts_with(SIGN_IN);
+        assert_eq!(
+            (
+                came_up,
+                notice,
+                shown.contains("The network no longer takes alice's sign-in on this terminal."),
+                shown.contains("key was replaced"),
+                came_back
+            ),
+            (
+                true,
+                "the network no longer takes alice's sign-in: sign in again".to_string(),
+                true,
+                false,
+                false
+            )
+        );
     }
 
     /// NOT UNDER A SCREEN OF THE CLIENT'S OWN, AND NOT FROM A VIEW BROUGHT UP

@@ -314,6 +314,16 @@ pub fn refused_query(status: u16, words: &str) -> String {
 /// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
 const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
 
+/// How a client plugin is told that the network no longer takes the
+/// sign-in its request was made with: `not-signed-in`, in the browser
+/// host's words.
+pub fn sign_in_not_taken() -> String {
+    psibase_client_plugin::failure(
+        psibase_client_plugin::kind::NOT_SIGNED_IN,
+        SIGN_IN_NOT_TAKEN,
+    )
+}
+
 /// A QUERY THE NODE ANSWERED WITH A STATUS THAT IS NO SUCCESS: the service
 /// that was asked, the status, and the answer's plain words
 /// ([`query_refused_words`]). As an error it reads as clpsi's own sentence
@@ -333,16 +343,22 @@ impl QueryRefused {
     /// browser's host tells it: for 401 and 403, and for these two alone,
     /// that the network no longer takes the sign-in (`not-signed-in`);
     /// for every other status the refusal ([`refused_query`]). Nothing
-    /// becomes of the sign-in by this: the token is kept as it is, and no
-    /// new one is asked for.
+    /// becomes of the sign-in by this: whether it is renewed first, and
+    /// the query sent again, is the driver's (`driver/renewal.rs`).
     pub fn told_plugin(&self) -> String {
-        match self.status.as_u16() {
-            401 | 403 => psibase_client_plugin::failure(
-                psibase_client_plugin::kind::NOT_SIGNED_IN,
-                SIGN_IN_NOT_TAKEN,
-            ),
-            status => refused_query(status, &self.words),
+        match self.of_the_sign_in() {
+            true => sign_in_not_taken(),
+            false => refused_query(self.status.as_u16(), &self.words),
         }
+    }
+
+    /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
+    /// with: status 401 or 403, the two the browser's host reads so (the
+    /// Supervisor's `send`), and no other. The one place that names them:
+    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
+    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    pub fn of_the_sign_in(&self) -> bool {
+        matches!(self.status.as_u16(), 401 | 403)
     }
 }
 
