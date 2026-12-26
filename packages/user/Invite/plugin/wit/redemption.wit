@@ -7,6 +7,11 @@ interface redemption {
     ///   is a boolean representing whether this invite can be used
     ///   to create an account.
     /// If there is no active invite, returns None
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
+    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
+    ///   failure: it has no `result` to say a failure with, and `None` would say that
+    ///   there is no invite when none was read.
     get-active-invite: func() -> option<bool>;
 
     /// Creates a new account using the invite
@@ -15,8 +20,16 @@ interface redemption {
     /// 
     /// Parameters
     /// * `account`: The name of the new account being created
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
+    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
+    ///   failure: it has no `result` to say a failure with.
     create-new-account: func(account: string) -> string;
 
     /// Accepts an invite with an existing account (the currently logged-in account).
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
+    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
+    ///   failure: it has no `result` to say a failure with.
     accept: func();
 }

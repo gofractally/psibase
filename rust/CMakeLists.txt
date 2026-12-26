@@ -734,6 +734,19 @@ add_test(
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
 
+# The invite plugin's own test (packages/user/Invite/plugin/tests/read.rs): what a read of an
+# invite came to, from what the post of its query came back with. It includes `src/read.rs` and
+# links nothing of the component's bindings, so the one test target is named (`--test read`), as
+# `--test logic` is for auth-multi's plugin above; nothing else of this plugin has been built for
+# the host, which is why it is not in the list of plugin-components-tests. No entry ran it before.
+add_test(
+    NAME plugin-invite-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p invite --test read
+)
+
 # ---------------------------------------------------------------------------
 # The Rust node (the workspace rust/node) against the C++ build of this
 # commit: `ctest -L rust-node`. rust/node/psinode/NOTES.md, section "CI", says

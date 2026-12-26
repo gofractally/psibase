@@ -1104,6 +1104,16 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     record. Nothing the service's rule refuses is stored either way.
   The pages are moved by the change that moves the browser's host and its pages, not by
   this one. (The service's own tests in the tester are mended: "shown by no test yet".)
+  LEFT FOR LATER in the plugins and the queries, BY READING (no code now):
+  - The client plugin's `read_record` refuses only a member that cannot be read; a record
+    that comes without its numbers, or as null, still reads as 0 for each of them with
+    nothing said (`packages/system/MultiAuth/client-plugin/src/lib.rs`, `read_record` and
+    `number`): what the component plugin does for a missing number (it refuses the record,
+    in words) has no twin there yet.
+  - `proposalStanding(id)` reads the proposal's own row before it looks at the session
+    (`packages/system/MultiAuth/query-service/src/lib.rs`, the `match` on the two), where
+    `proposal(id)` looks at the session first: one row's read, toward somebody who is not
+    signed in.
 
 **The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
