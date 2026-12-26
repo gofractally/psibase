@@ -8,7 +8,9 @@
 //   - the refusal is SAID, in the place for what just happened: "Not saved: " and the reason in plain words;
 //   - nothing more is sent after a refusal;
 //   - what the person had changed is still on the page, and pressing again proposes it again;
-//   - a save that is taken is said as it was before.
+//   - a save that is taken is said as it was before;
+//   - where the invites were taken and the record's change is refused after them, the invites' proposal is said by
+//     its number, the people invited leave what is unsaved, and pressing again proposes the rest alone.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -22,7 +24,23 @@ const ACCOUNT = "teamone";
 /** A refusal as a failed call carries it: a kind, which is a program's, and the words. */
 const refusal = () => new Error("chain: the account has too many open proposals");
 
-/** The hooks of a shared account of three people who approve, two of whom are needed: every one counted. */
+/** The account's record as the hooks give it: three people who approve, two of whom are needed; and who is invited. */
+const recordOf = (account: string, invited: { account: string; level: string; by: string }[] = []) => ({
+    account,
+    status: "ok",
+    members: [ME, "omar", "pia"].map((member) => ({ account: member, level: "approve", label: "" })),
+    membersHidden: false,
+    invited,
+    approvalsNeeded: 2,
+    approvers: 3,
+    public: false,
+    controlNeeded: 2,
+    lifetime: 7 * 86400,
+    changes: 0,
+    changed: null,
+    yourLevel: "approve",
+});
+/** The hooks of that shared account: every one counted. */
 const hooksOf = (over: Record<string, any> = {}) => ({
     answeredAs: vi.fn(async (_account: string, told: string) => told),
     mayAct: vi.fn(async () => "approve"),
@@ -32,21 +50,7 @@ const hooksOf = (over: Record<string, any> = {}) => ({
     history: vi.fn(async () => []),
     readyOf: vi.fn(async () => []),
     proposal: vi.fn(async () => null),
-    record: vi.fn(async (account: string) => ({
-        account,
-        status: "ok",
-        members: [ME, "omar", "pia"].map((member) => ({ account: member, level: "approve", label: "" })),
-        membersHidden: false,
-        invited: [],
-        approvalsNeeded: 2,
-        approvers: 3,
-        public: false,
-        controlNeeded: 2,
-        lifetime: 7 * 86400,
-        changes: 0,
-        changed: null,
-        yourLevel: "approve",
-    })),
+    record: vi.fn(async (account: string) => recordOf(account)),
     proposeSetRecord: vi.fn(async (): Promise<number> => 12),
     proposeInviteMembers: vi.fn(async (): Promise<number> => 11),
     nameOf: (account: string) => account,
@@ -130,5 +134,61 @@ describe("a save on the People tab of a shared account", () => {
         expect(hooks.proposeSetRecord).not.toHaveBeenCalled();
         expect(said()).toEqual({ text: "Not saved: the account has too many open proposals.", bad: true });
         expect(q('[data-member="quinn"]')).not.toBeNull();
+    });
+});
+
+// A SAVE OF TWO PROPOSALS (somebody was added AND something of the record was changed: the invites are proposed
+// first, then the record's change) WHOSE SECOND IS REFUSED AFTER THE FIRST WAS TAKEN. The first proposal stands: it
+// is said by its own number, the people invited are no longer among what is unsaved, and pressing again proposes the
+// rest alone. (A second proposal of the same invites would be made by one more press.)
+describe("a save on the People tab that makes two proposals, the second refused after the first was taken", () => {
+    const ORDINARY = "Proposed as number 12. It takes effect when 2 of 3 approvers have approved it: see Waiting.";
+    /**
+     * quinn is added and the account made public, and saved: the invites are taken as number 11, the record's change
+     * is refused. `taken()`: from now on it is taken, as number 12.
+     */
+    const partly = async (over: Record<string, any> = {}) => {
+        let refuse = true;
+        const hooks = await show(hooksOf({ proposeSetRecord: vi.fn(async () => (refuse ? Promise.reject(refusal()) : 12)), ...over }));
+        await add("quinn");
+        await savePublic();
+        return { hooks, taken: () => void (refuse = false) };
+    };
+
+    it("says the first proposal by its own number, and that the rest was not saved with the reason, as a failure", async () => {
+        const { hooks } = await partly();
+        expect([hooks.proposeInviteMembers.mock.calls.length, hooks.proposeSetRecord.mock.calls.length]).toEqual([1, 1]);
+        expect(said()).toEqual({ text: "Proposed as number 11: the people invited. The other changes were not saved: the account has too many open proposals.", bad: true });
+    });
+
+    it("no longer holds the people invited among what is unsaved, and still holds the rest", async () => {
+        await partly();
+        expect(q('[data-member="quinn"]')).toBeNull();
+        expect(q('[role="switch"][aria-label="Public"]')!.getAttribute("aria-checked")).toBe("true");
+        // (What "Confirm and save" would now propose, in the page's words: the rest, and nobody invited.)
+        expect(q("[data-preview] b")!.textContent).toBe("The account becomes public.");
+        expect(q<HTMLButtonElement>('[data-do="save"]')!.disabled).toBe(false);
+    });
+
+    it("shows the people invited where invited people show once the record lists them, and not as people still to be saved", async () => {
+        const invites = vi.fn(async (): Promise<number> => 11);
+        await partly({ proposeInviteMembers: invites, record: vi.fn(async (account: string) => recordOf(account, invites.mock.calls.length ? [{ account: "quinn", level: "view", by: ME }] : [])) });
+        expect(q('[data-invited="quinn"]')).not.toBeNull();
+        expect(q('[data-member="quinn"]')).toBeNull();
+    });
+
+    it("pressed again, makes ONE propose, the record's: the people invited are not proposed a second time", async () => {
+        const { hooks, taken } = await partly();
+        taken();
+        await press('[data-do="save"]');
+        expect([hooks.proposeInviteMembers.mock.calls.length, hooks.proposeSetRecord.mock.calls.length]).toEqual([1, 2]);
+        expect(hooks.proposeSetRecord.mock.calls[1]).toEqual(hooks.proposeSetRecord.mock.calls[0]);
+    });
+
+    it("pressed again and taken, says the ordinary sentence of that proposal alone", async () => {
+        const { taken } = await partly();
+        taken();
+        await press('[data-do="save"]');
+        expect(said()).toEqual({ text: ORDINARY, bad: false });
     });
 });

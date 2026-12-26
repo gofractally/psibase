@@ -533,7 +533,14 @@ const drawPeople = async () => {
                         } catch (e) {
                             // REFUSED: said, and nothing more is sent. What the person changed stays on the page as it
                             // is, to be saved again.
-                            return sayNot("Not saved", e);
+                            if (id === undefined) return sayNot("Not saved", e);
+                            // THE INVITES WERE TAKEN, and the record's change was refused after them: that proposal
+                            // stands, and is said by its number. The people invited are no longer unsaved (pressing
+                            // again proposes the rest alone, and nobody twice); the tab is drawn again from the
+                            // record, where they show as invited once it lists them.
+                            edit.added = [];
+                            await drawPeople();
+                            return say(`Proposed as number ${id}: the people invited. The other changes were not saved: ${why(e)}`, true, "refused");
                         }
                         peopleEdit = undefined;
                         await drawPeople();
