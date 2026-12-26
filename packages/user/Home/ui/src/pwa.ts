@@ -31,6 +31,7 @@ import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
 import { protocolRoute } from "./protocol-launch";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
+import { localFullNode } from "./pwa-node";
 import "./pwa.css";
 import { offerPasses } from "./passes";
 import { appOnline, offerOfflineApps } from "./offline-apps";
@@ -154,11 +155,13 @@ void navigator.storage?.persisted?.().then(
 
 // The program's light mode marks every reply (`Psibase-Light`): asked once, of a file the worker never answers.
 let lightSaid: string | null = null;
+let localFull = false;
 const level = (): Level => levelOf({ userAgent: navigator.userAgent, standalone: installing.installed(), light: lightSaid });
 void fetch("/sw.js", { method: "HEAD", cache: "no-store" }).then(
     (reply) => {
         lightSaid = reply.headers.get("Psibase-Light");
-        if (lightSaid) changed();
+        localFull = localFullNode(location.hostname, reply);
+        if (lightSaid || localFull) changed();
     },
     () => undefined,
 );
@@ -169,7 +172,7 @@ downloads.onChange(() => drawSheet());
 let how = false;
 
 const widthNow = () => (document.body.dataset.width === "narrow" ? "narrow" : "wide");
-const offer = () => improveAt({ level: level(), width: widthNow(), who: at.who });
+const offer = () => localFull ? undefined : improveAt({ level: level(), width: widthNow(), who: at.who });
 
 const SVG = "http://www.w3.org/2000/svg";
 /** The offer's glyph: a small triangle with a mark in it, drawn in lines (no fill). */
@@ -216,6 +219,7 @@ let opener: HTMLElement | undefined;
 let sheetSaid = "";
 const drawSheet = () => {
     if (!sheet?.open) return;
+    if (localFull) return sheet.close();
     const now = level();
     const computer = onComputer({ width: widthNow(), userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
     const example = installing.example(at.network);
@@ -284,7 +288,7 @@ const yieldSheet = () => {
         }).observe(ask, { attributes: true, attributeFilter: ["hidden"] });
 }
 const openSheet = (from: HTMLElement | undefined) => {
-    if (sheet?.open || !sheetStays({ who: at.who, asking: askShown() })) return;
+    if (localFull || sheet?.open || !sheetStays({ who: at.who, asking: askShown() })) return;
     if (!sheet) {
         sheet = el("dialog", { id: "improve", "aria-labelledby": "improve-head" }, el("div", { class: "up-room" }, el("div", { class: "up" })));
         document.body.append(sheet);

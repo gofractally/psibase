@@ -410,6 +410,23 @@ try {
     await signUp(name);
     console.log(`signed up as ${name}`);
 
+    // A local development node is already the best connection. Then simulate a hosted
+    // tab for the installation walkthrough, without altering the worker or page assets.
+    if (HOST === "localhost" || HOST.endsWith(".localhost") || HOST === "pside.test") {
+        await become({});
+        const stamped = await page.evaluate(async () => {
+            const reply = await fetch("/sw.js", { method: "HEAD", cache: "no-store" });
+            return reply.ok && reply.headers.has("Psibase-Block") && reply.headers.has("Psibase-Block-Id");
+        });
+        if (stamped) {
+            const state = await pwa();
+            hold(state.improve === null && !(await bar()).shown, "the local node has no install alert", state);
+            await context.route(`${HOME}/sw.js`, (route) =>
+                route.request().method() === "HEAD" ? route.fulfill({ status: 200, contentType: "text/javascript", body: "" }) : route.fallback(),
+            );
+        }
+    }
+
     // ----------------------------------------------------------------- three widths, two schemes
     const grounds = {};
     for (const scheme of ["light", "dark"])
