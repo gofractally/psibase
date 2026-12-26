@@ -5,8 +5,8 @@
 //! operator. The counts are printed and pinned: the chain's limit for a
 //! transaction's proofs and what a signer states are set from them.
 //!
-//! The modules are `tests/data/verify-{k1,r1,bls}-service.wasm`, the Rust
-//! builds of the three verify services. A count is the engine's: the
+//! The modules are `tests/data/verify-{k1,r1,bls,384}-service.wasm`, the
+//! Rust builds of the four verify services. A count is the engine's: the
 //! module's `start` export, `psibase_alloc` for the arguments, and the
 //! check itself. It holds nothing for the calls to the node (4.1: 500 and
 //! the bytes, which the node does not charge yet); an accepted check makes
@@ -37,6 +37,16 @@ use std::time::{Duration, Instant};
 const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
 const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
 const VERIFY_BLS_WASM: &[u8] = include_bytes!("data/verify-bls-service.wasm");
+const VERIFY_384_WASM: &[u8] = include_bytes!("data/verify-384-service.wasm");
+/// The P-384 signatures these checks are given: the vectors of
+/// verify-384's signer module, as the tree has them. Each has a key (a DER
+/// SubjectPublicKeyInfo), the 32 bytes that were signed (`txid`) and the
+/// proof, in hexadecimal; the file says how they were made. Read where the
+/// test runs: nothing is added to what this crate's tests depend on.
+const P384_VECTORS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../packages/system/VerifyP384/listing/signer-vectors.json"
+);
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
@@ -55,7 +65,7 @@ fn account(name: &str) -> AccountNumber {
     name.parse().unwrap()
 }
 
-/// A chain whose first block stored the three verify services, and a
+/// A chain whose first block stored the four verify services, and a
 /// second system context over the same state whose modules count gas.
 struct Chain {
     _scratch: Scratch,
@@ -100,6 +110,7 @@ impl Chain {
                 service("verify-k1", CodeRow::IS_VERIFY, VERIFY_K1_WASM),
                 service("verify-r1", CodeRow::IS_VERIFY, VERIFY_R1_WASM),
                 service("verify-bls", CodeRow::IS_VERIFY, VERIFY_BLS_WASM),
+                service("verify-384", CodeRow::IS_VERIFY, VERIFY_384_WASM),
             ],
         };
         let transaction = Transaction {
@@ -245,6 +256,31 @@ fn verify_sys(named: AccountNumber, hash: &[u8; 32], key: &[u8], proof: &[u8]) -
     }
 }
 
+/// The bytes a string of hexadecimal digits stands for.
+fn hex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "{text}");
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The vectors of [`P384_VECTORS`]: for each, what was signed, the key and
+/// the proof.
+fn p384_signatures() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(P384_VECTORS).expect(P384_VECTORS)).unwrap();
+    assert_eq!(file["verifier"], "verify-384");
+    file["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vector| {
+            let of = |member: &str| hex(vector[member].as_str().unwrap());
+            (of("txid").try_into().unwrap(), of("publicKey"), of("proof"))
+        })
+        .collect()
+}
+
 /// One line of the table: the checks of one action of one checker.
 struct Line {
     name: &'static str,
@@ -314,9 +350,16 @@ fn what_the_stored_checkers_use() {
         rawData: psio::to_pssz(&(who, bls_key.clone(), possession.clone())).into(),
     };
 
+    let p384_signed = p384_signatures();
+    assert_eq!(p384_signed.len(), 8);
+    let (p384_hash, p384_key, p384_proof) = p384_signed[0].clone();
+    // (what the second vector's key signed: no signature of the first's)
+    let p384_other_hash = p384_signed[1].0;
+
     let k1 = checker(VERIFY_K1_WASM);
     let r1 = checker(VERIFY_R1_WASM);
     let bls = checker(VERIFY_BLS_WASM);
+    let p384 = checker(VERIFY_384_WASM);
     let lines = [
         Line {
             name: "K1 verifySys",
@@ -355,6 +398,15 @@ fn what_the_stored_checkers_use() {
             returns: vec![1],
             refused: verify_pop(account("bob")),
             pinned: PINNED[3],
+        },
+        Line {
+            name: "P-384 verifySys",
+            module: VERIFY_384_WASM,
+            mode: DbMode::verify(),
+            accepted: verify_sys(p384, &p384_hash, &p384_key, &p384_proof),
+            returns: vec![1],
+            refused: verify_sys(p384, &p384_other_hash, &p384_key, &p384_proof),
+            pinned: PINNED[4],
         },
     ];
 
@@ -427,9 +479,6 @@ fn what_the_stored_checkers_use() {
         measured.push([accepted.gas, again, refused.gas]);
     }
     println!("measured: {measured:?}");
-    for (line, measured) in lines.iter().zip(&measured) {
-        assert_eq!(*measured, line.pinned, "{}", line.name);
-    }
 
     // HOW FAR THE COUNT MOVES WITH THE KEY AND WITH WHAT IS SIGNED: other
     // keys over other hashes, each accepted. What a signer is told a
@@ -493,10 +542,33 @@ fn what_the_stored_checkers_use() {
         );
         spread.push((least, most));
     }
+    // P-384: the eight signatures of the vector file, each by its own
+    // key over its own 32 bytes.
+    let used: Vec<u64> = p384_signed
+        .iter()
+        .enumerate()
+        .map(|(i, (hash, key, proof))| {
+            let check = chain.check(DbMode::verify(), verify_sys(p384, hash, key, proof));
+            assert_eq!(check.answer, Ok(vec![1]), "P-384, vector {i}");
+            check.gas
+        })
+        .collect();
+    let (least, most) = (*used.iter().min().unwrap(), *used.iter().max().unwrap());
+    println!(
+        "P-384: {} keys and hashes of the vector file, accepted: {least} to {most} ({:+.2}% around the middle)",
+        used.len(),
+        (most - least) as f64 * 50.0 / ((most + least) / 2) as f64
+    );
+    spread.push((least, most));
     println!("spread: {spread:?}");
+    // (after everything is printed: a module built again shows all its
+    // numbers in one run)
+    for (line, measured) in lines.iter().zip(&measured) {
+        assert_eq!(*measured, line.pinned, "{}", line.name);
+    }
     assert_eq!(spread, SPREAD);
 
-    // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE THREE
+    // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE FOUR
     // (`psibase::check_need`, the library's table of verifiers) covers the
     // largest seen, with the one call to the node an accepted check makes
     // (500 and a byte). A stored checker that is built again and uses more
@@ -507,6 +579,7 @@ fn what_the_stored_checkers_use() {
         ("K1", psibase::VERIFY_K1),
         ("R1", psibase::VERIFY_R1),
         ("BLS", psibase::VERIFY_BLS),
+        ("P-384", psibase::VERIFY_384),
     ]
     .into_iter()
     .zip(&spread)
@@ -525,20 +598,22 @@ fn what_the_stored_checkers_use() {
 }
 
 /// The least and the most an accepted `verifySys` used over the other
-/// keys and hashes: K1, R1, BLS.
-const SPREAD: [(u64, u64); 3] = [
+/// keys and hashes: K1, R1, BLS; and P-384 over the vector file's eight.
+const SPREAD: [(u64, u64); 4] = [
     (4_958_923, 5_051_021),
     (9_407_844, 9_488_019),
     (299_540_318, 299_540_318),
+    (96_332_783, 96_332_783),
 ];
 
 /// What each line of the table used when this was last measured: an
 /// accepted check with the instance's `start`, the same check on the
 /// instance once made, the refused check. A stored module that is built
 /// again changes them.
-const PINNED: [[u64; 3]; 4] = [
+const PINNED: [[u64; 3]; 5] = [
     [4_993_608, 4_992_021, 4_992_408],
     [9_449_153, 9_447_566, 9_447_956],
     [299_540_318, 299_538_731, 299_539_091],
     [299_539_544, 299_537_957, 299_538_193],
+    [96_332_783, 96_331_196, 96_331_607],
 ];

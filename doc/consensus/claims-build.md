@@ -1908,12 +1908,15 @@ compiled and one that compiles it charge the same. One check makes each code rea
 **Measured: what the standard checkers use** (BUILT: `what_the_stored_checkers_use` of the
 Rust node's `tests/claim_gas_checkers.rs`, which pins the counts and prints the times;
 `cargo test -p psinode-native --test claim_gas_checkers -- --nocapture`). The Rust builds
-of the three verify services, as the Rust node's tests store them, each run as the node
+of the four verify services, as the Rust node's tests store them, each run as the node
 runs verify code: a context of its own, the instance made for the run, ample gas. One
 check that is accepted and one that is refused (a signature over another hash; for
 `verifyPop`, of another account). The count is the engine's, by the table above. It holds
 nothing for the node's calls, which are not built: an accepted check makes one
-(`setRetval` with one byte: 501), a refused one aborts (nothing).
+(`setRetval` with one byte: 501), a refused one aborts (nothing). The P-384 signatures are
+the eight of the verifier's own vector file (`packages/system/VerifyP384/listing/
+signer-vectors.json`: a key, the 32 bytes signed and the proof of each), so the node's
+tests depend on nothing more for them.
 
 | Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` |
 |---|---|---|---|---|---|
@@ -1921,23 +1924,25 @@ nothing for the node's calls, which are not built: an accepted check makes one
 | R1 `verifySys` | 97,955 | 9,449,153 | 9,447,566 | 9,447,956 | 1,587 |
 | BLS `verifySys` | 137,711 | 299,540,318 | 299,538,731 | 299,539,091 | 1,587 |
 | BLS `verifyPop` (called by a service, by its account) | the same module | 299,539,544 | 299,537,957 | 299,538,193 | 1,587 |
+| P-384 `verifySys` | 207,176 | 96,332,783 | 96,331,196 | 96,331,607 | 1,587 |
 
 - The count is the same on every run of one check, whether or not the module was
   compiled for that run.
 - It is the same with a grow at the operator's 1 as it was with a unit for each page and
-  element (measured under both): none of the three is granted a `memory.grow` or a
-  `table.grow` in what is counted.
+  element (measured under both, before `verify-384` was among them): none of the three
+  is granted a `memory.grow` or a `table.grow` in what is counted.
 - It moves with the key and with what is signed for K1 and R1. Over 32 other keys and
   hashes: K1 4,958,923 to 5,051,021 (0.9% either side of the middle), R1 9,407,844 to
-  9,488,019 (0.4%). BLS used the same for each of 8. THE LARGEST OF 32 IS NO BOUND:
-  nothing here says what the most costly key and hash use.
+  9,488,019 (0.4%). BLS used the same for each of 8, and P-384 the same for each of the
+  8 signatures of its vector file, each by its own key over its own 32 bytes. THE LARGEST
+  OF 32 IS NO BOUND: nothing here says what the most costly key and hash use.
 - A refused check uses what an accepted one does: a signature that does not verify is
   checked to the end.
 - THE COUNT IS OF THIS CODE. A checker built again, by another compiler or from other
   sources, is other code with another id and another count. The checkers the C++
   services build are not measured: their modules are not among the stored test modules.
 - With its one call to the node (501), the largest seen: K1 5,051,522, R1 9,488,520, BLS
-  299,540,819.
+  299,540,819, P-384 96,333,284.
 
 MAKING AN INSTANCE IS IN NO COUNT, AND IT IS THE NODE'S ORDER OF CALLS THAT KEEPS IT OUT,
 NOT THE ENGINE. The engine does count while it makes an instance: the code by which it
@@ -1965,12 +1970,15 @@ arm64 desktop machine with other work going on; NOT PINNED, and no rule):
 | R1 `verifySys` | not optimized | 13.8 µs | 1.5 µs | 6.1 µs | 21.4 µs | 0.341 ms | 0.036 ns |
 | BLS `verifySys` | not optimized | 45.4 µs | 3.8 µs | 25.5 µs | 74.7 µs | 6.454 ms | 0.022 ns |
 | BLS `verifyPop` | not optimized | 41.9 µs | 3.2 µs | 24.6 µs | 69.7 µs | 6.522 ms | 0.022 ns |
+| P-384 `verifySys` | not optimized, another day | 75.5 µs | 6.0 µs | 72.6 µs | 154.1 µs | 4.438 ms | 0.046 ns |
 
 ("Not optimized" is the node's own code only: the engine and the code it compiles are
 optimized in both builds, so the run of a checker is the same code in both, and the two
 sets of rows differ in the run by what else the machine was doing. Read the times to a
-factor of two, no closer.) The first run of a module in a process compiles it: 23 to 39
-ms for each of the three, once for a node that keeps what it compiled.
+factor of two, no closer. The row of P-384 is of a later run with the machine busier: in
+that run the other four lines took 51 to 59 µs to make an instance and 0.033 to 0.057 ns
+for each unit.) The first run of a module in a process compiles it: 23 to 39 ms for each
+of the three, 82 ms for P-384's in its run, once for a node that keeps what it compiled.
 
 So: a unit is 0.02 to 0.045 ns of one core here, and a K1 check about 0.18 ms, R1 0.35 to
 0.4 ms, BLS 6.5 to 8 ms. Making an instance, entering its `start` and ending it take 11
@@ -1990,6 +1998,11 @@ before: 4.9). Each can change as is said with it.
    | `verify-k1` | 5,051,522 | 6,500,000 | 29% |
    | `verify-r1` | 9,488,520 | 12,000,000 | 26% |
    | `verify-bls` (`verifySys`, one key) | 299,540,819 | 330,000,000 | 10% |
+   | `verify-384` | 96,333,284 | 125,500,000 | 30% |
+
+   `verify-384`'s number is made by a rule: the largest seen with its call, and 30% more,
+   to the next 500,000 above. The three before it were set by eye before there was a
+   rule; by it `verify-k1` would state 7,000,000 and `verify-r1` 12,500,000.
 
    `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
    verifier of a key's type, which is what the library's signer states for each key it
@@ -2035,22 +2048,23 @@ before: 4.9). Each can change as is said with it.
      number only for code that was measured.
      `claims.md`, section 9: "how a wallet learns what a proof needs".)
    - **Not measured, and given no number:** `verify-br1` (a C++ build only), and
-     `verify-384`, `verify-fn5`, `verify-mld` (Rust builds that are not among the modules
-     the Rust node's tests store; the last two are in no table of key types either). No
-     number is made up for them: `check_need` answers each with `what a check by
-     verify-br1 needs is not measured yet`, an account that is no verifier it knows with
-     `<account> is no verifier whose check has a need stated`, and `key_check_need`
-     answers bytes that are no key of a known type with `no verify service takes this
-     kind of key`. The library's signer signs nothing with a key of a type whose default
-     verifier is one of them. SO THE `psibase` COMMAND LINE DOES NOT SIGN WITH A P-384 KEY
-     UNTIL THAT CHECK IS MEASURED. (`verify-br1` is the default of no type, and a key is
-     no longer given to a signer as `verify-br1=KEY`: 3.4.) A caller that knows what its
-     checks need states it itself (`sign_transaction_stating`).
-     TWO TESTS OF THE COMMAND LINE SIGN WITH A P-384 KEY AND FAIL ON THIS until
-     `verify-384` is measured: `test_sign_p384` and `test_p384_needs_its_verifier` of
-     `programs/psinode/tests/test_psibase.py` (the test `rust-node-sign-p384` of the
-     build). What measuring it takes: the Rust build of `verify-384` stored among the
-     modules of the Rust node's tests, and its line in `what_the_stored_checkers_use`.
+     `verify-fn5`, `verify-mld` (Rust builds that are not among the modules the Rust
+     node's tests store, and in no table of key types either). No number is made up for
+     them: `check_need` answers each with `what a check by verify-br1 needs is not
+     measured yet`, an account that is no verifier it knows with `<account> is no
+     verifier whose check has a need stated`, and `key_check_need` answers bytes that
+     are no key of a known type with `no verify service takes this kind of key`. None of
+     the three is the default verifier of a type of key, so THE LIBRARY'S SIGNER SIGNS
+     WITH EVERY KEY IT CAN HOLD (K1, P-256, P-384), and a test holds it to that. (A key
+     is no longer given to a signer as `verify-br1=KEY`: 3.4.) A caller that knows what
+     its checks need states it itself (`sign_transaction_stating`).
+   - **`verify-384` IS MEASURED** (it was not, and for as long the `psibase` command line
+     signed nothing with a P-384 key: `test_sign_p384` and `test_p384_needs_its_verifier`
+     of `programs/psinode/tests/test_psibase.py`, the build's `rust-node-sign-p384`,
+     failed on it). Its Rust build is stored among the modules of the Rust node's tests
+     (`packages/system/VerifyP384/service/build.sh` makes it) and has its line in
+     `what_the_stored_checkers_use`. Those two tests are NOT RUN HERE: they need a whole
+     build.
    - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
      `sign_login`, by the type of each key, and with them the `psibase` command line and
      the load tools), the library's tester (`Chain::signature_budget(verifiers)`) and the
@@ -2086,9 +2100,9 @@ before: 4.9). Each can change as is said with it.
    stores, and storing code is paid for by its size (`claims.md`, section 5).
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
    numbers above one BLS claim is 331,000,000, 7.7% of the limit, and one transaction's
-   limit holds 12 BLS claims, 330 R1 or 572 K1. The least limit that holds one BLS claim
-   at all is 331,000,000. The whole limit runs in a tenth to a fifth of a second of one
-   core here. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
+   limit holds 12 BLS claims, 33 P-384, 330 R1 or 572 K1. The least limit that holds one
+   BLS claim at all is 331,000,000. The whole limit runs in a tenth to a fifth of a second
+   of one core here. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
    under a thousandth of a K1 check. Nothing measured asks for another number; what would
    is a wish that no one transaction's proofs take more than some time on the slowest
    producer. A quarter of it (2^30) still holds 3 BLS claims or 143 K1.
@@ -2510,22 +2524,23 @@ BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
 4. `what_the_stored_checkers_use`: one accepted and one refused check of each stored
    checker under the count, pinned (4.1, "Measured"); and what the library has a signer
-   state for a check by each of the three covers the largest seen, with its call.
+   state for a check by each of the four covers the largest seen, with its call.
 
 BUILT, what a signer states (4.1, "The numbers"). The library:
 
-4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the three
-    numbers; the four verifiers that are not measured, and an account that is no
-    verifier, each refused with its text; by a key, the number of the default verifier
-    of its type, and bytes that are no key refused; the needs of several verifiers in
-    their order; the budget, which is the smallest that covers them; 12 BLS claims within
-    the default limit and 13 not.
+4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the four
+    numbers; the three verifiers that are not measured, and an account that is no
+    verifier, each refused with its text; a number for the default verifier of every
+    type of key; by a key, the number of the default verifier of its type, and bytes
+    that are no key refused; the needs of several verifiers in their order; the budget,
+    which is the smallest that covers them; 12 BLS claims within the default limit and
+    13 not.
 4b. `the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more`
-    (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key and both; the same
-    budget whatever id a key's claim names and wherever the id was read.
-4c. `a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated` (the same
-    file): a P-384 key, alone and among others, as a transaction and as a sign-in; the
-    same keys with the needs stated by the caller.
+    (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key, a P-384 key and
+    several; a sign-in by the same rule; the same budget whatever id a key's claim names
+    and wherever the id was read.
+4c. `a_caller_states_what_its_checks_need_itself` (the same file): the needs stated by
+    the caller, one for each key, and the table not asked; not one need for each key.
 
 BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 

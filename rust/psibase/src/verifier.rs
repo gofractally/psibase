@@ -302,8 +302,9 @@ pub fn hold_checker_code(code: &crate::CodeRow) {
 /// transaction to the budget its header states, whatever its signer went
 /// by. Each is the largest count seen for the Rust build of the verifier
 /// that the Rust node's tests store (an accepted check over 32 other keys
-/// and hashes; 8 for verify-bls), with the one call to the node an
-/// accepted check makes, and room for the keys and hashes not tried
+/// and hashes; 8 for verify-bls and for verify-384), with the one call to
+/// the node an accepted check makes, and room for the keys and hashes not
+/// tried
 /// (doc/consensus/claims-build.md, 4.1, "Measured"; the Rust node's test
 /// `what_the_stored_checkers_use` pins the counts and fails where one of
 /// these no longer covers its verifier).
@@ -319,16 +320,18 @@ pub const VERIFY_R1_NEED: u64 = 12_000_000;
 /// verify-bls (`verifySys`, one key): 299,540,819 for every key tried;
 /// this is 10% above it.
 pub const VERIFY_BLS_NEED: u64 = 330_000_000;
+/// verify-384: 96,333,284 for every signature tried; this is that and 30%
+/// more, to the next 500,000 above.
+pub const VERIFY_384_NEED: u64 = 125_500_000;
 
 /// Verifiers WITH NO NEED HERE: no build of them is among the modules the
 /// Rust node's tests store, so their check is not measured, and no number
-/// is made up for them. verify-br1 has a C++ build only. verify-384 has a
-/// Rust build that is not stored there, and so have the two that the
-/// table of key types above does not name: verify-fn5 (Falcon-512) and
-/// verify-mld (ML-DSA).
-const NEED_NOT_MEASURED: [AccountNumber; 4] = [
+/// is made up for them. verify-br1 has a C++ build only. The two that the
+/// table of key types above does not name, verify-fn5 (Falcon-512) and
+/// verify-mld (ML-DSA), have a Rust build that is not stored there. None
+/// of the three is the default verifier of a type of key.
+const NEED_NOT_MEASURED: [AccountNumber; 3] = [
     VERIFY_BR1,
-    VERIFY_384,
     AccountNumber::new(account_raw!("verify-fn5")),
     AccountNumber::new(account_raw!("verify-mld")),
 ];
@@ -368,6 +371,7 @@ pub fn check_need(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
         VERIFY_K1 => Ok(VERIFY_K1_NEED),
         VERIFY_R1 => Ok(VERIFY_R1_NEED),
         VERIFY_BLS => Ok(VERIFY_BLS_NEED),
+        VERIFY_384 => Ok(VERIFY_384_NEED),
         other if NEED_NOT_MEASURED.contains(&other) => Err(NoCheckNeed::NotMeasured(other)),
         other => Err(NoCheckNeed::NotAVerifier(other)),
     }
@@ -477,7 +481,8 @@ mod tests {
         assert_eq!(check_need(VERIFY_K1), Ok(6_500_000));
         assert_eq!(check_need(VERIFY_R1), Ok(12_000_000));
         assert_eq!(check_need(VERIFY_BLS), Ok(330_000_000));
-        for name in ["verify-br1", "verify-384", "verify-fn5", "verify-mld"] {
+        assert_eq!(check_need(VERIFY_384), Ok(125_500_000));
+        for name in ["verify-br1", "verify-fn5", "verify-mld"] {
             let verifier: AccountNumber = name.parse().unwrap();
             assert_eq!(
                 check_need(verifier),
@@ -510,18 +515,20 @@ mod tests {
             }
         }
 
+        // The default verifier of every type of key has a number: the
+        // library's signer signs with every key it can hold.
+        for key_type in KEY_TYPES {
+            assert!(check_need(key_type.verifier()).is_ok(), "{key_type:?}");
+        }
+
         // By a key: the need of the default verifier of its type, whatever
-        // id its claim names. (The faults: one figure for every type; a
-        // figure for a type whose verifier was not measured.)
+        // id its claim names. (The fault: one figure for every type.)
         let k1 = spki(KeyType::Secp256k1, &[2; 33]);
         let r1 = spki(KeyType::Secp256r1, &[2; 33]);
         let p384 = spki(KeyType::Secp384r1, &[2; 49]);
         assert_eq!(key_check_need(&k1), Ok(VERIFY_K1_NEED));
         assert_eq!(key_check_need(&r1), Ok(VERIFY_R1_NEED));
-        assert_eq!(
-            key_check_need(&p384),
-            Err(NoCheckNeed::NotMeasured(VERIFY_384))
-        );
+        assert_eq!(key_check_need(&p384), Ok(125_500_000));
         for no_key in [&[][..], &k1[..k1.len() - 1], b"verify-k1"] {
             assert_eq!(key_check_need(no_key), Err(NoCheckNeed::NoKeyType));
         }
@@ -545,8 +552,12 @@ mod tests {
         );
         assert_eq!(check_needs(&[]), Ok(vec![]));
         assert_eq!(
-            check_needs(&[VERIFY_K1, VERIFY_384, other]),
-            Err(NoCheckNeed::NotMeasured(VERIFY_384))
+            check_needs(&[VERIFY_K1, VERIFY_384]),
+            Ok(vec![6_500_000, 125_500_000])
+        );
+        assert_eq!(
+            check_needs(&[VERIFY_K1, VERIFY_BR1, other]),
+            Err(NoCheckNeed::NotMeasured(VERIFY_BR1))
         );
 
         // The budget: the smallest pattern that covers a setup and the

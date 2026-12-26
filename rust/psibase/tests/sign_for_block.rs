@@ -199,8 +199,12 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     let dir = tempfile::tempdir().unwrap();
     let k1 = a_key();
     let r1 = an_r1_key(dir.path(), "r1.pem");
+    let p384 = a_p384_key(dir.path(), "p384.pem");
     assert_eq!(verifier_for(&k1.public_key()), Some(VERIFY_K1));
     assert_eq!(verifier_for(&r1.public_key()), Some(VERIFY_R1));
+    assert_eq!(verifier_for(&p384.public_key()), Some(VERIFY_384));
+    /// What the check of a P-384 signature needs (`VERIFY_384_NEED`).
+    const P384_NEED: u64 = 125_500_000;
     let budget_of = |keys: &[CheckedKey]| {
         let signed = sign_transaction(a_transaction(&head), &head, keys).unwrap();
         assert_eq!(signed.proofs.len(), keys.len());
@@ -222,6 +226,11 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
             vec![k1.clone(), r1.clone(), an_r1_key(dir.path(), "other.pem")],
             vec![VERIFY_K1_NEED, VERIFY_R1_NEED, VERIFY_R1_NEED],
         ),
+        (vec![p384.clone()], vec![P384_NEED]),
+        (
+            vec![k1.clone(), p384.clone(), r1.clone()],
+            vec![VERIFY_K1_NEED, P384_NEED, VERIFY_R1_NEED],
+        ),
     ] {
         let pattern = pattern_of(&keys);
         // Every run may use what a check by its verifier needs...
@@ -236,14 +245,28 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
         );
         assert_eq!(Some(pattern), claim_gas::budget(pair, &needs), "{needs:?}");
     }
-    // The check of a P-256 key is stated as more than that of a K1 key.
+    // The check of a P-256 key is stated as more than that of a K1 key,
+    // and that of a P-384 key as more again.
     assert!(pattern_of(std::slice::from_ref(&r1)) > pattern_of(std::slice::from_ref(&k1)));
+    assert!(pattern_of(std::slice::from_ref(&p384)) > pattern_of(std::slice::from_ref(&r1)));
+    // A sign-in is signed by the same rule.
+    let sign_in = sign_login(
+        a_transaction(&head),
+        pair,
+        &signing(&[k1.clone(), p384.clone()]),
+    )
+    .unwrap();
+    let transaction: Transaction = psio::from_pssz(sign_in.transaction.bytes()).unwrap();
+    assert_eq!(
+        Some(transaction.tapos.claimBudget),
+        claim_gas::budget(pair, &[VERIFY_K1_NEED, P384_NEED])
+    );
 
     // By the key's type, whatever id its claim names and wherever the id
     // was read: the 8 bytes of a claim hold an id, and no number goes by
     // one. (Read as an account's number, these are no verifier's.)
     let other_id: CodeId = [0x4f, 0x11, 0xd2, 0x07, 0xa8, 0x30, 0x6c, 0xe5];
-    for key in [&k1, &r1] {
+    for key in [&k1, &r1, &p384] {
         let stated = pattern_of(std::slice::from_ref(key));
         assert_eq!(budget_of(&[key.checked_by(other_id)]), stated);
         assert_eq!(budget_of(&[key.checked_by_the_list(other_id)]), stated);
@@ -265,47 +288,21 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     );
 }
 
-/// A key of a type whose verifier has no need stated in the library's
-/// table signs nothing: the signer says that the need is not measured yet,
-/// and guesses none. A caller that knows what its checks need states it
-/// itself.
+/// A caller that knows what its checks need states it itself: a claim
+/// that is no signature of a key of a known type, or a key whose code it
+/// knows to need another number than its type's. One need for each key in
+/// the keys' order; the budget covers those, and the library's table is
+/// not asked.
 #[test]
-fn a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated() {
+fn a_caller_states_what_its_checks_need_itself() {
     let head = head_at(&block_id(1_000, 0x33));
     let pair = head.pair();
     let dir = tempfile::tempdir().unwrap();
     let k1 = a_key();
-    let r1 = an_r1_key(dir.path(), "r1.pem");
-    // A P-384 key: verify-384's check is not measured.
     let p384 = a_p384_key(dir.path(), "p384.pem");
-    assert_eq!(verifier_for(&p384.public_key()), Some(VERIFY_384));
-    assert_eq!(
-        check_need(VERIFY_384),
-        Err(NoCheckNeed::NotMeasured(VERIFY_384))
-    );
-    for keys in [
-        vec![p384.clone()],
-        vec![k1.clone(), p384.clone()],
-        vec![p384.clone(), r1.clone()],
-    ] {
-        let keys = signing(&keys);
-        let refused = sign_transaction(a_transaction(&head), &head, &keys).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "what a check by verify-384 needs is not measured yet"
-        );
-        // A sign-in is signed by the same rule.
-        let refused = sign_login(a_transaction(&head), pair, &keys).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "what a check by verify-384 needs is not measured yet"
-        );
-    }
-
-    // Stated by the caller, one need for each key in the keys' order: the
-    // budget covers those, and the table is not asked.
     let keys = signing(&[k1.clone(), p384.clone()]);
     let needs = [VERIFY_K1_NEED, 20_000_000];
+    assert_ne!(key_check_need(&p384.public_key()), Ok(needs[1]));
     let signed = sign_transaction_stating(a_transaction(&head), &head, &keys, &needs).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     assert_eq!(
@@ -323,7 +320,7 @@ fn a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated() {
     let id = sha256(signed.transaction.bytes());
     let proof: Vec<u8> = signed.proofs[0].clone().into();
     assert!(verifies(&k1, &head.signed_hash(&id), &proof));
-    // (not for a key that has a need there either)
+    // (a need under what the table has for the key is stated as it is)
     let signed = sign_transaction_stating(a_transaction(&head), &head, &keys[..1], &[1]).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     assert_eq!(

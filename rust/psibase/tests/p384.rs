@@ -85,29 +85,17 @@ fn a_head() -> SigningHead {
 /// verify-384 holds (tests/claim_ids.rs has the reading).
 const CHECKER: CodeId = [0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba];
 
-/// What these tests state for the check of one P-384 signature beyond its
-/// setup: nothing. The library's table of verifiers has no need for
-/// verify-384 (its check is not measured: `psibase::check_need`), so
-/// `sign_transaction` signs nothing with such a key, and these tests state
-/// a need themselves. No node runs their proofs: the header's budget is
-/// here only a part of what is signed.
-const NEEDS: [u64; 1] = [0];
-
 /// The claim, the 32 bytes the service is given, and the proof.
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let head = a_head();
     let claim = key_claim(CHECKER, &key.public_key());
-    let signed = sign_transaction_stating(
-        Transaction::default(),
-        &head,
-        &[key.checked_by(CHECKER)],
-        &NEEDS,
-    )
-    .unwrap();
+    let signed =
+        sign_transaction(Transaction::default(), &head, &[key.checked_by(CHECKER)]).unwrap();
     let transaction = psio::to_pssz(&Transaction {
         tapos: Tapos {
             refBlockIndex: head.refBlockIndex,
-            claimBudget: claim_gas::budget(head.pair(), &NEEDS).unwrap(),
+            // (a setup, and what the check of a P-384 signature needs)
+            claimBudget: claim_gas::budget(head.pair(), &[VERIFY_384_NEED]).unwrap(),
             ..Tapos::default()
         },
         claims: vec![claim.clone()],
@@ -150,19 +138,6 @@ fn a_generated_key_signs_what_verify_384_takes() {
 
     // the same key signs the same bytes again (RFC 6979)
     assert_eq!(signed(&key).2, proof);
-
-    // Without a need stated nothing is signed with it: the library has
-    // none for verify-384 and guesses none.
-    let refused = sign_transaction(
-        Transaction::default(),
-        &a_head(),
-        &[key.checked_by(CHECKER)],
-    )
-    .unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "what a check by verify-384 needs is not measured yet"
-    );
 
     // As a public key (-k) the file's key is the same key, with the
     // default verifier of its type, and no other verifier is allowed for
@@ -218,8 +193,7 @@ fn a_fixed_key_in_both_forms_of_its_point() {
             ..Transaction::default()
         };
         let head = a_head();
-        let signed =
-            sign_transaction_stating(trx, &head, &[key.checked_by(CHECKER)], &NEEDS).unwrap();
+        let signed = sign_transaction(trx, &head, &[key.checked_by(CHECKER)]).unwrap();
         let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
         let proof: Vec<u8> = signed.proofs[0].clone().into();
         assert!(verifies(&key.public_key(), &head.signed_hash(&id), &proof), "message {i}");
