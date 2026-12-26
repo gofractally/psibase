@@ -4474,9 +4474,13 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   claim's code asked by its id (`checkerAccepts`, 3.5), and the node counts each such
   run as a service's question (4.3): under the record's CURRENT pair (`in_force` with
   no block; `exec_verify_call`, `rust/node/psinode-native/src/transaction_context.rs`),
-  given that pair's limit less one setup, whatever the sign-in stated. Between a change
-  of the pair and the change being final that is not the pair the door went by. OPEN:
-  nothing is changed for it here.
+  given that pair's limit less one setup, whatever the sign-in stated. THAT IS NOT ALWAYS
+  THE PAIR THE DOOR WENT BY, and how often hangs on the build of `Transact` that answers
+  `signingHead` (3.5, 4.2). Where the Rust build answers, the two differ between a change
+  of the pair and the change being final. Where the C++ build answers, the one in the
+  packages, the door goes by the default pair ALWAYS: on a chain booted from the packages
+  that wrote another pair the two differ at all times, until that build reads the row
+  (4.9). OPEN: nothing is changed for it here.
 
 ### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
 
