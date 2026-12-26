@@ -187,21 +187,57 @@ mod tx_cache;
 /// - `DELTA_ATTEST_TABLE` (26): the one row of what is revealed and attested
 ///   and of the blocks within a change of the producers, rewritten by
 ///   `noteBlock` at the start of a block (the same two places).
+/// - `RECENT_BLOCK_TABLE` (30): the record of recent blocks, put where the
+///   status row is written at the end of a block (BlockContext.cpp
+///   `writeRevision`; block_context.rs `write_revision`), the new head's id in
+///   each slot its number writes. No service can put or remove there. A slot's
+///   row is new the first time it is written and is the same size ever after:
+///   128 slots for the low 7 bits of a block's number, and 128 for the chain's
+///   first block and the multiples of 8,192. So at most 256 rows for a chain's
+///   life, 54 each as a row is counted (a key of 4 bytes, a value of 33):
+///   13,824.
+/// - `CODE_ID_TABLE` (31): what each id of code is bound to, put by the node
+///   when a row of stored code (table 3) is written whose id was not bound
+///   (native_functions.rs `bind_code`; the node program written in C++ does
+///   not have it yet), never changed and never removed, and no service can
+///   put or remove there. One row for each code the chain ever stored, 73 as
+///   a row is counted (a key of 11 bytes, a value of 40). It has no bound, and
+///   is left out for another reason. After the first block A BINDING IS PUT
+///   ONLY WITH A COUNTED CODE ROW, in the one write
+///   (rust/node/psinode-native/src/native_functions.rs:1663-1669: the binding
+///   after the row's checks and before its count; a put whose condition does
+///   not hold binds nothing). And THE CODE'S COUNT IS NEVER GIVEN BACK: a code
+///   row is never counted as removed (doc/consensus/storage-billing.md), and
+///   what a payer gets back is what the node counted as removed
+///   (`Disk::settle_root_action`). So the 73 left for good stand behind at
+///   least 337 paid and never returned: the smallest service there is, 41
+///   bytes, is counted with 37 + 4 * 41 = 201, which costs 201 + 136. (By
+///   the node's rule alone the least is 123, still more than 73: a row of
+///   another vmType with an empty stream, 37 + 47 = 84, which costs
+///   84 + 12 + 27. `setcode` stores no such row.)
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
 /// snapshot rows (12) and the index configuration (24) are written by a
 /// service's action through the counted write (after genesis, whose rows are
-/// in the prealloc), and the node counts them like any other row.
+/// in the prealloc), and the node counts them like any other row. (But for a
+/// row of stored code, table 3: it is counted 4 times what its code inflates
+/// to where that is more than its length, and never as removed
+/// (doc/consensus/storage-billing.md). The prealloc counts the code a chain
+/// starts with by its length: what a chain starts with is nobody's bill. So
+/// "consumed" stands above what is stored by that difference for each code
+/// stored afterwards, and by the whole count of one that has gone again.)
 ///
 /// One exception is known and is not put right here (gofractally/psibase#2437):
 /// the producers' service writes the status row too, with the pending
 /// producers, through the counted write, so what the row grows by in that
 /// write is in "consumed" though the row is one of these.
-pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 3] = [
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 5] = [
     psibase::STATUS_TABLE,
     psibase::DELTA_COMMIT_TABLE,
     psibase::DELTA_ATTEST_TABLE,
+    psibase::RECENT_BLOCK_TABLE,
+    psibase::CODE_ID_TABLE,
 ];
 
 /// The native table of a key of the native database (its first two bytes,
