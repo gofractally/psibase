@@ -426,7 +426,7 @@ export function attachAssistant({ snapshot, openCopy }) {
     }
     task.placeholder =
       choice === "practice"
-        ? 'Try Replace "One Seat" with "Workshop Pass"'
+        ? 'Try Replace "Print studio" with "Open studio"'
         : "Describe your app or ask about this project…";
     $("context").textContent = agentMode()
       ? "Edit, build, preview & test on a private chain"

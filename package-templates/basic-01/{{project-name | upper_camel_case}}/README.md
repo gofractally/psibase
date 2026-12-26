@@ -28,5 +28,7 @@ To run the app,
 
 ### View UI
 
+Open the app inside Home. Home shows the network, app icon, app name and signed-in Psibase account. Start with the task heading and controls. Keep identities relevant to the task, such as an approval recipient.
+
 The UI is served at the `{{ project-name }}` subdomain of your local psinode network.
 A graphiql interface is also served at the `/graphiql` endpoint.

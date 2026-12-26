@@ -19,35 +19,6 @@ type Campaign = State["campaigns"][number];
 type Page = "Discover" | "My campaigns" | "Receipts" | "Start" | number;
 type Step = "amount" | "review" | "success" | "close";
 
-function Mark() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 46 43" fill="none" className="mark">
-      <g stroke="#ec783f" strokeWidth="3.4" strokeLinecap="round">
-        {Array.from({ length: 9 }, (_, i) => (
-          <path
-            key={i}
-            d="M23 3v5"
-            transform={`rotate(${(i - 4) * 21} 23 23)`}
-          />
-        ))}
-      </g>
-      <circle cx="23" cy="23" r="10" fill="#f8904c" />
-      <path
-        d="M1 19Q22 21 23 41Q4 39 1 19"
-        fill="currentColor"
-        stroke="var(--paper)"
-        strokeWidth="2"
-      />
-      <path
-        d="M45 19Q26 21 23 41Q42 39 45 19"
-        fill="currentColor"
-        stroke="var(--paper)"
-        strokeWidth="2"
-      />
-    </svg>
-  );
-}
-
 function Pine({
   x,
   y,
@@ -671,7 +642,7 @@ function Workspace({ fund }: { fund: Funding }) {
                   aria-pressed={who === user}
                   onClick={() => who !== user && fund.switchAccount(who)}
                 >
-                  @{who}
+                  @<span id={who === user ? "account" : undefined}>{who}</span>
                 </button>
               ))}
             </div>
@@ -688,11 +659,7 @@ function Workspace({ fund }: { fund: Funding }) {
       )}
       <header>
         <div className="wrap">
-          <button className="brand" onClick={() => visit("Discover")}>
-            <Mark />
-            {brand.name}
-          </button>
-          <nav>
+          <nav aria-label="Campaigns">
             {tab("Discover")}
             {tab("My campaigns")}
             {tab("Receipts")}
@@ -751,10 +718,7 @@ function Workspace({ fund }: { fund: Funding }) {
           </>
         ) : page === "Receipts" ? (
           <>
-            <div className="intro">
-              <h1>My recent receipts</h1>
-              <span>@{user}</span>
-            </div>
+            <h1 className="intro">My recent receipts</h1>
             {donations.length ? (
               <ul className="rows">
                 {donations.map((r) => (
@@ -782,14 +746,7 @@ function Workspace({ fund }: { fund: Funding }) {
           </>
         ) : (
           <>
-            <div className="intro">
-              <h1 id="mission">{page === "Discover" ? brand.tagline : "My campaigns"}</h1>
-              {user && (
-                <span>
-                  Signed in as <b id="account">{user}</b>
-                </span>
-              )}
-            </div>
+            <h1 className="intro" id="mission">{page === "Discover" ? brand.tagline : "My campaigns"}</h1>
             {!shown.length ? (
               <p className="empty">
                 {page === "My campaigns"
@@ -976,8 +933,6 @@ function App() {
         <Workspace fund={fund} key={fund.state.user} />
       ) : (
         <main className="wrap empty">
-          <Mark />
-          <h1>{brand.name}</h1>
           <p role="status">{fund.error || "Loading campaigns…"}</p>
         </main>
       )}

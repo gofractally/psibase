@@ -11,7 +11,6 @@ function Planner() {
 
   return (
     <main>
-      <header>Dinner planner</header>
       <h1>How many tables?</h1>
       <label htmlFor="guests">
         Guests <b>{guests}</b>

@@ -4,6 +4,7 @@ Keep the app independently buildable. Read `README.md`, `pside.json`, `pside.loc
 
 ## Make and test changes
 
+- Design for the Home iframe. Home shows the network, app icon, app name and signed-in Psibase account. Start with the task and its controls. Do not repeat these identities in a header, sidebar or badge. Keep recipients, linked external accounts and approval details visible where they matter.
 - Keep generated output outside this source tree. Use the same pinned SDK in the browser and CLI. Review dependency or compiler changes and commit the updated lock separately.
 - Keep builds independent of the clock, random values, local paths, external downloads and file iteration order. Use explicit ordering and fixed fixtures.
 - Run `node --test test/*.test.mjs`, rebuild, and exercise the primary interaction, its boundary cases and reset behavior. Describe any checks you could not run.

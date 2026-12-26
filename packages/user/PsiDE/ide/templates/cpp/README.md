@@ -10,6 +10,10 @@ Choose **Build** to run the seating planner in PsiDE. With 37 guests at tables f
 - In `pside.json`, `components` describes each source and its role in Application View. Keep these paths, the entry points and the generated artifact recipe together when renaming files. The build also writes `site/tables.wasm` for independent byte comparison.
 - Check the target account in `psibase.json`. Replace the sample artwork, listing and terms before publishing.
 
+## Design for Home
+
+Home shows the network, app icon, app name and signed-in Psibase account around the app frame. Start with the current task and its controls. Use a descriptive page heading and keep the document title and App Store artwork. Keep identities that clarify a decision, such as the recipient in a payment review.
+
 ## Store artwork and listing
 
 | File | Before submitting |

@@ -1009,6 +1009,9 @@ dialog input {
   header .project {
     grid-column: 2;
   }
+  header .word[hidden] + .project {
+    grid-column: 1 / span 2;
+  }
   header .project select {
     padding-inline: 2px;
     width: 100%;

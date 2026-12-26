@@ -54,6 +54,8 @@ Enforce payment terms in the service. Inspect `transact::Wrapper::call().getTran
 
 ## React and checks
 
+Design for the Home iframe. Home shows the network, app icon, app name and signed-in Psibase account. Begin with task content and controls. Omit duplicate branding and account badges. Keep identities needed for actions, such as payment recipients, and preserve all approval flows.
+
 Import `clientPlugin` from `@psibase/common-lib`. Parameterize it with a method map of `{args, result}` types and `Record<string, never>` for unused notifications. Call `plugin.call(method, args)` with named fields and decimal strings for JSON u64 values. A `page.graphql` file generates `pageQuery` in `./generated/page.pql`. Subscribe through `plugin.live(pageQuery.request(), onItem, onError)`, decode `pageQuery.read(item.answer)`, and handle refusals, definition changes and field errors. On `plugin.onSession` clear stale data and resubscribe. Dispose both listeners on unmount. Home handles sign-in via `account.switchTo`.
 
 Build, inspect generated schemas, typecheck and run the compiled app on the local chain. Test two identities, authorization failures, refresh after writes and cancellation. For payments verify independent before and after balances, including rollback. Report which checks actually ran.

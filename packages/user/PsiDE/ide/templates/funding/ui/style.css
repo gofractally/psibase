@@ -51,7 +51,6 @@ h3 {
   letter-spacing: -0.025em;
 }
 small,
-.intro span,
 .excerpt,
 .line,
 .money span {
@@ -96,8 +95,7 @@ button svg {
   flex: none;
 }
 button.ghost,
-button.tab,
-button.brand {
+button.tab {
   color: var(--ink);
   background: transparent;
 }
@@ -120,7 +118,6 @@ header .wrap,
 nav,
 .actions,
 .line,
-.intro,
 .money,
 .choices {
   display: flex;
@@ -168,24 +165,10 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header .wrap {
-  min-height: 85px;
   justify-content: space-between;
-  gap: 18px;
-}
-.brand {
-  font:
-    700 clamp(1.6rem, 2.5vw, 2rem)/1.05 Georgia,
-    serif;
-  letter-spacing: -0.06em;
-  padding: 0;
-  text-align: left;
-  gap: 9px;
-}
-.brand .mark,
-.mark {
-  width: 43px;
-  height: 43px;
-  color: var(--accent);
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 10px;
 }
 nav {
   gap: 4px;
@@ -203,15 +186,7 @@ nav {
   font-weight: 700;
 }
 .intro {
-  justify-content: space-between;
   margin: clamp(22px, 3.5vw, 42px) 0 26px;
-  align-items: baseline;
-}
-.intro span {
-  font-size: 0.86rem;
-}
-#account::before {
-  content: "@";
 }
 .campaign,
 .detail aside,
@@ -574,27 +549,14 @@ dialog h2 {
   }
 }
 @media (max-width: 850px) {
-  header .wrap {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-block: 10px;
-  }
   header nav {
-    order: 3;
-    width: 100%;
-    gap: 8px;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
   }
   header nav button {
     flex: 1;
     min-height: 38px;
     padding-inline: 6px;
-  }
-  .intro span {
-    position: absolute;
-    clip-path: inset(50%);
-    height: 1px;
-    width: 1px;
-    overflow: hidden;
   }
   .intro {
     margin-block: 22px;
@@ -637,16 +599,8 @@ dialog h2 {
   .preview .balance {
     margin-left: 0;
   }
-  .brand {
-    font-size: 1.32rem;
-    gap: 5px;
-    max-width: 54%;
-  }
-  .brand .mark {
-    width: 34px;
-    height: 34px;
-  }
   #new {
+    flex: 1 1 auto;
     font-size: 0.83rem;
     padding-inline: 13px;
     min-height: 39px;
@@ -655,7 +609,7 @@ dialog h2 {
   #new svg {
     width: 15px;
   }
-  .intro h1 {
+  .intro {
     font-size: clamp(1.82rem, 6.9vw, 2.35rem);
   }
   .campaign,
@@ -731,12 +685,6 @@ dialog h2 {
   }
 }
 @media (max-width: 370px) {
-  .brand {
-    font-size: 1.13rem;
-  }
-  .brand .mark {
-    width: 29px;
-  }
   #new {
     font-size: 0.79rem;
     padding-inline: 10px;

@@ -11,22 +11,14 @@ body {
   place-items: center;
 }
 main { width: min(25rem, 91vw); margin: 1.5rem auto; }
-header, .poster, .ticket, section, h3 { display: flex; align-items: center; }
-header, .poster, .ticket { justify-content: space-between; }
-header, .ticket, section { flex-wrap: wrap; }
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 1.7rem; letter-spacing: -.055em; }
-header span {
-  border: 1px solid #cbd1c7;
-  border-radius: 2rem;
-  padding: .26rem .7rem;
-  font-size: .76rem;
-  font-weight: 600;
-}
+.poster, .ticket, section, h2 { display: flex; align-items: center; }
+.poster, .ticket { justify-content: space-between; }
+.ticket, section { flex-wrap: wrap; }
+h1, h2, p { margin: 0; }
 article {
   border-radius: 1.3rem;
   overflow: hidden;
-  margin: 1.2rem 0 .75rem;
+  margin-bottom: .75rem;
   box-shadow: 0 .6rem 1.6rem #18352f0d;
 }
 .poster {
@@ -41,7 +33,7 @@ small {
   letter-spacing: .14em;
   margin-bottom: .55rem;
 }
-h2 {
+h1 {
   font: 700 clamp(1.7rem, 9vw, 2.5rem)/1 Georgia, serif;
   letter-spacing: -.045em;
 }
@@ -70,7 +62,7 @@ section {
   gap: .45rem;
   border-bottom: 1px solid #d6dbd2;
 }
-h3 { margin-right: auto; gap: .55rem; font-size: 1rem; }
+h2 { margin-right: auto; gap: .55rem; font-size: 1rem; }
 i {
   display: grid;
   place-items: center;
@@ -99,12 +91,13 @@ button + button {
 button:hover { background: #266153; }
 button + button:hover { background: #e4e9df; }
 button:focus-visible { outline: 3px solid #7c40b4; outline-offset: 2px; }
-#notice { margin-top: 1.25rem; text-align: center; font-size: .93rem; }
+.demo { margin-top: .85rem; text-align: center; font-size: .78rem; color: #495f57; }
+#notice { margin-top: .35rem; text-align: center; font-size: .93rem; }
 @media (max-width: 22rem) {
   button { padding: .55rem .6rem; }
   .poster { padding: 1rem; }
-  h3 { gap: .35rem; }
+  h2 { gap: .35rem; }
 }
 @media (max-width: 18rem) {
-  h3 i { display: none; }
+  h2 i { display: none; }
 }

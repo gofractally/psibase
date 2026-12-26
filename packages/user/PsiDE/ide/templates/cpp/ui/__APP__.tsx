@@ -28,11 +28,7 @@ function App() {
 
   return (
     <main>
-      <header>
-        <strong>Round tables</strong>
-        <span>C++ · Wasm</span>
-      </header>
-      <h1>Table planner</h1>
+      <h1>Plan round tables</h1>
       <label htmlFor="guests">
         Guests <strong>{guests}</strong>
       </label>

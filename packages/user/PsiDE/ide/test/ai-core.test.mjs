@@ -24,6 +24,12 @@ test("only selected code and reviewed recent turns enter context", () => {
   );
   assert.throws(() => makePrompt(original, selected, "a".repeat(4097)));
 });
+test("focused edits keep Home's frame guidance on device and in chat", () => {
+  for (const onDevice of [true, false]) {
+    const prompt = makePrompt(original, selected, "Add a button", [], onDevice);
+    assert.match(prompt.split("\n")[0], /Home iframe.*app icon.*signed-in Psibase account/);
+  }
+});
 test("policies are enforced apart from model instructions", () => {
   for (const forbidden of [
     "src/../secret.ts",

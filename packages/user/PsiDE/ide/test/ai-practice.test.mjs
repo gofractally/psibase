@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makePrompt, propose } from "../ai-core.mjs";
+import { localInput } from "../project.mjs";
 import { practiceReply } from "../ai-practice.mjs";
 
 const encode = (s) => new TextEncoder().encode(s);
@@ -32,6 +33,15 @@ function run(task, scope, project = files, history = []) {
   assert.equal(practiceReply(prompt), answer);
   return propose(project, selection, answer);
 }
+
+test("practice edits task content in the shipped One Seat example", async () => {
+  const sample = await localInput("examples/oneseat/" + label);
+  const { draft, edits } = run('Replace "Print studio" with "Open studio"',
+    [label], new Map([[label, sample]]));
+  assert.equal(edits.length, 1);
+  assert.match(text(draft, label), /<small>Open studio<\/small>/);
+  assert.doesNotMatch(text(draft, label), /<h1>One Seat<\/h1>/);
+});
 
 test("practice stages an exact One Seat label and leaves other files intact", () => {
   const { draft, edits } = run('Replace "One Seat" with "Workshop Pass"', [

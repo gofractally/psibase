@@ -26,6 +26,9 @@ import { attachChainPanel } from "./chain-panel.mjs";
 import { profile, record, recordText } from "./provenance.mjs";
 import { safePath, textFile, byteCount } from "./files.mjs";
 function $(id) { return document.getElementById(id); }
+// Offline previews can be framed without common-lib or a dock handshake.
+if (window.top === window)
+    document.querySelector("header .word")?.removeAttribute("hidden");
 const main = document.querySelector("main");
 const select = $("project"), edit = $("source");
 const messageOf = (err) => err instanceof Error ? err.message : String(err);

@@ -16,7 +16,7 @@ const data = async (path, type) =>
   (await readFile(new URL(path, import.meta.url))).toString("base64");
 const module = await data("../home-shell.mjs", "text/javascript");
 const icon = await data(
-  "../examples/tickets/release/appstore/img/icon.svg",
+  "../examples/tickets/appstore/icon.svg",
   "image/svg+xml",
 );
 const stylesheet = await readFile(
@@ -24,10 +24,18 @@ const stylesheet = await readFile(
   "utf8",
 );
 for (const engine of ["chromium", "webkit"]) {
-  const browser = await pw[engine].launch();
+  const browser = await pw[engine].launch({
+    executablePath: engine === "chromium" ? process.env.CHROME : process.env.WEBKIT,
+  });
   try {
     const p = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     p.setDefaultTimeout(5000);
+    // Give the parent a real origin before loading a sandboxed srcdoc.
+    // Fulfill it locally, then run the entire preview disconnected.
+    await p.route("https://pside.test/", route =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><body></body>" }),
+    );
+    await p.goto("https://pside.test/");
     await p.context().setOffline(true);
     const failures = [];
     p.on("pageerror", (e) => failures.push(e.message));

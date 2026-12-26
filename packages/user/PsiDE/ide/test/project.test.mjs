@@ -58,6 +58,10 @@ for (const [kind, language, module] of [
         ];
     for (const path of ["README.md", "AGENTS.md", ...paths])
       assert(p.has(path), path);
+    assert.match(decode(p.get("AGENTS.md")), /Home iframe/);
+    const entry = decode(p.get(read("pside.json").entry));
+    assert.match(entry, /<h1>/);
+    assert.doesNotMatch(entry, /<header>.*(?:Dinner planner|Round tables|Launch checklist)/s);
     if (module) {
       const manifest = read("pside.json");
       assert.equal(manifest.entry, "ui/My7App.tsx");

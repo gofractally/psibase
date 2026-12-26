@@ -4,6 +4,10 @@ Choose **Build**, then **Test UI** above the PsiDE preview. The test starts from
 
 Open this folder in PsiDE and choose Build. Try the checklist, then change the steps in `src/main.tsx` and rebuild. The starter uses React and CSS from the prepared web SDK. It requires no application service.
 
+## Design for Home
+
+Home shows the network, app icon, app name and signed-in Psibase account around the app frame. Start with the current task and its controls. Use a descriptive page heading and keep the document title and App Store artwork. Keep identities that clarify a decision, such as the recipient in a payment review.
+
 ## Make it your own
 
 1. Edit `src/main.tsx`, `src/style.css` and the page title in `index.html`.

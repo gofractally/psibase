@@ -13,11 +13,10 @@ function App() {
   const count = done.filter(Boolean).length;
   return (
     <main>
-      <header>
-        <strong>Launch checklist</strong>
+      <div className="summary">
+        <h1>{count === steps.length ? "Ready to build." : "Your first app"}</h1>
         <span id="progress" aria-live="polite">{count} / {steps.length}</span>
-      </header>
-      <h1>{count === steps.length ? "Ready to build." : "Your first app"}</h1>
+      </div>
       <progress value={count} max={steps.length} aria-label="Completed steps" />
       {steps.map((step, i) => (
         <label key={step}>

@@ -87,6 +87,8 @@ type Controls = Record<"project" | "implementation" | "test-user" | "debug-sourc
 function $<K extends keyof Controls>(id: K): Controls[K];
 function $(id:string):HTMLElement;
 function $(id:string) {return document.getElementById(id)!;}
+// Offline previews can be framed without common-lib or a dock handshake.
+if (window.top === window) document.querySelector("header .word")?.removeAttribute("hidden");
 const main = document.querySelector("main")!;
 const select = $("project"),
   edit = $("source");

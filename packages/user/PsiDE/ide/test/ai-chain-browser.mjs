@@ -27,8 +27,14 @@ try {
   });
   try {
     const p = await browser.newPage({
-      serviceWorkers: "block",
       acceptDownloads: false,
+    });
+    // Playwright's built-in block script reads navigator.serviceWorker in
+    // every frame. That getter throws in the opaque preview. Block registration
+    // without touching the getter or swallowing errors from the app.
+    await p.addInitScript(() => {
+      if (typeof ServiceWorkerContainer !== "undefined")
+        ServiceWorkerContainer.prototype.register = async () => undefined;
     });
     const outside = [];
     await p.route("**/*", (route) => {
@@ -103,7 +109,8 @@ try {
     assert.equal(bob.user, "bob");
     const first = await gui("inspect");
     assert.equal(first.user, "bob");
-    assert.match(first.text, /Signed in as bob/);
+    assert.doesNotMatch(first.text, /Signed in as|Common Good/);
+    assert.match(first.text, /By @alice/);
     assert.deepEqual(first.errors, []);
     assert.doesNotMatch(first.text, /Local preview/);
     const button = first.controls.find((item) => item.label === "Donate");

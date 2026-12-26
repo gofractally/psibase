@@ -18,8 +18,7 @@ main {
   background: #fffdf8;
   box-shadow: 0 1rem 3rem #59370010;
 }
-header { color: #a5442f; font-weight: 650; overflow-wrap: anywhere; }
-h1 { font: 600 clamp(1.8rem, 8vw, 2.45rem)/1.1 Georgia, serif; letter-spacing: -.04em; margin: .45rem 0 1.5rem; }
+h1 { font: 600 clamp(1.8rem, 8vw, 2.45rem)/1.1 Georgia, serif; letter-spacing: -.04em; margin: 0 0 1.5rem; }
 label, output { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
 b { font-size: 1.35rem; }
 input { display: block; width: 100%; margin: 0; height: 2rem; cursor: pointer; }

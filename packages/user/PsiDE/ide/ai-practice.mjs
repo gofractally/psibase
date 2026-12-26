@@ -3,7 +3,7 @@ import { demo, limit, propose, source } from "./ai-core.mjs";
 
 const reply = (message, edits = []) => JSON.stringify({ message, edits });
 const guide =
-  'Offline practice supports three commands. Select a stylesheet and try “Add a keyboard focus ring” or “Set the primary color to #1467de”. For a unique label in One Seat, select src/main.tsx and try Replace "One Seat" with "Workshop Pass".';
+  'Offline practice supports three commands. Select a stylesheet and try “Add a keyboard focus ring” or “Set the primary color to #1467de”. For a unique label in One Seat, select src/main.tsx and try Replace "Print studio" with "Open studio".';
 
 function changeText(files, before, after) {
   if (!before.trim() || !after.trim() || before === after)

@@ -68,9 +68,15 @@ async function run() {
         browser === "webkit" ? process.env.WEBKIT : process.env.CHROME,
     });
     const context = await engine.newContext({
-      serviceWorkers: "block",
       acceptDownloads: false,
       viewport: { width: 1450, height: 990 },
+    });
+    // Playwright's built-in block script reads navigator.serviceWorker in
+    // every frame. That getter throws in the opaque preview. Block registration
+    // without touching the getter or swallowing errors from the app.
+    await context.addInitScript(() => {
+      if (typeof ServiceWorkerContainer !== "undefined")
+        ServiceWorkerContainer.prototype.register = async () => undefined;
     });
     await context.route("**/*", (route) =>
       new URL(route.request().url()).origin === origin &&

@@ -2,6 +2,7 @@
 
 Read `pside.json`, `psibase.json` and `pside.lock` before editing. The Cargo profile binds the service to `give` and its query account to `give+1`. Keep package names and dependency manifests fixed. Changing accounts or dependencies requires an SDK profile update.
 
+- Design for the Home iframe. Home shows the network, app icon, app name and signed-in Psibase account. Start with the task and its controls. Do not repeat these identities in a header, sidebar or badge. Keep recipients, linked external accounts and approval details visible where they matter.
 - Put authoritative rules in `services/give.rs`. Verify the sender, ownership, allowed transitions, token identity, integer quantities and payment effects on the service. Treat the browser, cached data and request parameters as untrusted.
 - Keep public reads bounded and return only public fields. Prepare PQL from `ui/queries` against the generated LiveQuery schema. Dispose of subscriptions on account changes.
 - Send writes through the client plugin. Preserve the token owner's approval flow. Never request, store or embed keys.

@@ -29,15 +29,11 @@ function App() {
 
   return (
     <main>
-      <header>
-        <h1>One Seat</h1>
-        <span>Offline demo</span>
-      </header>
       <article aria-label="Linocut workshop">
         <div className="poster">
           <div>
             <small>Print studio</small>
-            <h2>Linocut<br />workshop</h2>
+            <h1>Linocut<br />workshop</h1>
           </div>
           <Chair />
         </div>
@@ -48,7 +44,7 @@ function App() {
       </article>
       {guests.map((guest) => (
         <section key={guest} aria-label={guest}>
-          <h3><i aria-hidden="true">{guest[0]}</i>{guest}</h3>
+          <h2><i aria-hidden="true">{guest[0]}</i>{guest}</h2>
           {(["reserve", "cancel"] as const).map((action) => (
             <button
               id={action + "-" + guest.toLowerCase()}
@@ -60,6 +56,7 @@ function App() {
           ))}
         </section>
       ))}
+      <p className="demo">Offline demo · Simulated guests</p>
       <p id="notice" role="status">{seat.notice}</p>
     </main>
   );

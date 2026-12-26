@@ -24,6 +24,9 @@ test("SDK guides, signatures and project tools need no model, wallet or network"
   }
   assert.equal(kit.lookup("profile").account, "profiles");
   assert(kit.guide.includes("PQL"));
+  const request = toolPrompt(agentContext(new Map(), "build a club app", kit), []);
+  assert.match(request, /Home iframe[\s\S]*Do not repeat Home's identities/);
+  assert.match(text(tree.get("AGENTS.md")), /Home iframe/);
   const call = (tool, params) => projectTool(tree, { tool, ...params }, kit);
   assert(
     call("rg", { query: "brand.tagline" }).some(

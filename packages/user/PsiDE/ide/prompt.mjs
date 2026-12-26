@@ -4,6 +4,8 @@ export const prompt = `Build a complete React + TypeScript app called One Seat f
 
 Import React hooks from "react", createRoot from "react-dom/client", and "./style.css". Mount on document.getElementById("root"). Use local React state, no dependencies beyond these, no requests, no storage, no wallet, no signing. The starter supplies the project settings, listing, and a test. Do not change the test.
 
+Design for the Home iframe. Home shows the network, app icon, app name and signed-in Psibase account. Start with the workshop and reservation controls. Omit duplicate branding and account headers. Identify the simulated guests clearly.
+
 Model one seat in a linocut workshop, shared between two simulated people. Give each an accessible reserve and cancel button. Keep all four buttons enabled, with IDs reserve-alice, reserve-bob, cancel-alice, cancel-bob. Show the holder in #owner with exactly Available, Alice or Bob. Initially Available. A free seat may be reserved. Any reservation attempt when held must leave the holder unchanged and show exactly Already reserved in #notice. Only the current holder may cancel. A wrong person's cancellation must preserve the holder and show exactly Only the holder can cancel in #notice. Replace stale notices after success. A holder's cancellation makes the seat Available again. Use an aria-live status region. Style for keyboard use, mobile from 320px wide, readable contrast and visible focus. Clearly label it a simulation.
 
 The browser will test Alice taking the seat, Bob being refused twice, Alice cancelling, and Bob taking it. The app must be directly editable after the test.`;

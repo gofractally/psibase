@@ -55,7 +55,8 @@ export const App = () => {
     };
 
     return (
-        <form className="mx-auto grid max-w-3xl grid-cols-6">
+        <form className="grid grid-cols-6">
+            <h1 className="col-span-6 text-xl font-semibold">Edit example</h1>
             <div className="col-span-6 mt-6 grid grid-cols-6">
                 <Label htmlFor="exampleThing" className="col-span-2">
                     Example Thing
