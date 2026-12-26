@@ -8,6 +8,7 @@ mod helpers;
 use helpers::*;
 mod keys;
 mod signer;
+mod status;
 mod types;
 
 use trust::*;
@@ -24,7 +25,7 @@ use bindings::exports::auth_sig::plugin::{
     api::Guest as Api,
     keyvault::Guest as KeyVault,
     partner::Guest as Partner,
-    queries::{AccountStatus, Guest as Queries, KeyInfo, PendingChange, RecoveryRequest},
+    queries::{AccountStatus, Guest as Queries},
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -360,68 +361,35 @@ impl Queries for AuthSig {
 
     fn get_status(account: String) -> Result<Option<AccountStatus>, HostTypes::Error> {
         assert_authorized(FunctionName::get_status)?;
-        Ok(helpers::get_status(&account)?.map(Into::into))
+        Ok(statuses(Asked::Account(&account))?.pop())
     }
 
     fn get_partner_accounts(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::get_partner_accounts, partner_callers())?;
-        Ok(helpers::get_partner_list("accountsByPartner", &partner)?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        statuses(Asked::PartnerOf(&partner))
     }
 
     fn get_partner_requests(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::get_partner_requests, partner_callers())?;
-        Ok(helpers::get_partner_list("requestsForPartner", &partner)?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        statuses(Asked::WaitingOn(&partner))
     }
 }
 
-impl From<types::StatusKey> for KeyInfo {
-    fn from(k: types::StatusKey) -> Self {
-        KeyInfo {
-            key: k.key,
-            verifier: k.verifier,
-            seq: k.seq,
-        }
+/// The records asked for, as auth-sig's own page is handed them: each key
+/// with its checker's 8 bytes and, for showing, the checker account that
+/// holds that code now. The node's list of checkers is read only where
+/// there is a record; where it cannot be read nothing is answered, so that
+/// no key is shown as if no account held its code.
+fn statuses(asked: Asked<'_>) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+    let records = read_records(asked)?;
+    if records.is_empty() {
+        return Ok(Vec::new());
     }
-}
-
-impl From<types::Status> for AccountStatus {
-    fn from(s: types::Status) -> Self {
-        AccountStatus {
-            account: s.account,
-            owner: s.owner.into(),
-            active: s.active.into(),
-            partner: s.partner.filter(|p| !p.is_empty()),
-            pause_seconds: s.pauseSeconds,
-            freeze_seconds: s.freezeSeconds,
-            state: s.state.to_lowercase(),
-            state_since: s.stateSince,
-            state_until: s.stateUntil,
-            pending: s.pending.map(|p| PendingChange {
-                kind: p.kind,
-                owner: p.owner.map(Into::into),
-                partner: p.partner.filter(|p| !p.is_empty()),
-                pause_seconds: p.pauseSeconds,
-                freeze_seconds: p.freezeSeconds,
-                requested: p.requested,
-            }),
-            recovery_requests: s
-                .recoveryRequests
-                .into_iter()
-                .map(|r| RecoveryRequest {
-                    id: r.id,
-                    owner: r.owner.into(),
-                    active: r.active.into(),
-                    time: r.time,
-                })
-                .collect(),
-        }
-    }
+    let checkers = current_checkers()?;
+    Ok(records
+        .into_iter()
+        .map(|record| status::account_status(record, &checkers))
+        .collect())
 }
 
 // THE AUTH PLUGIN CONTRACT (supervisor:roles): what a send that unwinds to

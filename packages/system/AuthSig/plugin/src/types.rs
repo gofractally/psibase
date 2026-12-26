@@ -25,9 +25,20 @@ pub struct Response {
     pub data: AccountDetails,
 }
 
+/// A key alone, with nothing of its checker: what `queries.get-pubkey` reads.
+#[derive(Deserialize, Debug)]
+pub struct PublicKey {
+    pub key: Pem,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ActivePublicKey {
+    pub active: PublicKey,
+}
+
 #[derive(Deserialize, Debug)]
 pub struct OptionalAccountDetails {
-    pub account: Option<AuthRecord>,
+    pub account: Option<ActivePublicKey>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -72,32 +83,22 @@ pub struct AccWithKeyResponse {
 
 // ------------------------------------------------------------------
 // An account's whole record, for auth-sig's own page (`queries.get-status`
-// and the two partner lists).
+// and the two partner lists): the record as plain members, as the one read
+// of it hands it on (`helpers::read_records`). Nothing here is the form of
+// an answer: what the query service's answer looks like is that one
+// function's alone.
 
-/// The chain writes a 64-bit number as a number or as text.
-fn seq_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Seq {
-        Number(u64),
-        Text(String),
-    }
-    match Seq::deserialize(d)? {
-        Seq::Number(n) => Ok(n),
-        Seq::Text(t) => t.parse().map_err(serde::de::Error::custom),
-    }
-}
-
-#[derive(Deserialize, Debug)]
+/// A key as the record holds it. `checker` is the id of the code that
+/// checks the key's signatures: 8 bytes, never an account's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusKey {
     pub key: Pem,
-    pub verifier: String,
-    #[serde(deserialize_with = "seq_value")]
+    pub checker: psibase::CodeId,
     pub seq: u64,
 }
 
 #[allow(non_snake_case)]
-#[derive(Deserialize, Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusPending {
     pub kind: String,
     pub owner: Option<StatusKey>,
@@ -107,7 +108,7 @@ pub struct StatusPending {
     pub requested: String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusRecovery {
     pub id: u32,
     pub owner: StatusKey,
@@ -116,7 +117,7 @@ pub struct StatusRecovery {
 }
 
 #[allow(non_snake_case)]
-#[derive(Deserialize, Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub account: String,
     pub owner: StatusKey,
@@ -129,31 +130,4 @@ pub struct Status {
     pub stateUntil: Option<String>,
     pub pending: Option<StatusPending>,
     pub recoveryRequests: Vec<StatusRecovery>,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct StatusData {
-    pub account: Option<Status>,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct StatusResponse {
-    pub data: StatusData,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct StatusEdge {
-    pub node: Status,
-}
-
-#[allow(non_snake_case)]
-#[derive(Deserialize, Debug)]
-pub struct StatusConnection {
-    pub pageInfo: PageInfo,
-    pub edges: Vec<StatusEdge>,
-}
-
-#[derive(Deserialize, Debug)]
-pub struct StatusListResponse {
-    pub data: std::collections::HashMap<String, StatusConnection>,
 }
