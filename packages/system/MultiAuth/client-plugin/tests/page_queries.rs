@@ -239,3 +239,76 @@ fn the_account_pages_answers_for_the_last_approval_of_such_a_person() {
     host.block(events);
     kept("waiting.names.gone.answer", &host.item(page).answer);
 }
+
+/// A PERSON WHO ALONE APPROVES (gofractally/psibase#3031). In workshop pat approves, ray may propose and sam may
+/// view: one approval is all anything takes there, a change of the record too. In storeroom pat and ray both
+/// approve, and everything takes both. The person is pat. What pat proposes has pat's approval as it is made: in
+/// workshop that is all it takes, and it is pat's to send (`sendable`); in storeroom it is not. The page's save
+/// says which by the row of the proposal it made: the same kind of files, read by that page's tests.
+#[test]
+fn the_account_pages_answers_for_a_person_who_alone_approves() {
+    use std::collections::BTreeSet;
+    let waiting = Prepared::new(WAITING);
+    // (What waits, of every account of the person's, as a set: an answer lists accounts by number, which is not
+    // the alphabet. Each row: its account, who proposed it, who approved it, how many it takes, whether the
+    // person may send it.)
+    let rows = |answer: &[u8]| -> BTreeSet<String> {
+        waiting.read(answer)["data"]["shared"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| {
+                group["waiting"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| {
+                        json!([
+                            group["account"],
+                            row["proposer"],
+                            row["approved"],
+                            row["needed"],
+                            row["sendable"]
+                        ])
+                        .to_string()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let set = |rows: &[serde_json::Value]| -> BTreeSet<String> {
+        rows.iter().map(|row| row.to_string()).collect()
+    };
+    let change = [("auth-multi", "setRecord")];
+    let mut node = Node::default();
+    node.block = 40;
+    node.reader = "pat".to_string();
+    node.set_record("workshop", &[("pat", 3), ("ray", 2), ("sam", 1)], 1, 1);
+    node.set_record("storeroom", &[("pat", 3), ("ray", 3)], 2, 2);
+    // ray proposes a change of workshop's record (31): ray does not approve, so nobody has approved it.
+    node.propose("workshop", "ray", "", &change);
+    let mut host = Host::start_with(node, "pat", false);
+    let page = host.open(waiting.request());
+    host.item(page);
+
+    // pat proposes one there too (32): pat's approval is on it, which is all it takes. ray's is as it was.
+    let (_, events) = host.node.propose("workshop", "pat", "", &change);
+    host.block(events);
+    let item = host.item(page);
+    let in_workshop = [
+        json!(["workshop", "ray", [], 1, false]),
+        json!(["workshop", "pat", ["pat"], 1, true]),
+    ];
+    assert_eq!(rows(&item.answer), set(&in_workshop));
+    kept("waiting.alone.own-proposed.answer", &item.answer);
+
+    // pat proposes a change of storeroom's record (33), which takes ray too: not pat's to send, beside the one
+    // in workshop that still is.
+    let (_, events) = host.node.propose("storeroom", "pat", "", &change);
+    host.block(events);
+    let item = host.item(page);
+    let mut both = in_workshop.to_vec();
+    both.push(json!(["storeroom", "pat", ["pat"], 2, false]));
+    assert_eq!(rows(&item.answer), set(&both));
+    kept("waiting.alone.other-account.answer", &item.answer);
+}

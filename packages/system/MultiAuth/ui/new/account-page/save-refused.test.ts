@@ -40,6 +40,13 @@ const recordOf = (account: string, invited: { account: string; level: string; by
     changed: null,
     yourLevel: "approve",
 });
+/**
+ * What a propose answers of the proposal it made: its number, and whether the person's own send is all it still
+ * takes (here it never is: a change takes two of the three). The record's change is number 12, the invites' 11.
+ */
+type Made = { id: number; sendable: boolean };
+const TAKEN: Made = { id: 12, sendable: false };
+const INVITED: Made = { id: 11, sendable: false };
 /** The hooks of that shared account: every one counted. */
 const hooksOf = (over: Record<string, any> = {}) => ({
     answeredAs: vi.fn(async (_account: string, told: string) => told),
@@ -51,8 +58,8 @@ const hooksOf = (over: Record<string, any> = {}) => ({
     readyOf: vi.fn(async () => []),
     proposal: vi.fn(async () => null),
     record: vi.fn(async (account: string) => recordOf(account)),
-    proposeSetRecord: vi.fn(async (): Promise<number> => 12),
-    proposeInviteMembers: vi.fn(async (): Promise<number> => 11),
+    proposeSetRecord: vi.fn(async (): Promise<Made> => TAKEN),
+    proposeInviteMembers: vi.fn(async (): Promise<Made> => INVITED),
     nameOf: (account: string) => account,
     onWaitingChanged: vi.fn(() => () => {}),
     ...over,
@@ -115,7 +122,7 @@ describe("a save on the People tab of a shared account", () => {
 
     it("that is refused leaves what the person changed on the page, and pressed again it is proposed again", async () => {
         let refuse = true;
-        const hooks = await show(hooksOf({ proposeSetRecord: vi.fn(async () => (refuse ? Promise.reject(refusal()) : 12)) }));
+        const hooks = await show(hooksOf({ proposeSetRecord: vi.fn(async () => (refuse ? Promise.reject(refusal()) : TAKEN)) }));
         await savePublic();
         expect(q('[role="switch"][aria-label="Public"]')!.getAttribute("aria-checked")).toBe("true");
         expect(q<HTMLButtonElement>('[data-do="save"]')!.disabled).toBe(false);
@@ -149,7 +156,7 @@ describe("a save on the People tab that makes two proposals, the second refused 
      */
     const partly = async (over: Record<string, any> = {}) => {
         let refuse = true;
-        const hooks = await show(hooksOf({ proposeSetRecord: vi.fn(async () => (refuse ? Promise.reject(refusal()) : 12)), ...over }));
+        const hooks = await show(hooksOf({ proposeSetRecord: vi.fn(async () => (refuse ? Promise.reject(refusal()) : TAKEN)), ...over }));
         await add("quinn");
         await savePublic();
         return { hooks, taken: () => void (refuse = false) };
@@ -171,7 +178,7 @@ describe("a save on the People tab that makes two proposals, the second refused 
     });
 
     it("shows the people invited where invited people show once the record lists them, and not as people still to be saved", async () => {
-        const invites = vi.fn(async (): Promise<number> => 11);
+        const invites = vi.fn(async (): Promise<Made> => INVITED);
         await partly({ proposeInviteMembers: invites, record: vi.fn(async (account: string) => recordOf(account, invites.mock.calls.length ? [{ account: "quinn", level: "view", by: ME }] : [])) });
         expect(q('[data-invited="quinn"]')).not.toBeNull();
         expect(q('[data-member="quinn"]')).toBeNull();

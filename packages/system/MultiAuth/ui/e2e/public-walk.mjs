@@ -17,6 +17,13 @@
 //   8. it asks nothing while nothing happens: a minute of the page's own clock passes and it reads nothing. (For
 //      these two the sample hooks are served saying that they are a network's, SAMPLE = false, with their watch in
 //      this script's hand and their readings counted: the page watches nothing of a sample.)
+// And of a save on the People tab whose proposal is the person's to send as it is (gofractally/psibase#3031), what
+// only a browser can show:
+//   9. the page opens that proposal and says what it still takes beside "Send now", both IN THE WINDOW at 390x844
+//      under a description many windows long; and the browser's own Back is the People tab: the proposal's address
+//      is one more entry of the window's history, not put in the People tab's place. (The sample hooks are served
+//      saying that they are a network's, that one approval is enough at the account, and that the save's proposal
+//      is number 53, which has its approval.)
 // And, before all of that, of the People tab's field that takes who to add, which is nobody's sign-in:
 //   0. to this engine it says what the library has such a field say (common-lib quiet-field.ts), has no `name`, none
 //      of a password manager's words, and the rule that keeps Safari's own buttons out of it; and it is left as the
@@ -40,6 +47,8 @@
 //     field-stays       the field is not left as what is drawn goes
 //     told-unheard      told that what waits changed, the page reads nothing
 //     timer-back        the Waiting list is read every 5 seconds again, as it was
+//     saved-back        a save where one approval is enough says "Saved as change number N." and stays, as it did
+//     replace-entry     the proposal's address is put in the People tab's place: Back is not the People tab
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -83,6 +92,9 @@ const PLANTS = {
         "window.addEventListener(\"pageshow\", cameBack);",
         "window.addEventListener(\"pageshow\", cameBack);\nsetInterval(() => {\n    const now = tabNow();\n    if (!SAMPLE && config.shared && me && document.visibilityState === \"visible\" && now.tab === \"waiting\" && now.id === undefined && !said) void drawWaiting().catch(() => {});\n}, 5000);",
     ],
+    // (The rule as it was, word for word, before the one that took its place.)
+    "saved-back": ["/main.js", "if (made.sendable && !SAMPLE) {", "if (r.controlNeeded <= 1 && !SAMPLE) return await drawPeople(), say(`Saved as change number ${made.id}.`);\n                        if (made.sendable && !SAMPLE) {"],
+    "replace-entry": ["/main.js", "void (location.hash = at(\"waiting\", made.id));", "void location.replace(at(\"waiting\", made.id));"],
 };
 const plant = process.env.PLANT;
 if (plant && !PLANTS[plant]) throw new Error(`no plant named ${plant}: ${Object.keys(PLANTS).join(", ")}`);
@@ -109,6 +121,16 @@ const WATCHED = [
     ["    onWaitingChanged: (account, fn) => () => {},", "    onWaitingChanged: (account, fn) => {\n        const watch = { account, fn, closed: false };\n        (globalThis.__watches ??= []).push(watch);\n        return () => void (watch.closed = true);\n    },"],
     ["    awaiting: (person) => ok(open(person).filter((p) => p.canStillApprove.includes(person))),", "    awaiting: (person) => ((globalThis.__read = (globalThis.__read ?? 0) + 1), ok(open(person).filter((p) => p.canStillApprove.includes(person)))),"],
 ];
+// THE SAMPLE SAID TO BE A NETWORK'S WHERE THE PERSON'S OWN APPROVAL IS ENOUGH, for the save's step: one approval
+// changes the account, the save's answer is proposal 53 and that the person's own send is all it still takes, and
+// proposal 53 (the person's own, approved by them) has the one approval it takes.
+let alone = false;
+const ALONE = [
+    ["export const SAMPLE = true;", "export const SAMPLE = false;"],
+    ["approvalsNeeded: 2, approvers: 3, public: false, controlNeeded: 2", "approvalsNeeded: 1, approvers: 3, public: false, controlNeeded: 1"],
+    ["proposeSetRecord: (account, record, reason) => ok({ id: 54, sendable: false }),", "proposeSetRecord: (account, record, reason) => ok({ id: 53, sendable: true }),"],
+    ['approved: [{ member: person, when: ago(20 * HOUR) }], canStillApprove: ["bob", "carol"] },', "approved: [{ member: person, when: ago(20 * HOUR) }], canStillApprove: [], approvalsNeeded: 1, complete: true },"],
+];
 const serve = async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== APP) return route.abort();
@@ -128,6 +150,7 @@ const serve = async (route) => {
     if (name === "/hooks.js" && alreadyPublic) swap("approvalsNeeded: 2, approvers: 3, public: false", "approvalsNeeded: 2, approvers: 3, public: true");
     if (name === "/hooks.js" && long) swap('line("carol", "Approve")];', 'line("carol", "Approve"), ...Array.from({ length: 40 }, (_, i) => line(`member${i + 1}`, "View"))];');
     if (name === "/hooks.js" && watched) for (const [from, to] of WATCHED) swap(from, to);
+    if (name === "/hooks.js" && alone) for (const [from, to] of ALONE) swap(from, to);
     return route.fulfill({ contentType: TYPES[path.extname(file)] ?? "text/plain", body });
 };
 
@@ -279,7 +302,7 @@ const held = () =>
             return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), uncovered: Boolean(on && (on === e || e.contains(on))) };
         };
         const bar = document.querySelector("nav.sa-tabs");
-        return { window: [window.innerWidth, window.innerHeight], page: document.documentElement.scrollHeight, scrolled: Math.round(window.scrollY), approve: box(".decide [data-do=approve]"), reject: box(".decide [data-do=reject]"), caution: box(".decide [data-caution]"), anyCaution: box("[data-caution]"), tabs: bar && getComputedStyle(bar).display !== "none" ? Math.round(bar.getBoundingClientRect().top) : null, wide: document.documentElement.scrollWidth - window.innerWidth };
+        return { window: [window.innerWidth, window.innerHeight], page: document.documentElement.scrollHeight, scrolled: Math.round(window.scrollY), approve: box(".decide [data-do=approve]"), reject: box(".decide [data-do=reject]"), send: box(".decide [data-do=send]"), said: box(".decide #said"), caution: box(".decide [data-caution]"), anyCaution: box("[data-caution]"), tabs: bar && getComputedStyle(bar).display !== "none" ? Math.round(bar.getBoundingClientRect().top) : null, wide: document.documentElement.scrollWidth - window.innerWidth };
     });
 const inWindow = (m, what) => {
     const b = m[what], floor = m.tabs ?? m.window[1];
@@ -311,6 +334,40 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     });
     long = false;
 }
+// A SAVE WHOSE PROPOSAL IS THE PERSON'S TO SEND AS IT IS: nothing took effect yet, and the page takes the person to
+// where it does. (Pressed as a person would: the switch, Save, the confirmation.)
+alone = true;
+long = true;
+await step('a save whose proposal is the person\'s to send as it is opens that proposal: what it still takes is said beside "Send now", both in the window (390x844); "Saved" is said nowhere; and Back is the People tab', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("people", toggle);
+    await page.click(toggle);
+    await page.click('[data-do="save"]');
+    await page.waitForSelector("[data-preview]");
+    await page.click('[data-do="save"]');
+    // (What the page says of the save, wherever it says it.)
+    await page.waitForSelector("#said", { timeout: 15000 });
+    const hash = new URL(page.url()).hash;
+    check(hash === "#/acme-treasury/waiting/53", `after the save the address is ${hash}, and the page says: ${await text("#said")}`);
+    await page.waitForSelector(".decide [data-do=send]", { timeout: 15000 });
+    const said = await text(".decide #said");
+    check(said === "Proposed as number 53. It takes effect when you press Send now.", `beside the proposal's controls: ${said}`);
+    check((await text(".decide [data-do=send]")) === "Send now", `the control says "${await text(".decide [data-do=send]")}"`);
+    const m = await held();
+    check(m.page > 2 * m.window[1], `the page is ${m.page} high in a window of ${m.window[1]}: not long enough to say anything`);
+    for (const what of ["said", "send"]) inWindow(m, what);
+    check(m.said.bottom <= m.send.top, `what it still takes ends at y ${m.said.bottom}, "Send now" begins at ${m.send.top}`);
+    const all = (await page.locator("#page").innerText()).replace(/\s+/g, " ");
+    check(!/saved/i.test(all), `the page says "saved": …${all.slice(Math.max(0, all.search(/saved/i) - 60), all.search(/saved/i) + 40)}…`);
+    await page.screenshot({ path: path.join(SHOTS, "save-opens-proposal.png") }).catch(() => {});
+    // THE BROWSER'S OWN BACK.
+    await page.goBack();
+    check(page.url().startsWith(`${APP}/`) && new URL(page.url()).hash === "#/acme-treasury/people", `Back went to ${page.url()}`);
+    await page.waitForSelector(`#tab[data-tab="people"] ${toggle}`, { timeout: 15000 });
+    check((await page.locator(toggle).getAttribute("aria-checked")) === "false", "back on the People tab, what was changed is still on it as not saved");
+});
+alone = false;
+long = false;
 // THE WAITING LIST CHANGES BY WHAT THE ACCOUNT'S OTHER PEOPLE DO: its hooks tell the page, and no clock reads.
 watched = true;
 await page.setViewportSize({ width: 1100, height: 1000 });

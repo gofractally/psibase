@@ -530,14 +530,15 @@ const drawPeople = async () => {
                         // the form can be pressed or typed in meanwhile. However long that takes, nothing else is said.
                         for (const control of document.querySelectorAll("#tab button, #tab input")) control.disabled = true;
                         event.currentTarget.textContent = "Saving…";
-                        let id;
+                        // (The proposal made last: its number, and whether the person's own send is all it still takes.)
+                        let made;
                         try {
-                            if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
-                            if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
+                            if (edit.added.length) made = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
+                            if (recordChanged) made = await hooks.proposeSetRecord(who, next, "");
                         } catch (e) {
                             // REFUSED: said, and nothing more is sent. What the person changed stays on the page as it
                             // is (drawn again, its controls back), to be saved again.
-                            if (id === undefined) {
+                            if (made === undefined) {
                                 await drawPeople();
                                 return sayNot("Not saved", e);
                             }
@@ -547,11 +548,24 @@ const drawPeople = async () => {
                             // record, where they show as invited once it lists them.
                             edit.added = [];
                             await drawPeople();
-                            return say(`Proposed as number ${id}: the people invited. The other changes were not saved: ${why(e)}`, true, "refused");
+                            return say(`Proposed as number ${made.id}: the people invited. The other changes were not saved: ${why(e)}`, true, "refused");
                         }
                         peopleEdit = undefined;
+                        // A SAVE PROPOSES, AND NOTHING TAKES EFFECT BEFORE ITS PROPOSAL IS SENT: "Saved" is said of
+                        // none. What it still takes is the hooks' word of that proposal (`sendable`, from the answer
+                        // of what waits that showed it), not a count of the record drawn here.
+                        const proposed = `Proposed as number ${made.id}. It takes effect when`;
+                        // THE PERSON'S OWN SEND IS ALL IT STILL TAKES: the page opens that proposal, where "Send now"
+                        // is, and says so there. Its address is one more entry of the window's history: Back is this
+                        // tab. (Only from this tab, where the person pressed: not from wherever they went meanwhile.
+                        // There it is said where they are.)
+                        if (made.sendable && !SAMPLE) {
+                            const words = `${proposed} you press Send now.`;
+                            if (asked !== me || who !== subject() || tabNow().tab !== "people") return say(words);
+                            return (sayNext = words), void (location.hash = at("waiting", made.id));
+                        }
                         await drawPeople();
-                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : r.controlNeeded > 1 ? `Proposed as number ${id}. It takes effect when ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} have approved it: see Waiting.` : `Saved as change number ${id}.`);
+                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${made.id}.` : `${proposed} ${r.controlNeeded >= r.approvers ? "all approvers have" : `${r.controlNeeded} of ${r.approvers} approvers ${r.controlNeeded === 1 ? "has" : "have"}`} approved it: see Waiting.`);
                     },
                 }),
             ),

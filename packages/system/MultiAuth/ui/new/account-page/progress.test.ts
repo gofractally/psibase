@@ -133,7 +133,7 @@ const PRESSES: { name: string; open: any[]; hash: string; press: string[]; of: s
     { name: "Withdraw", open: [proposal({ proposer: ME, canStillApprove: ["pia"] })], hash: `#/${ACCOUNT}/waiting/7`, press: ['[data-do="withdraw"]'], of: OF_PROPOSAL, hook: "withdraw", words: "Withdrawing…", answers: undefined, says: "Withdrawn.", leads: LIST },
     { name: "Withdraw, of a proposal that has its approvals", open: [proposal({ proposer: ME, canStillApprove: [], approvals: 3, complete: true })], hash: `#/${ACCOUNT}/waiting/7`, press: ['[data-do="withdraw"]'], of: OF_PROPOSAL, hook: "withdraw", words: "Withdrawing…", answers: undefined, says: "Withdrawn.", leads: LIST },
     { name: "Send now", open: [proposal({ canStillApprove: [], approvals: 3, complete: true })], hash: `#/${ACCOUNT}/waiting/7`, press: ['[data-do="send"]'], of: OF_PROPOSAL, hook: "sendPreApproved", words: "Sending…", answers: { sent: true }, says: "Sent." },
-    { name: "the People tab's save", open: [], hash: `#/${ACCOUNT}/people`, press: ['[role="switch"][aria-label="Public"]', '[data-do="save"]', '[data-do="save"]'], of: OF_FORM, hook: "proposeSetRecord", words: "Saving…", answers: 12, says: "Proposed as number 12. It takes effect when all approvers have approved it: see Waiting." },
+    { name: "the People tab's save", open: [], hash: `#/${ACCOUNT}/people`, press: ['[role="switch"][aria-label="Public"]', '[data-do="save"]', '[data-do="save"]'], of: OF_FORM, hook: "proposeSetRecord", words: "Saving…", answers: { id: 12, sendable: false }, says: "Proposed as number 12. It takes effect when all approvers have approved it: see Waiting." },
 ];
 
 beforeAll(async () => {

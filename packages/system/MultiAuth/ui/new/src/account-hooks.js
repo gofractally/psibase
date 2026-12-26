@@ -242,10 +242,16 @@ const shown = (seen) =>
  * apart from that; the service takes none of these commands from anybody but the account's people.)
  */
 const gone = (id) => (rows) => (rowOf(rows, id) ? undefined : true);
-/** The number of the proposal the person just made in `account`: the highest of theirs there that is not among `before`. */
+/**
+ * The proposal the person just made in `account`: the one of theirs there with the highest number that is not among
+ * `before`. Its number, and whether the person's own send is all it still takes (`sendable`: it has the approvals
+ * it takes, and they may send): the word of this same answer about this same row. Nothing is read for it.
+ */
 const proposedIn = (account, before) => (rows) => {
-    const made = rows.filter((row) => row.account === account && row.proposer === person && !before.has(Number(row.id))).map((row) => Number(row.id));
-    return made.length ? Math.max(...made) : undefined;
+    const made = rows.filter((row) => row.account === account && row.proposer === person && !before.has(Number(row.id)));
+    if (!made.length) return undefined;
+    const row = made.reduce((last, one) => (Number(one.id) > Number(last.id) ? one : last));
+    return { id: Number(row.id), sendable: Boolean(row.sendable) };
 };
 
 /** @type {import("/hooks.js").Hooks} */

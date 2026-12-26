@@ -10,9 +10,16 @@
 //   waiting.own-approved.answer        ALICE approved 31: it has its approvals
 //   waiting.gone.answer                31 was sent: nothing waits in larimerllc
 //   waiting.other-proposed.answer      bob proposed 32 there
-//   waiting.own-proposed.answer        ALICE proposed 33 there
+//   waiting.own-proposed.answer        ALICE proposed 33 there: with her approval it has one of the two it takes
 //   waiting.own-rejected.answer        ALICE rejected 32: it stays open
 //   waiting.own-approved-short.answer  bob proposed 34, a change of control (3 of 3), and ALICE approved it: not enough
+//
+// and as pat is given them, who approves alone in workshop (ray may propose there) and with ray in storeroom:
+//
+//   waiting.alone.own-proposed.answer   ray's 31 waits in workshop, approved by nobody; PAT proposed 32 there, which
+//                                       has all it takes: pat's to send
+//   waiting.alone.other-account.answer  and PAT proposed 33 in storeroom, which takes ray too: not pat's to send,
+//                                       beside 32 that still is
 //
 // Held here, for approve, reject, withdraw, the two sends and the two proposals:
 //   - THE SEND FIRST, one call. Refused, the command fails at once with the refusal as it came, and nothing is watched.
@@ -25,6 +32,8 @@
 //     person comes back to the page (shown again, its window focused, shown from the browser's cache), and by nothing
 //     else. Where they do arrive it asks nothing anew.
 //   - Done, it leaves nothing behind at the plugin, and no longer hears the person come back.
+//   - A PROPOSAL'S COMMAND ANSWERS, of the proposal it made, its number and whether it is the person's to send as it
+//     is (gofractally/psibase#3031): the word of that same answer about that same row, and nothing is read for it.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import fs from "node:fs";
 import path from "node:path";
@@ -52,6 +61,8 @@ let reads: string[] = [];
 let refusal: Error | undefined;
 /** The person's open proposals as a read lists them (`proposed_by`). */
 let proposedBy: any[] = [];
+/** Who the plugin says is signed in, to whoever asks from now on. */
+let signedIn = ME;
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../src/fixtures", `${name}.bin`)));
 /** The plugin answers the newest query with the bytes it wrote as `name`. */
@@ -104,7 +115,7 @@ beforeEach(async () => {
     calls = [];
     refusal = undefined;
     proposedBy = [];
-    const state = { status: "live", user: ME, reason: "" };
+    signedIn = ME;
     world.plugin = {
         live: (query, onItem, onEnd) => {
             const one = { query, onItem, onEnd, ended: false, ends: 0 };
@@ -113,7 +124,7 @@ beforeEach(async () => {
         },
         onState: (handler) => {
             stateHandlers.add(handler);
-            handler(state);
+            handler({ status: "live", user: signedIn, reason: "" });
             return () => void stateHandlers.delete(handler);
         },
         onSession: (handler) => {
@@ -166,7 +177,7 @@ const COMMANDS: { name: string; send: () => Promise<unknown>; call: [string, unk
         call: ["proposeSetRecord", [ACCOUNT, [{ account: "alice", level: "approve", label: "" }], 2, 3, false, 604800, ""]],
         not: ["waiting.answer", "waiting.gone.answer", "waiting.other-proposed.answer"],
         done: "waiting.own-proposed.answer",
-        answers: 33,
+        answers: { id: 33, sendable: false },
     },
     {
         name: "people invited, proposed",
@@ -174,7 +185,7 @@ const COMMANDS: { name: string; send: () => Promise<unknown>; call: [string, unk
         call: ["proposeInviteMembers", [ACCOUNT, [{ account: "erin", level: "view" }], ""]],
         not: ["waiting.answer", "waiting.gone.answer", "waiting.other-proposed.answer"],
         done: "waiting.own-proposed.answer",
-        answers: 33,
+        answers: { id: 33, sendable: false },
     },
 ];
 
@@ -368,5 +379,40 @@ describe("a command of a shared account's page is done when what waits shows wha
         await settle();
         answer("waiting.own-proposed.answer");
         expect(await became(command)).toBe("waiting");
+    });
+});
+
+// WHETHER WHAT WAS PROPOSED IS THE PERSON'S TO SEND AS IT IS (the row's `sendable`: it has the approvals it takes, and
+// the person may send). The page's save says what the proposal still takes by it. It is the word of the answer that
+// showed the proposal, about that proposal's own row: not of another row of that answer, and nothing is read for it.
+describe("what a proposal's command answers of the proposal it made (as pat, who approves alone in workshop)", () => {
+    beforeEach(async () => {
+        signedIn = "pat";
+        await hooks.awaiting("pat");
+        reads = [];
+    });
+
+    it("ITS NUMBER, AND THAT IT IS THE PERSON'S TO SEND where their own approval is all it takes: beside somebody else's that waits there and is not", async () => {
+        const command = hooks.proposeSetRecord("workshop", NEXT, "");
+        await settle();
+        answer("waiting.alone.own-proposed.answer");
+        expect(await became(command)).toStrictEqual({ answered: { id: 32, sendable: true } });
+    });
+
+    it("AND THAT IT IS NOT where it takes somebody else's approval too: beside a proposal of theirs in another account that is", async () => {
+        proposedBy = [held({ id: "32", account: "workshop", proposer: "pat" })];
+        const command = hooks.proposeSetRecord("storeroom", NEXT, "");
+        await settle();
+        answer("waiting.alone.other-account.answer");
+        expect(await became(command)).toStrictEqual({ answered: { id: 33, sendable: false } });
+    });
+
+    it("NOTHING IS READ FOR IT: what the person had open is read before the send, and nothing after it", async () => {
+        const command = hooks.proposeSetRecord("workshop", NEXT, "");
+        await settle();
+        expect([calls.map((call) => call.method), reads]).toEqual([["proposeSetRecord"], ["proposed_by"]]);
+        answer("waiting.alone.own-proposed.answer");
+        await became(command);
+        expect(reads).toEqual(["proposed_by"]);
     });
 });
