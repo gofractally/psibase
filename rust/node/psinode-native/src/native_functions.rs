@@ -667,6 +667,9 @@ fn verify_write_constrained(
         verify_scheduled_snapshot_row(key, value)
     } else if table == nt::INDEX_CONFIG_TABLE {
         verify_index_config_row(key, value)
+    } else if table == nt::CLAIM_GAS_TABLE {
+        let block = tc.block_context.current.borrow().header.blockNum;
+        verify_claim_gas_put(key, value, existing, block)
     } else {
         debug_assert!(!service_written_native_table(table));
         Err(Error::caused(
@@ -691,6 +694,74 @@ pub const CODE_ID_ROW_FORMAT: &str = "CodeIdRow has invalid format";
 pub const CODE_ID_ROW_KEY: &str = "CodeIdRow has incorrect key";
 pub const CODE_ID_ROW_ID: &str = "CodeIdRow has incorrect codeId";
 
+/// The texts of a put of the claim gas record's row (native table 32,
+/// doc/consensus/claims-build.md, 4.2) for its form and its key, and of
+/// its removal. The texts of the record's own rule are the library's
+/// (`psibase::claim_gas::NotWritten`).
+pub const CLAIM_GAS_ROW_FORMAT: &str = "ClaimGasRow has invalid format";
+pub const CLAIM_GAS_ROW_KEY: &str = "ClaimGasRow has incorrect key";
+pub const CLAIM_GAS_ROW_REMOVED: &str = "the claim gas record is not removed";
+
+/// The row of the claim gas record that `value` under `key` is: its bytes
+/// exactly a packing of the row (G1), its key the table's one key (G2).
+fn verify_claim_gas_row(key: &[u8], value: &[u8]) -> Result<nt::ClaimGasRow> {
+    check_as(
+        strict::<nt::ClaimGasRow>(value),
+        Cause::Argument,
+        CLAIM_GAS_ROW_FORMAT,
+    )?;
+    let row: nt::ClaimGasRow = psio::from_pssz_trusted(value);
+    check_as(
+        key == psio::to_key(&nt::claim_gas_key()).as_slice(),
+        Cause::Argument,
+        CLAIM_GAS_ROW_KEY,
+    )?;
+    Ok(row)
+}
+
+/// The record a chain is held to whose row of the claim gas record is
+/// `row`: the default record where it has none.
+fn claim_gas_record_of(row: Option<&[u8]>) -> Result<psibase::claim_gas::Record> {
+    match row {
+        None => Ok(psibase::claim_gas::DEFAULT_RECORD),
+        Some(bytes) => psio::from_pssz::<nt::ClaimGasRow>(bytes)
+            .map(|row| row.record())
+            .map_err(|e| Error::msg(format!("row does not decode: {e}"))),
+    }
+}
+
+/// A service's put of the row of the claim gas record
+/// (doc/consensus/claims-build.md, 4.2), in the block with the number
+/// `block`, where `existing` is the row under `key` before the put. In
+/// this order: the row's form (G1) and its key (G2); then the record's own
+/// rule, which is the library's (`psibase::claim_gas::written`, G3 to G5):
+/// a put that keeps the pair in force keeps the whole record, and one
+/// that changes the pair is made no sooner than 1,048,576 blocks after
+/// the last change and is the record changed in this block. No value of
+/// the limit or the setup is refused. A refusal fails the put and its
+/// transaction.
+pub fn verify_claim_gas_put(
+    key: &[u8],
+    value: &[u8],
+    existing: Option<&[u8]>,
+    block: psibase::BlockNum,
+) -> Result<()> {
+    let row = verify_claim_gas_row(key, value)?;
+    // (the key is the table's one key: `existing` is the record's row)
+    let before = claim_gas_record_of(existing)?;
+    psibase::claim_gas::written(&before, &row.record(), block)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
+/// The claim gas record of the state `database` reads: the row of native
+/// table 32, or the default record where the chain never wrote one. A row
+/// that is not a row of the table is an error: no put and no delta leaves
+/// one.
+pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Record> {
+    let row = database.kv_get_raw(nt::ClaimGasRow::DB, &psio::to_key(&nt::claim_gas_key()))?;
+    claim_gas_record_of(row.as_deref())
+}
+
 /// A row of `native` in a state delta or a delta set a joiner applies
 /// (`value`: the row as it is after the record; `None`: a removal). It is
 /// held to what a write in a block gets ([`verify_write_constrained`]),
@@ -708,6 +779,10 @@ pub const CODE_ID_ROW_ID: &str = "CodeIdRow has incorrect codeId";
 /// node holds from a block or a delta states the size of its code. Code
 /// is not admitted or compiled here: a node that joined admits a code
 /// when it first runs it, as a node that was started on a snapshot does.
+/// The row of the claim gas record (32), which a service writes, is held
+/// to its form and its key and is never removed; that the record changed
+/// by its rule needs the row before and the block, and is held by the
+/// nodes that ran the blocks.
 ///
 /// The refusal is `state delta: native table N: ` and the write check's
 /// own text.
@@ -721,7 +796,7 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     let checked = (|| {
         let Some(value) = value else {
             return check_as(
-                service_written_native_table(table)
+                (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
                     || table == nt::DELTA_COMMIT_TABLE
                     || table == nt::DELTA_ATTEST_TABLE,
                 Cause::Argument,
@@ -814,6 +889,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 CODE_ID_ROW_KEY,
             )?;
             check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
+        } else if table == nt::CLAIM_GAS_TABLE {
+            verify_claim_gas_row(key, value).map(|_| ())
         } else {
             Err(Error::caused(
                 Cause::Argument,
@@ -1109,6 +1186,8 @@ fn verify_write_session(
 /// node's alone (the rows of the commits to delta sets, 25 and 26, the
 /// record of recent blocks, 30, and the binding of code ids, 31) or is not
 /// a table of this database: a service neither puts nor removes there.
+/// The one row of the claim gas record (32) is put by a service and
+/// removed by nobody ([`verify_remove_constrained`]).
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE
@@ -1119,6 +1198,7 @@ fn service_written_native_table(table: nt::NativeTable) -> bool {
         || table == nt::NOTIFY_TABLE
         || table == nt::SCHEDULED_SNAPSHOT_TABLE
         || table == nt::INDEX_CONFIG_TABLE
+        || table == nt::CLAIM_GAS_TABLE
 }
 
 /// `verifyRemoveConstrained`: the removal of a row of `native` (of a key
@@ -1138,6 +1218,13 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         service_written_native_table(table),
         Cause::Argument,
         "Unrecognized key in nativeConstrained",
+    )?;
+    // A chain that has set its pair does not fall back to the default
+    // record (doc/consensus/claims-build.md, 4.2).
+    check_as(
+        table != nt::CLAIM_GAS_TABLE,
+        Cause::Argument,
+        CLAIM_GAS_ROW_REMOVED,
     )?;
     if table == nt::CODE_TABLE {
         verify_remove_code_row(tc, value)?;

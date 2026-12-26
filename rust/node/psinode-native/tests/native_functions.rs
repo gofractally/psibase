@@ -2521,6 +2521,589 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ── The claim gas record: native table 32 ──────────────────────────────────
+//
+// doc/consensus/claims-build.md, 4.2. The chain's limit for the proofs of
+// one transaction and its charge for making one verify code ready, the
+// pair that was in force before, and the block that changed it: one row,
+// which a privileged service writes and the node holds to the record's
+// rule (G1 to G5), and which is never removed.
+
+/// The key of the record's row.
+fn claim_gas_key() -> Vec<u8> {
+    psio::to_key(&psibase::claim_gas_key())
+}
+
+/// The row of a record.
+fn claim_gas_row(record: &psibase::claim_gas::Record) -> Vec<u8> {
+    psio::to_pssz(&psibase::ClaimGasRow::of_record(record))
+}
+
+/// The row the chain holds, if it has one.
+fn claim_gas_stored(chain: &Chain) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, &claim_gas_key())
+        .unwrap()
+}
+
+/// The record the node reads from the chain's state.
+fn claim_gas_read(chain: &Chain) -> Result<psibase::claim_gas::Record, String> {
+    psinode_native::native_functions::claim_gas_record(&chain.block().db).map_err(|e| e.what())
+}
+
+/// The number of the block the next run is in.
+fn next_block(chain: &Chain) -> u32 {
+    chain.block().current.borrow().header.blockNum
+}
+
+/// The privileged service puts the row of the record `make` gives for the
+/// number of the block the put is in: what the run ended with.
+fn put_claim_gas(
+    chain: &mut Chain,
+    make: impl Fn(u32) -> psibase::claim_gas::Record,
+) -> Option<String> {
+    let block = next_block(chain);
+    let value = claim_gas_row(&make(block));
+    chain.run(native_put(&claim_gas_key(), &value)).error_text()
+}
+
+/// A chain whose conformance service is privileged and has changed the
+/// pair once, and the record since.
+fn chain_with_a_changed_pair(name: &str) -> (Chain, psibase::claim_gas::Record) {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let error = put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, to));
+    assert_eq!(error, None, "the first change");
+    assert_eq!(claim_gas_stored(&chain), Some(claim_gas_row(&record)));
+    (chain, record)
+}
+
+const CLAIM_GAS_FORMAT: &str = "ClaimGasRow has invalid format";
+const CLAIM_GAS_KEY: &str = "ClaimGasRow has incorrect key";
+const CLAIM_GAS_WITHOUT_PAIR: &str = "ClaimGasRow changes its record without its pair";
+const CLAIM_GAS_TOO_SOON: &str = "the claim gas pair changed less than 1,048,576 blocks ago";
+const CLAIM_GAS_NOT_RECORDED: &str = "ClaimGasRow does not record its change";
+const CLAIM_GAS_REMOVED: &str = "the claim gas record is not removed";
+
+/// A chain that never wrote the row is held to the default record: the
+/// pair a chain boots with as both pairs, never changed.
+#[test]
+fn a_chain_with_no_claim_gas_row_is_held_to_the_default_record() {
+    use psibase::claim_gas::{in_force, DEFAULT_PAIR, DEFAULT_RECORD};
+    let chain = Chain::new("claim-gas-default");
+    assert_eq!(
+        claim_gas_stored(&chain),
+        None,
+        "the first block writes no row"
+    );
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+    // (whatever block a transaction names, and where it names none)
+    let record = claim_gas_read(&chain).unwrap();
+    assert_eq!(in_force(&record, Some(2)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, None), DEFAULT_PAIR);
+}
+
+/// A privileged service changes the pair by putting the record changed in
+/// the block of its put. The node reads the new record from the state
+/// after; a transaction that names a block before the change is held to
+/// the pair before it. The row is counted for storage as any row a service
+/// writes.
+#[test]
+fn a_service_changes_the_claim_gas_pair_by_writing_its_record() {
+    use psibase::claim_gas::{changed, in_force, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-change");
+    chain.set_privileged(true);
+    let none = psibase::StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let value = claim_gas_row(&record);
+    assert_eq!((key.as_slice(), value.len()), (&[0u8, 32, 0][..], 36));
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(value.clone()));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveAdded: psibase::storage_cost(3, 36),
+            ..none.clone()
+        },
+        "counted by its key and its value"
+    );
+    assert_eq!(in_force(&record, Some(block - 1)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, Some(block)), to);
+    assert_eq!(in_force(&record, None), to);
+    // The same record again, a block later: taken, and nothing changes.
+    assert_eq!(next_block(&chain), block + 1);
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage, none);
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // A service without the privilege opens no write handle to `native`:
+    // the record is as it was.
+    chain.set_privileged(false);
+    assert!(chain.run(native_put(&key, &value)).error_text().is_some());
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+}
+
+/// G1: the value is exactly a packing of the row, and that is looked at
+/// before the key.
+#[test]
+fn a_claim_gas_row_of_another_form_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-form");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    type Spoil = fn(Vec<u8>) -> Vec<u8>;
+    let forms: [(&str, Spoil); 4] = [
+        ("one byte short", |row: Vec<u8>| row[..35].to_vec()),
+        ("one byte more", |mut row: Vec<u8>| {
+            row.push(0);
+            row
+        }),
+        ("no bytes", |_: Vec<u8>| Vec::new()),
+        ("other bytes", |_: Vec<u8>| b"junk".to_vec()),
+    ];
+    for (name, spoil) in forms {
+        let value = spoil(row(&chain));
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    let mut other_key = key.clone();
+    other_key.push(0);
+    let short = row(&chain)[..35].to_vec();
+    let error = chain.run(native_put(&other_key, &short)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "before the key");
+    // The row whole is taken: only its bytes were at fault.
+    let whole = row(&chain);
+    assert_eq!(chain.run(native_put(&key, &whole)).error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(whole));
+}
+
+/// G2: the key is the table's one key.
+#[test]
+fn a_claim_gas_row_under_another_key_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-key");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    for (name, key) in [
+        ("index 1", vec![0u8, 32, 1]),
+        ("a byte after the index", vec![0, 32, 0, 0]),
+        ("the table alone", vec![0, 32]),
+    ] {
+        let value = row(&chain);
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_KEY), "{name}");
+        let there = chain
+            .block()
+            .db
+            .kv_get_raw(psibase::DbId::Native, &key)
+            .unwrap();
+        assert_eq!(there, None, "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The same row under the table's key is taken.
+    let value = row(&chain);
+    assert_eq!(
+        chain.run(native_put(&claim_gas_key(), &value)).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), Some(value));
+}
+
+/// G3: a put that keeps the pair in force keeps the whole record. FAULT:
+/// a row that makes the previous pair equal to the pair reads as a record
+/// that never changed, and could then change again at once; a row that
+/// moves the change block moves which pair a transaction is held to.
+#[test]
+fn the_claim_gas_record_does_not_change_without_its_pair() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_RECORD};
+    // No row: the default pair is in force.
+    let mut chain = Chain::new("claim-gas-without-pair-none");
+    chain.set_privileged(true);
+    let other = Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the default pair with a change block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("the default pair with another previous pair", &|_: u32| {
+            Record {
+                previous: other,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("both", &|block: u32| Record {
+            previous: other,
+            change_block: block,
+            ..DEFAULT_RECORD
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The default record as it is, is taken: the chain then has the row.
+    assert_eq!(put_claim_gas(&mut chain, |_| DEFAULT_RECORD), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&DEFAULT_RECORD))
+    );
+
+    // A row: the pair changed once.
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-without-pair");
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the change block moved to this block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..record
+            }
+        }),
+        ("the previous pair made equal to the pair", &|_: u32| {
+            Record {
+                previous: record.current,
+                ..record
+            }
+        }),
+        (
+            "the record of a chain that never changed, with this pair",
+            &|_: u32| Record {
+                previous: record.current,
+                change_block: 0,
+                ..record
+            },
+        ),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+}
+
+/// G4: the pair changes once in 1,048,576 blocks, whatever it changes to.
+/// Each put here is the record changed in the block of its put: only the
+/// time is wrong. FAULT: a second change while transactions can still name
+/// a block under the pair before the first would leave them held to a pair
+/// their signers never read.
+#[test]
+fn the_claim_gas_pair_does_not_change_again_within_its_reach() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-too-soon");
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    for (name, to) in [
+        ("another pair", other),
+        ("back to the pair before", record.previous),
+        (
+            "another setup alone",
+            Pair {
+                setup: 70_000,
+                ..record.current
+            },
+        ),
+    ] {
+        let error = put_claim_gas(&mut chain, |block| changed(&record, block, to));
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+
+    // Twice in one block: the second put finds the record the first left.
+    // The run fails, and the first change with it.
+    let mut chain = Chain::new("claim-gas-twice");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let first = changed(&DEFAULT_RECORD, block, other);
+    let second = changed(
+        &first,
+        block,
+        Pair {
+            limit: 4_000_000_000,
+            setup: 60_000,
+        },
+    );
+    let (first, second) = (claim_gas_row(&first), claim_gas_row(&second));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &second, 0)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    assert_eq!(claim_gas_stored(&chain), None);
+    // The first change put twice in one run is one change.
+    let first = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &first, 0)]))
+        .error_text();
+    assert_eq!(error, None);
+    assert_eq!(claim_gas_stored(&chain), Some(first));
+}
+
+/// G5: a put that changes the pair is the record changed in the block of
+/// the put: the pair that was in force as its previous pair, that block as
+/// its change block. FAULT: a change block in the past holds transactions
+/// already signed under the old pair to the new one; one in the future
+/// holds every transaction to the previous pair the row names.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_recorded_in_its_row() {
+    use psibase::claim_gas::{changed, Pair, Record, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-recorded");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let change = |block: u32| changed(&DEFAULT_RECORD, block, to);
+    let cases: [(&str, &dyn Fn(u32) -> Record); 5] = [
+        ("recorded one block back", &|block: u32| Record {
+            change_block: block - 1,
+            ..change(block)
+        }),
+        ("recorded one block on", &|block: u32| Record {
+            change_block: block + 1,
+            ..change(block)
+        }),
+        ("recorded in block 0", &|block: u32| Record {
+            change_block: 0,
+            ..change(block)
+        }),
+        ("another previous pair", &|block: u32| Record {
+            previous: Pair { limit: 1, setup: 1 },
+            ..change(block)
+        }),
+        ("the new pair as its own previous pair", &|block: u32| {
+            Record {
+                previous: to,
+                ..change(block)
+            }
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The record changed in the block of the put is taken.
+    let block = next_block(&chain);
+    assert_eq!(put_claim_gas(&mut chain, &change), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&change(block)))
+    );
+}
+
+/// A put whose condition does not hold writes nothing, and its row is held
+/// to the rule all the same, as every row of `native` a service writes.
+#[test]
+fn a_put_of_the_claim_gas_row_is_checked_whether_or_not_its_condition_holds() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    let key = claim_gas_key();
+    // A row is there, and the condition is "where there is none" (1).
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-condition");
+    let stored = claim_gas_row(&record);
+    let soon = claim_gas_row(&changed(&record, next_block(&chain), other));
+    let error = chain.run(native_puts(&[(&key, &soon, 1)])).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 1)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    // No row is there, and the condition is "where there is one" (2).
+    let mut chain = Chain::new("claim-gas-condition-none");
+    chain.set_privileged(true);
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    let unrecorded = claim_gas_row(&changed(&DEFAULT_RECORD, 0, other));
+    let error = chain
+        .run(native_puts(&[(&key, &unrecorded, 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED));
+    // A row the rule takes, under that condition: no error, and no row.
+    let taken = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    assert_eq!(
+        chain.run(native_puts(&[(&key, &taken, 2)])).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), None);
+}
+
+/// The row is never removed, by its key or in a range: a chain that has
+/// set a pair does not fall back to the default record.
+#[test]
+fn the_claim_gas_record_is_not_removed() {
+    use psibase::claim_gas::DEFAULT_RECORD;
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-removed");
+    let key = claim_gas_key();
+    let stored = claim_gas_row(&record);
+    let error = chain.run(native_remove(&key)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    let error = chain
+        .run(native_remove_range(&[0, 32], &[0, 33]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED), "in a range");
+    assert_eq!(claim_gas_stored(&chain), Some(stored));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // Of a key that has no row nothing is asked, as everywhere in `native`.
+    let mut chain = Chain::new("claim-gas-removed-none");
+    chain.set_privileged(true);
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+}
+
+/// The rule itself, by the vector file's cases (`table.puts` of
+/// `claim-gas.json`, which the node program written in C++ is to read
+/// too), through the one function a put of the row calls: the row there,
+/// the number of the block, the key and the value, and what the put ends
+/// with. A test chain does not reach 1,048,576 blocks: the cases at the
+/// reach are held here. Then the file's `change` cases, each as a put.
+#[test]
+fn a_put_of_the_claim_gas_row_is_as_the_vectors_say() {
+    use psibase::claim_gas::{changed, Pair, Record};
+    use psinode_native::native_functions::verify_claim_gas_put;
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let table = &file["table"];
+    assert_eq!(table["number"].as_u64(), Some(32));
+    assert_eq!(unhex(table["key"].as_str().unwrap()), claim_gas_key());
+    assert_eq!(table["removed"].as_str(), Some(CLAIM_GAS_REMOVED));
+    let bytes = |v: &serde_json::Value| unhex(v.as_str().unwrap());
+    let mut failures = Vec::new();
+    let mut texts = std::collections::BTreeMap::new();
+    let mut accepted = 0;
+    for case in table["puts"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = case["before"].as_str().map(unhex);
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let result = verify_claim_gas_put(
+            &bytes(&case["key"]),
+            &bytes(&case["value"]),
+            before.as_deref(),
+            block,
+        )
+        .map_err(|e| e.what());
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => Ok(()),
+            "refused" => Err(case["why"].as_str().unwrap().to_string()),
+            other => panic!("{name}: outcome {other}"),
+        };
+        if result != expected {
+            failures.push(format!("{name}: {result:?}, the file: {expected:?}"));
+        }
+        match expected {
+            Ok(()) => accepted += 1,
+            Err(why) => *texts.entry(why).or_insert(0) += 1,
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let seen: Vec<&str> = texts.keys().map(String::as_str).collect();
+    let mut all = vec![
+        CLAIM_GAS_FORMAT,
+        CLAIM_GAS_KEY,
+        CLAIM_GAS_WITHOUT_PAIR,
+        CLAIM_GAS_TOO_SOON,
+        CLAIM_GAS_NOT_RECORDED,
+    ];
+    all.sort();
+    assert_eq!(seen, all, "G1 to G5");
+    assert!(accepted >= 11, "{accepted}");
+
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let (mut may, mut may_not) = (0, 0);
+    for case in file["change"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = Record {
+            current: Pair {
+                limit: n64(&case["limit"]),
+                setup: n64(&case["setup"]),
+            },
+            previous: Pair {
+                limit: n64(&case["previousLimit"]),
+                setup: n64(&case["previousSetup"]),
+            },
+            change_block: u32::try_from(case["changeBlock"].as_u64().unwrap()).unwrap(),
+        };
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let to = Pair {
+            limit: before.current.limit + 1,
+            setup: before.current.setup,
+        };
+        let result = verify_claim_gas_put(
+            &claim_gas_key(),
+            &claim_gas_row(&changed(&before, block, to)),
+            Some(claim_gas_row(&before).as_slice()),
+            block,
+        )
+        .map_err(|e| e.what());
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(result, Ok(()), "{name}");
+                may += 1;
+            }
+            "refused" => {
+                assert_eq!(result, Err(CLAIM_GAS_TOO_SOON.to_string()), "{name}");
+                may_not += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(may >= 3 && may_not >= 3, "{may} and {may_not}");
+}
+
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
 /// a service's put and remove in the two tables of attesting delta sets end
 /// with, and the row after. The outcomes are the file's, written by hand in

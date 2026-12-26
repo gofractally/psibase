@@ -699,10 +699,14 @@ each point with its exact refusal texts and says what of it is built):
   runs added up. So a run over is said before a sum over.
 - A node's own earlier check of a claim may stand for a run only with what that run used,
   which is held to the limit and added to the sum as if the run were made again.
-- The record of the pair is one row of the node (native table 32), written by a privileged
-  service and held to the change rule by the node when it is put. A chain that never wrote
-  it has the provisional pair as both pairs, changed at block 0. A change records the pair
-  before it and the number of its block; the row is not removed.
+- The record of the pair is one row of the node (native table 32: `limit`, `setup`, the
+  previous two, the block of the change; 36 bytes), written by a privileged service and
+  held to this by the node when it is put: a put that keeps the pair keeps the whole
+  record; a put that changes the pair (either number, also back to the pair before) is
+  made where the change rule allows one and is the record changed in the block of the
+  put, with the pair that was in force as its previous pair and that block as the block
+  of the change. A chain that never wrote the row has the provisional pair as both pairs,
+  changed at block 0. The row is not removed. (`table` of `vectors/claim-gas.json`.)
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
@@ -802,10 +806,12 @@ ever carries. Checks of producers' signatures are not metered.
 | File | What it pins |
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
-| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
+| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, and what a put of it and a row in a state delta are held to |
+| `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 26 small modules, and where it looks at the gas left |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
 node's code: a third reading of the rules. Both nodes' tests and the browser library read the
-files.
+files. `claim-gas-unit.json` alone is written by the Rust node's engine crate, from counts
+made by hand: it is the engine's count, which no third program could give.

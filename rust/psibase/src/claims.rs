@@ -256,6 +256,62 @@ pub mod claim_gas {
         Record { current: to, previous: record.current, change_block: block }
     }
 
+    /// The record of a chain that never set a pair (it has no row in native
+    /// table 32, [`crate::ClaimGasRow`]): the pair it boots with as both
+    /// pairs. PROVISIONAL as that pair is.
+    pub const DEFAULT_RECORD: Record = Record {
+        current: DEFAULT_PAIR,
+        previous: DEFAULT_PAIR,
+        change_block: 0,
+    };
+
+    /// Why a put of the record is refused (`doc/consensus/claims-build.md`,
+    /// 4.2: G3 to G5).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NotWritten {
+        /// It keeps the pair in force and is not the record that is there.
+        WithoutPair,
+        /// It changes the pair, and the pair may not change in this block.
+        TooSoon,
+        /// It changes the pair and is not the record changed in this block.
+        NotRecorded,
+    }
+
+    impl std::fmt::Display for NotWritten {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                NotWritten::WithoutPair => "ClaimGasRow changes its record without its pair",
+                NotWritten::TooSoon => "the claim gas pair changed less than 1,048,576 blocks ago",
+                NotWritten::NotRecorded => "ClaimGasRow does not record its change",
+            })
+        }
+    }
+
+    /// Whether the record `put` may be written where the record is
+    /// `before`, in block `block` (`doc/consensus/claims-build.md`, 4.2: G3
+    /// to G5). A put that keeps the pair in force keeps the whole record:
+    /// it is the record put again. A put that changes the pair is made
+    /// where the pair may change ([`may_change`]) and is the record changed
+    /// in this block ([`changed`]): the pair that was in force as its
+    /// previous pair, this block as its change block. No value of a limit
+    /// or a setup is refused.
+    pub fn written(before: &Record, put: &Record, block: u32) -> Result<(), NotWritten> {
+        if put.current == before.current {
+            return if put == before {
+                Ok(())
+            } else {
+                Err(NotWritten::WithoutPair)
+            };
+        }
+        if !may_change(before, block) {
+            return Err(NotWritten::TooSoon);
+        }
+        if *put != changed(before, block, put.current) {
+            return Err(NotWritten::NotRecorded);
+        }
+        Ok(())
+    }
+
     /// Why a transaction's proofs are not within its budget.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Refusal {

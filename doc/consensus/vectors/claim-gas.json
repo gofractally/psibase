@@ -6,7 +6,8 @@
   "a transaction that names a block at or after changeBlock, or no block, is held to (limit, setup); one that names an earlier block to the previous pair",
   "the pair may change in a block only if the current and the previous pair are equal (it never changed) or the last change is at least 1,048,576 blocks back",
   "a transaction with no claim states the budget 0",
-  "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`"
+  "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`",
+  "the record is kept in native table 32 (`table`): a put of its row that keeps the pair keeps the whole record; one that changes the pair is held to the rule above and has to be the record changed in the block it is put in (the pair that was in force as its previous pair, that block as changeBlock)"
  ],
  "top": 1048512,
  "reach": 1048576,
@@ -1041,5 +1042,412 @@
    "outcome": "refused: the budget is under the setup of its claims",
    "billed": null
   }
- ]
+ ],
+ "table": {
+  "note": "where a node keeps the record: native table 32 of the database `native`, one row. Its key is the table (2 bytes, most significant first) and the index (1 byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4), least significant byte first: 36 bytes. A chain with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE PAIR IS PROVISIONAL; the cases below that have no row before are made with it). `puts` is what a service's put is held to, with `before` the row there (null: none) and `block` the number of the block the put is in, in the order form, key, the record. `rows` is what a row of the table in a state delta is held to, in the order form, key: a refusal reads `state delta: native table 32: ` and the text. The row is never removed: a service's removal is refused with `removed`, a delta's with `state delta: native table 32: Unrecognized key in nativeConstrained`",
+  "number": 32,
+  "key": "002000",
+  "default": {
+   "limit": "4294967296",
+   "setup": "100000",
+   "previousLimit": "4294967296",
+   "previousSetup": "100000",
+   "changeBlock": 0,
+   "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000"
+  },
+  "row": {
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "key": "002000",
+   "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000"
+  },
+  "puts": [
+   {
+    "name": "no row: the default record, put as it is",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "no row: the first change",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "no row: the default pair with a change block",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "0000000001000000a0860100000000000000000001000000a08601000000000007000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow changes its record without its pair"
+   },
+   {
+    "name": "no row: the default pair with another previous pair",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "0000000001000000a0860100000000000000000001000000a18601000000000000000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow changes its record without its pair"
+   },
+   {
+    "name": "no row: a change whose previous pair is not the default pair",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000007000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "no row: a change recorded one block back",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000006000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "no row: a change recorded one block on",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000008000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "no row: a change recorded in block 0",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000000000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "the same row again, in the block of its change",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5000,
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the same row again, one block later",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the same pair, the change block moved to this block",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000089130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow changes its record without its pair"
+   },
+   {
+    "name": "the same pair, the previous pair made equal to it (the record would read as never changed, and could change at once)",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "009435770000000060ea000000000000009435770000000060ea00000000000088130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow changes its record without its pair"
+   },
+   {
+    "name": "another pair in the block of the change",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5000,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000088130000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "another pair one block after the change",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000089130000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "back to the pair before, one block after the change",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "00ca9a3b0000000050c3000000000000009435770000000060ea00000000000089130000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "only the setup differs, one block after the change",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "002000",
+    "value": "00943577000000007011010000000000009435770000000060ea00000000000089130000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "another pair one block short of the reach",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 1053575,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000087131000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "another pair in a block before the change block (no chain has one)",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 4999,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000087130000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "another pair at the reach",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 1053576,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000088131000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "only the setup differs, at the reach",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 1053576,
+    "key": "002000",
+    "value": "00943577000000007011010000000000009435770000000060ea00000000000088131000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "at the reach, the previous pair left as it was",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 1053576,
+    "key": "002000",
+    "value": "005ed0b20000000060ea00000000000000ca9a3b0000000050c300000000000088131000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "at the reach, the change block left as it was",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 1053576,
+    "key": "002000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000088130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow does not record its change"
+   },
+   {
+    "name": "the next change, counted from the second: one block short",
+    "before": "005ed0b20000000060ea000000000000009435770000000060ea00000000000088131000",
+    "block": 2102151,
+    "key": "002000",
+    "value": "01000000000000000100000000000000005ed0b20000000060ea00000000000087132000",
+    "outcome": "refused",
+    "why": "the claim gas pair changed less than 1,048,576 blocks ago"
+   },
+   {
+    "name": "the next change, counted from the second: at its reach",
+    "before": "005ed0b20000000060ea000000000000009435770000000060ea00000000000088131000",
+    "block": 2102152,
+    "key": "002000",
+    "value": "01000000000000000100000000000000005ed0b20000000060ea00000000000088132000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "equal pairs and a change block one block back: a change",
+    "before": "00ca9a3b0000000050c300000000000000ca9a3b0000000050c300000000000028230000",
+    "block": 9001,
+    "key": "002000",
+    "value": "009435770000000050c300000000000000ca9a3b0000000050c300000000000029230000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a setup above the limit",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "0a000000000000000b000000000000000000000001000000a08601000000000007000000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a limit and a setup of 0",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "000000000000000000000000000000000000000001000000a08601000000000007000000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the largest numbers, in the last block there can be",
+    "before": null,
+    "block": 4294967295,
+    "key": "002000",
+    "value": "ffffffffffffffffffffffffffffffff0000000001000000a086010000000000ffffffff",
+    "outcome": "accepted"
+   },
+   {
+    "name": "one byte short",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a086010000000000070000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "one byte more",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "009435770000000060ea0000000000000000000001000000a0860100000000000700000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "no bytes",
+    "before": null,
+    "block": 7,
+    "key": "002000",
+    "value": "",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "the row under index 1",
+    "before": null,
+    "block": 7,
+    "key": "002001",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "the row under a key with a byte after the index",
+    "before": null,
+    "block": 7,
+    "key": "00200000",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "the row under the table alone",
+    "before": null,
+    "block": 7,
+    "key": "0020",
+    "value": "009435770000000060ea0000000000000000000001000000a08601000000000007000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "neither the form nor the key: the form is looked at first",
+    "before": null,
+    "block": 7,
+    "key": "00200000",
+    "value": "009435770000000060ea0000000000000000000001000000a086010000000000070000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "another key and a change too soon: the key is looked at first",
+    "before": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "block": 5001,
+    "key": "00200000",
+    "value": "005ed0b20000000060ea000000000000009435770000000060ea00000000000089130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   }
+  ],
+  "rows": [
+   {
+    "name": "the row of a record changed in block 5,000",
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the default record as a row",
+    "key": "002000",
+    "value": "0000000001000000a0860100000000000000000001000000a08601000000000000000000",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a row no put leaves (the row alone is looked at)",
+    "key": "002000",
+    "value": "070000000000000009000000000000000b000000000000000d00000000000000ffffffff",
+    "outcome": "accepted"
+   },
+   {
+    "name": "one byte short",
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c3000000000000881300",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "one byte more",
+    "key": "002000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c30000000000008813000000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "no bytes",
+    "key": "002000",
+    "value": "",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   },
+   {
+    "name": "the row under index 1",
+    "key": "002001",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "the row under a key with a byte after the index",
+    "key": "00200000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "the row under the table alone",
+    "key": "0020",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c300000000000088130000",
+    "outcome": "refused",
+    "why": "ClaimGasRow has incorrect key"
+   },
+   {
+    "name": "neither the form nor the key: the form is looked at first",
+    "key": "00200000",
+    "value": "009435770000000060ea00000000000000ca9a3b0000000050c3000000000000881300",
+    "outcome": "refused",
+    "why": "ClaimGasRow has invalid format"
+   }
+  ],
+  "removed": "the claim gas record is not removed"
+ }
 }

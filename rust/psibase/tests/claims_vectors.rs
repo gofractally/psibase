@@ -508,6 +508,144 @@ fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
     assert_eq!(claim_gas::in_force(&second, None), Pair { limit: 20, setup: 2 });
 }
 
+/// The record's row (native table 32) has the key and the bytes the file
+/// says, and a chain with no row is held to the file's default record.
+#[test]
+fn the_claim_gas_row_is_the_bytes_the_vectors_say() {
+    use psibase::ClaimGasRow;
+    let file = vectors("claim-gas.json");
+    let table = &file["table"];
+    assert_eq!(n32(&table["number"]), u32::from(psibase::CLAIM_GAS_TABLE));
+    assert_eq!(psio::to_key(&psibase::claim_gas_key()), hex(&table["key"]));
+    assert_eq!(psio::to_key(&psibase::claim_gas_key()), [0, 32, 0]);
+    // No row: the pair a chain boots with as both pairs, never changed.
+    let default = record(&table["default"]);
+    assert_eq!(default, claim_gas::DEFAULT_RECORD);
+    assert_eq!(default.current, claim_gas::DEFAULT_PAIR);
+    assert_eq!(
+        (default.previous, default.change_block),
+        (default.current, 0)
+    );
+    assert_eq!(ClaimGasRow::default().record(), default);
+    assert_eq!(
+        psio::to_pssz(&ClaimGasRow::default()),
+        hex(&table["default"]["value"])
+    );
+    // A row: its members one after the other, 36 bytes, and back.
+    let example = record(&table["row"]);
+    assert_ne!(example.current, example.previous);
+    let row = ClaimGasRow::of_record(&example);
+    assert_eq!(psio::to_key(&row.key()), hex(&table["row"]["key"]));
+    let value = hex(&table["row"]["value"]);
+    assert_eq!(psio::to_pssz(&row), value);
+    assert_eq!(value.len(), 36);
+    assert_eq!(psio::from_pssz::<ClaimGasRow>(&value).unwrap(), row);
+    assert_eq!(row.record(), example);
+    // Every value the file's cases put that is 36 bytes is a row.
+    let mut rows = 0;
+    for case in cases(table, "puts").iter().chain(cases(table, "rows")) {
+        let value = hex(&case["value"]);
+        if value.len() == 36 {
+            let row: ClaimGasRow = psio::from_pssz(&value).unwrap();
+            assert_eq!(psio::to_pssz(&row), value, "{}", case["name"]);
+            assert_eq!(
+                ClaimGasRow::of_record(&row.record()),
+                row,
+                "{}",
+                case["name"]
+            );
+            rows += 1;
+        } else {
+            assert_eq!(
+                case["why"], "ClaimGasRow has invalid format",
+                "{}",
+                case["name"]
+            );
+        }
+    }
+    assert!(rows >= 30, "{rows}");
+}
+
+/// What a put of the record is held to once its form and its key are
+/// right (`claims-build.md`, 4.2: G3 to G5), case by case as the file
+/// says, and every `change` case of the file as a put.
+#[test]
+fn a_put_of_the_claim_gas_record_is_as_the_vectors_say() {
+    use psibase::ClaimGasRow;
+    let file = vectors("claim-gas.json");
+    let table = &file["table"];
+    let key = hex(&table["key"]);
+    let unpack = |v: &Value| psio::from_pssz::<ClaimGasRow>(&hex(v)).unwrap().record();
+    let mut outcomes = std::collections::BTreeMap::new();
+    for case in cases(table, "puts") {
+        let name = case["name"].as_str().unwrap();
+        // (the form and the key are the node's to look at, before this)
+        if hex(&case["value"]).len() != 36 || hex(&case["key"]) != key {
+            continue;
+        }
+        let before = if case["before"].is_null() {
+            claim_gas::DEFAULT_RECORD
+        } else {
+            unpack(&case["before"])
+        };
+        let outcome =
+            match claim_gas::written(&before, &unpack(&case["value"]), n32(&case["block"])) {
+                Ok(()) => "accepted".to_string(),
+                Err(refusal) => format!("refused: {refusal}"),
+            };
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => "accepted".to_string(),
+            "refused" => format!("refused: {}", case["why"].as_str().unwrap()),
+            other => panic!("{name}: {other}"),
+        };
+        assert_eq!(outcome, expected, "{name}");
+        *outcomes.entry(outcome).or_insert(0) += 1;
+    }
+    assert_eq!(
+        outcomes.len(),
+        4,
+        "accepted and each of the three refusals: {outcomes:?}"
+    );
+    assert!(outcomes["accepted"] >= 10, "{outcomes:?}");
+    // `change`: a record and a block in which its pair may change or may
+    // not. As a put: the record changed in that block to another pair.
+    let (mut accepted, mut refused) = (0, 0);
+    for case in cases(&file, "change") {
+        let before = record(case);
+        let block = n32(&case["block"]);
+        let other = Pair {
+            limit: before.current.limit + 1,
+            setup: before.current.setup,
+        };
+        let put = claim_gas::changed(&before, block, other);
+        let result = claim_gas::written(&before, &put, block);
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(result, Ok(()), "{}", case["name"]);
+                accepted += 1
+            }
+            "refused" => {
+                assert_eq!(
+                    result,
+                    Err(claim_gas::NotWritten::TooSoon),
+                    "{}",
+                    case["name"]
+                );
+                refused += 1
+            }
+            other => panic!("{other}"),
+        }
+        // The record itself, put again, is taken in any block.
+        assert_eq!(
+            claim_gas::written(&before, &before, block),
+            Ok(()),
+            "{}",
+            case["name"]
+        );
+    }
+    assert!(accepted > 0 && refused > 0);
+}
+
 #[test]
 fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
     let file = vectors("claim-gas.json");

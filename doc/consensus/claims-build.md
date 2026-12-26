@@ -15,7 +15,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
-| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the unit decided, the engine's count and its vectors built in Rust, the standard checkers measured under it, the rest to come |
+| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below). Built in Rust: the engine's count and its vectors, the standard checkers measured under it, the record of the pair (native table 32). To come: the check of a transaction's budget, the node's charges, billing; all of it in C++ |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -1122,9 +1122,11 @@ the three readers of an id give the vector's bytes.
 
 ## Step 4: the budget, metered and billed
 
-WRITTEN OUT, AND NOT BUILT, except the engine's setting of 4.1 with its vectors (built and
-tested in the Rust node's engine crate; nothing runs under it yet) and the measurement of
-the standard checkers under it (4.1, "Measured"). Each part below says BUILT or NOT BUILT.
+WRITTEN OUT, AND BUILT IN PART, in the Rust node only: the engine's setting of 4.1 with its
+vectors (the engine crate), the measurement of the standard checkers under it (4.1,
+"Measured"), and the record of the pair, native table 32 (4.2). NO TRANSACTION IS HELD TO A
+BUDGET YET: nothing runs a claim under the count, and nothing reads the record. Each part
+below says BUILT or NOT BUILT.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -1360,7 +1362,7 @@ everywhere; the times, and so `setup` and what the limit is worth in time, are t
 measured again on the slowest machine a producer is expected to run before the numbers
 are final.
 
-### 4.2 The pair `L` and `setup`: native table 32 (NOT BUILT)
+### 4.2 The pair `L` and `setup`: native table 32 (BUILT in the Rust node; what reads it is not)
 
 ```
 claimGasTable = 32           database `native`, objective
@@ -1374,13 +1376,16 @@ ClaimGasRow   = limit u64, setup u64,                        the pair in force
 
 One row, the record of `claims.md`, section 7. NO ROW is the record of a chain that never
 set a pair: the library's provisional pair as both pairs (`DEFAULT_LIMIT` 4,294,967,296,
-`DEFAULT_SETUP` 100,000) and `changeBlock` 0. The numbers stay settings: a chain changes
-them by writing the row, and nothing in the node holds them but that default.
+`DEFAULT_SETUP` 100,000) and `changeBlock` 0 (`claim_gas::DEFAULT_RECORD`, which is what
+`ClaimGasRow::default()` holds). The numbers stay settings: a chain changes them by writing
+the row, and nothing in the node holds them but that default. The default is a rule between
+nodes like any other: once chains run, changing it changes what every chain without a row
+is held to.
 
 - **Who writes it.** A service with a write handle to `native`, which only a privileged
   service can open. The node holds the row to the rule below when it is put, whether or
   not the put's condition holds (as for every row of `native` a service writes), and
-  counts it for storage as any such row.
+  counts it for storage as any such row: by its key and its value, 3 and 36 bytes.
 - **The put**, checked in this order, with `before` the record there (the default record
   where there is no row) and `block` the number of the block the transaction is in:
 
@@ -1395,15 +1400,38 @@ them by writing the row, and nothing in the node holds them but that default.
   No value of `limit` or `setup` is refused. A pair nobody can meet (a `setup` above the
   `limit`) refuses every transaction that has a claim: the service that writes the row
   answers for its numbers.
-- **A removal is refused:** `the claim gas record is not removed`. (The removal of a key
-  that has no row is nothing, as everywhere in `native`.)
+  - Why G3: a row that keeps the pair and makes the previous pair equal to it would read
+    as a record that never changed, and could then change again at once (G4's first
+    half); one that moves `changeBlock` moves which pair a transaction is held to.
+  - A pair differs where either of its two numbers does: a change of `setup` alone is a
+    change. So is a change BACK to the pair before: nothing takes a change back before
+    the reach has passed (six days of half-second blocks).
+  - Two puts in one transaction, or in one block: the second finds the record the first
+    left. The same record twice is one change; another pair is G4, and the transaction
+    fails with everything it did.
+  - G3 to G5 are one function of the library (`claim_gas::written`, with the texts as
+    `claim_gas::NotWritten`), which both libraries are to have. The node's part is G1, G2
+    and the row there (`verify_claim_gas_put` of the Rust node's `native_functions.rs`).
+    A row there that does not unpack is the node's own failure, not a rule: no put and no
+    delta leaves one.
+- **A removal is refused:** `the claim gas record is not removed`, by its key or in a
+  range. A chain that has set a pair does not fall back to the default record. (The
+  removal of a key that has no row is nothing, as everywhere in `native`.)
 - **A state delta.** A put of the row is accepted where G1 and G2 hold; a removal is
   refused (`Unrecognized key in nativeConstrained`, as for tables 30 and 31). As every
   row check of a delta it looks at the row alone: that the record changed by the rule is
   held by the nodes that ran the blocks.
 - **A snapshot** brings the row as it is. A row that does not unpack fails every check
   of a transaction's budget on the node that reads it.
-- **Which pair a transaction is held to.** The block a transaction names is the one whose
+- **The vectors** are the member `table` of `vectors/claim-gas.json`: the number, the key,
+  the default record, a row with its bytes, 36 puts (`puts`: the row there or none, the
+  block, the key, the value, and what the put ends with: each of G1 to G5 and what is
+  accepted, with the cases at the reach, which no test chain gets to) and 10 rows of a
+  delta (`rows`).
+- **Reading it.** `claim_gas_record` of the Rust node's `native_functions.rs` gives the
+  record of a state: the row, or the default record. NOTHING CALLS IT YET.
+- **Which pair a transaction is held to** (NOT BUILT: it is the function of 4.3). The
+  block a transaction names is the one whose
   id is in the record of recent blocks at its `refBlockIndex` (2.2); its number is the
   first 4 bytes of that id, most significant first. With the row read from the state the
   proofs are checked on (the state at the start of the block): a named block before
@@ -1414,7 +1442,11 @@ them by writing the row, and nothing in the node holds them but that default.
   block it names, from this row. NOT BUILT: `Transact` answers the default pair until
   its `signingHead` reads the row (three lines of `signing_head` in its Rust build).
 - NOT BUILT, and not the node's: an action of a system service by which the producers
-  write the row. A test writes it with a privileged test service.
+  write the row. A test writes it with a privileged test service. Such an action is
+  given the new pair alone and makes the rest of the row itself: the previous pair from
+  the row that is there (the default record where there is none), `changeBlock` from the
+  block it runs in. A transaction cannot say which block it will be in, so a row whose
+  `changeBlock` came from its sender is refused by G5 in every block but one.
 
 ### 4.3 The budget of a transaction: the checks, in their order (NOT BUILT)
 
@@ -1569,7 +1601,7 @@ What is missing, exactly:
 
 ### 4.8 Tests
 
-BUILT (the engine crate, `cargo test -p psizam --features engine --lib`):
+BUILT, the engine crate (`cargo test -p psizam --features engine --lib`):
 
 The three read `vectors/claim-gas-unit.json` and run the bytes it holds; the file is what
 the tables of the tests make, so a count changes in both or the tests fail.
@@ -1591,35 +1623,81 @@ the tables of the tests make, so a count changes in both or the tests fail.
    every limit the file has, "given one more, failed or nothing left" is exactly "used
    more than the limit".
 
+BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
+
+4. `what_the_stored_checkers_use`: one accepted and one refused check of each stored
+   checker under the count, pinned (4.1, "Measured").
+
+BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
+
+5. `the_claim_gas_row_is_the_bytes_the_vectors_say`: the table's number, its key, the
+   default record and its row, a row's 36 bytes and back, for the file's `table`.
+6. `a_put_of_the_claim_gas_record_is_as_the_vectors_say`: G3 to G5 by every case of
+   `table.puts` whose form and key are right, and every `change` case as a put.
+
+The Rust node, `tests/native_functions.rs`, each on a chain whose privileged test service
+puts and removes the row, in blocks with their own numbers:
+
+7. `a_chain_with_no_claim_gas_row_is_held_to_the_default_record`.
+8. `a_service_changes_the_claim_gas_pair_by_writing_its_record`: the first change, read
+   back by the node; counted for storage by its key and value; the same record again; a
+   service without the privilege.
+9. `a_claim_gas_row_of_another_form_is_refused` (G1, and before the key).
+10. `a_claim_gas_row_under_another_key_is_refused` (G2).
+11. `the_claim_gas_record_does_not_change_without_its_pair` (G3, with and without a row).
+12. `the_claim_gas_pair_does_not_change_again_within_its_reach` (G4: another pair, back to
+    the pair before, another setup alone, twice in one transaction).
+13. `a_change_of_the_claim_gas_pair_is_recorded_in_its_row` (G5: the block before, the
+    block after, block 0, another previous pair).
+14. `a_put_of_the_claim_gas_row_is_checked_whether_or_not_its_condition_holds`.
+15. `the_claim_gas_record_is_not_removed` (by its key, in a range; no row: nothing).
+16. `a_put_of_the_claim_gas_row_is_as_the_vectors_say`: all 36 cases of `table.puts`
+    through the function a put calls, with the cases at the reach, and the `change`
+    cases.
+
+The Rust node, `tests/state_deltas.rs`:
+
+17. `a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key`: the 10 cases of
+    `table.rows`; a removal; what a delta brought is the record the node reads. (And the
+    table's line in `a_native_row_no_block_could_have_written_is_refused_when_applied`.)
+
 NOT BUILT, each to be seen failing before its code (the node's `native_functions`
 tests unless said):
 
-4. The vector file through the node's own functions: `budget` (each case as a
-   transaction whose checkers use exactly the stated amounts), `inForce` and `change`
-   (through table 32's put, block by block).
-5. Claims and budget 0; `n * setup` over the stated gas; no claim and a budget.
-6. A checker that uses `R - 1`, `R` and `R + 1`.
-7. Two claims whose runs are each within `R` and together over; a run over and a sum
-   over (refused for the run).
-8. A checker that calls a second code: the callee's `setup` drawn once, also when it is
-   called twice; a call to its own id draws nothing.
-9. The same verdict and `used` with a token and without; a token whose `used` is not the
-   run's is not taken; a run that called other code is run again.
-10. The same verdict and text with the claims in either order.
-11. Table 32: G1 to G5 each with its text, the removal, the default record, a state
-    delta's row.
-12. The pair at the named block and the pair in force after a change.
-13. The node's calls: each call of 4.1's table costs what the table says.
-14. That an accepted transaction's whole stated gas reaches `useCpuSys`: with 4.7.
+18. The vector file through the node's own functions: `budget` (each case as a
+    transaction whose checkers use exactly the stated amounts) and `inForce` (the pair at
+    the named block, the pair in force after a change, read from table 32).
+19. Claims and budget 0; `n * setup` over the stated gas; no claim and a budget.
+20. A checker that uses `R - 1`, `R` and `R + 1`.
+21. Two claims whose runs are each within `R` and together over; a run over and a sum
+    over (refused for the run).
+22. A checker that calls a second code: the callee's `setup` drawn once, also when it is
+    called twice; a call to its own id draws nothing.
+23. The same verdict and `used` with a token and without; a token whose `used` is not the
+    run's is not taken; a run that called other code is run again.
+24. The same verdict and text with the claims in either order.
+25. The node's calls: each call of 4.1's table costs what the table says.
+26. That an accepted transaction's whole stated gas reaches `useCpuSys`: with 4.7.
 
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
-step, from this text and the vector file: the engine's setting (the cost table of 4.1,
-through the shim, with "give `R + 1`"); the charges of the node's calls; `setup` for a
-called code; table 32 with G1 to G5 and its delta check; the one function of 4.3 in
-place of the check of one claim; the token of 4.5 (its own form, the same rule); the
-library's `claim_gas` twin (step 2.1); `Transact` and `VirtualServer` (4.7).
+step, from this text and the vector files:
+
+- the engine's setting: the cost table of 4.1 through the shim, with "give `R + 1`"; held
+  to `vectors/claim-gas-unit.json`, which it is to run as the Rust node does;
+- table 32 (4.2): the row and its key; G1 to G5 on a put, with `before` the default
+  record where there is no row and `block` the block the put is in; the removal refused;
+  the delta's check of the row and of its removal; held to `table` of
+  `vectors/claim-gas.json` (`puts`, `rows`, `removed`, `default`);
+- the library's `claim_gas` twin (step 2.1), with the default record and the rule of a
+  put (`written`);
+- the charges of the node's calls; `setup` for a called code; the one function of 4.3 in
+  place of the check of one claim; the token of 4.5 (its own form, the same rule);
+- `Transact` and `VirtualServer` (4.7);
+- the checkers the C++ services build are other code than the Rust builds measured here,
+  with other ids: what each uses is to be measured as 4.1 does before a signer is told
+  what a check by them needs.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

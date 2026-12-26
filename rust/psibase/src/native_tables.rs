@@ -63,6 +63,11 @@ pub const RECENT_BLOCK_TABLE: NativeTable = 30;
 /// What each id of code is bound to ([`CodeIdRow`]): the node's alone.
 pub const CODE_ID_TABLE: NativeTable = 31;
 
+/// The limit for a transaction's proofs and the charge for making verify
+/// code ready ([`ClaimGasRow`]): objective, in the `native` database; one
+/// row, which a service writes.
+pub const CLAIM_GAS_TABLE: NativeTable = 32;
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
 /// The key of the row of one slot of the record of recent blocks: the
@@ -171,6 +176,91 @@ impl CodeIdRow {
     /// 8 bytes, not all zero.
     pub fn id_is_of_its_hash(&self) -> bool {
         self.codeId == crate::code_id(&self.codeHash) && self.codeId != [0u8; 8]
+    }
+}
+
+/// The one key of the table of the claim gas record: the table (2 bytes)
+/// and the index (1 byte): 3 bytes.
+pub fn claim_gas_key() -> (NativeTable, NativeIndex) {
+    (CLAIM_GAS_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+/// The claim gas record (`doc/consensus/claims.md`, section 7;
+/// `claims-build.md`, 4.2): the chain's limit for the proofs of one
+/// transaction and its charge for making one verify code ready, the pair
+/// that was in force before, and the number of the block that changed it
+/// ([`crate::claim_gas::Record`]). One row of the `native` database, table
+/// [`CLAIM_GAS_TABLE`] (32), key [`claim_gas_key`]. 36 bytes packed.
+///
+/// Absent: [`ClaimGasRow::default`], the record of a chain that never set
+/// a pair ([`crate::claim_gas::DEFAULT_RECORD`]). A service with a write
+/// handle to `native` writes it; the node holds each put to the record's
+/// rule ([`crate::claim_gas::written`]), whoever makes it, and the row is
+/// never removed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct ClaimGasRow {
+    /// The pair in force.
+    pub limit: u64,
+    pub setup: u64,
+    /// The pair before it: what a transaction is held to that names a
+    /// block before `changeBlock`.
+    pub previousLimit: u64,
+    pub previousSetup: u64,
+    /// The block in which the pair changed; 0 where it never did.
+    pub changeBlock: BlockNum,
+}
+
+impl ClaimGasRow {
+    pub const DB: DbId = DbId::Native;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex) {
+        claim_gas_key()
+    }
+
+    /// The row of a record.
+    pub fn of_record(record: &crate::claim_gas::Record) -> Self {
+        ClaimGasRow {
+            limit: record.current.limit,
+            setup: record.current.setup,
+            previousLimit: record.previous.limit,
+            previousSetup: record.previous.setup,
+            changeBlock: record.change_block,
+        }
+    }
+
+    /// The record the row holds.
+    pub fn record(&self) -> crate::claim_gas::Record {
+        use crate::claim_gas::{Pair, Record};
+        Record {
+            current: Pair {
+                limit: self.limit,
+                setup: self.setup,
+            },
+            previous: Pair {
+                limit: self.previousLimit,
+                setup: self.previousSetup,
+            },
+            change_block: self.changeBlock,
+        }
+    }
+}
+
+impl Default for ClaimGasRow {
+    fn default() -> Self {
+        ClaimGasRow::of_record(&crate::claim_gas::DEFAULT_RECORD)
     }
 }
 
