@@ -286,6 +286,99 @@ TEST_CASE("Test login")
    }
 }
 
+// A SIGN-IN IS NOT HAD WITHOUT THE KEY BY NAMING OTHER CODE. The door (POST
+// /login) has each claim's proof accepted by whatever account the claim
+// names, and that by itself tells nothing: any account may hold code that
+// accepts every proof. What makes a claim the ACCOUNT's is its auth
+// service: auth-sig takes a claim only where it names the verifier stored
+// with the key (AuthSig.cpp, `claimed`). So a claim of alice's key that
+// names an ordinary account whose code accepts every proof, with a proof
+// that is no signature, signs nobody in as alice: "Login failed".
+//
+// The control: the same claim and proof for an account that asks for no
+// key (auth-any) IS taken. So the code that the claim names did accept
+// the proof at this door, and the refusal for alice is her auth service's.
+// The fault this case fails on: an auth service that goes by the key alone
+// and not by the service the claim names.
+//
+// WRITTEN, NOT BUILT OR RUN.
+TEST_CASE("A sign-in whose claim names code that is not the key's verifier is not the account's")
+{
+   DefaultTestChain t;
+
+   auto alice   = t.addAccount("alice"_a);
+   auto bob     = t.addAccount("bob"_a);
+   auto getUser = t.addService("get-user", "GetUser.wasm");
+   t.from(getUser).to<HttpServer>().registerServer(getUser);
+   t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+   // An ordinary account: no verify flag, in no table of verifiers. Its
+   // `verifySys` returns for this proof, which is how a claim's service
+   // accepts one (VerifyFlagsService.cpp: the proof is a number, here one
+   // without the flag that code looks for).
+   auto anyProof = t.addService(AccountNumber{"any-proof"}, "VerifyFlagsService.wasm");
+   REQUIRE(anyProof != verifysig);
+   const std::vector<char> noSignature = psio::to_pssz(std::uint64_t{0});
+   const Claim             claim{
+       .service = anyProof,
+       .rawData = {aliceKeys.first.data.begin(), aliceKeys.first.data.end()},
+   };
+
+   const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                       std::chrono::system_clock::now()) +
+                                   std::chrono::seconds(10),
+                     .flags = Tapos::do_not_broadcast_flag};
+   // A sign-in as `who` under that claim, with the proof that is no
+   // signature
+   auto signIn = [&](AccountNumber who)
+   {
+      transactor<LoginInterface> login{who, getUser};
+      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}, .claims = {claim}};
+      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}, {noSignature}};
+      return t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+   };
+   auto textOf = [](const HttpReply& reply)
+   {
+      return std::string{reply.body.begin(), reply.body.end()};
+   };
+   auto signedInAs = [&](HttpReply reply)
+   {
+      auto token  = unpackReply<LoginReply>(std::move(reply)).access_token;
+      auto client = t.http(getUser).auth_bearer(token);
+      return client.get<std::optional<AccountNumber>>("/");
+   };
+
+   // The control: bob asks for no key, and the claim's code accepts
+   {
+      auto reply = signIn(bob);
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      CHECK(signedInAs(std::move(reply)) == std::optional{bob});
+   }
+   // alice's key is with auth-sig: the claim is not hers
+   {
+      auto reply = signIn(alice);
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      if (static_cast<int>(reply.status) == 200)
+      {
+         const auto who = signedInAs(std::move(reply));
+         FAIL("SIGNED IN WITHOUT THE KEY, as " << (who ? who->str() : std::string{"nobody"}));
+      }
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(textOf(reply) == "Login failed");
+   }
+   // (and under the claim every signer forms, the key's verifier and the
+   // key, with the key's signature, she is signed in)
+   {
+      transactor<LoginInterface> login{alice, getUser};
+      Transaction       trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}};
+      SignedTransaction strx{t.signTransaction(trx, {aliceKeys})};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      CHECK(signedInAs(std::move(reply)) == std::optional{alice});
+   }
+}
+
 // The deepest path through this service that a node takes: a transaction
 // that arrives over HTTP is first run through execTrx, an action, behind the
 // dispatcher (a block applies it through the processTransaction export,
