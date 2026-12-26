@@ -967,9 +967,13 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   change of the account's authority, gofractally/psibase#2817) closes the
   socket, `4401` `invalid_token`, and nothing of the message is applied. A
   message that only unsubscribes gets no look. **Open**
-  (gofractally/psibase#3381): a socket that only listens is not looked at
-  again, and the filters made for its token go on being served until the
-  socket closes.
+  (gofractally/psibase#3381): a filter keeps the account it was made under
+  and its token is not looked at again for its sake. The filters made for a
+  token that has ended go on being served until the socket closes where the
+  socket afterwards only listens, signs out with an empty token, brings
+  another token the node takes, sends each query with a token of its own
+  that has ended (answered 401, the socket stays open), or only
+  unsubscribes from other services.
 * **Who writes, and when an event becomes visible: per transaction.** The
   chain thread is the only writer of one ring (`EventStream`: one mapping,
   records of 16-byte multiples, positions are 64-bit byte counts). An emit

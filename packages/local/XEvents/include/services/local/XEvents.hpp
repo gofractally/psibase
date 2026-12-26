@@ -116,10 +116,23 @@ namespace LocalService
    /// socket as it did: a message that is not this record, and a query
    /// over the sizes above.
    ///
-   /// What is not looked at (gofractally/psibase#3381): a socket that
-   /// subscribed while its token was a session, and sends no message
-   /// afterwards that asks a subscribe or a query, goes on being sent
-   /// what it subscribed to.
+   /// WHAT IS NOT LOOKED AT (gofractally/psibase#3381). A subscription
+   /// keeps the account it was made under for as long as the socket is
+   /// open, and the token it was made under is never looked at again for
+   /// its sake. So what a socket subscribed to while its token was a
+   /// session goes on being sent to it, what is for that account alone
+   /// too, after that token has ended, where the socket afterwards:
+   /// - sends nothing that asks a subscribe or a query;
+   /// - signs out with an empty token (2);
+   /// - brings another token that the node takes (3): what it asks from
+   ///   then on is read as the new account, and the subscriptions it had
+   ///   stay the old account's;
+   /// - sends each query with a token of its own that has ended (4: the
+   ///   query is answered `tokenNotTakenStatus` and the socket stays
+   ///   open);
+   /// - only unsubscribes, from other services (6).
+   /// None of these makes anything new in the old account's name: the
+   /// kept token is looked at before that (5).
    inline constexpr std::uint16_t    tokenNotTakenCode   = 4401;
    inline constexpr std::string_view tokenNotTakenReason = "invalid_token";
    inline constexpr std::uint16_t    tokenNotTakenStatus = 401;
