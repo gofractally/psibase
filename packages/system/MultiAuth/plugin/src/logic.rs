@@ -447,13 +447,23 @@ pub fn is_control(actions: &[Act]) -> bool {
 }
 
 /// How many approvals these actions need by the record as the query gave it.
-pub fn needed_for(record: &Value, actions: &[Act]) -> u8 {
+///
+/// A RECORD THAT GIVES NO NUMBER FOR IT, OR ONE THAT IS NONE, CANNOT BE READ: the words say which field.
+/// No record needs 0 approvals (0 keys would then be "enough" of them), and none needs more than it can
+/// have members; a missing number is not taken for either.
+pub fn needed_for(record: &Value, actions: &[Act]) -> Result<u8, String> {
     let field = if is_control(actions) {
         "controlNeeded"
     } else {
         "approvalsNeeded"
     };
-    record[field].as_u64().unwrap_or(0).min(255) as u8
+    let needed = record[field]
+        .as_u64()
+        .ok_or_else(|| format!("it gives no number for `{field}`"))?;
+    match u8::try_from(needed) {
+        Ok(needed) if needed > 0 => Ok(needed),
+        _ => Err(format!("`{field}` is {needed}")),
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -542,18 +552,116 @@ pub fn key_members(record: &Value) -> Result<Vec<(CodeId, Vec<u8>)>, String> {
     Ok(keys)
 }
 
-/// THE SERVICE'S WORDS FOR "NOT SHOWN TO YOU" AND "NO SUCH THING": one sentence for both, by its design
-/// (`NOT_MEMBER` of the query service: "not authorized: only a member of the account"; the client plugin
-/// goes by the same words). The host hands a refusal on inside its own sentence, so the words are looked
-/// for in it.
-pub const NOT_SHOWN: &str = "only a member of the account";
-
-/// Whether a read that came back with the words `why` was REFUSED AS NOT SHOWN. That is no failed read:
-/// the service answered, and its answer is that whoever asks is not shown the record (or that there is
-/// none). Nothing is said of it as a failure. Every other `why` is a read that failed, and is said.
-pub fn is_not_shown(why: &str) -> bool {
-    why.contains(NOT_SHOWN)
+/// HOW WHOEVER ASKS STANDS TO AN ACCOUNT, by the query service's own word for it (`standing(account)`):
+/// the five words of `auth_multi_core::Standing` (two workspaces, one set of words; a test holds this
+/// copy to that text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Nobody is signed in where the service was asked.
+    NoSession,
+    /// The service holds no record of the account.
+    NoRecord,
+    /// There is a record, it is not public, and whoever asks is not one of its people.
+    NotMember,
+    /// The record is public and whoever asks is not one of its people: it is shown without them.
+    Public,
+    /// Whoever asks is one of its people, or the account.
+    Member,
 }
+
+impl Standing {
+    pub const WORDS: [(&'static str, Standing); 5] = [
+        ("no-session", Standing::NoSession),
+        ("no-record", Standing::NoRecord),
+        ("not-member", Standing::NotMember),
+        ("public", Standing::Public),
+        ("member", Standing::Member),
+    ];
+
+    /// The standing the `data` of an answer to `standing(account)` says; none: it says none of the five.
+    pub fn of_answer(data: &Value) -> Option<Standing> {
+        let word = data["standing"].as_str()?;
+        Standing::WORDS
+            .iter()
+            .find(|(known, _)| *known == word)
+            .map(|(_, standing)| *standing)
+    }
+}
+
+/// What the query service is asked for an account's record: the fields `fields` of it.
+pub fn record_query(account: &str, fields: &str) -> String {
+    format!("query {{ record(account: \"{account}\") {{ {fields} }} }}")
+}
+
+/// What it is asked for how whoever asks stands to the account.
+pub fn standing_query(account: &str) -> String {
+    format!("query {{ standing(account: \"{account}\") }}")
+}
+
+/// WHAT A READ OF AN ACCOUNT'S RECORD CAME TO. One of these, and each is said as what it is: only
+/// `NotMember` and `Public` are "this is not shown to you", and only the service's own answer makes them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    /// The record, as the service answered it to somebody it shows it to.
+    Shown(Value),
+    /// The record of a public account, answered WITHOUT its people to somebody who is not one of them.
+    Public(Value),
+    /// The service does not show the record to whoever asks: they are not one of its people.
+    NotMember,
+    /// The service holds no record of the account.
+    NoRecord,
+    /// The service was asked with nobody signed in.
+    NoSession,
+    /// The read failed, or what came cannot be told for any of the above: the words of it.
+    Failed(String),
+}
+
+/// WHAT THE READ OF A RECORD CAME TO (`Asked`), from the one or two things asked.
+///
+/// `record`: the `record` of the answer to `record_query`, or the words that query failed with. (The
+/// host hands a query whose field was refused back as a failure, with the refusal inside its own
+/// sentence: a refusal and a failed run arrive the same way.)
+///
+/// `standing`: asks `standing_query` and gives the `data` of its answer. It is called only where the
+/// record did not come in full: where the query failed, and where the record came without its people.
+///
+/// NO WORDS ARE READ FOR WHAT THEY SAY. Whether the record is not shown to whoever asks, or there is none,
+/// or nobody is signed in, is the service's ANSWER to `standing`, a value. Words that a read failed with
+/// are only ever passed on as the words of a failed read, whatever they contain: a run that failed (a
+/// definer that aborts, a node that is not reached) answers no `standing`, so it is never taken for "this
+/// is not shown to you". And where the service says the record IS shown, and it did not come, the read
+/// failed.
+pub fn asked(
+    record: Result<Value, String>,
+    standing: impl FnOnce() -> Result<Value, String>,
+) -> Asked {
+    let record = match record {
+        Ok(record) if record["membersHidden"] != true => return Asked::Shown(record),
+        other => other,
+    };
+    let said = standing();
+    let standing = said.as_ref().ok().and_then(Standing::of_answer);
+    match (record, standing) {
+        // It came without its people.
+        (Ok(record), Some(Standing::Public)) => Asked::Public(record),
+        (Ok(_), Some(Standing::NoSession)) => Asked::NoSession,
+        (Ok(_), _) => Asked::Failed(match said {
+            Ok(data) => format!(
+                "it came without its people, and the service does not say why (standing: {})",
+                data["standing"]
+            ),
+            Err(why) => format!("it came without its people, and why could not be read ({why})"),
+        }),
+        // It did not come.
+        (Err(_), Some(Standing::NotMember)) => Asked::NotMember,
+        (Err(_), Some(Standing::NoRecord)) => Asked::NoRecord,
+        (Err(_), Some(Standing::NoSession)) => Asked::NoSession,
+        (Err(why), _) => Asked::Failed(why),
+    }
+}
+
+/// What is said of a record that was not read because nobody is signed in where the service was asked.
+pub const NOT_SIGNED_IN: &str = "you are not signed in to the shared-account service";
 
 /// What `wrap` refuses with where the send goes by proposal and no account is there to make it. Where
 /// something of the account's own keys could not be read (`unread`, of `own_keys`), that is said too: the
@@ -565,6 +673,10 @@ pub fn nobody_proposes(account: &str, unread: Option<&str>) -> String {
         None => said,
     }
 }
+
+/// The fields `own_keys` reads: what the plugin asks the query service for.
+pub const OWN_KEYS_FIELDS: &str =
+    "members { checker key level } approvalsNeeded controlNeeded membersHidden";
 
 /// What `wrap` does about the account's own keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -582,38 +694,50 @@ pub enum OwnKeys {
 
 /// Whether what `account` sends is signed with its own keys or goes by proposal.
 ///
-/// `record`: the account's record as the query service answered it, or the words the read failed with.
-/// `vault_holds`: how many of the keys it is handed this device holds, or the words that read failed
-/// with; it is asked only where the record has enough keys.
+/// `record`: what the read of the account's record came to (`asked`). `vault_holds`: how many of the
+/// keys it is handed this device holds, or the words that read failed with; it is asked only where the
+/// record has enough keys.
 ///
 /// NOTHING THAT FAILED IS TAKEN FOR AN ANSWER. A record that was not read is not a record without keys,
-/// a member that cannot be read is not a member that is no key, and a vault that did not answer is not a
-/// vault that holds none. Each of them still ends in a proposal (the person can go on), and each is said.
+/// a member that cannot be read is not a member that is no key, a record without its number is not a
+/// record that needs none, and a vault that did not answer is not a vault that holds none. Each of them
+/// still ends in a proposal (the person can go on), and each is said. So is a record the service has
+/// none of, and one it was asked for with nobody signed in.
 /// AND NOTHING THAT WAS ANSWERED IS SAID AS A FAILURE: a record the service does not show to whoever
-/// asks (`is_not_shown`) is a proposal with nothing to say.
+/// asks, because they are not one of its people (`Asked::NotMember`, `Asked::Public`), is a proposal
+/// with nothing to say. Somebody who acts through a role is not one of the people of the account behind
+/// it.
 pub fn own_keys(
     account: &str,
-    record: Result<&Value, &str>,
+    record: &Asked,
     actions: &[Act],
     vault_holds: impl FnOnce(&[(CodeId, Vec<u8>)]) -> Result<u8, String>,
 ) -> OwnKeys {
-    let unread = |what: &str, why: &str| OwnKeys::Propose {
-        unread: Some(format!(
-            "{account} sends by proposal here: {what} could not be read ({why})"
-        )),
+    let said = |what: String| OwnKeys::Propose {
+        unread: Some(format!("{account} sends by proposal here: {what}")),
     };
+    let unread = |what: &str, why: &str| said(format!("{what} could not be read ({why})"));
     let record = match record {
-        Ok(record) => record,
-        // Not shown to whoever asks: no key of it is known here, and nothing failed.
-        Err(why) if is_not_shown(why) => return OwnKeys::Propose { unread: None },
-        Err(why) => return unread("its record", why),
+        Asked::Shown(record) => record,
+        // Not one of its people: no key of it is known here, and nothing failed.
+        Asked::NotMember | Asked::Public(_) => return OwnKeys::Propose { unread: None },
+        Asked::NoSession => {
+            return said(format!("its record was not shown, because {NOT_SIGNED_IN}"))
+        }
+        Asked::NoRecord => {
+            return said("the shared-account service has no record of it".to_string())
+        }
+        Asked::Failed(why) => return unread("its record", why),
     };
     let keys = match key_members(record) {
         Ok(keys) => keys,
         Err(why) => return unread("its record", &why),
     };
-    let needed = needed_for(record, actions);
-    if needed == 0 || keys.len() < needed as usize {
+    let needed = match needed_for(record, actions) {
+        Ok(needed) => needed,
+        Err(why) => return unread("its record", &why),
+    };
+    if keys.len() < needed as usize {
         return OwnKeys::Propose { unread: None };
     }
     match vault_holds(&keys) {
@@ -930,21 +1054,20 @@ pub struct RecordNow {
 /// The fields `record_now` reads: what the plugin asks the query service for.
 pub const RECORD_NOW_FIELDS: &str = "members { account checker key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
 
-/// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`).
+/// The record of `account` as the query service gave it IN FULL (`RECORD_NOW_FIELDS`; `Asked::Shown`).
 ///
-/// `Ok(None)`: THERE IS NOTHING TO COMPARE WITH, and nothing is wrong. No record was answered, or its
-/// people are hidden from whoever asks (`membersHidden`).
-///
-/// `Err`: THE RECORD WAS ANSWERED AND CANNOT BE READ, and the words say what of it: a member (counted from
-/// 1, in the record's order) that is half a key, or both an account and a key, or neither, or whose level
-/// or checker cannot be read; a number that is not there. A BROKEN RECORD DOES NOT READ THE SAME AS ONE
-/// THAT IS NOT SHOWN: nothing is compared with half a record, and whoever approves is told why.
-pub fn record_now(account: &str, record: &Value) -> Result<Option<RecordNow>, String> {
+/// `Err`: THE RECORD WAS ANSWERED AND CANNOT BE READ, and the words say what of it: nothing where a
+/// record should be; its people hidden, though it came as shown; a member (counted from 1, in the
+/// record's order) that is half a key, or both an account and a key, or neither, or whose level or
+/// checker cannot be read; a number that is not there. A BROKEN RECORD DOES NOT READ THE SAME AS ONE THAT
+/// IS NOT SHOWN: nothing is compared with half a record, and whoever approves is told why. (A record that
+/// is not shown never reaches this: `asked` tells it by the service's own word.)
+pub fn record_now(account: &str, record: &Value) -> Result<RecordNow, String> {
     if record.is_null() {
-        return Ok(None);
+        return Err("no record was answered".to_string());
     }
     match record["membersHidden"].as_bool() {
-        Some(true) => return Ok(None),
+        Some(true) => return Err("its people are hidden".to_string()),
         Some(false) => {}
         None => return Err("it does not say whether its people are hidden".to_string()),
     }
@@ -986,7 +1109,7 @@ pub fn record_now(account: &str, record: &Value) -> Result<Option<RecordNow>, St
                 .to_string(),
         });
     }
-    Ok(Some(RecordNow {
+    Ok(RecordNow {
         account: account.to_string(),
         members,
         needed: number("approvalsNeeded")?,
@@ -997,7 +1120,7 @@ pub fn record_now(account: &str, record: &Value) -> Result<Option<RecordNow>, St
             .ok_or_else(|| "it does not say whether it is public".to_string())?,
         lifetime: number("lifetime")?,
         definer: text(&record["definedBy"]),
-    }))
+    })
 }
 
 /// The rule of an account as the ask page states it: how many of how many approvers, and how long a
@@ -1012,22 +1135,27 @@ pub struct RuleNow {
 /// The fields `rule_of` reads: what the plugin asks the query service for.
 pub const RULE_FIELDS: &str = "approvalsNeeded approvers lifetime";
 
-/// THE RULE OF `account`, from what the query service was asked for it: `answer` is the `record` of its
-/// answer (`RULE_FIELDS`), or the words the read failed with.
+/// THE RULE OF `account`, from what the read of its record came to (`asked`, with `RULE_FIELDS`).
 ///
-/// `Ok(None)`: the account's rule is NOT SHOWN to whoever asks (the service refused in its words for
-/// that, `is_not_shown`, or answered no record). The ask page then says that the account's approvers
-/// decide, which is true of every account here.
+/// `Ok(None)`: the account's rule is NOT SHOWN to whoever asks, by the service's own word: they are not
+/// one of its people (`Asked::NotMember`). The ask page then says that the account's approvers decide,
+/// which is true of every account here. (The rule of a public account is shown to anybody.)
 ///
-/// `Err`: THE RULE COULD NOT BE READ, in words: the read failed (the words it failed with), or the record
-/// was answered without one of its numbers. A FAILED READ IS NOT "NOT SHOWN": the page is handed the
-/// failure, and does not state a rule, or the lack of one, that nobody read.
-pub fn rule_of(account: &str, answer: Result<&Value, &str>) -> Result<Option<RuleNow>, String> {
-    let record = match answer {
-        Ok(record) if record.is_null() => return Ok(None),
-        Ok(record) => record,
-        Err(why) if is_not_shown(why) => return Ok(None),
-        Err(why) => return Err(format!("{account}'s rule could not be read: {why}")),
+/// `Err`: THE RULE WAS NOT READ, in words: the read failed (the words it failed with); the record was
+/// answered without one of its numbers; nobody is signed in where the service was asked; the service has
+/// no record of the account. NONE OF THESE IS "NOT SHOWN": the page is handed the failure, and does not
+/// state a rule, or the lack of one, that nobody read.
+pub fn rule_of(account: &str, asked: &Asked) -> Result<Option<RuleNow>, String> {
+    let record = match asked {
+        Asked::Shown(record) | Asked::Public(record) => record,
+        Asked::NotMember => return Ok(None),
+        Asked::NoSession => return Err(format!("{account}'s rule was not shown: {NOT_SIGNED_IN}")),
+        Asked::NoRecord => {
+            return Err(format!(
+                "{account} has no rule here: the shared-account service has no record of it"
+            ))
+        }
+        Asked::Failed(why) => return Err(format!("{account}'s rule could not be read: {why}")),
     };
     let broken = |what: String| format!("{account}'s rule was answered and cannot be read: {what}");
     let number = |field: &str| {
@@ -1117,36 +1245,35 @@ pub const TAKEN_OUT: &str = "Taken out";
 /// Who names the members where no service does.
 pub const OWN_LIST: &str = "Its own list";
 
-/// THE RECORD AN ACTION IS COMPARED WITH, from what the query service was asked for it: `answer` is the
-/// `record` of its answer (`RECORD_NOW_FIELDS`), or the words the read failed with.
+/// THE RECORD AN ACTION IS COMPARED WITH, from what the read of it came to (`asked`, with
+/// `RECORD_NOW_FIELDS`).
 ///
-/// The record, where it was answered whole. Else none, and nothing is compared (`Described::compared`). Of
-/// the reasons for none, TWO ARE FAILURES and are said, each in a caution for whoever approves: the read
-/// itself failed (the words it failed with), and the record was answered but cannot be read (what of it).
-/// A record that is NOT SHOWN to this person (the service refused in its words for that, `is_not_shown`;
-/// or its people are hidden) is no failure, and nothing is said of it here.
-pub fn record_to_compare(
-    account: &str,
-    answer: Result<&Value, &str>,
-) -> (Option<RecordNow>, Option<String>) {
+/// The record, where it was answered in full and can be read. Else none, and nothing is compared
+/// (`Described::compared`). Of the reasons for none, these ARE SAID, each in a caution for whoever
+/// approves: the read failed (the words it failed with); the record was answered but cannot be read (what
+/// of it); nobody is signed in where the service was asked; the service has no record of the account. A
+/// record that is NOT SHOWN to this person because they are not one of its people (`Asked::NotMember`,
+/// `Asked::Public`: the service's own word) is no failure, and nothing is said of it here.
+pub fn record_to_compare(account: &str, asked: &Asked) -> (Option<RecordNow>, Option<String>) {
     let not_compared = "what this would change is not compared with it.";
-    match answer {
-        Ok(record) => match record_now(account, record) {
-            Ok(now) => (now, None),
-            Err(what) => (
-                None,
-                Some(format!(
-                    "{account}'s record as it is now was answered and cannot be read ({what}): {not_compared}"
-                )),
-            ),
-        },
-        Err(why) if is_not_shown(why) => (None, None),
-        Err(why) => (
-            None,
-            Some(format!(
-                "{account}'s record as it is now could not be read ({why}): {not_compared}"
+    let said = |what: String| (None, Some(what));
+    match asked {
+        Asked::Shown(record) => match record_now(account, record) {
+            Ok(now) => (Some(now), None),
+            Err(what) => said(format!(
+                "{account}'s record as it is now was answered and cannot be read ({what}): {not_compared}"
             )),
-        ),
+        },
+        Asked::NotMember | Asked::Public(_) => (None, None),
+        Asked::NoSession => said(format!(
+            "{account}'s record as it is now was not shown, because {NOT_SIGNED_IN}: {not_compared}"
+        )),
+        Asked::NoRecord => said(format!(
+            "The shared-account service has no record of {account}: there is nothing to compare what this would change with."
+        )),
+        Asked::Failed(why) => said(format!(
+            "{account}'s record as it is now could not be read ({why}): {not_compared}"
+        )),
     }
 }
 

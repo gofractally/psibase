@@ -99,10 +99,13 @@ interface api {
         /// record as it is now says what it is now.
         sections: list<section>,
         /// What an approver must be told before approving; empty for most. For a `setRecord` that leaves the
-        /// account public: what public opens. For an action that changes a record whose present state COULD
-        /// NOT BE READ: that nothing was compared, and why. Either the read failed (the words it failed
-        /// with), or the record was answered and cannot be read (what of it: which member, which number).
-        /// Not for a record that is not shown to whoever is signed in: that is no failure.
+        /// account public: what public opens. For an action that changes a record whose present state WAS
+        /// NOT READ: that nothing was compared, and why. The read failed (the words it failed with); or
+        /// the record was answered and cannot be read (what of it: which member, which number); or nobody
+        /// is signed in where the service was asked; or the service has no record of the account.
+        /// Not for a record that is not shown to whoever is signed in because they are not one of the
+        /// account's people: that is no failure. WHICH OF THESE IT IS, THE SERVICE SAYS, as a value
+        /// (`standing`): the words of a refusal or of a failure are never read for it.
         cautions: list<string>,
         /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
         quoted: option<string>,
@@ -110,8 +113,8 @@ interface api {
         /// says one. THAT SERVICE'S words, never this page's description.
         says: option<string>,
         /// False: the action changes a record and that record as it is now was not there to compare with, so
-        /// no line says what differs: it is not shown to whoever is signed in (the service refused it in its
-        /// words for that, or hides its people), or it could not be read (then a caution says so, and why).
+        /// no line says what differs: it is not shown to whoever is signed in (the service says they are
+        /// not one of the account's people), or it was not read (then a caution says so, and why).
         compared: bool,
     }
 
@@ -122,10 +125,12 @@ interface api {
     describe: func(action: action) -> result<described, error>;
 
     /// The rule of `account` as the ask page states it; none where the account is not
-    /// shown to whoever is signed in (the service's own refusal for that, or no record).
-    /// A rule that COULD NOT BE READ is an error, in words: the read failed, or the record
-    /// was answered without its numbers. It is never answered as none: the page is not
-    /// to state a rule, or the lack of one, that nobody read.
+    /// shown to whoever is signed in: the service says they are not one of its people
+    /// (its answer to `standing`, a value; never the words of a refusal).
+    /// A rule that WAS NOT READ is an error, in words: the read failed; the record was
+    /// answered without its numbers; nobody is signed in where the service was asked;
+    /// the service has no record of the account. It is never answered as none: the page
+    /// is not to state a rule, or the lack of one, that nobody read.
     account-rule: func(account: string) -> result<option<rule>, error>;
 
     record rule {

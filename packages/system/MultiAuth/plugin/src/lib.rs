@@ -64,6 +64,18 @@ fn ask(query: String) -> Result<Value, Error> {
     })
 }
 
+/// THE ONE READ OF AN ACCOUNT'S RECORD, for `wrap`, `describe` and `account-rule`: the record with
+/// `fields`, and, where it did not come in full, how whoever is signed in stands to the account, by the
+/// service's own word (`standing`). What the two came to is decided in `logic::asked`, which reads no
+/// words for what they say: only the service's answer is "this is not shown to you".
+fn record_asked(account: &str, fields: &str) -> Asked {
+    let data = |query: String| ask(query).map_err(|error| error.message);
+    asked(
+        data(record_query(account, fields)).map(|data| data["record"].clone()),
+        || data(standing_query(account)),
+    )
+}
+
 fn act(action: &Action) -> Act {
     Act {
         sender: action.sender.clone(),
@@ -145,18 +157,12 @@ impl HookAuth for AuthMulti {
         // then it ends here and nothing is proposed. A read that failed on
         // the way (the record, a member of it, the vault) still ends in a
         // proposal, and its words go with it (`logic::own_keys`): it is not
-        // taken for "this device does not hold enough of them".
-        let record = ask(format!(
-            "query {{ record(account: \"{account}\") {{ members {{ checker key level }} approvalsNeeded controlNeeded membersHidden }} }}"
-        ))
-        .map(|data| data["record"].clone())
-        .map_err(|error| error.message);
-        let unread = match own_keys(
-            &account,
-            record.as_ref().map_err(String::as_str),
-            &acts,
-            |keys| RolesHost::vault_holds(&own_key_claims(keys.to_vec())).map_err(|e| e.message),
-        ) {
+        // taken for "this device does not hold enough of them". Nor is a
+        // record that was asked for with nobody signed in.
+        let record = record_asked(&account, OWN_KEYS_FIELDS);
+        let unread = match own_keys(&account, &record, &acts, |keys| {
+            RolesHost::vault_holds(&own_key_claims(keys.to_vec())).map_err(|e| e.message)
+        }) {
             OwnKeys::Sign { keys, needed } => {
                 return Ok(WrapAnswer::Keys(KeySet {
                     keys: own_key_claims(keys),
@@ -326,12 +332,7 @@ impl Api for AuthMulti {
         // (`record_to_compare`): whoever approves is told that nothing was compared, and why.
         let (now, unread) = match compared_account(&act) {
             Some(account) => {
-                let answer = ask(format!(
-                    "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
-                ))
-                .map(|data| data["record"].clone())
-                .map_err(|error| error.message);
-                record_to_compare(&account, answer.as_ref().map_err(String::as_str))
+                record_to_compare(&account, &record_asked(&account, RECORD_NOW_FIELDS))
             }
             None => (None, None),
         };
@@ -378,15 +379,10 @@ impl Api for AuthMulti {
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
         own_page_only("account-rule")?;
         name(&account)?;
-        // None: the rule is not shown to whoever is signed in. A read that FAILED, or a record answered
-        // without its numbers, is a failure in words (`rule_of`): the ask page is not handed "no rule" for
-        // a rule that nobody read.
-        let answer = ask(format!(
-            "query {{ record(account: \"{account}\") {{ {RULE_FIELDS} }} }}"
-        ))
-        .map(|data| data["record"].clone())
-        .map_err(|error| error.message);
-        rule_of(&account, answer.as_ref().map_err(String::as_str))
+        // None: the rule is not shown to whoever is signed in, by the service's own word. A read that
+        // FAILED, a record answered without its numbers, nobody signed in and no record are each a
+        // failure in words (`rule_of`): the ask page is not handed "no rule" for a rule that nobody read.
+        rule_of(&account, &record_asked(&account, RULE_FIELDS))
             .map(|rule| {
                 rule.map(|rule| Rule {
                     needed: rule.needed,

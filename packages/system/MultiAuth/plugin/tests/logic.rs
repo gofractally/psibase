@@ -220,7 +220,7 @@ fn a_change_of_control_needs_the_control_number() {
     let record = json!({ "approvalsNeeded": 2, "controlNeeded": 3 });
     let pay = act("larimerllc", "tokens", "credit", &[]);
     assert!(!is_control(&[pay.clone()]));
-    assert_eq!(needed_for(&record, &[pay.clone()]), 2);
+    assert_eq!(needed_for(&record, &[pay.clone()]), Ok(2));
     for (service, method) in [
         ("auth-multi", "setRecord"),
         ("auth-multi", "setDefiner"),
@@ -232,7 +232,7 @@ fn a_change_of_control_needs_the_control_number() {
             is_control(&[pay.clone(), change.clone()]),
             "{service}::{method}"
         );
-        assert_eq!(needed_for(&record, &[pay.clone(), change]), 3);
+        assert_eq!(needed_for(&record, &[pay.clone(), change]), Ok(3));
     }
     // The same method name elsewhere changes nothing about control.
     assert!(!is_control(&[act(
@@ -467,11 +467,14 @@ fn a_new_key_is_refused_in_words_where_the_list_has_no_checker_for_its_type() {
 
 /// THE FAULT: a failed read of the record an action is compared with dropped, so that the action is
 /// described with nothing compared and no word of why. The words the read failed with come back as a
-/// caution; a record that was answered and is not shown (its people hidden) is no failure and says nothing.
+/// caution; a record that is not shown, by the service's own word, is no failure and says nothing.
 #[test]
 fn a_record_to_compare_with_that_could_not_be_read_is_a_caution_in_the_reads_words() {
     assert_eq!(
-        record_to_compare("acme", Err("Http request error: the node did not answer")),
+        record_to_compare(
+            "acme",
+            &Asked::Failed("Http request error: the node did not answer".to_string())
+        ),
         (
             None,
             Some(
@@ -482,13 +485,17 @@ fn a_record_to_compare_with_that_could_not_be_read_is_a_caution_in_the_reads_wor
         )
     );
     let hidden = json!({ "members": [], "membersHidden": true });
-    assert_eq!(record_to_compare("acme", Ok(&hidden)), (None, None));
+    assert_eq!(
+        record_to_compare("acme", &Asked::Public(hidden)),
+        (None, None)
+    );
+    assert_eq!(record_to_compare("acme", &Asked::NotMember), (None, None));
     let whole = json!({
         "members": [{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }],
         "membersHidden": false, "definedBy": null, "approvalsNeeded": 1, "approvers": 1,
         "public": false, "controlNeeded": 1, "lifetime": 604800,
     });
-    let (now, unread) = record_to_compare("acme", Ok(&whole));
+    let (now, unread) = record_to_compare("acme", &Asked::Shown(whole));
     assert_eq!(unread, None);
     assert_eq!(now.expect("the record is whole").members.len(), 1);
 }
@@ -619,9 +626,11 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         panic!("the vault is asked only about a record that was read and has enough keys")
     };
 
+    let shown = Asked::Shown(record.clone());
+
     // Everything read, and this device holds enough: signed here, with the record's keys under its ids.
     assert_eq!(
-        own_keys("acme", Ok(&record), &acts, |asked| {
+        own_keys("acme", &shown, &acts, |asked| {
             assert_eq!(asked, &keys[..]);
             Ok(2)
         }),
@@ -632,29 +641,35 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
     );
     // Everything read, and it does not: by proposal, and nothing failed, so nothing is said.
     assert_eq!(
-        own_keys("acme", Ok(&record), &acts, |_| Ok(1)),
+        own_keys("acme", &shown, &acts, |_| Ok(1)),
         OwnKeys::Propose { unread: None }
     );
-    // (So is a record with fewer keys than it needs, and one that is not shown: the vault is not asked.)
+    // (So is a record with fewer keys than it needs, and one that is not shown to whoever asks because
+    // they are not one of its people: the vault is not asked.)
     assert_eq!(
         own_keys(
             "acme",
-            Ok(&json!({ "members": [], "approvalsNeeded": 1 })),
+            &Asked::Shown(json!({ "members": [], "approvalsNeeded": 1 })),
             &acts,
             never
         ),
         OwnKeys::Propose { unread: None }
     );
-    assert_eq!(
-        own_keys("acme", Ok(&json!(null)), &acts, never),
-        OwnKeys::Propose { unread: None }
-    );
+    for not_shown in [
+        Asked::NotMember,
+        Asked::Public(json!({ "members": [], "approvalsNeeded": 1, "membersHidden": true })),
+    ] {
+        assert_eq!(
+            own_keys("acme", &not_shown, &acts, never),
+            OwnKeys::Propose { unread: None }
+        );
+    }
 
     // THE RECORD WAS NOT READ.
     assert_eq!(
         own_keys(
             "acme",
-            Err("Http request error: the node did not answer"),
+            &Asked::Failed("Http request error: the node did not answer".to_string()),
             &acts,
             never
         ),
@@ -671,7 +686,7 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
     garbled["members"][2]["checker"] = json!([0, 0, 0, 0, 0, 0, 0, 0]);
     garbled["approvalsNeeded"] = json!(1);
     assert_eq!(
-        own_keys("acme", Ok(&garbled), &acts, never),
+        own_keys("acme", &Asked::Shown(garbled), &acts, never),
         OwnKeys::Propose {
             unread: Some(
                 "acme sends by proposal here: its record could not be read \
@@ -680,9 +695,40 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
             )
         }
     );
+    // IT DOES NOT SAY HOW MANY APPROVALS IT NEEDS, or says a number that is none: that is not "it needs
+    // none" (no key would then be enough of them), and not "it has too few keys".
+    for (number, why) in [
+        (json!(null), "it gives no number for `approvalsNeeded`"),
+        (json!("2"), "it gives no number for `approvalsNeeded`"),
+        (json!(0), "`approvalsNeeded` is 0"),
+        (json!(300), "`approvalsNeeded` is 300"),
+    ] {
+        let mut numberless = record.clone();
+        numberless["approvalsNeeded"] = number;
+        assert_eq!(
+            own_keys("acme", &Asked::Shown(numberless), &acts, never),
+            OwnKeys::Propose {
+                unread: Some(format!(
+                    "acme sends by proposal here: its record could not be read ({why})"
+                ))
+            },
+            "{why}"
+        );
+    }
+    // Nothing where a record should be is not a record without keys either.
+    assert_eq!(
+        own_keys("acme", &Asked::Shown(json!(null)), &acts, never),
+        OwnKeys::Propose {
+            unread: Some(
+                "acme sends by proposal here: its record could not be read \
+                 (it gives no number for `approvalsNeeded`)"
+                    .to_string()
+            )
+        }
+    );
     // THE VAULT DID NOT ANSWER.
     assert_eq!(
-        own_keys("acme", Ok(&record), &acts, |_| Err(
+        own_keys("acme", &shown, &acts, |_| Err(
             "the vault is locked".to_string()
         )),
         OwnKeys::Propose {
@@ -1055,9 +1101,7 @@ fn as_now(account: &str, held: &Held) -> RecordNow {
         "controlNeeded": control,
         "lifetime": lifetime,
     });
-    record_now(account, &answer)
-        .expect("the record can be read")
-        .expect("the record is shown")
+    record_now(account, &answer).expect("the record can be read")
 }
 
 /// A line as a test names it: (section, name, value, what it is now, how it stands, label, the label now).
@@ -1605,23 +1649,22 @@ fn answered(members: serde_json::Value, hidden: bool) -> serde_json::Value {
 
 /// THE FAULT: a record that was answered and CANNOT BE READ taken for one that is NOT SHOWN (both were
 /// "not whole", and read the same: nothing compared, nothing said). Whoever approves a change of control
-/// was then told nothing of a record the plugin could not make sense of. Not shown (no record answered,
-/// or its people hidden) is none, and nothing is wrong; a broken record is said, with what of it is
-/// broken: which member, counted from 1, or which number. And the caution for it is not the caution for
-/// a read that failed.
+/// was then told nothing of a record the plugin could not make sense of. Not shown is the service's own
+/// word (`asked`), and nothing is wrong; a broken record is said, with what of it is broken: which
+/// member, counted from 1, or which number. And the caution for it is not the caution for a read that
+/// failed.
 #[test]
 fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
     let alice = json!([{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }]);
     // Read.
-    assert!(record_now("acme", &answered(alice.clone(), false))
-        .unwrap()
-        .is_some());
-    // NOT SHOWN: nothing to compare with, and nothing wrong.
-    assert_eq!(record_now("acme", &answered(json!([]), true)), Ok(None));
-    assert_eq!(record_now("acme", &json!(null)), Ok(None));
+    assert!(record_now("acme", &answered(alice.clone(), false)).is_ok());
 
     // BROKEN, each in its words.
     let broken = |record: &serde_json::Value| record_now("acme", record).unwrap_err();
+    // A record that came as shown, and is none, or has its people hidden: neither is "not shown" here
+    // (what is not shown never reaches this reader).
+    assert_eq!(broken(&json!(null)), "no record was answered");
+    assert_eq!(broken(&answered(json!([]), true)), "its people are hidden");
     let member = |member: serde_json::Value| {
         let bob =
             json!({ "account": "bob", "checker": null, "key": null, "level": "view", "label": "" });
@@ -1660,7 +1703,7 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
     };
     // A key member: its checker is the 8 bytes of an id beside the key, and is kept as those 8 bytes.
     assert_eq!(
-        key(json!(CHECKER), json!("0a0b")).unwrap().unwrap().members[0].who,
+        key(json!(CHECKER), json!("0a0b")).unwrap().members[0].who,
         Who {
             account: None,
             key: Some((CHECKER, vec![0x0a, 0x0b]))
@@ -1708,11 +1751,12 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
         "it does not say whether its people are hidden"
     );
 
-    // What whoever approves is told: a broken record in a caution of its own, a hidden one in none.
+    // What whoever approves is told: a broken record in a caution of its own, one that is not shown in
+    // none.
     let mut half = answered(alice.clone(), false);
     half["members"][0]["level"] = json!("owner");
     assert_eq!(
-        record_to_compare("acme", Ok(&half)),
+        record_to_compare("acme", &Asked::Shown(half)),
         (
             None,
             Some(
@@ -1723,45 +1767,234 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
         )
     );
     assert_eq!(
-        record_to_compare("acme", Ok(&answered(json!([]), true))),
+        record_to_compare("acme", &Asked::Public(answered(json!([]), true))),
         (None, None)
     );
-    assert_eq!(record_to_compare("acme", Ok(&json!(null))), (None, None));
+    assert_eq!(
+        record_to_compare("acme", &Asked::Shown(json!(null))),
+        (
+            None,
+            Some(
+                "acme's record as it is now was answered and cannot be read (no record was \
+                 answered): what this would change is not compared with it."
+                    .to_string()
+            )
+        )
+    );
 }
 
 /// The host's sentence for a query the service refused because whoever asks is no member of the account
 /// (packages/user/Host/plugin/http, `post-graphql-get-json`: the answer's `errors`, as JSON text).
 const NOT_A_MEMBER: &str = r#"Graphql query error: [{"message":"not authorized: only a member of the account","path":["record"]}]"#;
 
-/// THE FAULT: the service's refusal "you are not shown this record" said as a read that FAILED. The
-/// service answers a person who is no member of the account (somebody who acts through a role is not one)
-/// with a refusal, in one sentence of its own; that is an answer, and nothing failed. Said as a failure,
-/// every send of such a person would carry "its record could not be read", and every description a
-/// caution, about a record that was simply not theirs to see. It is none, with nothing said, in the three
-/// reads; any other words are a failed read and are said.
+/// What the service answers to `standing(account)`: the `data` of it.
+fn stands(word: &str) -> Result<serde_json::Value, String> {
+    Ok(json!({ "standing": word }))
+}
+
+fn never_asked() -> Result<serde_json::Value, String> {
+    panic!("how whoever asks stands is asked only where the record did not come in full")
+}
+
+/// THE FAULT: "THIS IS NOT SHOWN TO YOU" TAKEN FROM WORDS. The words of a read that failed were looked
+/// through for the service's sentence for "not a member", and where they held it nothing was said. But
+/// the service said that one sentence in three states (no record, not a member, and a query that came
+/// with nobody's session), and ANY failure can carry the phrase: a definer that aborts with it reaches
+/// the plugin as the host's "Http request error: ..." with the phrase inside. A member whose session was
+/// not sent, and a real failure, were then told nothing before approving.
+///
+/// What a read came to is decided by the service's ANSWER to `standing`, a value, and by nothing else:
+/// the words a read failed with are passed on as a failed read whatever they contain; only the answers
+/// `not-member` and `public` are "not shown"; `no-session` and `no-record` are themselves; and where the
+/// service does not say, or says the record is shown though it did not come, the read failed.
 #[test]
-fn a_read_refused_as_not_shown_is_not_a_read_that_failed() {
-    assert!(is_not_shown(NOT_A_MEMBER));
-    assert!(is_not_shown("not authorized: only a member of the account"));
-    for failed in [
-        "Http request error: the node did not answer",
-        "Graphql query error: [{\"message\":\"not authorized: sign in to be answered about yourself\"}]",
-        "the node answered 503 and said nothing",
-        "",
+fn what_is_not_shown_is_the_services_own_answer_and_never_the_words_of_a_failure() {
+    let refused = || Err(NOT_A_MEMBER.to_string());
+    let full = json!({ "members": [], "membersHidden": false, "approvalsNeeded": 1 });
+    let hidden = json!({ "members": [], "membersHidden": true, "approvalsNeeded": 1 });
+
+    // The record came in full: that is the answer, and nothing more is asked.
+    assert_eq!(asked(Ok(full.clone()), never_asked), Asked::Shown(full));
+    // (So does a record that was not asked whether its people are hidden: the rule of an account.)
+    let rule = json!({ "approvalsNeeded": 2, "approvers": 3, "lifetime": WEEK });
+    assert_eq!(asked(Ok(rule.clone()), never_asked), Asked::Shown(rule));
+
+    // IT DID NOT COME, and the service says why.
+    assert_eq!(asked(refused(), || stands("not-member")), Asked::NotMember);
+    assert_eq!(asked(refused(), || stands("no-record")), Asked::NoRecord);
+    assert_eq!(asked(refused(), || stands("no-session")), Asked::NoSession);
+
+    // A FAILURE THAT MERELY CONTAINS THE PHRASE IS A FAILED READ. The service answers no standing to a
+    // run that failed; and where it answers one under which the record is shown, the read failed too.
+    let carries =
+        "Http request error: service 'board-rules' aborted with message: not authorized: \
+                   only a member of the account";
+    for standing in [
+        Err("Http request error: the node did not answer".to_string()),
+        Err(carries.to_string()),
+        Err(NOT_A_MEMBER.to_string()),
+        stands("member"),
+        stands("public"),
+        stands("Not-Member"),
+        stands("not shown"),
+        stands(""),
+        Ok(json!({ "standing": null })),
+        Ok(json!({ "standing": ["not-member"] })),
+        Ok(json!({})),
     ] {
-        assert!(!is_not_shown(failed), "{failed:?}");
+        for words in [
+            carries,
+            NOT_A_MEMBER,
+            "the node answered 503 and said nothing",
+        ] {
+            assert_eq!(
+                asked(Err(words.to_string()), || standing.clone()),
+                Asked::Failed(words.to_string()),
+                "{words:?} {standing:?}"
+            );
+        }
     }
 
+    // IT CAME WITHOUT ITS PEOPLE: a public record, to somebody who is not one of them; or to nobody,
+    // where no session was sent. The second is not "not shown".
+    assert_eq!(
+        asked(Ok(hidden.clone()), || stands("public")),
+        Asked::Public(hidden.clone())
+    );
+    assert_eq!(
+        asked(Ok(hidden.clone()), || stands("no-session")),
+        Asked::NoSession
+    );
+    // Why it came so is not guessed.
+    assert_eq!(
+        asked(Ok(hidden.clone()), || stands("member")),
+        Asked::Failed(
+            "it came without its people, and the service does not say why (standing: \"member\")"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        asked(Ok(hidden.clone()), || Err(
+            "the node answered 502 and said nothing".to_string()
+        )),
+        Asked::Failed(
+            "it came without its people, and why could not be read (the node answered 502 and \
+             said nothing)"
+                .to_string()
+        )
+    );
+
+    // The five words are the query service's (`auth_multi_core::Standing::word`): this copy is held to
+    // that text, word for word.
+    let core = include_str!("../../core/src/lib.rs");
+    for (word, standing) in Standing::WORDS {
+        assert!(
+            core.contains(&format!("Standing::{standing:?} => \"{word}\"")),
+            "{standing:?} is not {word:?} there"
+        );
+        assert_eq!(
+            Standing::of_answer(&json!({ "standing": word })),
+            Some(standing)
+        );
+    }
+    assert_eq!(Standing::WORDS.len(), 5);
+
+    // What is asked, as text.
+    assert_eq!(
+        record_query("acme", RULE_FIELDS),
+        "query { record(account: \"acme\") { approvalsNeeded approvers lifetime } }"
+    );
+    assert_eq!(
+        standing_query("acme"),
+        "query { standing(account: \"acme\") }"
+    );
+}
+
+/// THE FAULT: one of the states a record is not read in said as another, in any of the three reads.
+/// Nobody signed in, and no record, were "not shown" (nothing said: the send went by proposal with no
+/// word, the description carried no caution, the ask page said "its approvers decide"). Each is said as
+/// what it is; "not shown" with nothing said is kept for whoever is not one of the account's people.
+#[test]
+fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
     let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
-        panic!("the vault is not asked about a record that is not shown")
+        panic!("the vault is not asked about a record that was not read")
     };
+    let proposal = |unread: Option<&str>| OwnKeys::Propose {
+        unread: unread.map(str::to_string),
+    };
+    let hidden = json!({ "members": [], "membersHidden": true, "approvalsNeeded": 1, "approvers": 1, "lifetime": WEEK });
+
+    // NOT ONE OF ITS PEOPLE: nothing failed, and nothing is said.
     assert_eq!(
-        own_keys("acme", Err(NOT_A_MEMBER), &acts, never),
-        OwnKeys::Propose { unread: None }
+        own_keys("acme", &Asked::NotMember, &acts, never),
+        proposal(None)
     );
-    assert_eq!(record_to_compare("acme", Err(NOT_A_MEMBER)), (None, None));
-    assert_eq!(rule_of("acme", Err(NOT_A_MEMBER)), Ok(None));
+    assert_eq!(record_to_compare("acme", &Asked::NotMember), (None, None));
+    assert_eq!(rule_of("acme", &Asked::NotMember), Ok(None));
+
+    // NOBODY IS SIGNED IN where the service was asked.
+    assert_eq!(
+        own_keys("acme", &Asked::NoSession, &acts, never),
+        proposal(Some(
+            "acme sends by proposal here: its record was not shown, because you are not signed in \
+             to the shared-account service"
+        ))
+    );
+    assert_eq!(
+        record_to_compare("acme", &Asked::NoSession),
+        (
+            None,
+            Some(
+                "acme's record as it is now was not shown, because you are not signed in to the \
+                 shared-account service: what this would change is not compared with it."
+                    .to_string()
+            )
+        )
+    );
+    assert_eq!(
+        rule_of("acme", &Asked::NoSession),
+        Err(
+            "acme's rule was not shown: you are not signed in to the shared-account service"
+                .to_string()
+        )
+    );
+
+    // THE SERVICE HAS NO RECORD OF THE ACCOUNT.
+    assert_eq!(
+        own_keys("acme", &Asked::NoRecord, &acts, never),
+        proposal(Some(
+            "acme sends by proposal here: the shared-account service has no record of it"
+        ))
+    );
+    assert_eq!(
+        record_to_compare("acme", &Asked::NoRecord),
+        (
+            None,
+            Some(
+                "The shared-account service has no record of acme: there is nothing to compare \
+                 what this would change with."
+                    .to_string()
+            )
+        )
+    );
+    assert_eq!(
+        rule_of("acme", &Asked::NoRecord),
+        Err("acme has no rule here: the shared-account service has no record of it".to_string())
+    );
+
+    // A PUBLIC ACCOUNT'S RECORD, to somebody who is not one of its people: its rule is anybody's to
+    // read, and its keys and people are not shown.
+    let public = Asked::Public(hidden);
+    assert_eq!(own_keys("acme", &public, &acts, never), proposal(None));
+    assert_eq!(
+        rule_of("acme", &public),
+        Ok(Some(RuleNow {
+            needed: 1,
+            approvers: 1,
+            lifetime: WEEK
+        }))
+    );
 }
 
 /// THE FAULT: a rule that COULD NOT BE READ answered as "no rule is shown to you" (`account-rule` gave
@@ -1773,18 +2006,19 @@ fn a_read_refused_as_not_shown_is_not_a_read_that_failed() {
 fn a_rule_that_could_not_be_read_is_a_failure_in_words_and_never_no_rule() {
     let whole = json!({ "approvalsNeeded": 2, "approvers": 3, "lifetime": WEEK });
     assert_eq!(
-        rule_of("acme", Ok(&whole)),
+        rule_of("acme", &Asked::Shown(whole.clone())),
         Ok(Some(RuleNow {
             needed: 2,
             approvers: 3,
             lifetime: WEEK
         }))
     );
-    // Not shown: no record was answered.
-    assert_eq!(rule_of("acme", Ok(&json!(null))), Ok(None));
     // THE READ FAILED.
     assert_eq!(
-        rule_of("acme", Err("Http request error: the node did not answer")),
+        rule_of(
+            "acme",
+            &Asked::Failed("Http request error: the node did not answer".to_string())
+        ),
         Err(
             "acme's rule could not be read: Http request error: the node did not answer"
                 .to_string()
@@ -1795,22 +2029,30 @@ fn a_rule_that_could_not_be_read_is_a_failure_in_words_and_never_no_rule() {
         let mut record = whole.clone();
         record.as_object_mut().unwrap().remove(field);
         assert_eq!(
-            rule_of("acme", Ok(&record)),
+            rule_of("acme", &Asked::Shown(record)),
             Err(format!(
                 "acme's rule was answered and cannot be read: it gives no number for `{field}`"
             ))
         );
     }
+    // (Nothing where a record should be is such a record too, and never "no rule".)
+    assert_eq!(
+        rule_of("acme", &Asked::Shown(json!(null))),
+        Err(
+            "acme's rule was answered and cannot be read: it gives no number for `lifetime`"
+                .to_string()
+        )
+    );
     let mut many = whole.clone();
     many["approvers"] = json!(300);
     assert_eq!(
-        rule_of("acme", Ok(&many)),
+        rule_of("acme", &Asked::Shown(many)),
         Err("acme's rule was answered and cannot be read: `approvers` is 300".to_string())
     );
     let mut long = whole.clone();
     long["lifetime"] = json!(5_000_000_000u64);
     assert_eq!(
-        rule_of("acme", Ok(&long)),
+        rule_of("acme", &Asked::Shown(long)),
         Err("acme's rule was answered and cannot be read: `lifetime` is 5000000000".to_string())
     );
     assert_eq!(RULE_FIELDS, "approvalsNeeded approvers lifetime");
