@@ -237,32 +237,30 @@ const hostFrame = async (mode, during) => {
 
 // ---------------------------------------------------------------------
 // THE PUSHED TRANSACTION, read from the bytes that leave the browser.
-// A reader of its own (not src/host/transaction.ts, which is what is under
-// test): the packed `SignedTransaction` and `Transaction` of
-// rust/psibase/src/block.rs. A record is `u32 size of its fixed part`, the
-// fixed part (a member of no fixed size is a u32 offset from the fixed
-// part's start), then the members' bytes; a list of such records is its
-// u32 offsets (from the list's start; the first says how many) and then
-// the records; the last member ends where its container ends.
+// Not by src/host/transaction.ts, which is what is under test. THE NESTED
+// `Transaction` (its header, its actions, its claims) is read by the SHARED
+// LIBRARY'S reader, common-lib's transaction-bytes.ts `readTransaction`,
+// from its source (it imports nothing, and is held to the vectors of
+// doc/consensus): strictly, so bytes that are not exactly a transaction in
+// its one form throw, and nothing here counts the header's bytes. (This
+// script once did, by hand, and read nothing when the header changed.)
+// THE OUTER RECORD, `SignedTransaction { transaction (nested), proofs, .. }`
+// of rust/psibase/src/block.rs, has no shared reader yet (the library only
+// packs it): its two offsets are followed here. A record is `u32 size of
+// its fixed part`, the fixed part (a member of no fixed size is a u32
+// offset from the fixed part's start), then the members' bytes; a list is
+// its u32 offsets (from the list's start; the first says how many) and then
+// its items; the last member ends where its container ends.
 const u32 = (b, at) => b.readUInt32LE(at);
 const u64 = (b, at) => b.readBigUInt64LE(at);
-const pushedActions = (body) => {
-    // SignedTransaction { transaction (nested), proofs, .. }
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    // Transaction { tapos (15 bytes, fixed), actions, claims }
-    const list = tx.subarray(4 + u32(tx, 19), 4 + u32(tx, 23));
-    if (list.length === 0) return [];
-    const count = u32(list, 0) / 4;
-    return Array.from({ length: count }, (_, i) => {
-        const el = list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length);
-        // Action { sender u64, service u64, method u64, rawData }
-        return { sender: u64(el, 4), service: u64(el, 12), method: u64(el, 20), data: el.subarray(4 + u32(el, 28)) };
-    });
-};
+/** The nested transaction of a pushed `SignedTransaction`, as the shared reader reads it. */
+const pushedTransaction = (body) => readTransaction(new Uint8Array(body.subarray(4 + u32(body, 4), 4 + u32(body, 8))));
+/** Its actions, in order: the sender, the service and the method by their numbers, and the packed arguments. */
+const pushedActions = (body) => pushedTransaction(body).actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, data: Buffer.from(a.rawData) }));
 /**
- * The claims and the proofs of a pushed `SignedTransaction`, in order: `Claim { service u64, rawData }` at the
- * end of the nested transaction, and the list of proofs (each its bytes) after it. For EVIDENCE: a claim after
- * the signer's own and, at the same place among the proofs, its proof.
+ * The claims and the proofs of a pushed `SignedTransaction`, in order: the claims of the nested transaction (the 8
+ * bytes that name what checks a claim, as the number they are, and what is claimed), and the list of proofs (each
+ * its bytes) after it. For EVIDENCE: a claim after the signer's own and, at the same place among the proofs, its proof.
  */
 const pushedClaims = (body) => {
     const items = (list) => {
@@ -270,8 +268,7 @@ const pushedClaims = (body) => {
         const count = u32(list, 0) / 4;
         return Array.from({ length: count }, (_, i) => list.subarray(u32(list, 4 * i), i + 1 < count ? u32(list, 4 * (i + 1)) : list.length));
     };
-    const tx = body.subarray(4 + u32(body, 4), 4 + u32(body, 8));
-    const claims = items(tx.subarray(4 + u32(tx, 23))).map((el) => ({ service: u64(el, 4), data: el.subarray(4 + u32(el, 12)) }));
+    const claims = pushedTransaction(body).claims.map((c) => ({ service: u64(Buffer.from(c.verifier), 0), data: Buffer.from(c.rawData) }));
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
@@ -295,6 +292,7 @@ const transferArgs = (d) => {
     };
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { readTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -304,11 +302,13 @@ const pushes = [];
 context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
-    const entry = { url: request.url(), actions: body ? pushedActions(body) : undefined, status: undefined, error: undefined };
+    const entry = { url: request.url(), actions: undefined, status: undefined, error: undefined };
     try {
-        Object.assign(entry, body ? pushedClaims(body) : {});
-    } catch {
-        // (What cannot be read is left out: a step that reads the claims says so.)
+        if (body) Object.assign(entry, { actions: pushedActions(body) }, pushedClaims(body));
+    } catch (e) {
+        // (Bytes the shared reader does not take as a transaction: no action is told of them, and a step that
+        // reads what was pushed says that they were NOT READ and why, in place of an empty list.)
+        Object.assign(entry, { actions: [], unread: String(e?.message ?? e) });
     }
     pushes.push(entry);
     request
@@ -866,7 +866,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         while (pushes.slice(from).some((p) => p.status === undefined) && Date.now() - began < 10000) await page.waitForTimeout(100);
         return { result, sent: pushes.slice(from), took };
     };
-    const words = (sent) => sent.map((p) => `[${p.actions.map((a) => told(a, A)).join(", ")}]`).join(" ");
+    const words = (sent) => sent.map((p) => (p.unread ? `[NOT READ: ${p.unread}]` : `[${p.actions.map((a) => told(a, A)).join(", ")}]`)).join(" ");
     const applied = (p) => p.status === 200 && p.error === null;
     /** The resource app's own page, entered as the account. */
     const resourcesPage = async () => {
