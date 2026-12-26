@@ -5,7 +5,9 @@
 //!
 //! - THE ONE READ ([`read_records`]): the records the key service answers,
 //!   each as plain members ([`Record`]). A key's checker is there as its 8
-//!   bytes.
+//!   bytes. What is asked and how the answer's bytes are read is not this
+//!   crate's: the request is made and the answer read by the crate
+//!   `auth-sig-record` (`../record`), which the older plugin links too.
 //! - THE ONE READ OF THE NODE'S LIST OF CHECKERS ([`current_checkers`]):
 //!   which account holds which checker's code now.
 //! - EVERYTHING ELSE works on those two answers and asks nothing: what a
@@ -89,7 +91,9 @@ pub struct Record {
     pub freeze_seconds: u32,
     pub pending: Option<PendingChange>,
     /// How many sets of new keys wait for the partner while the account is
-    /// frozen.
+    /// frozen. NOT ASKED WITH ONE ACCOUNT'S RECORD ([`Asked::Account`]:
+    /// the query of that read does not select them), where it is 0; it is
+    /// for a partner's list of what waits on it.
     pub recovery_requests: u32,
 }
 
@@ -107,30 +111,87 @@ pub enum Asked<'a> {
 
 /// THE ONE READ OF THE KEY SERVICE: the records `asked` names.
 ///
-/// NOT BUILT. What is asked is the key service's query side,
-/// `auth-sig+1`: the package takes it from the one build there is of it,
-/// written in C++ (`../../src/RAuthSig.cpp`), beside the Rust build of
-/// the service. By that file as it is in this tree (read, not run here)
-/// it answers a key's `checker` (its 8 bytes) to a compiled query, and
-/// the member `verifier` is gone from it: a reader that asks it is
-/// refused. The compiled query is prepared against
-/// packages/system/AuthSig/schema.bin (not in the tree yet) and held to
-/// the request and answer bytes of
-/// packages/system/AuthSig/test/vectors/record-pql.json (the file is in
-/// the tree with its cases; the bytes are written by the query service's
-/// own test, which has not run). Until then nothing is read: no query is
-/// made up here, the text door is not asked in its place, and `verifier`
-/// is not asked. What the read that was here did, and the one that comes
-/// must do: a refusal that begins `permission denied` is the failure
-/// [`kind::NOT_SIGNED_IN`]; a partner's lists are read whole (they are
-/// short: at most 20 pages of 100); and a key whose stored id is 8 zero
-/// bytes is refused in words (they name no code), as the reader of the
-/// node's list of checkers refuses such an entry.
+/// ONE ACCOUNT'S RECORD ([`Asked::Account`]) is asked of the key service's
+/// query side (`auth-sig+1`) as a compiled query, through the host
+/// (`host::query_as`, [`host::PQL`]: the host posts the bytes to the
+/// service's `/pql` and hands back the bytes of the answer). The request
+/// is made and the answer is read by `auth_sig_record`, the one maker and
+/// the one reader of those bytes, held to the service's own vector
+/// (packages/system/AuthSig/test/vectors/record-pql.json); this function
+/// reads none of them. Nothing is asked by the text door, and `verifier`
+/// (a member the service no longer has) is not asked.
+///
+/// What is no record fails the read, in words ([`not_read`]): a key whose
+/// stored id is 8 zero bytes (they name no code), a request the service
+/// refused, a field it could not answer, an answer that is not one. "No
+/// record" is said only where the service says so.
+///
+/// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) ARE
+/// NOT READ YET, and are refused in words: the vector has no case of them,
+/// so there are no bytes of the service to hold a reader to, and none is
+/// written against bytes of its own making. (When they are read: the
+/// service answers them to the partner's own session alone, and they are
+/// read whole.)
 async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
-    let _ = asked;
-    Err(Error::new(
-        "the account service's records cannot be read by this build yet",
-    ))
+    match asked {
+        Asked::Account(name) => {
+            let account = AccountNumber::from_text(name)
+                .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))?
+                .value;
+            let answer = host::query_as(host::PQL, auth_sig_record::request(account)).await?;
+            let record = auth_sig_record::read(account, &answer).map_err(not_read)?;
+            Ok(record.map(plain).into_iter().collect())
+        }
+        Asked::PartnerOf(_) | Asked::WaitingOn(_) => Err(Error::new(
+            "a recovery partner's lists cannot be read by this build yet",
+        )),
+    }
+}
+
+/// Why a record was not read, as this plugin fails: "you may not be told"
+/// (the service's reason begins `permission denied`) is the failure
+/// [`kind::NOT_SIGNED_IN`], in the service's own words; every other
+/// refusal is said in the reader's words, an account written as a person
+/// reads one.
+fn not_read(why: auth_sig_record::NotRecord) -> Error {
+    match why.reason() {
+        Some(reason) if why.permission_denied() => Error::of(kind::NOT_SIGNED_IN, reason),
+        _ => Error::new(format!(
+            "the account's record cannot be read: {}",
+            why.words(|account| AccountNumber::new(account).text())
+        )),
+    }
+}
+
+/// A record as its one reader gave it, in this plugin's plain members: an
+/// account as the text of its number, a key as its text, a time as the
+/// chain writes it, a state and a kind in the service's own letters.
+fn plain(record: auth_sig_record::Record) -> Record {
+    let name = |account: u64| AccountNumber::new(account).text();
+    let key = |key: &auth_sig_record::Key| StoredKey {
+        key: key.pem(),
+        checker: key.checker,
+        seq: key.seq,
+    };
+    Record {
+        account: name(record.account),
+        state: record.state.name().to_string(),
+        state_until: record.state_until.map(|at| at.text()),
+        owner: key(&record.owner),
+        active: key(&record.active),
+        partner: record.partner.map(name),
+        pause_seconds: record.pause_seconds,
+        freeze_seconds: record.freeze_seconds,
+        pending: record.pending.map(|pending| PendingChange {
+            kind: pending.kind.name().to_string(),
+            partner: pending.partner.map(name),
+            pause_seconds: pending.pause_seconds,
+            freeze_seconds: pending.freeze_seconds,
+            requested: pending.requested.text(),
+        }),
+        // Not asked with one account's record: see `Record`.
+        recovery_requests: 0,
+    }
 }
 
 // ------------------------------------------------ a key's checker, by name

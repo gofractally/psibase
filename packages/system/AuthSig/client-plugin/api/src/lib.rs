@@ -70,7 +70,8 @@ pub struct Status {
     pub pause_seconds: u32,
     pub freeze_seconds: u32,
     pub pending: Option<Pending>,
-    /// How many sets of new keys wait for the partner while the account is frozen.
+    /// How many sets of new keys wait for the partner while the account is frozen. Said in `waiting` (what
+    /// waits on a partner); `status` does not ask for it and says 0.
     pub recovery_requests: u32,
 }
 

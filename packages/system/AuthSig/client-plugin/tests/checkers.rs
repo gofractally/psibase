@@ -8,9 +8,9 @@
 //! (doc/consensus/vectors/checkers.json: the file itself, no copy of its
 //! cases), a failure, and "no such method".
 //!
-//! The read is played directly, not through `status` or `waiting`: those
-//! read the account's record first, and that read is not built yet
-//! (`read_records`), so they end before they ask for the list.
+//! The read is played directly here. Through `status`, which reads the
+//! account's record first and the list after it, it is played in
+//! `tests/record.rs`.
 
 use auth_sig_client_plugin::__dispatcher as plugin;
 use auth_sig_client_plugin::{checker_account, current_checkers, Checker};

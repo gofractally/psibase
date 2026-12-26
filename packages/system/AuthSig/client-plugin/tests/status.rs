@@ -4,9 +4,9 @@
 //! account holds which code now) to `Status`.
 //!
 //! Nothing here asks anything. The read of the record and the read of the
-//! list are each one function of the plugin (`src/lib.rs`): the first is
-//! not built yet (`read_records`); the second (`current_checkers`) is
-//! played against a host in `tests/checkers.rs`.
+//! list are each one function of the plugin (`src/lib.rs`), and each is
+//! played against a host: the first (`read_records`) in `tests/record.rs`,
+//! the second (`current_checkers`) in `tests/checkers.rs`.
 
 use auth_sig_client_plugin::{
     checker_account, ending, is_account, key_info, status_about, status_of, Checker, PendingChange,
