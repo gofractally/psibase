@@ -171,7 +171,7 @@ impl InviteTokensTable {
         else {
             return Ok(None);
         };
-        let (invite_id, sym_key) = Self::decode_invite_token(token).unwrap();
+        let (invite_id, sym_key) = Self::decode_invite_token(token)?;
         if !Self::is_valid(invite_id, &sym_key)? {
             return Ok(None);
         }
@@ -197,8 +197,10 @@ impl InviteTokensTable {
         Ok(Self::get_current_details(invite_id)?.is_some_and(|details| details.numAccounts > 0))
     }
 
+    // (In these three, there being no active invite is the plugin's error
+    // too, `NoActiveInvite`: it stopped the plugin.)
     pub fn account_created() -> Result<(), Error> {
-        let invite_id = Self::active_invite_id()?.expect("No active invite token");
+        let invite_id = Self::active_invite_id()?.ok_or(NoActiveInvite)?;
         let mut device = Self::device_history()
             .get(&invite_id.to_string())
             .map(|d| psio::from_pssz::<DeviceDetails>(&d).unwrap())
@@ -209,7 +211,7 @@ impl InviteTokensTable {
     }
 
     pub fn accepted() -> Result<(), Error> {
-        let invite_id = Self::active_invite_id()?.expect("No active invite token");
+        let invite_id = Self::active_invite_id()?.ok_or(NoActiveInvite)?;
         let mut device = Self::device_history()
             .get(&invite_id.to_string())
             .map(|d| psio::from_pssz::<DeviceDetails>(&d).unwrap())
@@ -219,9 +221,12 @@ impl InviteTokensTable {
         Ok(())
     }
 
-    pub fn active_credential_key() -> Result<Option<String>, Error> {
-        let (invite_id, sym_key) = Self::get_active_token()?.expect("No active invite token");
-        Ok(Self::get_fixed_details(invite_id, sym_key)?.map(|details| details.private_key))
+    /// The key of the active invite's credential. An invite that the service
+    /// says is not there any more is `InviteNotValid`.
+    pub fn active_credential_key() -> Result<String, Error> {
+        let (invite_id, sym_key) = Self::get_active_token()?.ok_or(NoActiveInvite)?;
+        let details = Self::get_fixed_details(invite_id, sym_key)?.ok_or(InviteNotValid)?;
+        Ok(details.private_key)
     }
 
     pub fn reject_active() -> Result<(), Error> {

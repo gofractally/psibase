@@ -6,22 +6,61 @@ use crate::bindings::host::{
 };
 use crate::bindings::invite::plugin::redemption as Invites;
 use crate::errors::ErrorType;
+use crate::invited::{self, Prompt};
 use crate::plugin::LoginPrompt;
 use crate::HOST_APP;
 
+/// WHAT THE THREE EXPORTS THAT LOOK AT THE ACTIVE INVITE ASK (invited.rs has
+/// what they answer and the order they act in): the host's plugins, the
+/// auth-sig plugin and the invite plugin. A failure of any of them is handed
+/// up as it was said.
+struct Live;
+
+impl Prompt for Live {
+    type Failed = Error;
+
+    fn is_logged_in(&mut self) -> bool {
+        HostAccountsApi::is_logged_in()
+    }
+
+    fn active_invite(&mut self) -> Result<Option<bool>, Error> {
+        Invites::get_active_invite()
+    }
+
+    fn create_as_user(&mut self, name: &str) -> Result<String, Error> {
+        AuthSig::actions::create_account(name)
+    }
+
+    fn create_with_invite(&mut self, name: &str) -> Result<String, Error> {
+        Invites::create_new_account(name)
+    }
+
+    fn cannot_create(&mut self) -> Error {
+        ErrorType::CannotCreateAccount().into()
+    }
+
+    fn connect(&mut self, account: &str) {
+        HostLoginAdmin::add_connected_app(account, &Client::get_active_app());
+    }
+
+    fn log_in(&mut self, account: &str) -> Result<(), Error> {
+        HostLoginAdmin::login_to_app(account, &Client::get_active_app())
+    }
+
+    fn disconnect(&mut self, account: &str) {
+        HostLoginAdmin::remove_connected_app(account, &Client::get_active_app());
+    }
+
+    fn accept_invite(&mut self) -> Result<(), Error> {
+        Invites::accept()
+    }
+}
+
 impl Api for LoginPrompt {
-    fn can_create_account() -> bool {
+    fn can_create_account() -> Result<bool, Error> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
 
-        if HostAccountsApi::is_logged_in() {
-            return true;
-        }
-
-        if let Some(can_create_account) = Invites::get_active_invite() {
-            return can_create_account;
-        }
-
-        false
+        invited::can_create_account(&mut Live)
     }
 
     fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
@@ -32,34 +71,15 @@ impl Api for LoginPrompt {
     fn create_account(account_name: String) -> Result<String, Error> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
 
-        let private_key;
-
-        if HostAccountsApi::is_logged_in() {
-            private_key = AuthSig::actions::create_account(&account_name)?;
-        } else if Invites::get_active_invite().unwrap_or(false) {
-            private_key = Invites::create_new_account(&account_name);
-        } else {
-            return Err(ErrorType::CannotCreateAccount().into());
-        }
-
-        Ok(private_key)
+        invited::create_account(&mut Live, &account_name)
     }
 
-    fn connect_account(account: String) {
+    fn connect_account(account: String) -> Result<(), Error> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
 
         // The account must already have been imported
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
-        let app = Client::get_active_app();
-        HostLoginAdmin::add_connected_app(&account, &app);
-
-        if HostLoginAdmin::login_to_app(&account, &app).is_err() {
-            HostLoginAdmin::remove_connected_app(&account, &app);
-        }
-
-        if Invites::get_active_invite().is_some() {
-            Invites::accept();
-        }
+        invited::connect_account(&mut Live, &account)
     }
 }
