@@ -18,6 +18,15 @@
 //!   ([`crate::checkers::Checkers`]), and the node decides
 //!   ([`of_a_key_no_record_holds`], the one place). That id is read from
 //!   nowhere else, and no account's name or number ever stands in for it.
+//! - A PIECE OF EVIDENCE (an app's own proof, attached by its plugin) is no
+//!   key's claim, and its checker is no key checker. The plugin names an
+//!   ACCOUNT, and the claim names the CODE that account holds NOW, by its
+//!   id: the first 8 bytes of the code's hash, as `setcode` says it just
+//!   before the signing ([`EvidenceCode`], [`code_id`]: the row is there,
+//!   it holds code, the chain runs it; NO FLAG is asked). The id is written
+//!   by the host alone ([`ForClaim::evidence_checker`]), which refuses
+//!   there every id that a KEY's claim could carry, whatever account holds
+//!   the code.
 //!
 //! A record that could not be read, a key with nothing beside it, a checker
 //! that is not understood, a network whose checkers have none for the key's
@@ -67,10 +76,10 @@ impl ClaimChecker {
         }
     }
 
-    /// The claim of `key` (its DER) that names this checker. THE ONE PLACE
-    /// where the 8 bytes are put where the library's claim has them: its
-    /// first member, which a transaction packs as those 8 bytes in their
-    /// order.
+    /// The claim that names this checker, of `key`: a key's DER, or, of a
+    /// piece of evidence, the bytes its plugin handed. THE ONE PLACE where
+    /// the 8 bytes are put where the library's claim has them: its first
+    /// member, which a transaction packs as those 8 bytes in their order.
     pub fn claim(self, key: Vec<u8>) -> psibase::Claim {
         psibase::Claim {
             service: AccountNumber::new(u64::from_le_bytes(self.0)),
@@ -319,6 +328,234 @@ impl ForClaim {
             None => (of_a_key_no_record_holds(key, &self.checkers)?, None),
         };
         Ok((checker, TakenFrom { account, place }))
+    }
+
+    /// THE CHECKER A PIECE OF EVIDENCE NAMES: the id of the code that
+    /// `account`, the account the app's plugin named, holds now (`codes`:
+    /// [`EvidenceCode`], read for this signing). Where the account holds no
+    /// code the chain runs, or what it holds could not be read, that is
+    /// said and no claim is made.
+    ///
+    /// AND EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID. This is the one
+    /// place that rule is kept: an id that a KEY's claim could carry is
+    /// refused, whatever account holds the code. Those are, as this signing
+    /// read them: every id the network's key checkers hold now, and every
+    /// id the sender's own record holds beside a key (through
+    /// [`ClaimChecker::of_record`], so it follows the record's form). An
+    /// app that could attach a proof under such an id could have its
+    /// "proof" counted as an account's signature.
+    ///
+    /// Where the node gave no key checkers the first of the two is not
+    /// known, and no evidence is signed for: nothing is taken to be no key
+    /// checker's on a guess.
+    pub fn evidence_checker(
+        &self,
+        account: AccountNumber,
+        codes: &EvidenceCode,
+    ) -> Result<ClaimChecker> {
+        let id = codes
+            .of(account)
+            .map_err(|none| anyhow!("{}", none.said(account)))?;
+        let checkers = self.checkers.as_ref().map_err(|why| {
+            anyhow!("{why}: no evidence is signed for where the network's key checkers are not known: nothing was signed")
+        })?;
+        if let Some(entry) = checkers.entries().iter().find(|entry| entry.codeId == id) {
+            let holder = entry.account;
+            if holder == account {
+                bail!("{account} checks the signatures of accounts on this network: no evidence names it: nothing was signed");
+            }
+            bail!("{account} holds the code {holder} checks the signatures of accounts with on this network: no evidence names it: nothing was signed");
+        }
+        let sender = self.stored.account;
+        for pair in &self.stored.pairs {
+            let beside = pair
+                .beside
+                .as_ref()
+                .and_then(|said| ClaimChecker::of_record(said).ok());
+            if beside == Some(ClaimChecker(id)) {
+                let place = pair.place;
+                bail!("{account} holds the code that checks {sender}'s {place} key: no evidence names it: nothing was signed");
+            }
+        }
+        Ok(ClaimChecker(id))
+    }
+}
+
+/// Why an account's code is not named by evidence, as `setcode` answered
+/// for the account just now ([`code_id`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoCode {
+    /// The network has no code row for the account.
+    NoRow,
+    /// A row without code: its hash is all zeros.
+    Empty,
+    /// Code of another kind than the chain runs to check a proof: this
+    /// `vmType`, not 0.
+    NotRun(u64),
+    /// The answer could not be read, with why.
+    Unread(String),
+}
+
+impl NoCode {
+    /// How it is said of `account`: four sentences, one for each.
+    pub fn said(&self, account: AccountNumber) -> String {
+        match self {
+            NoCode::NoRow => format!(
+                "{account} has no code on this network: no evidence names it: nothing was signed"
+            ),
+            NoCode::Empty => format!(
+                "{account}'s code row holds no code: no evidence names it: nothing was signed"
+            ),
+            NoCode::NotRun(kind) => format!(
+                "{account}'s code is of a kind this network does not run to check a proof (vmType {kind}): no evidence names it: nothing was signed"
+            ),
+            NoCode::Unread(why) => format!(
+                "the code {account} holds could not be read from the network ({why}): nothing was signed"
+            ),
+        }
+    }
+}
+
+/// THE ID OF THE CODE AN ACCOUNT HOLDS NOW, from what `setcode` answers for
+/// the account (`code(account) { codeHash vmType }`: its code row, or null):
+/// the first 8 bytes of the code's hash, in their order. THE ONE TEST of
+/// "this account holds code the chain runs to check a proof": the row is
+/// there, its hash is a hash and not all zeros (`setcode.setFlags` writes a
+/// row without code for any number), and its `vmType` is 0. NO FLAG is
+/// asked or read: an app's checker is not one of the chain's own verify
+/// services, and the node reads no flag for a transaction's claim.
+pub fn code_id(row: &serde_json::Value) -> std::result::Result<[u8; 8], NoCode> {
+    use serde_json::Value;
+    if row.is_null() {
+        return Err(NoCode::NoRow);
+    }
+    let unread = |why: &str| NoCode::Unread(why.to_string());
+    let hash = row
+        .get("codeHash")
+        .and_then(Value::as_str)
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        .ok_or_else(|| unread("its code row gives no hash of 64 hex digits"))?;
+    let kind = row
+        .get("vmType")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| unread("its code row gives no vmType"))?;
+    if hash.bytes().all(|digit| digit == b'0') {
+        return Err(NoCode::Empty);
+    }
+    if kind != 0 {
+        return Err(NoCode::NotRun(kind));
+    }
+    let mut id = [0u8; 8];
+    for (at, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[2 * at..2 * at + 2], 16)
+            .map_err(|_| unread("its code row gives no hash of 64 hex digits"))?;
+    }
+    Ok(id)
+}
+
+/// THE CODE THE ACCOUNTS A TRANSACTION'S EVIDENCE NAMES HOLD NOW, as
+/// `setcode` answered just now: for each account asked about, the id of its
+/// code ([`code_id`]) or why it has none to name. Read from the node with
+/// the head for ONE signing ([`crate::node::Node::evidence_code`]), handed
+/// to that signing, and dropped: the next reads again, because an account's
+/// code may be replaced between two transactions.
+///
+/// A plugin names an ACCOUNT, and the broker and the host decide by that
+/// account. Only here does an id come of it, and only the host writes it
+/// into a claim ([`ForClaim::evidence_checker`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvidenceCode(Vec<(AccountNumber, std::result::Result<[u8; 8], NoCode>)>);
+
+impl EvidenceCode {
+    /// The accounts to ask about: those the pieces of evidence name
+    /// (`named`: their verify services, as the plugin wrote them), each
+    /// once, in the order they are first named. None for a transaction
+    /// with no evidence: nothing is asked then.
+    pub fn accounts<'a>(named: impl Iterator<Item = &'a str>) -> Result<Vec<AccountNumber>> {
+        let mut accounts = Vec::new();
+        for name in named {
+            // (The empty text is the null account's: no service either.)
+            let account = AccountNumber::from_exact(name)
+                .ok()
+                .filter(|account| account.value != 0)
+                .ok_or_else(|| anyhow!("not a service: {name:?}"))?;
+            if !accounts.contains(&account) {
+                accounts.push(account);
+            }
+        }
+        Ok(accounts)
+    }
+
+    /// The query that asks `setcode` for the code row of each of
+    /// `accounts`: one request, a field for each (`a0`, `a1`, ...), its
+    /// code's hash and kind. No flag.
+    pub fn query(accounts: &[AccountNumber]) -> String {
+        let fields: Vec<String> = accounts
+            .iter()
+            .enumerate()
+            .map(|(n, account)| {
+                format!(r#"a{n}: code(account: "{account}") {{ codeHash vmType }}"#)
+            })
+            .collect();
+        format!("query {{ {} }}", fields.join(" "))
+    }
+
+    /// What `setcode` answered to [`EvidenceCode::query`] for `accounts`.
+    /// An answer that cannot be read is why for every account of it; an
+    /// answer that says nothing of an account is why for that one.
+    pub fn read(accounts: &[AccountNumber], answer: &[u8]) -> EvidenceCode {
+        use serde_json::Value;
+        let answer: Value = match serde_json::from_slice(answer) {
+            Ok(answer) => answer,
+            Err(_) => return Self::unread(accounts, "the answer is not JSON"),
+        };
+        if let Some(error) = answer
+            .get("errors")
+            .and_then(Value::as_array)
+            .and_then(|errors| errors.first())
+        {
+            let said = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("an error with no words");
+            return Self::unread(accounts, &format!("the network said: {said}"));
+        }
+        let Some(data) = answer.get("data").and_then(Value::as_object) else {
+            return Self::unread(accounts, "the answer has no data");
+        };
+        EvidenceCode(
+            accounts
+                .iter()
+                .enumerate()
+                .map(|(n, account)| {
+                    let id = match data.get(&format!("a{n}")) {
+                        Some(row) => code_id(row),
+                        None => Err(NoCode::Unread("the answer says nothing of it".to_string())),
+                    };
+                    (*account, id)
+                })
+                .collect(),
+        )
+    }
+
+    /// No answer was had for `accounts`, and why.
+    pub fn unread(accounts: &[AccountNumber], why: &str) -> EvidenceCode {
+        EvidenceCode(
+            accounts
+                .iter()
+                .map(|account| (*account, Err(NoCode::Unread(why.to_string()))))
+                .collect(),
+        )
+    }
+
+    /// The id of the code `account` holds, or why it has none to name. An
+    /// account that was not asked about has none.
+    fn of(&self, account: AccountNumber) -> std::result::Result<[u8; 8], NoCode> {
+        self.0
+            .iter()
+            .find(|(asked, _)| *asked == account)
+            .map(|(_, id)| id.clone())
+            .unwrap_or_else(|| Err(NoCode::Unread("it was not asked about".to_string())))
     }
 }
 
@@ -773,6 +1010,433 @@ pub(crate) mod tests {
         assert_eq!(
             [beside(json!("Verify R1!")), beside(json!(7)), beside(json!({ "id": "00" }))],
             [refused(r#""Verify R1!""#), refused("7"), refused(r#"{"id":"00"}"#)]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Evidence: the code its account holds (gofractally/psibase#3275)
+
+    /// Whether a request a test's node got (its first line, and the whole
+    /// of it) asks `setcode` for the code accounts hold.
+    pub(crate) fn is_code_asked(line: &str, request: &[u8]) -> bool {
+        line == RECORD_LINE
+            && String::from_utf8_lossy(request)
+                .to_ascii_lowercase()
+                .contains("\r\nhost: setcode.")
+    }
+
+    /// A code row as `setcode` gives one where it is asked for the hash and
+    /// the kind of an account's code. (No flag: none is asked for.)
+    pub(crate) fn code_row(hash: &str, kind: u64) -> Value {
+        json!({ "codeHash": hash, "vmType": kind })
+    }
+
+    /// `setcode`'s answer to [`EvidenceCode::query`]: a row for each account
+    /// asked about, in the order asked (null: the account has none).
+    pub(crate) fn code_answer(rows: &[Value]) -> Vec<u8> {
+        let data: serde_json::Map<String, Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(n, row)| (format!("a{n}"), row.clone()))
+            .collect();
+        json!({ "data": data }).to_string().into_bytes()
+    }
+
+    /// The hash of some code whose id is `id`: those 8 bytes, then `fill`.
+    pub(crate) fn hash_of(id: [u8; 8], fill: u8) -> String {
+        let mut bytes = id.to_vec();
+        bytes.resize(32, fill);
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    /// A code's hash as `setcode` says one, and the id of that code: the
+    /// hash's first 8 bytes. (Its last 8: dc327aa4... are not.)
+    pub(crate) const A_HASH: &str =
+        "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4";
+    pub(crate) const ITS_ID: &str = "8f434346648f6b96";
+    /// The hash of a code row that holds no code.
+    const NO_CODE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn shop() -> AccountNumber {
+        AccountNumber::from_exact("shop").unwrap()
+    }
+
+    /// What the claim of a piece of evidence names that names `account`,
+    /// where alice signs: for her record `answer`, what the node gave for
+    /// the checkers, and the row `setcode` gave for the account. The
+    /// claim's 8 bytes, or the refusal's words.
+    fn evidence_names_on(
+        answer: &[u8],
+        checkers: Result<Checkers, String>,
+        account: AccountNumber,
+        row: Value,
+    ) -> Result<[u8; 8], String> {
+        let codes = EvidenceCode::read(&[account], &code_answer(&[row]));
+        StoredKeys::read(alice(), answer)
+            .and_then(|stored| ForClaim::new(stored, checkers).evidence_checker(account, &codes))
+            .map(|checker| bytes_of(&checker.claim(vec![7; 32])))
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// The same for `shop`, where alice has no record, on the tests'
+    /// network ([`the_standard_checkers`]).
+    fn evidence_names(row: Value) -> Result<[u8; 8], String> {
+        evidence_names_on(NO_RECORD, Ok(table(&the_standard_checkers())), shop(), row)
+    }
+
+    /// How each refusal of an account's code is said, of `shop`.
+    fn not_named(why: &str) -> Result<[u8; 8], String> {
+        Err(format!("{why}: nothing was signed"))
+    }
+
+    /// A PIECE OF EVIDENCE IS CLAIMED BY THE ID OF THE CODE ITS ACCOUNT
+    /// HOLDS: the first 8 bytes of the code's hash, in their order,
+    /// whichever case the hash's digits are written in. THE FAULT: the
+    /// account's number claimed (as before the change: a chain that takes a
+    /// claim by its code's id runs nothing for it), or other bytes of the
+    /// hash than its first 8.
+    #[test]
+    fn a_piece_of_evidence_is_claimed_by_the_first_8_bytes_of_the_hash_of_its_accounts_code() {
+        assert_eq!(
+            [
+                evidence_names(code_row(A_HASH, 0)),
+                evidence_names(code_row(&A_HASH.to_lowercase(), 0)),
+            ],
+            [Ok(id(ITS_ID)), Ok(id(ITS_ID))]
+        );
+    }
+
+    /// NO FLAG IS READ: a row that says its flags, none or the one of the
+    /// chain's own verify services, is the same row. THE FAULT: a code row
+    /// taken only where it is flagged `isVerify` (as a host asked before
+    /// the change: an app's own checker carries no flag).
+    #[test]
+    fn an_accounts_code_is_named_whatever_flags_its_row_says() {
+        let with = |flags: Value| json!({ "codeHash": A_HASH, "vmType": 0, "flags": flags });
+        assert_eq!(
+            [
+                evidence_names(with(json!([]))),
+                evidence_names(with(json!(["isVerify"]))),
+                evidence_names(with(json!(["allowSubjectiveMode"]))),
+            ],
+            [Ok(id(ITS_ID)), Ok(id(ITS_ID)), Ok(id(ITS_ID))]
+        );
+    }
+
+    /// AN ACCOUNT WITH NO CODE ROW is not named, and that is said. THE
+    /// FAULT: a missing row read as an answer that could not be read (the
+    /// person is then told to look at the network, not at the account).
+    #[test]
+    fn an_account_with_no_code_row_is_not_named() {
+        assert_eq!(
+            evidence_names(Value::Null),
+            not_named("shop has no code on this network: no evidence names it")
+        );
+    }
+
+    /// A ROW WITHOUT CODE (`setcode.setFlags` writes one for any number: its
+    /// hash is all zeros) is not named. THE FAULT: the 8 zero bytes of that
+    /// hash claimed as an id.
+    #[test]
+    fn a_code_row_that_holds_no_code_is_not_named() {
+        assert_eq!(
+            evidence_names(code_row(NO_CODE, 0)),
+            not_named("shop's code row holds no code: no evidence names it")
+        );
+    }
+
+    /// CODE OF ANOTHER KIND THAN THE CHAIN RUNS TO CHECK A PROOF (its
+    /// `vmType` is not 0) is not named. THE FAULT: the kind not looked at.
+    #[test]
+    fn code_of_a_kind_the_chain_does_not_run_is_not_named() {
+        assert_eq!(
+            [
+                evidence_names(code_row(A_HASH, 1)),
+                evidence_names(code_row(A_HASH, 255)),
+            ],
+            [
+                not_named("shop's code is of a kind this network does not run to check a proof (vmType 1): no evidence names it"),
+                not_named("shop's code is of a kind this network does not run to check a proof (vmType 255): no evidence names it"),
+            ]
+        );
+    }
+
+    /// A ROW THAT DOES NOT SAY ITS KIND could not be read: nothing is taken
+    /// for granted of it. THE FAULT: a row with no `vmType` taken as one of
+    /// kind 0.
+    #[test]
+    fn a_code_row_that_does_not_say_its_kind_is_not_read() {
+        let unread = not_named(
+            "the code shop holds could not be read from the network (its code row gives no vmType)",
+        );
+        assert_eq!(
+            [
+                evidence_names(json!({ "codeHash": A_HASH })),
+                evidence_names(json!({ "codeHash": A_HASH, "vmType": "0" })),
+                evidence_names(json!({ "codeHash": A_HASH, "vmType": null })),
+            ],
+            [unread.clone(), unread.clone(), unread]
+        );
+    }
+
+    /// A ROW WHOSE HASH IS NO HASH could not be read. THE FAULT: an id made
+    /// of whatever the row gives as far as it goes (the first 16 characters
+    /// of a text that is no hash of 64 hex digits).
+    #[test]
+    fn a_code_row_whose_hash_is_no_hash_is_not_read() {
+        let unread = not_named(
+            "the code shop holds could not be read from the network (its code row gives no hash of 64 hex digits)",
+        );
+        let longer = format!("{A_HASH}00");
+        let no_digit = format!("{}G", &A_HASH[..63]);
+        assert_eq!(
+            [
+                evidence_names(code_row(&A_HASH[..16], 0)),
+                evidence_names(code_row(&longer, 0)),
+                evidence_names(code_row(&no_digit, 0)),
+                evidence_names(json!({ "vmType": 0 })),
+            ],
+            [unread.clone(), unread.clone(), unread.clone(), unread]
+        );
+    }
+
+    fn accounts(named: &[&str]) -> Result<Vec<String>, String> {
+        EvidenceCode::accounts(named.iter().copied())
+            .map(|accounts| accounts.iter().map(|account| account.to_string()).collect())
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// THE ACCOUNTS ASKED ABOUT are those the pieces name, each once, in
+    /// the order they are first named. THE FAULT: an account asked about
+    /// once for each piece that names it.
+    #[test]
+    fn each_account_evidence_names_is_asked_about_once() {
+        assert_eq!(
+            accounts(&["shop", "shop+255", "shop", "verify-shp", "shop+255"]),
+            Ok(vec![
+                "shop".to_string(),
+                "shop+255".to_string(),
+                "verify-shp".to_string()
+            ])
+        );
+    }
+
+    /// THE FAULT: a text that names no account left out of the asking (its
+    /// piece would then be claimed with whatever the lookup makes of it);
+    /// the empty text taken as an account (it is the null account's).
+    #[test]
+    fn a_text_that_names_no_account_is_refused_before_anything_is_asked() {
+        assert_eq!(
+            [accounts(&["shop", "Not An Account"]), accounts(&["shop", ""])],
+            [
+                Err(r#"not a service: "Not An Account""#.to_string()),
+                Err(r#"not a service: """#.to_string()),
+            ]
+        );
+    }
+
+    /// THE QUERY asks `setcode` for the hash and the kind of each account's
+    /// code, in one request, and for NO FLAG. THE FAULT: `flags` asked for
+    /// (and so a row's flag there to be decided by).
+    #[test]
+    fn the_query_asks_for_the_hash_and_the_kind_of_each_accounts_code_and_for_no_flag() {
+        let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
+        assert_eq!(
+            EvidenceCode::query(&asked),
+            r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#
+        );
+    }
+
+    fn mall() -> AccountNumber {
+        AccountNumber::from_exact("mall").unwrap()
+    }
+
+    /// What is claimed for evidence that names `account`, of what `setcode`
+    /// answered (`answer`) when it was asked about `asked`: on the tests'
+    /// network, where alice has no record.
+    fn read_names(
+        asked: &[AccountNumber],
+        answer: &[u8],
+        account: AccountNumber,
+    ) -> Result<[u8; 8], String> {
+        for_claim("alice", NO_RECORD)
+            .evidence_checker(account, &EvidenceCode::read(asked, answer))
+            .map(|checker| bytes_of(&checker.claim(vec![7; 32])))
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// EACH ACCOUNT'S ROW IS ITS OWN: the n-th account asked about is
+    /// answered in the n-th field. THE FAULT: every account read from one
+    /// row (an account with no code would be claimed with another's).
+    #[test]
+    fn each_account_is_read_from_its_own_row_of_the_answer() {
+        let other = hash_of(id("77a79e4eef215b72"), 0x11);
+        let answer = code_answer(&[code_row(A_HASH, 0), Value::Null, code_row(&other, 0)]);
+        let asked = [shop(), mall(), AccountNumber::from_exact("shop+255").unwrap()];
+        assert_eq!(
+            [
+                read_names(&asked, &answer, asked[0]),
+                read_names(&asked, &answer, asked[1]),
+                read_names(&asked, &answer, asked[2]),
+            ],
+            [
+                Ok(id(ITS_ID)),
+                Err("mall has no code on this network: no evidence names it: nothing was signed".to_string()),
+                Ok(id("77a79e4eef215b72")),
+            ]
+        );
+    }
+
+    /// AN ACCOUNT THAT WAS NOT ASKED ABOUT has no id: none of another
+    /// account stands in. THE FAULT: the first row's id taken for whatever
+    /// account is looked up.
+    #[test]
+    fn an_account_that_was_not_asked_about_is_not_named() {
+        let answer = code_answer(&[code_row(A_HASH, 0)]);
+        assert_eq!(
+            read_names(&[shop()], &answer, mall()),
+            Err("the code mall holds could not be read from the network (it was not asked about): nothing was signed".to_string())
+        );
+    }
+
+    /// AN ANSWER THAT SAYS NOTHING OF AN ACCOUNT could not be read for it:
+    /// that is not "the account has no code". THE FAULT: a field that is
+    /// not in the answer read as a null row.
+    #[test]
+    fn an_answer_that_says_nothing_of_an_account_is_not_read_as_no_code() {
+        let answer = code_answer(&[code_row(A_HASH, 0)]);
+        assert_eq!(
+            read_names(&[shop(), mall()], &answer, mall()),
+            Err("the code mall holds could not be read from the network (the answer says nothing of it): nothing was signed".to_string())
+        );
+    }
+
+    /// AN ANSWER THAT IS NO ANSWER (not JSON, the node's error, no data) is
+    /// why for every account, in its own words. THE FAULT: the node's own
+    /// words dropped (its `data` is null then: the person is told that the
+    /// answer has no data, and not what the network said).
+    #[test]
+    fn an_answer_that_cannot_be_read_is_said_of_every_account_in_its_own_words() {
+        let unread = |why: &str| {
+            Err(format!(
+                "the code shop holds could not be read from the network ({why}): nothing was signed"
+            ))
+        };
+        assert_eq!(
+            [
+                read_names(&[shop()], b"<html>sign in</html>", shop()),
+                read_names(
+                    &[shop()],
+                    br#"{"errors":[{"message":"service did not respond"}],"data":null}"#,
+                    shop()
+                ),
+                read_names(&[shop()], br#"{"a0":null}"#, shop()),
+            ],
+            [
+                unread("the answer is not JSON"),
+                unread("the network said: service did not respond"),
+                unread("the answer has no data"),
+            ]
+        );
+    }
+
+    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID: an account that holds
+    /// THE CODE A KEY CHECKER ACCOUNT OF THIS NETWORK HOLDS NOW is refused,
+    /// though it is another account, and the refusal names both accounts
+    /// and no id. THE FAULT: evidence decided by the account's name alone
+    /// (an app deploys a copy of a key checker's code under its own account,
+    /// and its "proof" is then counted as an account's signature).
+    #[test]
+    fn evidence_whose_account_holds_the_code_of_a_key_checker_is_refused() {
+        assert_eq!(
+            [
+                evidence_names(code_row(&hash_of(id(R1_HOLDS), 0x11), 0)),
+                evidence_names(code_row(&hash_of(id(K1_HOLDS), 0x22), 0)),
+            ],
+            [
+                not_named("shop holds the code verify-r1 checks the signatures of accounts with on this network: no evidence names it"),
+                not_named("shop holds the code verify-k1 checks the signatures of accounts with on this network: no evidence names it"),
+            ]
+        );
+    }
+
+    /// ... AND A KEY CHECKER ACCOUNT ITSELF, by what the network lists now:
+    /// an account this terminal has in no list of its own. THE FAULT: the
+    /// network's key checkers known only by the names this program was
+    /// built with.
+    #[test]
+    fn evidence_that_names_an_account_the_network_lists_as_a_key_checker_is_refused() {
+        let newer = AccountNumber::from_exact("verify-new").unwrap();
+        let mut listed = the_standard_checkers().to_vec();
+        listed.push(holds(newer, ITS_ID));
+        assert_eq!(
+            evidence_names_on(NO_RECORD, Ok(table(&listed)), newer, code_row(A_HASH, 0)),
+            Err("verify-new checks the signatures of accounts on this network: no evidence names it: nothing was signed".to_string())
+        );
+    }
+
+    /// ... AND THE CODE THE SENDER'S OWN RECORD HOLDS BESIDE A KEY, at
+    /// whichever place of the record: a key's claim of that account could
+    /// carry that id, though no key checker of the network holds the code
+    /// now. (What a record says beside a key is read by
+    /// [`ClaimChecker::of_record`], the one place that knows its form.)
+    /// THE FAULT: only the network's list looked at; or only the record's
+    /// owner and active keys (a prior owner key still signs for something).
+    #[test]
+    fn evidence_whose_accounts_code_the_senders_record_holds_beside_a_key_is_refused() {
+        // (The code of the id that alice's record names by "verify-br1":
+        // no checker of the tests' network holds it.)
+        let stored_with = code_row(&hash_of(number(VERIFY_BR1), 0x33), 0);
+        let (one, other) = (pem(&r1(0x11)), pem(&r1(0x22)));
+        let at = |owner: &str, active: &str, priors: &[&str]| {
+            let answer = record(
+                pair(&one, owner),
+                pair(&other, active),
+                priors.iter().map(|beside| pair(&pem(&r1(0x33)), beside)).collect(),
+            );
+            evidence_names_on(
+                &answer,
+                Ok(table(&the_standard_checkers())),
+                shop(),
+                stored_with.clone(),
+            )
+        };
+        let checks = |place: &str| {
+            not_named(&format!(
+                "shop holds the code that checks alice's {place} key: no evidence names it"
+            ))
+        };
+        assert_eq!(
+            [
+                at("verify-br1", "verify-r1", &[]),
+                at("verify-r1", "verify-br1", &[]),
+                at("verify-r1", "verify-r1", &["verify-k1", "verify-br1"]),
+                at("verify-r1", "verify-r1", &["verify-k1"]),
+            ],
+            [
+                checks("owner"),
+                checks("active"),
+                checks("prior owner"),
+                Ok(number(VERIFY_BR1)),
+            ]
+        );
+    }
+
+    /// WHERE THE NODE GAVE NO KEY CHECKERS, which ids a key's claim could
+    /// carry is not known, and no evidence is signed for: that is said, in
+    /// the node's words. THE FAULT: evidence taken there as if the network
+    /// had no key checker (a copy of a key checker's code would pass on a
+    /// node that does not answer the path).
+    #[test]
+    fn where_the_node_gave_no_checkers_no_evidence_is_signed_for() {
+        assert_eq!(
+            evidence_names_on(
+                NO_RECORD,
+                Err(NO_SUCH_PATH.to_string()),
+                shop(),
+                code_row(A_HASH, 0)
+            ),
+            Err(format!("{NO_SUCH_PATH}: no evidence is signed for where the network's key checkers are not known: nothing was signed"))
         );
     }
 }

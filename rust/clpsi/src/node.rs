@@ -920,6 +920,29 @@ impl Node {
         Ok(crate::checker::ForClaim::new(stored, checkers))
     }
 
+    /// THE CODE THE ACCOUNTS OF A TRANSACTION'S EVIDENCE HOLD NOW
+    /// ([`crate::checker::EvidenceCode`]): ONE request to `setcode`, made
+    /// NOW for this one signing, as the signed-in user, its text posted as
+    /// it is ([`Node::read_text_as_is`]: nothing is compiled, and nothing
+    /// asked or kept of how the service takes a query). An answer that
+    /// could not be had is no error here: why is kept for each account, and
+    /// said where its claim would be made.
+    ///
+    /// NO EVIDENCE, NO REQUEST: for no account nothing is asked.
+    pub async fn evidence_code(&self, accounts: &[AccountNumber]) -> crate::checker::EvidenceCode {
+        use crate::checker::EvidenceCode;
+        if accounts.is_empty() {
+            return EvidenceCode::default();
+        }
+        match self
+            .read_text_as_is("setcode", &EvidenceCode::query(accounts))
+            .await
+        {
+            Ok(answer) => EvidenceCode::read(accounts, &answer.body),
+            Err(error) => EvidenceCode::unread(accounts, &format!("{error:#}")),
+        }
+    }
+
     /// One asking of auth-sig for a record, as `token`'s or as nobody: the
     /// status and the body of its answer.
     async fn record_asked(
@@ -2743,6 +2766,88 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 vec![CHECKERS_LINE.to_string()],
                 true,
                 false,
+            )
+        );
+    }
+
+    /// THE CODE THE ACCOUNTS OF A TRANSACTION'S EVIDENCE HOLD IS ASKED OF
+    /// SETCODE (gofractally/psibase#3275), with ONE request for all of
+    /// them, at `setcode`'s own host, as the signed-in user: the hash and
+    /// the kind of each account's code, and no flag; and what it answers is
+    /// what is read. THE FAULT: the rows' flags asked for with them.
+    #[tokio::test]
+    async fn the_code_of_the_evidences_accounts_is_asked_of_setcode_in_one_request() {
+        use crate::checker::tests::{code_answer, code_row, A_HASH, RECORD_LINE};
+        use crate::checker::EvidenceCode;
+        let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
+        let answer = code_answer(&[code_row(A_HASH, 0), serde_json::Value::Null]);
+        let says = answer.clone();
+        let (mut node, seen, whole) = node_playing(move |_, _| {
+            (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                says.clone(),
+            )
+        })
+        .await;
+        node.token = Some("alices-session".into());
+        let read = node.evidence_code(&asked).await;
+        let whole = whole.lock().unwrap().clone();
+        let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
+        assert_eq!(
+            (
+                read,
+                seen.lock().unwrap().clone(),
+                head.contains("\r\nhost: setcode.psibase.localhost"),
+                head.contains("content-type: application/graphql\r\n"),
+                head.contains("authorization: bearer alices-session\r\n"),
+                String::from_utf8_lossy(&body_of(&whole[0])).to_string(),
+            ),
+            (
+                EvidenceCode::read(&asked, &answer),
+                vec![RECORD_LINE.to_string()],
+                true,
+                true,
+                true,
+                r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#.to_string(),
+            )
+        );
+    }
+
+    /// NO EVIDENCE, NO REQUEST: for no account the node is asked nothing.
+    /// THE FAULT: setcode asked at every signing (a transaction that
+    /// carries no evidence would then wait on a service it has no use for,
+    /// and make a request more than it made before).
+    #[tokio::test]
+    async fn for_no_account_of_evidence_the_node_is_asked_nothing() {
+        let (node, seen, _) = node_serving("200 OK", "", r#"{"data":{}}"#).await;
+        let read = node.evidence_code(&[]).await;
+        assert_eq!(
+            (read, seen.lock().unwrap().clone()),
+            (crate::checker::EvidenceCode::default(), Vec::<String>::new())
+        );
+    }
+
+    /// A NODE THAT DOES NOT ANSWER FOR THE CODE is why for every account,
+    /// in the node's words, and it is asked ONCE. THE FAULT: its refusal
+    /// read as an answer (the accounts would be said to have no code, which
+    /// nobody knows), or asked again.
+    #[tokio::test]
+    async fn where_setcode_does_not_answer_that_is_said_of_every_account_and_it_is_asked_once() {
+        use crate::checker::tests::RECORD_LINE;
+        use crate::checker::EvidenceCode;
+        let (node, seen, _) =
+            node_serving("500 Internal Server Error", "", "service unavailable").await;
+        let asked = EvidenceCode::accounts(["shop", "mall"].into_iter()).unwrap();
+        let read = node.evidence_code(&asked).await;
+        assert_eq!(
+            (read, seen.lock().unwrap().clone()),
+            (
+                EvidenceCode::unread(
+                    &asked,
+                    "setcode: query refused (500 Internal Server Error): service unavailable"
+                ),
+                vec![RECORD_LINE.to_string()]
             )
         );
     }

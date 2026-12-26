@@ -3299,10 +3299,11 @@ pub const VALIDATOR_SUFFIX: &str = "+255";
 /// This is only what the TEXT may be. WHOSE validator a plugin may name
 /// is its own app's and no other's, whatever a host listed
 /// ([`anothers_validator`]); WHETHER that account is one is the host's
-/// word ([`Broker::set_allowed_verifiers`]: it exists and its code is
-/// flagged as a verify service on the chain); and a key verifier is
-/// refused whatever is listed. [`valid_app`] is unchanged by it: an app's
-/// name, an address and what a host fetches for are never a sub-account.
+/// word ([`Broker::set_allowed_verifiers`]: it exists and holds code the
+/// chain runs; no flag is asked, gofractally/psibase#3275); and a key
+/// verifier is refused whatever is listed. [`valid_app`] is unchanged by
+/// it: an app's name, an address and what a host fetches for are never a
+/// sub-account.
 pub fn valid_verifier(name: &str) -> bool {
     valid_app(name) || name.strip_suffix(VALIDATOR_SUFFIX).is_some_and(valid_app)
 }
@@ -4254,7 +4255,7 @@ mod tests {
             vec![
                 account("ethbridge"),
                 account("verify-eth"),
-                account("verify-sig"),
+                account("verify-384"),
                 account("verify-k1"),
             ],
         );
@@ -4277,7 +4278,7 @@ mod tests {
         );
         // The chain's key verifiers: never, even where the host's list has them.
         for (local, verify) in [
-            (10u64, "verify-sig"),
+            (10u64, "verify-384"),
             (11, "verify-k1"),
             (12, "verify-r1"),
             (13, "verify-br1"),
@@ -4875,7 +4876,7 @@ mod tests {
             vec![
                 account("relay"),
                 account("verify-rly"),
-                account("verify-sig"),
+                account("verify-384"),
                 account("verify-k1"),
                 account("verify-r1"),
                 account("verify-br1"),

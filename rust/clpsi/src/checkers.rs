@@ -96,8 +96,8 @@ impl Checkers {
         self.0.iter().copied().find(|entry| entry.account == account)
     }
 
-    /// Every entry, in the table's order.
-    #[cfg(test)]
+    /// Every entry, in the table's order: every id a key's claim could
+    /// carry on this network now ([`crate::checker::ForClaim::evidence_checker`]).
     pub fn entries(&self) -> &[Checker] {
         &self.0
     }

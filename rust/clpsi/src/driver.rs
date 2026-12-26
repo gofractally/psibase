@@ -212,10 +212,15 @@ pub enum Msg {
     /// the transaction that waits for it is signed against; and, asked
     /// after it, what the key's claim takes its checker from: the keys the
     /// account's record holds and the network's key checkers. Both, or the
-    /// first that failed.
+    /// first that failed. And, where the transaction carries evidence, the
+    /// code the accounts its evidence names hold now, asked last.
     SigningHead {
         id: u64,
-        result: Result<(psibase::SigningHead, crate::checker::ForClaim)>,
+        result: Result<(
+            psibase::SigningHead,
+            crate::checker::ForClaim,
+            crate::checker::EvidenceCode,
+        )>,
     },
     /// A transaction's actions with their arguments decoded, for the
     /// question that is asked before it is signed.
@@ -425,17 +430,16 @@ pub fn too_many_services(app: &str, services: &[AccountNumber]) -> Option<String
 pub struct ValidatorNow {
     /// There is such an account (`accounts`' `getAccount`).
     pub exists: bool,
-    /// It has code: its code row's hash is one, and not that of a row
-    /// without code (`setcode`'s `code(account)`, `codeHash`).
+    /// It holds code the chain runs to check a proof: its code row is
+    /// there, with a hash that is not that of a row without code, and of
+    /// `vmType` 0 (`setcode`'s `code(account)`, by the one test every
+    /// account evidence names is put to: [`crate::checker::code_id`]).
+    ///
+    /// NO FLAG is asked (gofractally/psibase#3275): the flag `isVerify`
+    /// says "one of the chain's own verify services", which an app's
+    /// validator is not, and the node reads none for a transaction's claim.
     pub has_code: bool,
-    /// Its code row is flagged as a verify service ([`VERIFY_FLAG`] among
-    /// the row's `flags`).
-    pub verifies: bool,
 }
-
-/// The name `setcode`'s query gives the verify flag of a code row (the
-/// chain's `CodeRow::IS_VERIFY`; packages/system/SetCode/src/RSetCode.cpp).
-pub const VERIFY_FLAG: &str = "isVerify";
 
 /// `app`'s own VALIDATOR: its sub-account 255
 /// (`psibase::app_folder::VALIDATOR_SUB`), the account an app folder's
@@ -444,15 +448,6 @@ pub const VERIFY_FLAG: &str = "isVerify";
 pub fn own_validator(app: AccountNumber) -> Option<AccountNumber> {
     use psibase::app_folder::{code_account, VALIDATOR_SUB};
     (app.value != 0 && !app.is_subaccount()).then(|| code_account(app, VALIDATOR_SUB))
-}
-
-/// Whether `hash` (a code row's `codeHash` as `setcode` says it: 64 hex
-/// digits) is the hash of code: not the zeros of a row without code
-/// (`setcode.setFlags` writes such a row), and not something else.
-fn is_code(hash: &str) -> bool {
-    hash.len() == 64
-        && hash.bytes().all(|digit| digit.is_ascii_hexdigit())
-        && hash.bytes().any(|digit| digit != b'0')
 }
 
 /// The verify services `app`'s plugin may name in evidence. The rule:
@@ -472,16 +467,20 @@ fn is_code(hash: &str) -> bool {
 ///
 /// AND `app`'S OWN VALIDATOR (gofractally/psibase#2954): its sub-account
 /// 255 ([`own_validator`]), where the chain says now that the account
-/// exists, that it has code, and that its code row is flagged as a verify
-/// service (`validator`: [`ValidatorNow`]). It needs no owner and no
-/// package (an app folder's deploy records none), because the chain
-/// itself ties that account to the app: only the primary account makes
-/// its sub-account (`accounts.preapproveAcc`, `newAccount`); a
-/// sub-account's code is authorised only by itself or its primary
-/// (`setcode.authCode`); and the verify flag is set by `setcode` alone
-/// (`setcode.setFlags`: the network's own authority). No other
+/// exists and that it holds code the chain runs (`validator`:
+/// [`ValidatorNow`]). It needs no owner and no package (an app folder's
+/// deploy records none), because the chain itself ties that account to the
+/// app: only the primary account makes its sub-account
+/// (`accounts.preapproveAcc`, `newAccount`), and a sub-account's code is
+/// authorised only by itself or its primary (`setcode.authCode`). It needs
+/// NO FLAG either: the flag `isVerify` is the mark of the chain's own
+/// verify services, and no host asks it for evidence. No other
 /// sub-account is ever on a list: not another number of the app's, and
 /// not what a package lists ([`package_services`]).
+///
+/// What this list bounds is WHICH ACCOUNT a plugin may name. That the code
+/// the named account holds is not a key checker's is looked at by its id,
+/// at every signing ([`crate::checker::ForClaim::evidence_checker`]).
 pub fn allowed_verifiers(
     app: AccountNumber,
     owner: Option<AccountNumber>,
@@ -498,7 +497,7 @@ pub fn allowed_verifiers(
                 .filter(|service| owners.iter().any(|(a, o)| a == service && *o == owner)),
         );
     }
-    if validator.exists && validator.has_code && validator.verifies {
+    if validator.exists && validator.has_code {
         allowed.extend(own_validator(app));
     }
     allowed.retain(|account| !key_verifier(*account));
@@ -719,16 +718,10 @@ where
         if validator.exists {
             let row = ask(
                 "setcode",
-                format!(r#"query {{ code(account: "{account}") {{ codeHash flags }} }}"#),
+                format!(r#"query {{ code(account: "{account}") {{ codeHash vmType }} }}"#),
             )
             .await?;
-            let code = &row["code"];
-            validator.has_code = code["codeHash"].as_str().is_some_and(is_code);
-            validator.verifies = code["flags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|flag| flag.as_str() == Some(VERIFY_FLAG));
+            validator.has_code = crate::checker::code_id(&row["code"]).is_ok();
         }
     }
     Ok(allowed_verifiers(
@@ -2796,7 +2789,7 @@ impl Driver {
                 }
             },
             Msg::SigningHead { id, result } => match result {
-                Ok((head, read)) => self.push(id, head, read),
+                Ok((head, read, codes)) => self.push(id, head, read, codes),
                 Err(error) => {
                     self.waiting.remove(&id);
                     self.broker.host_fail(id, &format!("{error:#}"));
@@ -4727,15 +4720,37 @@ impl Driver {
     /// its key again, with another checker, and a checker account's code
     /// may be replaced. Where the head or the account's keys are not
     /// given, the transaction is refused with why and nothing is signed.
+    ///
+    /// AND, LAST, FOR A TRANSACTION THAT CARRIES EVIDENCE: the code that
+    /// the accounts its evidence names hold now
+    /// ([`crate::node::Node::evidence_code`]), one request for all of
+    /// them. A piece of evidence names an account; its claim names that
+    /// account's CODE, by the id read here ([`Driver::push`]). Asked for
+    /// every signing and kept for none, as the rest is. A transaction with
+    /// no evidence asks nothing of it.
     fn ask_head(&mut self, id: u64) {
         self.heads_asked += 1;
         let (node, tx, user) = (self.node.clone(), self.tx.clone(), self.user.clone());
+        // (The accounts the waiting transaction's evidence names.)
+        let named: Vec<String> = self
+            .waiting
+            .get(&id)
+            .map(|(_, _, _, evidence, _, _)| {
+                evidence
+                    .iter()
+                    .map(|piece| piece.verify_service.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         tokio::spawn(async move {
             let result: Result<_> = async {
                 let head = node.signing_head().await?;
                 let account = AccountNumber::from_exact(&user)
                     .map_err(|_| anyhow!("`{user}` is not an account"))?;
-                Ok((head, node.for_claim(account).await?))
+                let read = node.for_claim(account).await?;
+                let named =
+                    crate::checker::EvidenceCode::accounts(named.iter().map(String::as_str))?;
+                Ok((head, read, node.evidence_code(&named).await))
             }
             .await;
             let _ = tx.send(Msg::SigningHead { id, result });
@@ -4760,7 +4775,23 @@ impl Driver {
     /// network's key checkers, as the node gave them with that head. The
     /// key's claim takes its checker out of them, and they are dropped
     /// here.
-    fn push(&mut self, id: u64, head: psibase::SigningHead, read: crate::checker::ForClaim) {
+    ///
+    /// `codes`: the code the accounts the transaction's evidence names hold
+    /// now, as the node gave it with that head. EACH PIECE'S CLAIM NAMES
+    /// THE CODE ITS ACCOUNT HOLDS, by its id
+    /// ([`crate::checker::ForClaim::evidence_checker`]): the plugin named
+    /// an account, and the id is written here and nowhere before. An
+    /// account that holds no code the chain runs, one whose code could not
+    /// be read, and one whose code is a key checker's: the plugin is told
+    /// why, nothing is signed, nothing is pushed, and nothing is tried
+    /// again.
+    fn push(
+        &mut self,
+        id: u64,
+        head: psibase::SigningHead,
+        read: crate::checker::ForClaim,
+        codes: crate::checker::EvidenceCode,
+    ) {
         let Some((seat, app, actions, evidence, background, own)) = self.waiting.remove(&id) else {
             return;
         };
@@ -4809,17 +4840,18 @@ impl Driver {
                 actions,
                 // Evidence: its claims, in the plugin's order. The key's
                 // own claim is put before them (`prepare`), and the
-                // signature before their proofs (`assemble_with`). They are
-                // the plugin's bytes: nothing here reads them, and which
-                // key signs does not depend on them.
+                // signature before their proofs (`assemble_with`). Their
+                // data are the plugin's bytes: nothing here reads them,
+                // and which key signs does not depend on them. What checks
+                // each is the code its account holds now, by its id.
                 claims: evidence
                     .iter()
-                    .map(|piece| {
-                        Ok(psibase::Claim {
-                            service: AccountNumber::from_exact(&piece.verify_service)
-                                .map_err(|_| anyhow!("not a service: {}", piece.verify_service))?,
-                            rawData: piece.claim.clone().into(),
-                        })
+                    .map(|piece| -> Result<psibase::Claim> {
+                        let account = AccountNumber::from_exact(&piece.verify_service)
+                            .map_err(|_| anyhow!("not a service: {}", piece.verify_service))?;
+                        Ok(read
+                            .evidence_checker(account, &codes)?
+                            .claim(piece.claim.clone()))
                     })
                     .collect::<Result<Vec<_>>>()?,
             };
@@ -5063,9 +5095,24 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// The accounts that check a key's signature, as the one table of them
+    /// has it (`psibase::verifier`, every checker of every key type): what
+    /// no evidence may name. No name of one is written in these tests, so
+    /// the table can move without them.
+    fn key_checkers() -> Vec<&'static str> {
+        psibase::KEY_TYPES
+            .iter()
+            .flat_map(|key_type| key_type.allowed_verifiers())
+            .map(|account| -> &'static str { account.to_string().leak() })
+            .collect()
+    }
+
     #[test]
     fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now(
     ) {
+        let keys = key_checkers();
+        let mut with_keys = vec!["ethbridge"];
+        with_keys.extend(keys.iter().copied());
         let installed = [
             package("root", &["tokens", "r-tokens"]),
             package(
@@ -5077,19 +5124,18 @@ pub(crate) mod tests {
             package("mallory", &["ethbridge", "verify-evil"]),
             // A package of the app's owner that does not list the app.
             package("bridgeco", &["btcbridge", "verify-btc"]),
-            // A package that lists a key verifier with the app.
-            package("bridgeco", &["ethbridge", "verify-sig", "verify-k1"]),
+            // A package that lists every key verifier with the app.
+            package("bridgeco", &with_keys),
         ];
-        let now = owned(&[
+        let mut now = owned(&[
             ("ethbridge", "bridgeco"),
             ("r-ethbridge", "bridgeco"),
             ("ethrelay", "bridgeco"),
             ("verify-eth", "bridgeco"),
             ("verify-evil", "mallory"),
             ("verify-btc", "bridgeco"),
-            ("verify-sig", "bridgeco"),
-            ("verify-k1", "bridgeco"),
         ]);
+        now.extend(keys.iter().map(|key| (number(key), number("bridgeco"))));
         assert_eq!(
             allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &now),
             ["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"],
@@ -5110,10 +5156,13 @@ pub(crate) mod tests {
             ["ethbridge", "verify-evil"]
         );
         // An app that IS a key verifier does not get to name itself.
-        assert_eq!(
-            allowed_verifiers("verify-sig", Some("root"), &[], &[]).len(),
-            0
-        );
+        for key in &keys {
+            assert_eq!(
+                allowed_verifiers(key, Some("root"), &[], &[]).len(),
+                0,
+                "{key}"
+            );
+        }
 
         // The package's row is of the day it was installed. An account
         // that has another owner NOW is not the app's any more...
@@ -5160,8 +5209,9 @@ pub(crate) mod tests {
             "tokens",
             "zz-last",
             "verify-zz",
-            "verify-sig",
         ]);
+        let keys = key_checkers();
+        reserved.extend(keys.iter().copied());
         let installed = [
             reserving("root", &reserved),
             package("root", &["relay", "verify-rly", "relay+1"]),
@@ -5206,11 +5256,11 @@ pub(crate) mod tests {
             allowed_verifiers("relay", Some("root"), &reversed, &now),
             ["relay", "verify-rly"]
         );
-        // A key verifier is refused though a real package installs it beside the app.
-        let with_key = [package(
-            "root",
-            &["relay", "verify-rly", "verify-sig", "verify-k1"],
-        )];
+        // A key verifier is refused though a real package installs it beside the app
+        // (every one of them here, each owned by the app's owner now).
+        let mut beside = vec!["relay", "verify-rly"];
+        beside.extend(keys.iter().copied());
+        let with_key = [package("root", &beside)];
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &with_key, &now),
             ["relay", "verify-rly"]
@@ -5284,10 +5334,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The chain's key verifiers, as the `psibase` crate lists them for
-    /// each key type, are all in the runtime's `KEY_VERIFIERS` (what no
-    /// evidence may name). A key type added there, with its verifier,
-    /// fails here until the verifier is added to that list.
     #[test]
     fn an_owner_row_counts_only_while_auth_delg_is_the_accounts_auth_service() {
         let installed = [package(
@@ -5394,7 +5440,11 @@ pub(crate) mod tests {
     /// is its primary's name, `+` and its number). `setcode`
     /// (packages/system/SetCode/src/RSetCode.cpp, `code`) gives the code
     /// row of an account's NUMBER, whether or not there is such an
-    /// account: its code hash in hex and its flags by their names.
+    /// account: its code hash in hex and its `vmType`; and its flags by
+    /// their names WHERE A QUERY ASKS FOR THEM, as the service answers what
+    /// it is asked. (No host asks a flag for evidence,
+    /// gofractally/psibase#3275: a host that did would find them here, and
+    /// decide by them as before.)
     struct Played {
         /// The accounts: the name each is registered under, its owner on
         /// `auth-delg` (empty: none) and its auth service.
@@ -5402,13 +5452,14 @@ pub(crate) mod tests {
         /// The installed packages: the owner, and the accounts, each of
         /// which the package installs as a service.
         packages: Vec<(&'static str, Vec<&'static str>)>,
-        /// The code rows: the account, its code hash and its flags.
+        /// The code rows: the account, its code hash, its `vmType` and its
+        /// flags.
         code: Vec<CodeRow>,
     }
 
-    /// A code row of the played chain: the account, its code hash (hex)
-    /// and the names of its flags.
-    type CodeRow = (&'static str, &'static str, Vec<&'static str>);
+    /// A code row of the played chain: the account, its code hash (hex),
+    /// its `vmType` (0: what the chain runs) and the names of its flags.
+    type CodeRow = (&'static str, &'static str, u8, Vec<&'static str>);
 
     impl Played {
         fn answer(&self, service: &str, query: &str) -> Result<serde_json::Value> {
@@ -5453,10 +5504,13 @@ pub(crate) mod tests {
                 let code = self
                     .code
                     .iter()
-                    .find(|(name, _, _)| account_said(text) == Some(number(name)));
+                    .find(|(name, _, _, _)| account_said(text) == Some(number(name)));
                 let answer = match (service, row) {
                     ("setcode", _) => match code {
-                        Some((_, hash, flags)) => json!({"codeHash": hash, "flags": flags}),
+                        Some((_, hash, kind, flags)) if query.contains("flags") => {
+                            json!({"codeHash": hash, "vmType": kind, "flags": flags})
+                        }
+                        Some((_, hash, kind, _)) => json!({"codeHash": hash, "vmType": kind}),
                         None => Value::Null,
                     },
                     ("auth-delg", Some((_, owner, _))) if !owner.is_empty() => {
@@ -5482,6 +5536,21 @@ pub(crate) mod tests {
                 async move { answer }
             };
             Accounts::of(verifiers_asked(ask, app).await.unwrap())
+        }
+
+        /// What [`verifiers_asked`] asks `setcode` of this chain for the
+        /// app a person named: the text of each query, in order.
+        async fn code_asked(&self, app: &str) -> Vec<String> {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |service: &'static str, query: String| {
+                if service == "setcode" {
+                    asked.borrow_mut().push(query.clone());
+                }
+                let answer = self.answer(service, &query);
+                async move { answer }
+            };
+            verifiers_asked(ask, app).await.unwrap();
+            asked.into_inner()
         }
     }
 
@@ -5562,11 +5631,11 @@ pub(crate) mod tests {
     /// An app that was deployed from a folder, and what the chain says of
     /// its validator: no owner on `auth-delg` and no package (a folder's
     /// deploy records none); the validator's account, or none; its code
-    /// row, or none.
+    /// row (its hash, its `vmType` and its flags), or none.
     fn a_folder(
         (app, validator): (&'static str, &'static str),
         exists: bool,
-        code: Option<(&'static str, &[&'static str])>,
+        code: Option<(&'static str, u8, &[&'static str])>,
     ) -> Played {
         let mut accounts = vec![(app, "", "auth-sig")];
         if exists {
@@ -5576,7 +5645,7 @@ pub(crate) mod tests {
             accounts,
             packages: Vec::new(),
             code: code
-                .map(|(hash, flags)| (validator, hash, flags.to_vec()))
+                .map(|(hash, kind, flags)| (validator, hash, kind, flags.to_vec()))
                 .into_iter()
                 .collect(),
         }
@@ -5584,20 +5653,24 @@ pub(crate) mod tests {
 
     // An app folder's validator (`server/validate.wasm`, the code of the
     // app's sub-account 255) is its app's own plugin's to name where the
-    // chain says NOW that the account exists, that it has code, and that
-    // its code row is flagged as a verify service.
+    // chain says NOW that the account exists and that it holds code the
+    // chain runs. NO FLAG IS ASKED (gofractally/psibase#3275): a validator
+    // whose code row carries no flag at all is named, as one is that
+    // carries the flag of the chain's own verify services.
     #[tokio::test]
-    async fn an_apps_flagged_validator_is_its_plugins_to_name() {
+    async fn an_apps_validator_is_its_plugins_to_name_flagged_or_not() {
         for own in OWN {
             let (app, validator) = own;
             assert_eq!(number(validator).value, number(app).value + 255);
             assert_eq!(number(app).is_hashed(), app != "ethrelay");
-            let chain = a_folder(own, true, Some((SOME_CODE, &["isVerify"])));
+            // No flag: what an app's validator has on a chain of today.
+            let chain = a_folder(own, true, Some((SOME_CODE, 0, &[])));
             assert_eq!(chain.verifiers(app).await, [app, validator], "{app}");
-            // (A hash in small letters, and other flags beside the one.)
+            // (A hash in small letters; and flags, the chain's own verify
+            // services' among them: they are not asked for.)
             let flags = ["allowSubjectiveMode", "isVerify", "allowCallbackMode"];
             let small: &'static str = SOME_CODE.to_lowercase().leak();
-            let chain = a_folder(own, true, Some((small, &flags)));
+            let chain = a_folder(own, true, Some((small, 0, &flags)));
             assert_eq!(chain.verifiers(app).await, [app, validator], "{app}");
         }
         // Beside what the app's package installed with it under its owner.
@@ -5609,7 +5682,7 @@ pub(crate) mod tests {
                 ("ethrelay+255", "", "auth-sig"),
             ],
             packages: vec![("bridgeco", vec!["ethrelay", "verify-rly"])],
-            code: vec![("ethrelay+255", SOME_CODE, vec!["isVerify"])],
+            code: vec![("ethrelay+255", SOME_CODE, 0, vec!["isVerify"])],
         };
         assert_eq!(
             chain.verifiers("ethrelay").await,
@@ -5617,14 +5690,13 @@ pub(crate) mod tests {
         );
     }
 
-    // The rule itself: the three things the chain says, all of them, and
+    // The rule itself: the two things the chain says, both of them, and
     // the app's own sub-account 255 and no other account.
     #[test]
-    fn an_apps_validator_is_named_where_it_exists_has_code_and_verifies() {
+    fn an_apps_validator_is_named_where_it_exists_and_has_code() {
         let all = ValidatorNow {
             exists: true,
             has_code: true,
-            verifies: true,
         };
         for (app, validator) in OWN {
             assert_eq!(
@@ -5639,10 +5711,6 @@ pub(crate) mod tests {
                 },
                 ValidatorNow {
                     has_code: false,
-                    ..all
-                },
-                ValidatorNow {
-                    verifies: false,
                     ..all
                 },
                 ValidatorNow::default(),
@@ -5665,33 +5733,33 @@ pub(crate) mod tests {
             format!("+{}", psibase::app_folder::VALIDATOR_SUB)
         );
         // A key verifier the app's package installed stays out beside it.
+        let keys = key_checkers();
+        let mut listed = vec!["ethrelay", "verify-rly"];
+        listed.extend(keys.iter().copied());
+        let mut now = owned(&[("verify-rly", "bridgeco")]);
+        now.extend(keys.iter().map(|key| (number(key), number("bridgeco"))));
         assert_eq!(
             allowed_with(
                 "ethrelay",
                 Some("bridgeco"),
-                &[package(
-                    "bridgeco",
-                    &["ethrelay", "verify-sig", "verify-rly"]
-                )],
-                &[
-                    (number("verify-sig"), number("bridgeco")),
-                    (number("verify-rly"), number("bridgeco"))
-                ],
+                &[package("bridgeco", &listed)],
+                &now,
                 all
             ),
             ["ethrelay", "ethrelay+255", "verify-rly"]
         );
     }
 
-    // Not where the account does not exist, has no code, or its code is
-    // not flagged: each scene lacks one of the three.
+    // Not where the account does not exist, has no code, or has code of
+    // another kind than the chain runs: each scene lacks one thing, and a
+    // flag on the row makes up for none of them.
     #[tokio::test]
-    async fn a_validator_the_chain_does_not_flag_is_not_named() {
+    async fn a_validator_with_no_account_or_no_code_the_chain_runs_is_not_named() {
         for own in OWN {
             let (app, _) = own;
-            let flagged: (&str, &[&str]) = (SOME_CODE, &["isVerify"]);
-            // No such account, though a code row of its number is flagged
-            // (`setcode.setFlags` writes a row for any number).
+            let flagged: (&str, u8, &[&str]) = (SOME_CODE, 0, &["isVerify"]);
+            // No such account, though a code row of its number is there,
+            // and flagged (`setcode.setFlags` writes a row for any number).
             let chain = a_folder(own, false, Some(flagged));
             assert_eq!(chain.verifiers(app).await, [app], "{app}");
             // The account, and no code row.
@@ -5699,18 +5767,49 @@ pub(crate) mod tests {
             assert_eq!(chain.verifiers(app).await, [app], "{app}");
             // A flagged row without code, and one whose hash is no hash.
             for hash in [NO_CODE, "8F43", NO_HASH, ""] {
-                let chain = a_folder(own, true, Some((hash, &["isVerify"])));
+                let chain = a_folder(own, true, Some((hash, 0, &["isVerify"])));
                 assert_eq!(chain.verifiers(app).await, [app], "{app}, {hash:?}");
             }
-            // Code that is not flagged as a verify service: no flag, every
-            // other flag, and what only looks like the flag.
+            // Flagged code of another kind than the chain runs.
+            for kind in [1, 255] {
+                let chain = a_folder(own, true, Some((SOME_CODE, kind, &["isVerify"])));
+                assert_eq!(chain.verifiers(app).await, [app], "{app}, vmType {kind}");
+            }
+        }
+    }
+
+    // A VALIDATOR THE CHAIN DOES NOT FLAG IS NAMED (this test said the
+    // opposite, as `a_validator_the_chain_does_not_flag_is_not_named`,
+    // while a host asked the flag `isVerify` for evidence;
+    // gofractally/psibase#3275 took that away): code with no flag, with
+    // every other flag, and with what only looks like the flag.
+    #[tokio::test]
+    async fn a_validator_the_chain_does_not_flag_is_named() {
+        for own in OWN {
+            let (app, validator) = own;
             let others = ["isPrivileged", "allowSubjectiveMode", "allowCallbackMode"];
             let near = ["isverify", "isVerify ", "IsVerify", "isVerifyService"];
             for flags in [&[][..], &others[..], &near[..]] {
-                let chain = a_folder(own, true, Some((SOME_CODE, flags)));
-                assert_eq!(chain.verifiers(app).await, [app], "{app}, {flags:?}");
+                let chain = a_folder(own, true, Some((SOME_CODE, 0, flags)));
+                assert_eq!(
+                    chain.verifiers(app).await,
+                    [app, validator],
+                    "{app}, {flags:?}"
+                );
             }
         }
+    }
+
+    // WHAT A HOST ASKS `setcode` OF AN APP'S VALIDATOR: its code's hash and
+    // its kind, and NO FLAG, of a row that has one. (The tests above hold
+    // what is decided; this one what is asked.)
+    #[tokio::test]
+    async fn the_validators_code_is_asked_for_by_its_hash_and_its_kind_and_no_flag() {
+        let chain = a_folder(OWN[0], true, Some((SOME_CODE, 0, &["isVerify"])));
+        assert_eq!(
+            chain.code_asked("ethrelay").await,
+            [r#"query { code(account: "ethrelay+255") { codeHash vmType } }"#]
+        );
     }
 
     // No other sub-account of the app is asked about: `+1` and `+254`
@@ -5725,15 +5824,15 @@ pub(crate) mod tests {
             ],
             packages: Vec::new(),
             code: vec![
-                ("ethrelay+1", SOME_CODE, vec!["isVerify"]),
-                ("ethrelay+254", SOME_CODE, vec!["isVerify"]),
+                ("ethrelay+1", SOME_CODE, 0, vec!["isVerify"]),
+                ("ethrelay+254", SOME_CODE, 0, vec!["isVerify"]),
             ],
         };
         assert_eq!(chain.verifiers("ethrelay").await, ["ethrelay"]);
         chain.accounts.push(("ethrelay+255", "", "auth-sig"));
         chain
             .code
-            .push(("ethrelay+255", SOME_CODE, vec!["isVerify"]));
+            .push(("ethrelay+255", SOME_CODE, 0, vec!["isVerify"]));
         assert_eq!(
             chain.verifiers("ethrelay").await,
             ["ethrelay", "ethrelay+255"]
@@ -5759,8 +5858,8 @@ pub(crate) mod tests {
             ],
             packages: vec![("bridgeco", vec!["ethbridge", "ethrelay", "verify-eth"])],
             code: vec![
-                ("ethrelay+255", SOME_CODE, vec!["isVerify"]),
-                ("ethbridge+255", SOME_CODE, vec!["isVerify"]),
+                ("ethrelay+255", SOME_CODE, 0, vec!["isVerify"]),
+                ("ethbridge+255", SOME_CODE, 0, vec!["isVerify"]),
             ],
         };
         // (The bridge has its own, and the relay's is flagged as the
@@ -5791,19 +5890,24 @@ pub(crate) mod tests {
                 ],
             )],
             code: vec![
-                ("ethrelay+255", SOME_CODE, vec!["isVerify"]),
-                ("ethbridge+255", SOME_CODE, Vec::new()),
-                ("ethbridge+7", SOME_CODE, vec!["isVerify"]),
+                ("ethrelay+255", SOME_CODE, 0, vec!["isVerify"]),
+                ("ethbridge+255", SOME_CODE, 0, Vec::new()),
+                ("ethbridge+7", SOME_CODE, 0, vec!["isVerify"]),
             ],
         };
-        // (The bridge's own validator is not flagged: it is not named
-        // either, for all the package and `auth-delg` say.)
+        // (The bridge's own validator is named with no flag on it; the
+        // relay's and the bridge's `+7` are flagged, and are named for no
+        // flag, no package's word and nothing `auth-delg` says.)
         assert_eq!(
             chain.verifiers("ethbridge").await,
-            ["ethbridge", "ethrelay", "verify-eth"]
+            ["ethbridge", "ethbridge+255", "ethrelay", "verify-eth"]
         );
     }
 
+    /// The chain's key verifiers, as the `psibase` crate lists them for
+    /// each key type, are all in the runtime's `KEY_VERIFIERS` (what no
+    /// evidence may name). A key type added there, with its verifier,
+    /// fails here until the verifier is added to that list.
     #[test]
     fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
         use psibase::KeyType;
@@ -6349,11 +6453,19 @@ pub(crate) mod tests {
     /// What a node gives a signer that asks it: the head ([`a_head`]), and
     /// what its key's claim takes its checker from: the keys the user's
     /// record holds ([`the_users_record`]), on the tests' network of key
-    /// checkers.
-    fn the_node_gives(driver: &Driver) -> Result<(psibase::SigningHead, crate::checker::ForClaim)> {
+    /// checkers; and of no account's code (the transactions these tests
+    /// hand a head to carry no evidence).
+    fn the_node_gives(
+        driver: &Driver,
+    ) -> Result<(
+        psibase::SigningHead,
+        crate::checker::ForClaim,
+        crate::checker::EvidenceCode,
+    )> {
         Ok((
             a_head(),
             crate::checker::tests::for_claim(&driver.user, &the_users_record(driver)),
+            crate::checker::EvidenceCode::default(),
         ))
     }
 
@@ -6415,7 +6527,9 @@ pub(crate) mod tests {
     /// (status 500, whose body is the answer of a refused push), and knows
     /// nothing else (404). It writes each asking for the head, each for the
     /// keys, each for the checkers and each push into the story when it
-    /// gets it. The second value: every request it got, whole.
+    /// gets it; AND EACH ASKING OF `setcode` FOR THE CODE ACCOUNTS HOLD
+    /// ([`CODE_ASKED`]), which a transaction with no evidence never makes.
+    /// The second value: every request it got, whole.
     async fn a_node_that_tells(
         story: &Story,
         head: psibase::SigningHead,
@@ -6423,21 +6537,53 @@ pub(crate) mod tests {
         checkers: Vec<NodeSays>,
         refusal: String,
     ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
-        use crate::checker::tests::{is_record_asked, record_answer};
+        a_node_that_tells_of_code(story, head, records, checkers, Vec::new(), refusal).await
+    }
+
+    /// What a test's node writes into the story where `setcode` is asked
+    /// for the code that the accounts of a transaction's evidence hold.
+    const CODE_ASKED: &str = "the node is asked for the code of the evidence's accounts";
+
+    /// [`a_node_that_tells`], with what `setcode` answers where it is asked
+    /// for the code accounts hold: for the n-th signing the n-th of `codes`
+    /// (a signing begins where the head is asked for; of them the last,
+    /// once they are used up; with none, 404 as for anything else it does
+    /// not know). However often it is asked within one signing, it answers
+    /// the same.
+    async fn a_node_that_tells_of_code(
+        story: &Story,
+        head: psibase::SigningHead,
+        records: Vec<Vec<u8>>,
+        checkers: Vec<NodeSays>,
+        codes: Vec<NodeSays>,
+        refusal: String,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        use crate::checker::tests::{is_code_asked, is_record_asked, record_answer};
         use crate::checkers::tests::CHECKERS_LINE;
         use crate::node::tests::{head_answer, node_playing, HEAD_LINE};
         let story = story.clone();
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let listed = std::sync::atomic::AtomicUsize::new(0);
+        let signings = std::sync::atomic::AtomicUsize::new(0);
         let (node, _, whole) = node_playing(move |line, request| {
             let tell = |what: &str| story.lock().unwrap().push(what.to_string());
             if line == HEAD_LINE {
                 tell("the node is asked for the head");
+                signings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 head_answer(&head)
             } else if is_record_asked(line, request) {
                 tell("the node is asked for the account's keys");
                 let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 record_answer(records[at.min(records.len() - 1)].clone())
+            } else if is_code_asked(line, request) {
+                tell(CODE_ASKED);
+                let at = signings
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .saturating_sub(1);
+                match codes.is_empty() {
+                    true => ("404 Not Found", String::new(), Vec::new()),
+                    false => codes[at.min(codes.len() - 1)].clone(),
+                }
             } else if line == CHECKERS_LINE {
                 tell("the node is asked for the network's key checkers");
                 let at = listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -6929,6 +7075,461 @@ pub(crate) mod tests {
                 Vec::new(),
                 vec![format!("{NO_SUCH_PATH}: nothing was signed")],
                 asked_for(&[false])
+            )
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Evidence: the code its account holds (gofractally/psibase#3275)
+
+    /// A piece of evidence that names `account`: a claim of 32 bytes
+    /// `fill`, and a proof of 40 bytes `fill + 1`.
+    fn a_piece(account: &str, fill: u8) -> Evidence {
+        Evidence {
+            verify_service: account.to_string(),
+            claim: vec![fill; 32],
+            proof: vec![fill + 1; 40],
+        }
+    }
+
+    /// What `setcode` answers a test's node's asking with: these rows, one
+    /// for each account asked about, in the order asked.
+    fn code_says(rows: &[serde_json::Value]) -> NodeSays {
+        (
+            "200 OK",
+            "Content-Type: application/json\r\n".to_string(),
+            crate::checker::tests::code_answer(rows),
+        )
+    }
+
+    /// alice's record as these tests' node gives it unless a test says
+    /// other: her key (its text), stored with the default checker of its
+    /// type.
+    fn her_key_alone(key: &str) -> Vec<Vec<u8>> {
+        vec![crate::checker::tests::record_holding(key, "verify-r1")]
+    }
+
+    /// alice, who can sign, at shop's view on terminal 2, with shop's
+    /// plugin, on a node that tells ([`a_node_that_tells_of_code`]).
+    struct Shop {
+        driver: Driver,
+        plugin: Fake,
+        view: Fake,
+        _home: OwnHome,
+        story: Story,
+        /// Every request the node got, whole.
+        requests: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        /// alice's key, as a claim of it has it.
+        spki: Vec<u8>,
+    }
+
+    /// The node gives the head, `records(her key's text)` for alice's
+    /// keys, the tests' network of key checkers
+    /// (`crate::checkers::tests::the_standard_checkers`) and `codes` for
+    /// the code accounts hold, each as [`a_node_that_tells_of_code`] hands
+    /// them out, and refuses every push. Shop's plugin may name shop, its
+    /// validator and `verify-shp` (the host's list by account, which is
+    /// not what these tests are about).
+    async fn a_shop(
+        name: &str,
+        records: impl FnOnce(&str) -> Vec<Vec<u8>>,
+        codes: Vec<NodeSays>,
+    ) -> Shop {
+        use crate::checkers::tests::{checkers_answer, the_standard_checkers};
+        let (mut driver, plugin, _one, view, home) = two_terminals(name);
+        alice_can_sign(&mut driver, &home);
+        // (No fuel app in these tests: nothing is loaded from a node.)
+        driver.broker.set_fuel_app("");
+        driver.broker.set_allowed_verifiers(
+            "shop",
+            numbers(&["shop", "shop+255", "verify-shp"])
+                .iter()
+                .map(|account| names::AccountNumber::new(account.value))
+                .collect(),
+        );
+        let story = Story::default();
+        let (node, requests) = a_node_that_tells_of_code(
+            &story,
+            crate::node::tests::a_signing_head(),
+            records(&driver.vault.public_key("alice").unwrap()),
+            vec![checkers_answer(&the_standard_checkers())],
+            codes,
+            psibase::NAMES_NO_BLOCK.to_string(),
+        )
+        .await;
+        driver.node = node;
+        let spki = driver.vault.spki("alice").unwrap();
+        Shop {
+            driver,
+            plugin,
+            view,
+            _home: home,
+            story,
+            requests,
+            spki,
+        }
+    }
+
+    impl Shop {
+        /// ONE TRANSACTION OF SHOP'S OWN through the driver whole: shop's
+        /// view asks shop's plugin (as the view's request `local`), which
+        /// sends one action of its own service with `evidence`
+        /// (`submit_with`, as its request `request`). Nobody is asked
+        /// about it: it is the app's own, started in its own view. What
+        /// the plugin was answered: the refusal's words.
+        async fn sends_with(
+            &mut self,
+            local: u64,
+            request: u64,
+            evidence: Vec<Evidence>,
+        ) -> String {
+            let serving = a_view_asks(
+                &mut self.driver,
+                &self.plugin,
+                &self.view,
+                2,
+                "shop",
+                local,
+            );
+            let actions = vec![host::Action {
+                method: "credit".to_string(),
+                data: vec![1, 2],
+            }];
+            asks_host(
+                &mut self.driver,
+                &self.plugin,
+                "shop",
+                Some(serving),
+                request,
+                "submit_with",
+                &(actions, evidence),
+            );
+            let end = Instant::now() + Duration::from_secs(60);
+            while self.plugin.replies(request).is_empty() && Instant::now() < end {
+                self.driver.step(Duration::from_millis(50)).await;
+            }
+            // (What would sign again by itself has had its turn: a request
+            // of this test's own, which the node answers after whatever was
+            // sent to it before.)
+            let _ = self.driver.node.schema(number("nothing")).await;
+            self.driver.settle();
+            let _ = self.driver.node.schema(number("nothing")).await;
+            self.plugin
+                .replies(request)
+                .pop()
+                .map(|(_, said)| psio::from_pssz::<String>(&said).unwrap_or_default())
+                .unwrap_or_else(|| "no answer".to_string())
+        }
+
+        /// What the node was asked, in the order it was asked.
+        fn story(&self) -> Vec<String> {
+            self.story.lock().unwrap().clone()
+        }
+
+        /// What was pushed so far: of each transaction, every claim (the 8
+        /// bytes it names its checker by, as they are packed, and its
+        /// data), and every proof after the key's signature.
+        fn pushed(&self) -> Vec<(Vec<([u8; 8], Vec<u8>)>, Vec<Vec<u8>>)> {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.starts_with(b"POST /push_transaction"))
+                .map(|request| {
+                    let signed: psibase::SignedTransaction =
+                        psio::from_pssz(&crate::node::tests::body_of(request)).unwrap();
+                    let claims = signed
+                        .transaction
+                        .decode()
+                        .unwrap()
+                        .claims
+                        .iter()
+                        .map(|claim| {
+                            (
+                                crate::checker::tests::bytes_of(claim),
+                                claim.rawData[..].to_vec(),
+                            )
+                        })
+                        .collect();
+                    (claims, signed.proofs[1..].to_vec())
+                })
+                .collect()
+        }
+
+        /// What `setcode` was asked, each time: the text of the query.
+        fn code_asked(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| {
+                    let text = String::from_utf8_lossy(request).to_string();
+                    let line = text.lines().next().unwrap_or_default().to_string();
+                    crate::checker::tests::is_code_asked(&line, request)
+                })
+                .map(|request| {
+                    String::from_utf8_lossy(&crate::node::tests::body_of(request)).to_string()
+                })
+                .collect()
+        }
+    }
+
+    /// What a signing asks a node that tells, where the transaction carries
+    /// evidence: [`asked_for`], with the code of the evidence's accounts
+    /// asked last, before the push (where it was `pushed`).
+    fn asked_with_evidence(signings: &[bool]) -> Vec<String> {
+        let mut asked = Vec::new();
+        for pushed in signings {
+            asked.push("the node is asked for the head".to_string());
+            asked.push("the node is asked for the account's keys".to_string());
+            asked.push("the node is asked for the network's key checkers".to_string());
+            asked.push(CODE_ASKED.to_string());
+            if *pushed {
+                asked.push("the transaction is pushed".to_string());
+            }
+        }
+        asked
+    }
+
+    /// A PIECE OF EVIDENCE IS PUSHED WITH THE ID OF THE CODE ITS ACCOUNT
+    /// HOLDS. Shop's plugin names two accounts, shop and shop's validator;
+    /// `setcode` says the code each holds, AND NO FLAG OF EITHER (none is
+    /// asked for: the rows these tests' node gives have none). What is
+    /// pushed: the key's claim, by the checker alice's record holds beside
+    /// her key; then each piece's claim in the plugin's order, its data the
+    /// plugin's bytes and its checker THE FIRST 8 BYTES OF THE HASH of its
+    /// account's code; and each piece's proof after the key's signature.
+    ///
+    /// THE FAULT: the account's number claimed for a piece (as before the
+    /// change: a chain that takes a claim by its code's id runs nothing for
+    /// such a claim, and the proof is checked by nobody).
+    #[tokio::test]
+    async fn evidence_is_pushed_with_the_id_of_the_code_its_account_holds() {
+        use crate::checker::tests::{code_row, hash_of, id, number, A_HASH, ITS_ID};
+        let other = id("77a79e4eef215b72");
+        let rows = [code_row(A_HASH, 0), code_row(&hash_of(other, 0x11), 0)];
+        let mut shop = a_shop("evidence-id", her_key_alone, vec![code_says(&rows)]).await;
+        let answered = shop
+            .sends_with(7, 71, vec![a_piece("shop", 7), a_piece("shop+255", 5)])
+            .await;
+        assert_eq!(
+            (shop.pushed(), answered),
+            (
+                vec![(
+                    vec![
+                        (number(psibase::VERIFY_R1), shop.spki.clone()),
+                        (id(ITS_ID), vec![7; 32]),
+                        (other, vec![5; 32]),
+                    ],
+                    vec![vec![8; 40], vec![6; 40]],
+                )],
+                failure(kind::CHAIN, psibase::NAMES_NO_BLOCK),
+            )
+        );
+    }
+
+    /// THE CODE IS ASKED OF `setcode` ONCE FOR A SIGNING, for all the
+    /// accounts its evidence names (an account that two pieces name: once),
+    /// after the head, the account's keys and the network's key checkers,
+    /// and before the push. THE FAULT: asked more than once for a signing
+    /// (once for the list by account and once for the id, say).
+    #[tokio::test]
+    async fn the_code_of_the_evidences_accounts_is_asked_once_for_a_signing() {
+        use crate::checker::tests::{code_row, hash_of, id, A_HASH};
+        let rows = [
+            code_row(A_HASH, 0),
+            code_row(&hash_of(id("77a79e4eef215b72"), 0x11), 0),
+        ];
+        let mut shop = a_shop("evidence-once", her_key_alone, vec![code_says(&rows)]).await;
+        let pieces = vec![
+            a_piece("shop", 7),
+            a_piece("shop+255", 5),
+            a_piece("shop", 3),
+        ];
+        shop.sends_with(7, 71, pieces).await;
+        assert_eq!(shop.story(), asked_with_evidence(&[true]));
+    }
+
+    /// WHAT `setcode` IS ASKED: the hash and the kind of each account's
+    /// code, each account once in the order the pieces first name it, AND
+    /// NO FLAG. THE FAULT: `flags` asked for with them (a host that asks a
+    /// row's flag has it there to decide by, and an app's own checker
+    /// carries none).
+    #[tokio::test]
+    async fn the_host_asks_setcode_for_the_hash_and_the_kind_of_the_code_and_for_no_flag() {
+        use crate::checker::tests::{code_row, hash_of, id, A_HASH};
+        let rows = [
+            code_row(A_HASH, 0),
+            code_row(&hash_of(id("77a79e4eef215b72"), 0x11), 0),
+        ];
+        let mut shop = a_shop("evidence-query", her_key_alone, vec![code_says(&rows)]).await;
+        let pieces = vec![
+            a_piece("shop", 7),
+            a_piece("shop+255", 5),
+            a_piece("shop", 3),
+        ];
+        shop.sends_with(7, 71, pieces).await;
+        assert_eq!(
+            shop.code_asked(),
+            [r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#]
+        );
+    }
+
+    /// THE CODE IS READ FOR EVERY SIGNING AND KEPT FOR NONE. Between two
+    /// transactions shop's code is replaced, as the node tells it: the
+    /// second piece's claim names the new code. THE FAULT: what the first
+    /// signing read kept for the second (a claim that names code the
+    /// account no longer holds is checked by nothing).
+    #[tokio::test]
+    async fn the_code_of_evidence_is_read_for_every_signing_and_the_code_held_now_is_claimed() {
+        use crate::checker::tests::{code_row, hash_of, id, A_HASH, ITS_ID};
+        let newer = id("77a79e4eef215b72");
+        let codes = vec![
+            code_says(&[code_row(A_HASH, 0)]),
+            code_says(&[code_row(&hash_of(newer, 0x11), 0)]),
+        ];
+        let mut shop = a_shop("evidence-anew", her_key_alone, codes).await;
+        shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
+        shop.sends_with(8, 72, vec![a_piece("shop", 7)]).await;
+        let named: Vec<[u8; 8]> = shop
+            .pushed()
+            .iter()
+            .map(|(claims, _)| claims.last().unwrap().0)
+            .collect();
+        assert_eq!(named, [id(ITS_ID), newer]);
+    }
+
+    /// NO EVIDENCE, NO ASKING OF `setcode`: a transaction that carries no
+    /// evidence asks the node what it asked before there was any, sent as
+    /// it may be (`submit_with` with no piece; a plain `submit`). THE
+    /// FAULT: the code asked for at every signing.
+    #[tokio::test]
+    async fn a_transaction_with_no_evidence_asks_setcode_nothing() {
+        let mut shop = a_shop("evidence-none", her_key_alone, Vec::new()).await;
+        shop.sends_with(7, 71, Vec::new()).await;
+        let serving = a_view_asks(&mut shop.driver, &shop.plugin, &shop.view, 2, "shop", 8);
+        the_plugin_submits(&mut shop.driver, &shop.plugin, serving, 72);
+        let end = Instant::now() + Duration::from_secs(60);
+        while shop.plugin.replies(72).is_empty() && Instant::now() < end {
+            shop.driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            (shop.story(), shop.code_asked()),
+            (asked_for(&[true, true]), Vec::<String>::new())
+        );
+    }
+
+    /// AN ACCOUNT THAT HAS NO CODE TO NAME: NOTHING IS SIGNED, NOTHING IS
+    /// PUSHED, NOTHING IS TRIED AGAIN. Four transactions, each with a piece
+    /// that names shop, where `setcode` says of shop in turn: no code row;
+    /// a row without code; code of another kind than the chain runs; and
+    /// nothing at all (it does not answer). After each the node was asked
+    /// for the head, the keys, the checkers and the code, once, and for
+    /// nothing more. THE FAULT: a piece signed for all the same, with some
+    /// id in the place of the one that is not there.
+    #[tokio::test]
+    async fn evidence_whose_account_has_no_code_to_name_is_not_signed_for_and_nothing_is_tried_again(
+    ) {
+        let mut shop = a_shop("evidence-no-code", her_key_alone, no_code_to_name()).await;
+        for at in 0..4 {
+            shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)]).await;
+        }
+        assert_eq!(
+            (shop.pushed().len(), shop.story()),
+            (0, asked_with_evidence(&[false, false, false, false]))
+        );
+    }
+
+    /// What `setcode` says of one account in four askings: no code row; a
+    /// row without code; code of the kind 1; and no answer (status 500).
+    fn no_code_to_name() -> Vec<NodeSays> {
+        use crate::checker::tests::{code_row, A_HASH};
+        vec![
+            code_says(&[serde_json::Value::Null]),
+            code_says(&[code_row(NO_CODE, 0)]),
+            code_says(&[code_row(A_HASH, 1)]),
+            (
+                "500 Internal Server Error",
+                String::new(),
+                b"service unavailable".to_vec(),
+            ),
+        ]
+    }
+
+    /// ... AND THE PLUGIN IS TOLD WHICH IT IS: four sentences, each naming
+    /// the account. THE FAULT: an account with no code row told as one
+    /// whose row holds no code (the sentences are what a person has to go
+    /// by: one says "deploy your checker", the other "its upload did not
+    /// arrive").
+    #[tokio::test]
+    async fn each_way_an_account_has_no_code_to_name_is_told_in_its_own_words() {
+        let mut shop = a_shop("evidence-words", her_key_alone, no_code_to_name()).await;
+        let mut told = Vec::new();
+        for at in 0..4 {
+            told.push(shop.sends_with(7 + at, 71 + at, vec![a_piece("shop", 7)]).await);
+        }
+        assert_eq!(
+            told,
+            [
+                "shop has no code on this network: no evidence names it: nothing was signed",
+                "shop's code row holds no code: no evidence names it: nothing was signed",
+                "shop's code is of a kind this network does not run to check a proof (vmType 1): no evidence names it: nothing was signed",
+                "the code shop holds could not be read from the network (setcode: query refused (500 Internal Server Error): service unavailable): nothing was signed",
+            ]
+        );
+    }
+
+    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID: TODAY'S CODE. Shop
+    /// holds a copy of the code verify-r1 holds on this network (another
+    /// account, the same id: the host's list by account has shop, and the
+    /// broker let the piece through by its name). The plugin is told, in
+    /// words that name both accounts, and nothing is signed or pushed. THE
+    /// FAULT: evidence decided by the account's name alone (an app's
+    /// "proof" would be counted where an account's signature is).
+    #[tokio::test]
+    async fn evidence_whose_account_holds_the_code_of_a_key_checker_is_not_signed_for() {
+        use crate::checker::tests::{code_row, hash_of, id};
+        use crate::checkers::tests::R1_HOLDS;
+        let copy = code_says(&[code_row(&hash_of(id(R1_HOLDS), 0x11), 0)]);
+        let mut shop = a_shop("evidence-key-code", her_key_alone, vec![copy]).await;
+        let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
+        assert_eq!(
+            (told.as_str(), shop.pushed().len(), shop.story()),
+            (
+                "shop holds the code verify-r1 checks the signatures of accounts with on this network: no evidence names it: nothing was signed",
+                0,
+                asked_with_evidence(&[false])
+            )
+        );
+    }
+
+    /// ... AND THE CODE A KEY OF THE SENDER WAS STORED WITH. alice's record
+    /// holds a prior owner key with another checker than any the network
+    /// lists now, and shop holds that code. (What the record says beside a
+    /// key is read by `ClaimChecker::of_record`, the one place that knows
+    /// its form; of today's form these 8 bytes are what it makes.) The
+    /// plugin is told, and nothing is signed or pushed. THE FAULT: only the
+    /// network's list of today looked at.
+    #[tokio::test]
+    async fn evidence_whose_account_holds_the_code_a_key_of_the_sender_is_stored_with_is_not_signed_for(
+    ) {
+        use crate::checker::tests::{code_row, hash_of, number, pair, pem, r1, record};
+        let once = |key: &str| {
+            vec![record(
+                pair(key, "verify-r1"),
+                pair(key, "verify-r1"),
+                vec![pair(&pem(&r1(0x22)), "verify-br1")],
+            )]
+        };
+        let copy = code_says(&[code_row(&hash_of(number(psibase::VERIFY_BR1), 0x11), 0)]);
+        let mut shop = a_shop("evidence-stored-code", once, vec![copy]).await;
+        let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
+        assert_eq!(
+            (told.as_str(), shop.pushed().len(), shop.story()),
+            (
+                "shop holds the code that checks alice's prior owner key: no evidence names it: nothing was signed",
+                0,
+                asked_with_evidence(&[false])
             )
         );
     }
@@ -9967,20 +10568,24 @@ pub(crate) mod tests {
             "{}",
             refusal(&shop, 22)
         );
-        asks_host(
-            &mut driver,
-            &shop,
-            "shop",
-            Some(at_shop),
-            23,
-            "tx_prove",
-            &(handle, piece("verify-sig")),
-        );
-        assert!(
-            refusal(&shop, 23).contains("checks the signatures of accounts"),
-            "{}",
-            refusal(&shop, 23)
-        );
+        // (A key verifier: every one that the one table of them names.)
+        for (n, key) in key_checkers().into_iter().enumerate() {
+            let number = 230 + n as u64;
+            asks_host(
+                &mut driver,
+                &shop,
+                "shop",
+                Some(at_shop),
+                number,
+                "tx_prove",
+                &(handle, piece(key)),
+            );
+            assert!(
+                refusal(&shop, number).contains("checks the signatures of accounts"),
+                "{key}: {}",
+                refusal(&shop, number)
+            );
+        }
         // A plugin that was not handed it (of its own accord, with the right number): refused.
         asks_host(
             &mut driver,
