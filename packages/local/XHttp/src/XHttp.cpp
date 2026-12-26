@@ -218,8 +218,9 @@ namespace
    // Bearer that carries the parameter `error`: the form of the sign. The
    // value is a list of challenges, each a scheme and its parameters, so
    // it is read word by word: `Bearer` standing alone, then `error` before
-   // an equals sign, with no other scheme named between them. What is
-   // inside quotes is no word.
+   // an equals sign, with no other scheme named between them. A
+   // parameter's value is no word, quoted or bare: `realm=up` names no
+   // scheme.
    bool isBearerError(std::string_view value)
    {
       bool        bearer = false;
@@ -253,9 +254,19 @@ namespace
          // carries in place of parameters).
          bool parameter = next < value.size() && value[next] == '=';
          if (!parameter)
+         {
             bearer = iequal(word, "bearer");
-         else if (bearer && iequal(word, "error"))
+            continue;
+         }
+         if (bearer && iequal(word, "error"))
             return true;
+         // The parameter's value is stepped over: a bare one here, a
+         // quoted one where the loop begins again.
+         i = next + 1;
+         while (i < value.size() && (value[i] == ' ' || value[i] == '\t'))
+            ++i;
+         while (i < value.size() && isTokenChar(value[i]))
+            ++i;
       }
       return false;
    }
