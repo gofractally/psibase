@@ -2011,6 +2011,68 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     ) {
+        node_holding_back(play, sockets, None).await
+    }
+
+    /// The status a play gives for a request WHOSE ANSWER THE NODE HOLDS
+    /// BACK ([`node_holding_back`]): nothing is written for it.
+    pub(crate) const HELD_BACK: &str = "held back";
+
+    /// A REQUEST A TEST'S NODE HOLDS BACK: the node got it whole and
+    /// answers nothing. The connection stays open, and its client waits,
+    /// until the test says what the node answers ([`HeldBack::answered`]),
+    /// or drops this.
+    pub(crate) struct HeldBack {
+        /// The request, whole, as the node got it.
+        pub(crate) request: Vec<u8>,
+        socket: tokio::net::TcpStream,
+    }
+
+    impl HeldBack {
+        /// The node answers now: a status, header lines (each ended) and a
+        /// body, as a play says them.
+        pub(crate) async fn answered(mut self, answer: (&'static str, String, Vec<u8>)) {
+            answer_on(&mut self.socket, answer).await
+        }
+    }
+
+    /// A test's node writes its answer to a request and ends the
+    /// connection.
+    async fn answer_on(
+        socket: &mut tokio::net::TcpStream,
+        (status, head, body): (&'static str, String, Vec<u8>),
+    ) {
+        use tokio::io::AsyncWriteExt;
+        // (Text, unless the play says what its body is.)
+        let ty = match head.to_ascii_lowercase().contains("content-type:") {
+            true => "",
+            false => "Content-Type: text/plain\r\n",
+        };
+        let reply = format!(
+            "HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = socket.write_all(reply.as_bytes()).await;
+        let _ = socket.write_all(&body).await;
+        let _ = socket.shutdown().await;
+    }
+
+    /// As [`node_playing_with_sockets`], at a node that CAN HOLD AN ANSWER
+    /// BACK where `held` is given: a request the play answers with the
+    /// status [`HELD_BACK`] is counted as every request is and then handed
+    /// to the test as it is ([`HeldBack`]), unanswered, and the node goes
+    /// on to its next request. (A node serves its requests one after
+    /// another otherwise: this is the one way an answer comes after a
+    /// later request's.)
+    pub(crate) async fn node_holding_back(
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+        held: Option<tokio::sync::mpsc::UnboundedSender<HeldBack>>,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2073,18 +2135,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     }
                     continue;
                 }
-                let (status, head, body) = play(&line, &request);
+                let answer = play(&line, &request);
                 lines.lock().unwrap().push(line);
-                requests.lock().unwrap().push(request);
-                // (Text, unless the play says what its body is.)
-                let ty = match head.to_ascii_lowercase().contains("content-type:") {
-                    true => "",
-                    false => "Content-Type: text/plain\r\n",
-                };
-                let reply = format!("HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = socket.write_all(reply.as_bytes()).await;
-                let _ = socket.write_all(&body).await;
-                let _ = socket.shutdown().await;
+                requests.lock().unwrap().push(request.clone());
+                if answer.0 == HELD_BACK {
+                    // (Where the test takes none, the connection ends
+                    // unanswered.)
+                    if let Some(held) = &held {
+                        let _ = held.send(HeldBack { request, socket });
+                    }
+                    continue;
+                }
+                answer_on(&mut socket, answer).await;
             }
         });
         (
