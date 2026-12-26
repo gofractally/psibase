@@ -492,13 +492,17 @@ the privilege gets. It is there for its text.
 12. A producer's claim goes by account as before, in the mode for listed verify services.
 
 Not tested by id: the call depth (the same counter as for any call, tested there). The
-entry's bytes are a vector both languages read: `code-id.json`, member `entry` (the
-method's 8 bytes, and four cases, each with the hash a key signs, the claim, the proof,
-the packed arguments and the packed action; one case's id has its top byte set, which
-fixes the order of the id's bytes as a number). The Rust library is held to it
+entry's bytes are a vector for both languages: `code-id.json`, member `entry` (the
+method's 8 bytes, least significant byte first, and four cases, each with the hash a key
+signs, the claim, the proof, the packed arguments and the packed action; each case's
+`number` fixes the order of the id's bytes as a number, and two of the ids have their
+top bit set, which shows that the number has no sign). The Rust library is held to it
 (`the_entry_to_a_claims_code_is_the_files_bytes`: `make_verify`, which is what the node
-hands the code); the file was written by a program that uses no node's code. The node
-program written in C++ has no test of it yet. The three tests that sign with a key (two
+hands the code, and the arguments packed back); the file was written by a program that
+uses no node's code, with one member typed in there and not worked out: the method's 8
+bytes (`doc/method-names/names.csv` has the number). The hashes of its cases are made
+up (SHA-256 of the text `entry vector N`). The node program written in C++ has no test
+of it yet. The three tests that sign with a key (two
 of `system_services`, one of `consensus_sim`) were red with this part alone, because
 their claims named an account and their checker returned nothing; they pass since the
 services' part (3.3).
@@ -963,6 +967,10 @@ services).
    42) and unpacks no row (the library's `stored_code_size`; in C++ `storedCodeSize`). A
    row of exactly those 42 bytes is held and counted by the size it states; a row one
    byte shorter ends `holdCode`, and `init`, with `CodeByHashRow has invalid format`.
+   No node stores a row of 42 bytes (the smallest is 46: `claims.md`, section 5, and
+   every put to the table is held to the row's strict form), so the read takes for a
+   row anything of 42 bytes or more; holding it to more is a change for both languages
+   together.
 5. `producers_take_a_proof_only_from_a_checker_that_answers_true`. A candidate's key
    whose checker answers `false` is refused with the text; one whose checker answers
    nothing is refused where the answer is read (`value returned from verifySys was not

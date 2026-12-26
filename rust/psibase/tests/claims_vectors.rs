@@ -630,6 +630,9 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
         assert_eq!(args.transactionHash, signed, "{name}");
         assert_eq!(args.claim, claim, "{name}");
         assert_eq!(args.proof, proof, "{name}");
+        // And packed again it is the file's bytes: the node's other
+        // builder of the arguments packs this record.
+        assert_eq!(psio::to_pssz(&args), hex(&case["args"]), "{name}: args packed back");
         seen += 1;
     }
     assert_eq!(seen, 4);

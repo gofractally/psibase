@@ -532,7 +532,9 @@ assert len(SERVICE_MODULE) == 41
 CODE_ID_TABLE = 31
 
 
-VERIFY_SYS = bytes.fromhex("0000000000cffd7c")       # the method verifySys
+# The method verifySys as a number, least significant byte first. TYPED IN, not worked out
+# here: doc/method-names/names.csv has the number (0x7cfdcf0000000000).
+VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
 
 
 def verify_args(signed, claim_bytes, proof):
@@ -667,9 +669,12 @@ def code_id_file():
                           "action. sender: the zero account. service: the claim's codeId, its "
                           "8 bytes as they are (as a number: least significant byte first; "
                           "`number` is that number in decimal). method: verifySys (`method`: "
-                          "its 8 bytes). rawData (`args`): the packed record of signedHash "
-                          "(what a key signs), the claim as the transaction holds it, and the "
-                          "proof. `action` is the packed action, as a trace has it.",
+                          "its 8 bytes, least significant byte first; typed into the program "
+                          "that wrote this file, not worked out by it). rawData (`args`): the "
+                          "packed record of signedHash (what a key signs), the claim as the "
+                          "transaction holds it, and the proof. `action` is the packed "
+                          "action, as a trace has it. The signedHash of case N is made up: "
+                          "SHA-256 of the text `entry vector N`.",
                   "method": hx(VERIFY_SYS),
                   "cases": entry_cases()},
     }
