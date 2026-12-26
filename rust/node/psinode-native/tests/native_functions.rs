@@ -9003,7 +9003,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 30] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 32] = [
         // B1
         (
             "a budget and no claim",
@@ -9066,6 +9066,23 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             "a proof and no claim",
             &|at| vec![stray_proof(at.on.chain.head_slot())],
             [Some(SIZES), None, Some(SIZES)],
+        ),
+        // B0 BEFORE B0a, AT THE DOOR OF A BLOCK. One place decides the
+        // order of the checks and their words (`before_runs`): the door
+        // asks nothing of a transaction before it. So a transaction
+        // whose proofs are not as many as its claims AND that names a
+        // block not held is refused for the block, by every kind of
+        // node. (With no claim and no section there is nothing to ask:
+        // B1.)
+        (
+            "a claim, no proof and a block not held",
+            &|at| vec![no_proof(UNHELD, at.on.burner)],
+            [Some(NAMES_NO_BLOCK); 3],
+        ),
+        (
+            "a proof, no claim and a block not held",
+            &|_| vec![stray_proof(UNHELD)],
+            [Some(NAMES_NO_BLOCK), None, Some(NAMES_NO_BLOCK)],
         ),
         // V1 TO V3: the claim names code, and code this chain holds
         (
@@ -10222,14 +10239,31 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
     );
 
     // A PRODUCER TAKES FROM ITS QUEUE ONLY WHAT THE CHECK ACCEPTS: of
-    // these three the block holds the one within the rules. (Two runs
+    // these six the block holds the one within the rules. (Two runs
     // were begun: its claim's, and that of the claim that names no code.)
+    //
+    // THE LAST THREE ARE REFUSED BY THE CHECK TOO, AS TRANSACTIONS: a
+    // claim with no proof, a proof with no claim, and a claim with no
+    // proof that names a block not held. The queue's door asks nothing
+    // of a transaction before the check (`ForkDb::push_transaction`):
+    // each is answered as a transaction that was not taken, like the
+    // first and the third, and not as a failure of the producer.
     let (mut producer, _) = chain("claim-budget-given-queue");
     let good = within(&producer);
+    let no_proof = |slot: u8| {
+        let mut trx = claims_trx(slot, one, &[(burner_id, b"a proof".to_vec())], None);
+        trx.proofs.clear();
+        trx
+    };
+    let mut stray_proof = claims_trx(producer.head_slot(), 0, &[], None);
+    stray_proof.proofs.push(b"a proof".to_vec());
     let queued = vec![
         claims_trx(producer.head_slot(), 1, &[], None),
         good.clone(),
         claims_trx(producer.head_slot(), one, &[(0, b"a proof".to_vec())], None),
+        no_proof(producer.head_slot()),
+        stray_proof,
+        no_proof(100),
     ];
     let before = claim_work().runs;
     let block = producer.produce(queued, Vec::new());
