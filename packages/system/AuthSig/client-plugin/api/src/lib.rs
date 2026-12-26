@@ -70,9 +70,11 @@ pub struct Status {
     pub pause_seconds: u32,
     pub freeze_seconds: u32,
     pub pending: Option<Pending>,
-    /// How many sets of new keys wait for the partner while the account is frozen. None: NOT READ.
-    /// `status` does not ask for it; what was not read is not 0, and a screen claims nothing of
-    /// it. An entry of `waiting` always has it: the sets are read with the entry.
+    /// How many sets of new keys wait for the partner while the account is frozen. It is read
+    /// WITH the record, in the same request, by `status` and by `waiting` alike: of a record
+    /// that is told it is always a number, and 0 says that none waits. None: nothing was read
+    /// of it, which is so only where no record is told (`found` is false). What was not read
+    /// is not 0, and a screen claims nothing of it.
     pub recovery_requests: Option<u32>,
 }
 
