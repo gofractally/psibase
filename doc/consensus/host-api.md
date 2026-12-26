@@ -186,9 +186,12 @@ instance's current action. Database reads never set or clear it.
 
 ### The host call
 - `abort(ptr, len)` takes bytes and keeps them as bytes: the node does not prefix, wrap, parse,
-  check or log them in a release build, nor put them where a block's consumers read. One
-  maximum length (`MAX_ABORT_BYTES`, to set), the same on both nodes; above it the call fails
-  with the node's own cause.
+  check or log them in a release build, nor put them where a block's consumers read.
+- NOT BUILT YET, AND NOT YET A NUMBER: one maximum length (`MAX_ABORT_BYTES`), the same on
+  both nodes. Today no node enforces one: an abort has as many bytes as the service's memory
+  holds. The number and what happens to a longer abort are being set in the next commit of
+  the part that made an abort's bytes consensus (`claims-build.md`, 3.5; the Rust node), and
+  are written here with it.
 
 ### Returning to the caller (always; today an option that is off on nodes)
 - A service's own abort ends its action and returns to its caller: `call` answers
@@ -216,6 +219,15 @@ instance's current action. Database reads never set or clear it.
   IS consensus: that the code aborted, the size and the bytes are the same on every node
   and decide how the caller goes on, so the bytes a checker aborts with are bytes of its
   answer. A failure the node raises inside that call ends the execution as anywhere.
+  AS BUILT TODAY THE SIZE IS NOT PINNED: with no maximum length (above), the Rust node
+  decides "abort or value" by the sign of a 32-bit number formed from the size. That is
+  right for every answer shorter than 2^31 bytes and for no longer one: an abort of 2^31
+  bytes or more would reach the caller as a value, and a value that long as an abort (at
+  exactly 2^31 a build that checks its arithmetic stops instead).
+  Only a chain whose limits for proofs admit 32,768 pages of memory or more (the default
+  is 512) can have such an answer. The next commit of that part sets the maximum and
+  takes the decision out of the number; until it has, this text claims the size and the
+  bytes as consensus only for an abort shorter than 2^31 bytes.
 - For index services and callbacks the abort bytes go nowhere.
 
 ### Types

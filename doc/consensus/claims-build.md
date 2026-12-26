@@ -1060,21 +1060,32 @@ flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
   abort (`-size - 1`, its bytes at the destination). The node decides nothing: `01` is the
   checker's yes, and the caller reads it ("The library's function", below, is how a
   service reads it).
-- **An abort made by the code is an answer, not the end of the asking run.** The checkers
-  refuse a bad signature by aborting, and a service that asks has to be able to say "no"
-  in its own words, to count a failed attempt, or to try a second key. So for this value
-  of `flags`, and for no other, an abort that the code which was asked made (it called
-  `abortMessage`: for itself, or in its turn after code it called aborted) is given to
-  the caller as any abort is, and the caller's run GOES ON: nothing is aborting, the
-  caller may make any call, and what it does afterwards is kept. The code wrote nothing
-  and its instances are gone, so nothing is left half done. Everything else that ends
-  the call is the node's refusal and ends the run of the service that asked, as a call
-  to an account with no code does: V1 to V4; the count; a trap; memory, the stack, the
-  call depth, gas or time used up inside the call; a call of the node the code is
-  refused; and code that goes on after it was told of an abort (point 13). Whether the
-  code aborted, and the bytes it aborted with, are the same on every node: they are part
-  of the outcome of a transaction that asked, where an abort was no part of any outcome
-  before (`host-api.md`, section 4).
+- **An abort made by the code is an answer, not the end of the asking run; nothing else
+  is an answer.** The checkers refuse a bad signature by aborting, and a service that
+  asks has to be able to say "no" in its own words, to count a failed attempt, or to try
+  a second key. So for this value of `flags`, and for no other, an abort that the code
+  which was asked made ITSELF (it called `abortMessage`: for itself, or in its turn after
+  code it called aborted) is given to the caller as any abort is, and the caller's run
+  GOES ON: nothing is aborting, the caller may make any call, and what it does afterwards
+  is kept. The code wrote nothing and its instances are gone, so nothing is left half
+  done.
+  Everything the NODE refuses inside the call ends the run of the service that asked, as
+  it ends any run and as a call to an account with no code does: V1 to V4, for the code
+  that is asked and for a code it calls; the counts; a trap; memory, the stack, the call
+  depth, gas or time used up inside the call; a call of the node the code may not make;
+  and code that goes on after it was told of an abort (point 13). None of these is given
+  to the caller as an abort, and none could be: time used up, for one, is not a thing two
+  nodes agree on.
+  So a service that asks code named by another party trusts that code NOT TO END ITS
+  TRANSACTION, and trusts it for nothing else: the code reads nothing, writes nothing and
+  reaches no one. (What its answer is worth is another matter: "Where the id comes
+  from".) The code can end the run by any of the refusals above whenever it chooses, a
+  trap being the shortest, and by using up the room of the asker's count (the same
+  place).
+  Whether the code aborted, and the bytes it aborted with, are the same on every node:
+  they are part of the outcome of a transaction that asked, where an abort was no part of
+  any outcome before (`host-api.md`, section 4, which also says how long an abort may
+  be).
 - **Where it may be made.** From a transaction's run and from a node's own runs (a query, a
   callback, a node-local service). Refused from verify code of either kind (`Can only
   change run mode in a transaction`, the text of the other two values there: verify code
@@ -1159,6 +1170,12 @@ Never an id handed in by whoever makes the request, on that requester's word. A 
 service reads the id from the chain's state each time it asks; it does not keep an id in
 its node-local data, where nothing replaces it when the chain's record changes.
 
+The id decides more than the answer. The asked code decides how many places of the
+asker's group one call takes: each new code it calls stays counted there ("The count"),
+so a call takes from one place up to all the room that is left. After a call that was
+answered, the asker's next new service or new id can therefore be refused, and its
+transaction fails; the asker cannot see how many places a call took and cannot bound it.
+
 **The library's function (Rust; the C++ library has none yet).**
 `checker_accepts(id, signed_hash, key, proof) -> bool` (`rust/psibase`, beside the rules
 for verifiers) is the one way the library makes this call. It forms the claim of the key
@@ -1240,12 +1257,20 @@ and a call of any kind already do.
     told, and may only abort in its turn. When the call ends, what it was told of aborts
     is forgotten with it: the service that asked is told of the asked code's abort as of
     an answer, goes on, and an abort later in its run begins there and not at the answer.
-    The bytes of an answered abort are given once and kept nowhere.
-13. **The asked code goes on after it was told of an abort** (it returns, or makes another
-    call of the node): the node ends the call as it ends any service that does (`a
-    service went on after it was told of an abort`), and that is the node's refusal, not
-    an abort of the code's: it ends the run of the service that asked. The service is told
-    of an abort only where the asked code itself aborted.
+    The bytes of an answered abort are the caller's result as the bytes of any call's
+    answer are: written to its destination, and its result for `getResult` until its next
+    one. The node keeps them nowhere else: no later abort is named by them.
+13. **The asked code goes on after it was told of an abort.** That is the node's refusal,
+    not an abort of the code's, and it ends the run of the service that asked, as every
+    refusal of the node does (the principle at "An abort made by the code is an answer").
+    The service is told of an abort only where the asked code itself aborted. The texts:
+    where the code returns, or makes a call of the node other than `abortMessage` and
+    `emitEvent`, the node ends it as it ends any service that does (`a service went on
+    after it was told of an abort`); where it sends an event for the user interface,
+    which a service that was told may do, it is refused as verify code is refused every
+    event, by its mode and with that text (`events can only be emitted by a transaction`,
+    3.2's table). The same holds at every depth of the call: for a code under the asked
+    code that goes on after a code it called aborted.
 14. **A producer that defers.** Where a node that produces has put the run off (its code is
     not ready), no abort is told to any caller, as before: the run is given up and made
     again.

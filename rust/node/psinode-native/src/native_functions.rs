@@ -1421,9 +1421,9 @@ fn call_impl(
         (act, caller_flags)
     };
 
-    // Runs the call. True if the called service aborted, or returned after
-    // something below it had: the caller is then told, with what the
-    // service passed to abortMessage (nothing, if it only returned).
+    // Runs the call. True if the called service itself aborted: the caller
+    // is then told, with what the service passed to abortMessage. A callee
+    // that only returned after something below it had aborted ends the run.
     let (trace, aborted) = {
         tc.service_abort.set(false);
         let (trace, outcome) = nested(cx, || {
