@@ -4595,7 +4595,12 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   64 bits, which wrapped and was taken as the small figure left. And the same sum where
   `set_specs` holds the server's storage to what is allotted (`Storage space cannot be
   decreased below what has already been allocated to the network`): a stored sum that
-  passes 64 bits is refused in those words, where it wrapped and was read as small.
+  passes 64 bits is refused in those words, where it wrapped and was read as small;
+- `Block replay factor must be greater than 0` (NEW): `set_network_variables` refuses a
+  factor of 0. Both of a block's capacities are divided by the factor. Before the refusal
+  the transaction that set 0 failed by that division, in no words of the service, and
+  nothing of it was kept. (A stored factor of 0 that no setter wrote still fails that
+  way, where the capacities are derived.)
 
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
@@ -4638,18 +4643,19 @@ BUILT, and what holds it:
    arithmetic the billed time goes through, with no proof gas in them,
    `the_time_billed_in_a_block_never_wraps` and `a_billable_unit_of_0_is_refused`; and, of
    the settings the capacities are derived from (`service/src/tests/network_settings.rs`),
-   `the_systems_share_of_the_second_leaves_a_block_cpu_time` (the setter) and
+   `the_systems_share_of_the_second_leaves_a_block_cpu_time` (the setter),
    `a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived` (a row the test
-   writes in the chain's state directly, then `set_specs`) and
-   `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads). THESE
-   EIGHT HAVE NOT RUN. They were compiled with the service for the wasm target where they
-   were written, and not run there: the package's tests need a set of packages built from
-   this tree. The other refusals of the first list above have no test of their own. The
-   first three call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is
-   not 0, for the reason below; so they do not show that a real transaction with a claim
-   is billed on a packaged chain. The library's own `services::virtual_server::verify_schema`
-   holds the view to the packaged service, and fails against any set built before this
-   change (`the number of fields differs (2 / 3)`): it too waits for such a set.
+   writes in the chain's state directly, then `set_specs`),
+   `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads) and
+   `a_replay_factor_of_0_is_refused`. THESE NINE HAVE NOT RUN. They were compiled with the
+   service for the wasm target where they were written, and not run there: the package's
+   tests need a set of packages built from this tree. The other refusals of the first
+   list above have no test of their own. The first three call `useCpuSys` AS `transact`
+   THEMSELVES, with a third argument that is not 0, for the reason below; so they do not
+   show that a real transaction with a claim is billed on a packaged chain. The library's
+   own `services::virtual_server::verify_schema` holds the view to the packaged service,
+   and fails against any set built before this change (`the number of fields differs
+   (2 / 3)`): it too waits for such a set.
 
 NOT BUILT: THE C++ BUILD OF `Transact`, WHICH IS THE ONE IN THE PACKAGES
 (`packages/system/Transact/src/Transact.cpp`; the Rust build is in no package and runs as

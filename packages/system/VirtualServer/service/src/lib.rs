@@ -564,6 +564,8 @@ mod service {
     /// functionality.
     ///
     /// The service itself sends this. REFUSED, each in words of its own:
+    /// * a block replay factor of 0 (`Block replay factor must be greater
+    ///   than 0`): both of a block's capacities are divided by it;
     /// * a share of the second for the system (`per_block_sys_cpu_ns`)
     ///   that leaves a block less than 1 ns of CPU after the division by
     ///   the replay factor (`per_block_sys_cpu_ns leaves the network no

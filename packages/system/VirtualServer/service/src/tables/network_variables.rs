@@ -11,6 +11,13 @@ impl NetworkVariables {
     pub fn set(new_vars: &Self) {
         let current = Self::get();
 
+        // THE REPLAY FACTOR IS NEVER 0: both of a block's capacities are
+        // divided by it (`NetworkSpecs::derive_net`, `derive_cpu`).
+        assert!(
+            new_vars.block_replay_factor > 0,
+            "Block replay factor must be greater than 0",
+        );
+
         assert!(
             new_vars.obj_storage_bytes >= current.obj_storage_bytes,
             "Objective storage allocation cannot decrease",
