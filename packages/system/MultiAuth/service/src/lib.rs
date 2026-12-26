@@ -111,16 +111,23 @@
 //! it. (The rule and whose words it is: doc/consensus/claims-build.md,
 //! 3.3.)
 //!
-//! AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED FOR IN THOSE TWO WAYS, BY
-//! ITS OWN PROPOSAL OR BY ITS OWN TRANSACTION WITH ENOUGH KEYS, AND IN NO
-//! OTHER. `transact::runAs` and the staged-transaction service act for an
-//! account on the word of its members, whom they find by a walk of who
-//! stands behind whom (`getDlgsSys`, `isAuthSys`). FROM A WALK THIS
-//! SERVICE COUNTS AT MOST ONE SEAT: `isAuthSys` says yes for one member
-//! where the number asked is one, and never where it is two or more. A
-//! walk cannot tell two acts of two people from one act of one person who
-//! stands behind two members: an account that one member owns is found
-//! behind that member's one signature. `isRejectSys` by the same rule.
+//! ON THE WORD OF ITS MEMBERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED
+//! FOR IN THOSE TWO WAYS, BY ITS OWN PROPOSAL OR BY ITS OWN TRANSACTION
+//! WITH ENOUGH KEYS, AND NOT BY A WALK. `transact::runAs` and the
+//! staged-transaction service act for an account on the word of its
+//! members, whom they find by a walk of who stands behind whom
+//! (`getDlgsSys`, `isAuthSys`). FROM A WALK THIS SERVICE COUNTS AT MOST
+//! ONE SEAT: `isAuthSys` says yes for one member where the number asked
+//! is one, and never where it is two or more. A walk cannot tell two acts
+//! of two people from one act of one person who stands behind two
+//! members: an account that one member owns is found behind that member's
+//! one signature. `isRejectSys` by the same rule: one seat, only where a
+//! member rejected, weighed against every approving seat of the record,
+//! its keys included.
+//! (Two routes ask this service nothing, for the account as for a member,
+//! above: `transact::runAs` runs an action as a shared account that is a
+//! SUB-ACCOUNT when its base account asks, and a service with the
+//! PRIVILEGE calls as any sender. Those are the chain's rules.)
 //!
 //! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 //! (doc/consensus/claims-build.md, 3.3), in the action and in the record
@@ -1101,8 +1108,11 @@ pub mod read {
 // the check that lets the account's own send in. The record, after the
 // members' auth services: `setRecord`, `setDefiner`, `inviteMembers`; and
 // after the definer, where `setDefiner` gives its answer back to the
-// record. A proposal that was closed meanwhile stays closed: `approve` and
-// `reject` then do nothing more, and a send is refused. The other calls an
+// record. Where the proposal was closed meanwhile, `approve` and `reject`
+// do nothing more and return: it stays closed. A SEND IS REFUSED (`no such
+// proposal`), AND A REFUSAL ENDS THE TRANSACTION: what the definer's code
+// did in it is undone with it, so the proposal is open again as it was
+// before the send, and nothing of it was sent. The other calls an
 // action makes are to the chain's own services (`accounts`, `transact`,
 // `setcode`, the registry, events), which run nobody's code but the
 // actions of the proposal that is sent, and A PROPOSAL IS ERASED BEFORE
@@ -2259,6 +2269,23 @@ pub mod service {
         }
     }
 
+    /// Every approving seat of a set: its Approve members that are
+    /// accounts, each once, and its keys (a key is always an approver),
+    /// each key once (a definer may answer one twice: it counts once,
+    /// `compressed_key`). The seats `validate` counts toward `needed`.
+    fn approving_seats(set: &MemberSet) -> usize {
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for member in &set.members {
+            if let (None, Some(key), APPROVE) = (member.account, &member.key, member.level) {
+                let key = compressed_key(&key.rawData);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        set.approvers().len() + keys.len()
+    }
+
     /// Whether the accounts a walk found may act for `sender`:
     /// `authorizers` are those transact's walk of who stands behind whom
     /// found behind the requester of a `runAs`, or the staged-transaction
@@ -2275,9 +2302,17 @@ pub mod service {
     /// of one person who stands behind two members (an account one member
     /// owns is found behind that member's one signature).
     ///
-    /// So an account that needs two or more is acted for only (i) by its
-    /// own transaction with enough keys (`checkAuthSys`: one key, one
-    /// member) or (ii) by its own proposal, by seat.
+    /// So ON THE WORD OF ITS MEMBERS an account that needs two or more is
+    /// acted for only (i) by its own transaction with enough keys
+    /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
+    /// by seat, and not by a walk. (Two routes put no question here at
+    /// all, and are the chain's rules: `transact::runAs` runs an action as
+    /// an account that is a sub-account when its base account asks, and a
+    /// service with the privilege calls as any sender.)
+    ///
+    /// With no method named (`method: None`) the number asked is `needed`
+    /// and the account's own word is taken. (Only `transact::isAuth` asks
+    /// so, and nothing in the tree but tests calls that.)
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2302,9 +2337,20 @@ pub mod service {
 
     /// Whether the rejecters a walk found close the question for `sender`.
     /// By the rule of `isAuthSys` A WALK GIVES ONE SEAT, however many
-    /// members it found behind whoever rejected: yes where one seat's
-    /// rejection leaves fewer approvers than the number asked (every
-    /// approver is needed), and an Approve member is among `rejecters`.
+    /// members it found behind whoever rejected. The answer is yes only
+    /// where
+    /// - an Approve member that is an account is among `rejecters`
+    ///   (nobody rejecting closes nothing); and
+    /// - with that one seat taken away, fewer approving seats are left
+    ///   than the number asked. The seats are EVERY approving seat of the
+    ///   record, its keys included (`approving_seats`): the ones
+    ///   `validate` counts toward `needed`. A key rejects nothing through
+    ///   a walk, which finds accounts; it is a seat that may still approve.
+    ///
+    /// (Weighed against the accounts alone, an account of one account and
+    /// one key that needs two "rejected" whatever was staged for it with
+    /// nobody rejecting, and nothing could be staged for it:
+    /// gofractally/psibase#3339.)
     #[action]
     fn isRejectSys(
         sender: AccountNumber,
@@ -2313,8 +2359,8 @@ pub mod service {
     ) -> bool {
         read::record(sender).is_some_and(|record| {
             let set = read::set_of(&record);
-            let seats = set.count_among(&rejecters).min(1);
-            seats + needed_for_method(&set, &method) > set.approvers().len()
+            set.count_among(&rejecters) >= 1
+                && 1 + needed_for_method(&set, &method) > approving_seats(&set)
         })
     }
 

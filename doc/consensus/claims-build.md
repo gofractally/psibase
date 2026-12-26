@@ -936,9 +936,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     at once; the same person in two capacities only by a proposal, each capacity its own
     act.) Two services act for an account on the word of others, with no proposal of
     the account: `transact::runAs`, for whoever asks it, and the staged-transaction
-    service, for the accounts that accepted. Each finds who stands behind the account by
-    a walk (`getDlgsSys`: this service answers the members that may approve, `auth-delg`
-    an account's owner, and so on down) and puts those it found to the account's auth
+    service, for the accounts that accepted. (`transact::isAuth` and `auth-delg` put the
+    same question, and neither acts on a walk's count: the first only answers whoever
+    asked it, the second puts it to the service of its account's one owner, with the
+    owner alone.) Each of the two finds who stands behind the account by a walk
+    (`getDlgsSys`: this service answers the members that may approve, `auth-delg` an
+    account's owner, and so on down) and puts those it found to the account's auth
     service (`isAuthSys`). A walk says who is REACHED from one requester or one
     accepter, not who acted: an account that a member owns is found behind that member's
     one signature. So `isAuthSys` answers yes only where
@@ -947,10 +950,29 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     - the number asked (`needed`; `control` for a change of control) is 1, and one
       member that may approve is among them.
 
-    `isRejectSys` takes the rejecters a walk found for ONE seat: yes where one seat's
-    rejection leaves fewer approvers than the number asked. AN ACCOUNT THAT NEEDS TWO OR
-    MORE IS ACTED FOR ONLY BY ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN
-    PROPOSAL, BY SEAT (S2).
+    `isRejectSys` takes the rejecters a walk found for ONE seat, and only where a member
+    that is an account and may approve is among them (nobody rejecting closes nothing):
+    yes where that one seat taken away leaves fewer approving seats than the number
+    asked. The seats are EVERY approving seat of the record, ITS KEYS INCLUDED, the ones
+    `validate` counts toward `needed`: a key rejects nothing through a walk, which finds
+    accounts, and is a seat that may still approve. (Settled by the session that
+    coordinates this work, after the second reading of this rule FOUND that the
+    rejecters were weighed against the approvers that are accounts. RUN, test 29 on the
+    module of this rule as first built, log 126: for an account of one account and one
+    key that needs two the answer was yes with NOBODY rejecting, with which the
+    staged-transaction service stages nothing for it, `sender ... rejects the action`,
+    by reading; and one account's rejection closed what another account and a key could
+    still approve.) Where no method is named (`method: None`) both answers go by
+    `needed`, and `isAuthSys` takes the account's own word: only `transact::isAuth` asks
+    so, and nothing in the tree but tests calls that.
+
+    So ON THE WORD OF ITS MEMBERS AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED FOR ONLY BY
+    ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN PROPOSAL, BY SEAT (S2), AND
+    NOT BY A WALK. Two of the routes that ask no auth service (below, said there for a
+    member) hold for the account itself, and are the chain's rules, not this service's:
+    `transact::runAs` runs an action as a shared account that is a SUB-ACCOUNT where its
+    base account asks (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
+    service with the PRIVILEGE calls as any sender.
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
     against the module of the rule by seat; logs 100 and 101, "The runs behind", below).
@@ -980,7 +1002,8 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     is run by no acceptances at all: the account's own is not enough for it
     (gofractally/psibase#2666), and its members' are one seat. It is made by the
     account's own proposal or its own transaction. A rejection found by a walk closes a
-    staged transaction only where every approver is needed. And where a walk is refused
+    staged transaction only where a member rejected and every approving seat is needed.
+    And where a walk is refused
     the words are transact's in every case (`runAs: caller is not authorized`): they do
     not tell "this account needs a proposal" from "you are no member". Where the walk is
     enough and the service's own control rule refuses, the words are the service's
@@ -1069,10 +1092,13 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   again after such a call and goes on from that: the proposal after the definer
   (`approve`, `reject`, `sendPreApproved`, and the check that lets the account's own
   send in); the record after the members' auth services (`setRecord`, `setDefiner`,
-  `inviteMembers`), and after the definer where `setDefiner` gives its answer back. A
-  proposal that was closed meanwhile STAYS CLOSED: `approve` answers false and `reject`
-  does nothing more, neither writing anything, and a send is refused with `no such
-  proposal`. A vote given meanwhile stays in the row beside the action's own. (Whether
+  `inviteMembers`), and after the definer where `setDefiner` gives its answer back.
+  Where the proposal was closed meanwhile, `approve` answers false and `reject` does
+  nothing more, neither writing anything: it STAYS CLOSED. A SEND IS REFUSED with `no
+  such proposal`, AND A REFUSAL ENDS THE TRANSACTION: what the definer's code did in it
+  is undone with it, so the proposal is OPEN AGAIN as it was before the send, and
+  nothing of it was sent (test 24's last step).
+  A vote given meanwhile stays in the row beside the action's own. (Whether
   `approve` and `reject` should rather end the transaction there is a detail the
   builder settled: they return, so that what the definer's code did is not undone.)
   The other actions were read and need nothing: `propose` writes a new row; `withdraw`
@@ -1090,6 +1116,11 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   withdrew meanwhile answered true and the second member sent it, and the account's own
   send ran a proposal withdrawn meanwhile (log 103). Test 24; the record's side is shown
   by no test.
+  KNOWN AND LEFT AS IT IS: `setDefiner` asks a definer it has just named AFTER it stored
+  the record, and then drops votes and tells the registry by that answer; if that
+  definer's code gave the members back to the record meanwhile, the registry holds an
+  answer the record no longer has, until somebody sends `refresh`. No authority is
+  gained by it.
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -1429,8 +1460,15 @@ definer whose code acts while it is asked (24), and a service that sends on to
     same actions twice at a team that needs two, and the other member approves the
     first. A send of the second is refused with `1 of 2`, before the first is sent and
     after, and its row holds its proposer alone.
+29. `auth_multi_takes_nobodys_rejection_for_none_and_counts_a_key_as_a_seat`. A team of
+    one account and one key that needs two; a team of two accounts and one key that
+    needs two; a team that needs two of three accounts. `isRejectSys` is asked as a walk
+    asks it. For the first: no with nobody rejecting, no with somebody who is no member,
+    yes with its one account (both seats are needed). For the second: no with one of
+    its accounts (the other account and the key are the two that are needed). For the
+    third: no with one of the three.
 
-THE RUNS BEHIND "SEEN TO FAIL" AND "RUN", for 8 to 28 and for the two scratch runs. Each
+THE RUNS BEHIND "SEEN TO FAIL" AND "RUN", for 8 to 29 and for the two scratch runs. Each
 is `cargo test --locked --offline -p psinode-native --test system_services -- auth_multi_`
 in `rust/node` (or one test's name), against the stored module that is said. A module of
 an earlier state is that state's file put in place for the run. A fault is one change of
@@ -1438,7 +1476,7 @@ the service's source made by hand, the module built from it
 (`packages/system/MultiAuth/service/build.sh`), the run, and both restored. THE LOGS ARE
 THE BUILDER'S OWN AND NOT IN THE REPOSITORY: they are in its scratch folder beside the
 worktrees (`tmp/step3i`), and "log 04" below is the file there whose name begins with
-`04-`. Of 8 to 28, a claim that names no log has none: not kept. (The runs of 1 to 7,
+`04-`. Of 8 to 29, a claim that names no log has none: not kept. (The runs of 1 to 7,
 further down, are of the parts built before `auth-multi`'s; this part names no log for
 them.)
 
@@ -1527,7 +1565,8 @@ fail by a fault put into the mended service by hand, one at a time, each built a
   send goes through;
 - `approve` goes on from the row it read before it asked the definer: 24 fails, the
   approval answers true and the proposal is sent;
-- `reject` does: 24 fails, the row of the two rejections is open still;
+- `reject` does: 24 fails, the row is open still, with its proposer's approval and ONE
+  rejection: the definer's, given meanwhile, is lost;
 - `sendPreApproved` does: 24 fails, the account's send of what was withdrawn meanwhile
   goes through;
 - the approvals of every open proposal of the account are read for each: 28 fails,
@@ -1543,6 +1582,16 @@ After these the service was changed once more (the record read again after the d
 where `setDefiner` gives its answer back; words), and 23 was given an assertion of its
 own for each step that ran before the rule. The 21 tests pass on the module built from
 that (log 123); the faults were not put in again.
+
+29 came with the second reading of the rule for a walk. It was run against the module of
+that rule as first built (log 126: 21 of the 22 passed): the answer was yes with nobody
+rejecting, with somebody who is no member, and for one account of the team of two
+accounts and one key. Each of the two parts of the mended rule has its own answers
+there: that a member rejected (the first two), and that a key is a seat (the third). In
+the same commit 23's assertions of single steps, which stood after the comparison of its
+whole list and so never failed by themselves, were put before it; 23 passed there. The
+22 tests pass on the module built from the mend (log 128). No fault was put in by hand
+for 29: the module before the mend is the fault.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1652,7 +1701,9 @@ answers twice counted once: 315,054. (The mend of these words that followed chan
 comments of the service's source and no line's number: the module built from it is the
 same bytes.) With a proposal's approvals counted by seat, and nothing of keys kept with
 them: 306,356. With at most one seat counted from a walk, and rows read again after
-code that is not the chain's own ran: 306,922.
+code that is not the chain's own ran: 306,922. With a rejection found by a walk taken
+only where a member rejected, and weighed against every approving seat, keys included:
+307,259.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 

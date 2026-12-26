@@ -165,12 +165,17 @@ approves once as each and is two approvals. That is the owner's rule of 26 Decem
 members each have a key of their own is not affected. Where others act for the account
 with no proposal of its own (`transact::runAs`, the staged-transaction service), they
 find its members by a walk of who stands behind whom, and from a walk at most one seat is
-counted: an account that needs two or more approvals is acted for only by its own
-transaction with enough keys or by its own proposal. A key that a definer service answers
+counted: on the word of its members, an account that needs two or more approvals is acted
+for only by its own transaction with enough keys or by its own proposal. (Two routes ask
+no auth service at all, and are the chain's rules: the base account of a shared account
+that is a sub-account, through `transact::runAs`, and a service with the privilege.) A
+rejection found by a walk is one seat's as well: it counts only where a member that is an
+account rejected, and is weighed against every approving seat of the record, its keys
+included. A key that a definer service answers
 for a shared account was never stored by `auth-multi`: it counts only while the id it is
 answered with is that of the code a standard checker for its type of key holds then.
 
-Where `auth-multi` stands (a Rust build only): built, and run in the node's tests, 21 of
+Where `auth-multi` stands (a Rust build only): built, and run in the node's tests, 22 of
 them. The service's own tests need the tester: they are changed to the rule and compiled,
 not run where this was built. Of the count by seat, shown by no test: an approval that
 comes by a route the chain lets through without asking the member's auth service (its
