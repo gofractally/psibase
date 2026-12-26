@@ -172,6 +172,9 @@ carries such a challenge the sign joins it in that one header, as one more chall
 list: `Basic realm="up", Bearer error="invalid_token"`. Where that value comes through the
 proxy of another node of this kind, the `Basic` challenge is passed on, and the `Bearer error`
 beside it is that node's own to give: it is there only where that node passed a token over.
+Where an answer has several `WWW-Authenticate` headers the sign joins the last, and the earlier
+ones do not reach the client: only the last header of a name is sent, as it was before there
+was a sign.
 
 **Beside `/common/whoami`.** For an account's token carried to its own host, the header says
 nothing that `GET /common/whoami` does not (`{"account":null}`): it only comes unasked. But:
