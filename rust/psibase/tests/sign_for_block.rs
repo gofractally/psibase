@@ -266,11 +266,20 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     // was read: the 8 bytes of a claim hold an id, and no number goes by
     // one. (Read as an account's number, these are no verifier's.)
     let other_id: CodeId = [0x4f, 0x11, 0xd2, 0x07, 0xa8, 0x30, 0x6c, 0xe5];
+    // (Which accounts `auth-sig` was asked about is for what a person is
+    // told; no number goes by it either.)
+    let asked = SignsFor::of_accounts(&[], &[]);
     for key in [&k1, &r1, &p384] {
         let stated = pattern_of(std::slice::from_ref(key));
         assert_eq!(budget_of(&[key.checked_by(other_id)]), stated);
-        assert_eq!(budget_of(&[key.checked_by_the_list(other_id)]), stated);
-        assert_eq!(budget_of(&[key.checked_by_the_list(CHECKER)]), stated);
+        assert_eq!(
+            budget_of(&[key.checked_by_the_list(other_id, &asked)]),
+            stated
+        );
+        assert_eq!(
+            budget_of(&[key.checked_by_the_list(CHECKER, &asked)]),
+            stated
+        );
     }
 
     // More signatures than the chain's whole limit pays for: refused here,
