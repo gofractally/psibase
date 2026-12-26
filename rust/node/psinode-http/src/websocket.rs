@@ -7,8 +7,9 @@
 //! * the service sends with `socketSend(fd, bytes, text | binary)`;
 //! * the service says what the socket's close frame is to carry with
 //!   `socketSend(fd, payload, close)`: the frame's payload, 2 bytes of code
-//!   and then the reason (`close_payload`). Nothing is sent for it: the two
-//!   are kept, and written when the service closes the socket
+//!   and then the reason (`psinode_native::socket::close_payload`). Nothing
+//!   is sent for it: the two are kept, and written when the socket closes
+//!   unless the node gave that close a code of its own
 //!   (gofractally/psibase#2817);
 //! * a message from the peer is given to `x-http::recv(fd, bytes, flags)`
 //!   when the service has set the socket's `recv` flag, one message for
@@ -69,7 +70,8 @@ use psinode_native::block_context::BlockContext;
 use psinode_native::db::Writer;
 use psinode_native::db_mode::DbMode;
 use psinode_native::socket::{
-    CloseCode, CloseLock, ConnectionBase, ReadHandler, Socket, SocketBase, SocketP2P, WriteHandler,
+    close_payload, CloseCode, CloseLock, ConnectionBase, ReadHandler, Socket, SocketBase,
+    SocketP2P, WriteHandler,
 };
 use psinode_native::transaction_context::TransactionContext;
 use psinode_native::usage::{UsageField, UsageIdentity};
@@ -121,38 +123,10 @@ pub mod web_socket_flags {
     pub const TEXT: u32 = 1;
     pub const BINARY: u32 = 2;
     /// The bytes are the payload of the socket's close frame
-    /// (`close_payload`): kept for the close, not sent.
-    pub const CLOSE: u32 = 8;
-}
-
-/// The code and the reason in the payload of a close frame, as a service
-/// gives it to `socketSend` with the `close` flag: 2 bytes of code,
-/// big-endian, then the reason.
-///
-/// A service's codes are 4000 to 4999, the ones the protocol leaves to
-/// applications: the codes below them are the protocol's own and the
-/// registered ones, which the node uses for its own closes. The reason is
-/// UTF-8, as the protocol asks, and at most 123 bytes: with the code that
-/// is the 125 bytes a close frame can hold.
-///
-/// The words of the three refusals are the same in the node program
-/// written in C++.
-fn close_payload(payload: &[u8]) -> Result<(u16, String)> {
-    let Some((code, reason)) = payload.split_first_chunk::<2>() else {
-        return Err(Error::msg(
-            "a close frame's payload starts with its 2-byte code",
-        ));
-    };
-    let code = u16::from_be_bytes(*code);
-    if !(4000..=4999).contains(&code) {
-        return Err(Error::msg("a service's close code is 4000 to 4999"));
-    }
-    match std::str::from_utf8(reason) {
-        Ok(reason) if reason.len() <= 123 => Ok((code, reason.to_string())),
-        _ => Err(Error::msg(
-            "a close frame's reason is at most 123 bytes of UTF-8",
-        )),
-    }
+    /// (`psinode_native::socket::close_payload`): kept for the close, not
+    /// sent. Its form is checked where the send enters the socket set,
+    /// before it reaches a socket.
+    pub const CLOSE: u32 = psinode_native::socket::WEB_SOCKET_CLOSE;
 }
 
 /// The most bytes of events a WebSocket may have been given and not
@@ -801,10 +775,12 @@ impl Socket for WebSocket {
         if flags == web_socket_flags::CLOSE {
             // Nothing is sent and nothing closes: the code and the reason
             // are kept for the close frame. A later payload replaces an
-            // earlier one.
-            let said = close_payload(data)?;
+            // earlier one. (The socket set has checked the payload's form
+            // already, where the send entered it; the same check reads
+            // the two out here.)
+            let (code, reason) = close_payload(data)?;
             if self.normal.get() {
-                *self.close_said.borrow_mut() = Some(said);
+                *self.close_said.borrow_mut() = Some((code, reason.to_string()));
             }
             return Ok(());
         }
