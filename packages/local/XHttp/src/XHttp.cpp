@@ -190,8 +190,10 @@ namespace
    // own. A chain service cannot set the header: the chain's HTTP service
    // refuses a reply that carries it. A node-local service's reply, and
    // what a proxied origin sent, has every challenge of this form taken
-   // off before the sign is decided: on an answer of this node the header
-   // means one thing.
+   // off before the sign is decided: on an answer of this node a
+   // challenge of this form means one thing. The challenge alone goes:
+   // what else its header holds is another's to say and stays
+   // (takeOffBearerError).
    //
    // NEVER WHERE A CACHE MAY KEEP THE ANSWER. The sign is this request's
    // alone. It is left off an answer that is not new (304), one that
@@ -224,61 +226,95 @@ namespace
              std::string_view{"!#$%&'*+-.^_`|~"}.find(ch) != std::string_view::npos;
    }
 
-   // Whether a `WWW-Authenticate` value holds a challenge of the scheme
-   // Bearer that carries the parameter `error`: the form of the sign. The
-   // value is a list of challenges, each a scheme and its parameters, so
-   // it is read word by word: `Bearer` standing alone, then `error` before
-   // an equals sign, with no other scheme named between them. A
-   // parameter's value is no word, quoted or bare: `realm=up` names no
-   // scheme.
-   bool isBearerError(std::string_view value)
+   // Takes off a `WWW-Authenticate` value every challenge of the scheme
+   // Bearer that carries the parameter `error`: the form of the sign.
+   // True if there was one. ONLY THAT CHALLENGE GOES: the value is a list
+   // of challenges, each a scheme and its parameters, and what else the
+   // list holds stays as it came (a server's `Basic realm="up"` beside
+   // the sign another node of this kind joined to it). A value that held
+   // nothing else is left empty.
+   //
+   // The value is read word by word: `Bearer` standing alone, then
+   // `error` before an equals sign, with no other scheme named between
+   // them. A parameter's value is no word, quoted or bare: `realm=up`
+   // names no scheme. A challenge reaches from its scheme's name to where
+   // the next scheme is named.
+   bool takeOffBearerError(std::string& value)
    {
-      bool        bearer = false;
-      std::size_t i      = 0;
-      while (i < value.size())
+      struct Challenge
       {
-         if (value[i] == '"')
+         std::size_t start;   // where its scheme's name begins
+         bool        bearer;  // the scheme is Bearer
+         bool        sign;    // ... and it carries `error`
+      };
+      std::vector<Challenge> challenges;
+      bool                   found = false;
+      const std::string_view text  = value;
+      std::size_t            i     = 0;
+      while (i < text.size())
+      {
+         if (text[i] == '"')
          {
             // A quoted string, with its escapes
-            for (++i; i < value.size() && value[i] != '"'; ++i)
-               if (value[i] == '\\' && i + 1 < value.size())
+            for (++i; i < text.size() && text[i] != '"'; ++i)
+               if (text[i] == '\\' && i + 1 < text.size())
                   ++i;
-            if (i < value.size())
+            if (i < text.size())
                ++i;
             continue;
          }
-         if (!isTokenChar(value[i]))
+         if (!isTokenChar(text[i]))
          {
             ++i;
             continue;
          }
          auto start = i;
-         while (i < value.size() && isTokenChar(value[i]))
+         while (i < text.size() && isTokenChar(text[i]))
             ++i;
-         auto word = value.substr(start, i - start);
+         auto word = text.substr(start, i - start);
          auto next = i;
-         while (next < value.size() && (value[next] == ' ' || value[next] == '\t'))
+         while (next < text.size() && (text[next] == ' ' || text[next] == '\t'))
             ++next;
          // A word before an equals sign is a parameter of the scheme
          // named last; any other word names a scheme (or is what a scheme
          // carries in place of parameters).
-         bool parameter = next < value.size() && value[next] == '=';
+         bool parameter = next < text.size() && text[next] == '=';
          if (!parameter)
          {
-            bearer = iequal(word, "bearer");
+            challenges.push_back({start, iequal(word, "bearer"), false});
             continue;
          }
-         if (bearer && iequal(word, "error"))
-            return true;
+         if (!challenges.empty() && challenges.back().bearer && iequal(word, "error"))
+         {
+            challenges.back().sign = true;
+            found                  = true;
+         }
          // The parameter's value is stepped over: a bare one here, a
          // quoted one where the loop begins again.
          i = next + 1;
-         while (i < value.size() && (value[i] == ' ' || value[i] == '\t'))
+         while (i < text.size() && (text[i] == ' ' || text[i] == '\t'))
             ++i;
-         while (i < value.size() && isTokenChar(value[i]))
+         while (i < text.size() && isTokenChar(text[i]))
             ++i;
       }
-      return false;
+      if (!found)
+         return false;
+      // What stays: what stood before the first challenge, and each
+      // challenge that is not of the sign's form, as far as the next
+      // begins
+      std::string left{text.substr(0, challenges.front().start)};
+      for (std::size_t n = 0; n < challenges.size(); ++n)
+      {
+         if (challenges[n].sign)
+            continue;
+         auto end = n + 1 < challenges.size() ? challenges[n + 1].start : text.size();
+         left += text.substr(challenges[n].start, end - challenges[n].start);
+      }
+      // (the comma that led to a challenge that is gone)
+      while (!left.empty() && (left.back() == ' ' || left.back() == '\t' || left.back() == ','))
+         left.pop_back();
+      value = std::move(left);
+      return true;
    }
 
    // Whether a comma-separated list (Cache-Control's directives, the names
@@ -337,8 +373,15 @@ namespace
    // cache keeps.
    void signPassedOver(HttpReply& reply, bool tokenPassedOver)
    {
-      std::erase_if(reply.headers, [](const HttpHeader& header)
-                    { return header.matches(passedOverHeader) && isBearerError(header.value); });
+      // The challenge goes, and with it a header that held nothing else
+      for (auto header = reply.headers.begin(); header != reply.headers.end();)
+      {
+         if (header->matches(passedOverHeader) && takeOffBearerError(header->value) &&
+             header->value.empty())
+            header = reply.headers.erase(header);
+         else
+            ++header;
+      }
       if (!tokenPassedOver || !notKept(reply))
          return;
       if (!std::ranges::any_of(reply.headers, [](const HttpHeader& header)
