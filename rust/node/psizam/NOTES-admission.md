@@ -473,6 +473,16 @@ the reason. "Scopes" are `module` (`admitNativeModule`), `service`
 | (d) mutations: 14 of each of 14,990 seeds ((a), (b), repo modules, small probes) | 209,860 | module, service | 419,720 | 11,610 | 0 | 0 |
 | (d) mutations: 48 of each of the 1,000 modules of (c) | 48,000 | module, local | 96,000 | 6,744 | 0 | 0 |
 
+SINCE THAT COMPARISON the ceiling of `max_table_elements` came down from 1,048,576
+to 65,536, what a slot of the engine's instance pool holds (gofractally/psibase#3399;
+doc/consensus/claims-build.md, 4.3, "Where limits are held"). At the ceilings two
+modules of (a) whose table is made with more are now refused, so 4,272 are admitted
+there, and three are refused in words that state the new number. THE C++ TOOL WAS
+NOT RUN FOR IT: the member's line of `recorded/members.txt` and those five modules'
+lines of `recorded/ceilings.txt` were changed by hand to what this crate says, and
+the row "every member at its ceiling" above is of the comparison before. It is to be
+made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled.
+
 In addition:
 
 - **Costs in full, not hashed**, for (c): both tools with `--costs` print every

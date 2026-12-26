@@ -4567,6 +4567,60 @@ node asks them is below ("What a check costs a node").
     (`the_default_limits_pass_their_own_check`): a later change of a default, of a
     ceiling or of a floor is held to the others by it.
 
+    THE CEILING OF A TABLE IS WHAT A SLOT OF THE ENGINE'S INSTANCE POOL HOLDS, 65,536
+    ELEMENTS, where it was 1,048,576 (gofractally/psibase#3399; BUILT in the Rust node
+    program, and in the native node program written in C++ the one number WRITTEN AND
+    NOT COMPILED). It is a ceiling of every table of limits, the services' and the
+    proofs', and it is there because of a fault that limits above it open. An
+    instance comes from the engine's pool or, where no slot is free or the module fits
+    none, from the engine without a pool, and which of the two a node gives is its own
+    matter: the size of its pool, which is a setting, and what else it is running. In
+    a slot the engine takes what the slot holds as the table's maximum and grows the
+    table no further, whatever the chain's limits say; out of a slot a table grows to
+    the limit. So under limits that allow more than a slot holds, one `table.grow` is
+    answered with the size before by one node and with -1 by another, or by one node
+    at two times (SEEN SO under limits of 65,537, a table of one element grown by
+    65,536: granted without a pool, refused in a slot). No state holds such limits:
+    `max_table_elements` above 65,536 is refused wherever a node takes limits from, in
+    the words of every ceiling (`wasm configuration: max_table_elements is 65537,
+    above its ceiling of 65536`). THE CEILING AND THE SLOT ARE ONE NUMBER, WRITTEN
+    TWICE (the ceiling in the table of the limits' members, the slot in the engine's
+    configuration), and a test of the engine asks that they are equal, so that neither
+    is moved alone, and that under limits at the ceiling a table grows alike in a slot
+    and out of one, to the limit and no further
+    (`a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`, which fails if a slot
+    ever holds less than the ceiling, and
+    `limits_that_allow_a_table_larger_than_a_slot_of_the_pool_are_refused`, of
+    `rust/node/psizam/tests/engine.rs`;
+    `a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds` for a
+    service's write; the row of a state delta, the header and the file each in the
+    test of its own door). No default is touched: both tables allow 8,192.
+    - A TABLE MADE LARGER THAN A SLOT was taken care of before: such a module is
+      compiled for the engine without a pool and runs there
+      (gofractally/psibase#2272). Under the ceiling no limits admit such a module, so
+      no chain takes that road by a table any more. THE ROAD IS LEFT AS IT WAS (a
+      module that fits no slot for another reason takes it still: one that declares
+      another shape of memory than a slot has, one whose instance is larger than a
+      slot), and the engine is held to it under limits built by hand, which no state
+      can hold
+      (`a_table_made_larger_than_a_slot_runs_without_a_pool_under_limits_built_by_hand`).
+    - No file of vectors holds the limits' rules (the ceilings, the floors): each is
+      held by the tests of the places limits enter a state. What is recorded is the
+      admission's: the names, defaults and ceilings of the members
+      (`rust/node/psizam/tests/admission-data/recorded/members.txt`), and what the
+      admission says of each module of its corpora with every member at its ceiling
+      (`ceilings.txt` beside it), both as the reference tool of the C++ admission
+      printed them. THE TOOL WAS NOT RUN FOR THIS, AND SIX LINES WERE CHANGED BY HAND
+      to what the Rust admission says under the new ceiling: the member's line, and
+      the lines of five modules whose table is made with more than 65,536 elements
+      (two that were admitted at the ceilings and are refused, `table-min65537` and
+      `table-min-1000000`, and three that were refused in words that state the
+      ceiling: `table-min-u32`, `spec/table/table.19` and `table.6`). So for those
+      six lines the recorded file is the Rust admission's word and not yet the
+      other's: they are to be recorded again by the tool when the C++ number is
+      compiled (`live_at_ceilings` and `live_tables` of
+      `tests/admission_differential.rs`, which compare the two line by line).
+
     OPEN, two lines:
     - no other row of a snapshot's `native` database is held to the check of its write
       (gofractally/psibase#3379). What holds a snapshot's rows today is the producers'
@@ -5967,6 +6021,39 @@ rule is of the prefix, and fourteen and eight of them are run); the three checke
 this chain that the node's tests store no module of, under the rule (`claims.md`,
 section 7: read, not run).
 
+BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
+
+34. `a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`
+    (`rust/node/psizam/tests/engine.rs`): the ceiling of `max_table_elements` and what
+    a slot of the pool holds are one number; under limits at the ceiling a table of
+    one element is granted the grow to the limit, and refused one more, by the engine
+    of a claim's run without a pool and from the pool. (Seen failing as it was first
+    written, under limits of one element more than a slot, which the ceiling then
+    allowed: `[("without a pool", 1, -1, 65537), ("from the pool", -1, 1, 2)]`, the
+    answer to the grow, to a grow by one after it, and the size then. And with the
+    ceiling as it was: the two numbers differ.)
+35. `limits_that_allow_a_table_larger_than_a_slot_of_the_pool_are_refused` (the same
+    file): 65,536 passes the ceilings and 65,537 is refused in their words; and where
+    a node takes limits from: `a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds`
+    (a service's write of either table's row: 8,192 taken, 65,537 and 1,048,576
+    refused, and 65,536 taken for the services), the row of a state delta in
+    `a_native_row_no_block_could_have_written_is_refused_when_applied`, the header's
+    limits in the list of `tests/replaced_change.rs` (a table at its ceiling, a table
+    over it), and the state of a snapshot file in the node program's
+    `tests/light_records.rs`. (Seen failing with the ceiling as it was, each of them:
+    65,537 was taken.)
+36. `a_table_made_larger_than_a_slot_runs_without_a_pool_under_limits_built_by_hand`
+    (the same file as 34): a table made with 70,000 elements under a limit of 100,000,
+    which the ceilings refuse, is compiled for the engine without a pool and runs;
+    under the highest limits a state can hold the module is no code. (It was a part
+    of `what_the_pool_cannot_hold_runs_on_the_engine_without_one`, which keeps the
+    other reasons a module fits no slot.) And `recorded_tables` and
+    `recorded_at_ceilings` of `tests/admission_differential.rs` hold the members'
+    ceilings, and what is admitted with every member at its ceiling, to the recorded
+    files, of which six lines were changed by hand (4.3, "Where limits are held").
+    (Seen failing with the ceiling moved and the files as they were: the member's
+    line, and ten judgments of five modules.)
+
 ### 4.9 The other half
 
 What the native node program written in C++ and the C++ services have to do for this
@@ -6030,6 +6117,17 @@ step, from this text and the vector files:
   built, that program takes a put of limits with a stack under the floor, which the
   Rust node program refuses: a block with such a put is refused by the one program and
   taken by the other;
+- THE CEILING OF A TABLE (4.3, "Where limits are held"; gofractally/psibase#3399): the
+  number is WRITTEN in that program's table of ceilings and NOT COMPILED
+  (`vmOptionCeilings` of `PsizamPolicy.hpp`: 65,536 where it was 1,048,576), and its
+  check of a row's ceilings reads that table, so the write of a row follows from the
+  one number. Two cases of its tests build a module at the ceilings in the belief that
+  its table passes a slot of the pool (`VmLimitsTests.inc`: "A module at the ceilings
+  that size an instance at once is stored and runs", which still passes a slot by its
+  instance's size, and the case after it, of a table larger than a slot against a
+  stored artifact) and are to be written again with it, as the Rust test of the same
+  was. That program has the fault itself, the same engine and the same slot: until the
+  number is compiled, it takes limits above a slot;
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told

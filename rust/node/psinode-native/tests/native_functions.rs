@@ -11196,6 +11196,47 @@ fn a_chain_holds_its_limits_for_proofs_to_512_pages() {
     );
 }
 
+/// NO LIMITS ALLOW A TABLE LARGER THAN A SLOT OF THE ENGINE'S INSTANCE POOL
+/// HOLDS, 65,536 ELEMENTS (gofractally/psibase#3399; 4.3, "Where limits
+/// are held"). In a slot a table grows no further, whatever the limits
+/// say, and out of a slot it grows to the limit; which of the two an
+/// instance has is the node's own matter. So limits above a slot would
+/// have two nodes answer one `table.grow` differently, and no state holds
+/// them: a put of either table's row with more is refused in the words of
+/// every ceiling, by a privileged service here (a row of a state delta, a
+/// header and the state of a snapshot file are held to the same function,
+/// each in the test of its own door).
+#[test]
+fn a_chain_holds_its_limits_to_a_table_that_a_slot_of_the_instance_pool_holds() {
+    use psibase::{WasmConfigRow, PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE};
+    let mut chain = Chain::new("table-limits-ceiling");
+    chain.set_privileged(true);
+    let mut put = |table: psibase::NativeTable, elements: u32| {
+        let mut row = WasmConfigRow::default_for(table);
+        row.vmOptions.max_table_elements = elements;
+        chain
+            .run(native_put(
+                &psio::to_key(&WasmConfigRow::key(table)),
+                &psio::to_pssz(&row),
+            ))
+            .error_text()
+    };
+    for table in [PROOF_WASM_CONFIG_TABLE, TRANSACTION_WASM_CONFIG_TABLE] {
+        assert_eq!(put(table, 8_192), None, "table {table}");
+        assert_eq!(
+            put(table, 65_537).as_deref(),
+            Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
+            "table {table}"
+        );
+        assert_eq!(
+            put(table, 1_048_576).as_deref(),
+            Some("wasm configuration: max_table_elements is 1048576, above its ceiling of 65536"),
+            "table {table}"
+        );
+    }
+    assert_eq!(put(TRANSACTION_WASM_CONFIG_TABLE, 65_536), None);
+}
+
 /// A BOOTED CHAIN HOLDS THE DEFAULT LIMITS OF EACH TABLE (4.1, "Memory":
 /// "The limits for proofs"): `Transact` writes both rows where the boot
 /// ends (`finishBoot`), the limits for transactions with 512 pages and

@@ -178,11 +178,13 @@ namespace psibase
            "no engine limit below 2^32; 16 bytes for each of the 100,000 globals allowed"),
        PSIBASE_VM_CEILING(max_pages, 65'536, "",
            "wasm32 itself; PZ detail/parser.hpp:752, WP validator/core.rs:803"),
-       PSIBASE_VM_CEILING(max_table_elements, 1'048'576, "",
-           "no engine limit below 2^32; chosen. A slot of the wasmtime adapter's instance pool "
-           "holds a table of 65,536 elements (ExecutionContextWasmtime.cpp pool_table_elements); "
-           "a module with a larger table is compiled and run on the engine without a pool "
-           "(gofractally/psibase#2272), so the pool does not set this"),
+       PSIBASE_VM_CEILING(max_table_elements, 65'536, "",
+           "the wasmtime adapter's instance pool: a slot holds a table of 65,536 elements "
+           "(ExecutionContextWasmtime.cpp pool_table_elements). In a slot the engine grows a "
+           "table no further, whatever the limits say, and out of a slot a table grows to the "
+           "limit; which of the two an instance has is the node's own matter, so under limits "
+           "above a slot two nodes answer one table.grow differently "
+           "(gofractally/psibase#3399). The ceiling and the slot are one number"),
        PSIBASE_VM_CEILING(max_stack_bytes, 16 * 1024 * 1024, "",
            "the wasmtime adapter: 16 native bytes per budget byte in a 256 MiB native stack, "
            "ExecutionContextWasmtime.cpp nativeStackBytes / nativeBytesPerBudget"),

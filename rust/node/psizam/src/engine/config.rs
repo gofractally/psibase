@@ -81,7 +81,18 @@ pub const SERVICE_NATIVE_STACK_BYTES: u64 = MAX_STACK_BYTES_CEILING * NATIVE_BYT
 /// (`ExecutionContextWasmtime.cpp:53`). Tuning, not consensus.
 pub const DEFAULT_POOL_INSTANCES: u32 = 256;
 
-/// `o.pool_table_elements` (`ExecutionContextWasmtime.cpp:93`). Tuning.
+/// `o.pool_table_elements` (`ExecutionContextWasmtime.cpp`): the elements
+/// a table in a slot of the pool holds. NOT TUNING ALONE. In a slot the
+/// engine grows a table to this and no further, whatever the limits of the
+/// chain say, and an instance made without the pool grows its table to the
+/// limit; which of the two a run gets is the node's own matter. So a slot
+/// holds no less than limits may allow: this is the ceiling of
+/// `max_table_elements` (`admission::VmOptions::MEMBERS`), the same number.
+/// With a smaller slot, limits a chain may write would have two nodes
+/// answer one `table.grow` differently (gofractally/psibase#3399). A test
+/// holds the two equal, and a table to grow alike in a slot and out of one
+/// under limits at the ceiling (`tests/engine.rs`,
+/// `a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one`).
 pub const POOL_TABLE_ELEMENTS: u32 = 65536;
 
 /// `backtraceFrames` (`ExecutionContextWasmtime.cpp:66`).

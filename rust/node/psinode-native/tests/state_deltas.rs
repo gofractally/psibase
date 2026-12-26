@@ -1984,6 +1984,20 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
     );
+    // No table larger than a slot of the engine's instance pool holds,
+    // 65,536 elements (gofractally/psibase#3399).
+    let mut wasm = nt::WasmConfigRow::default();
+    wasm.vmOptions.max_table_elements = 65_536;
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "a table of as many elements as a slot holds"
+    );
+    wasm.vmOptions.max_table_elements = 65_537;
+    assert_eq!(
+        refused(wasm_key.clone(), psio::to_pssz(&wasm)),
+        "state delta: native table 5: wasm configuration: max_table_elements is 65537, \
+         above its ceiling of 65536"
+    );
     // The stack is no less than an entry under the limits costs at the
     // least (claims-build.md, 4.3, B2d): 24 bytes in the limits for
     // services, 48 in the limits for proofs. Under less, no entry is

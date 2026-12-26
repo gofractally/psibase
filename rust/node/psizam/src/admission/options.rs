@@ -51,8 +51,15 @@ vm_options! {
     max_mutable_global_bytes = 1024, ceiling 1_600_000;
     /// Linear memory, initial and grown, in 64 KiB pages.
     max_pages = 512, ceiling 65_536;
-    /// Table elements, initial and grown.
-    max_table_elements = 8192, ceiling 1_048_576;
+    /// Table elements, initial and grown. THE CEILING IS WHAT A SLOT OF THE
+    /// ENGINE'S INSTANCE POOL HOLDS (`POOL_TABLE_ELEMENTS` of the engine's
+    /// configuration). In a slot the engine grows a table no further,
+    /// whatever the limits say; out of a slot a table grows to the limit;
+    /// and which of the two an instance has is a node's own matter. Under
+    /// limits above a slot two nodes would answer one `table.grow`
+    /// differently (gofractally/psibase#3399). The two numbers are held
+    /// equal by a test of the engine (`tests/engine.rs`).
+    max_table_elements = 8192, ceiling 65_536;
     /// Stack budget of a transaction. Not an acceptance limit: a function
     /// that costs more than is left traps when it is called.
     max_stack_bytes = 1024 * 1024, ceiling 16 * 1024 * 1024;

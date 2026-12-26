@@ -1,6 +1,6 @@
 max_mutable_global_bytes 1024 1600000
 max_pages 512 65536
-max_table_elements 8192 1048576
+max_table_elements 8192 65536
 max_stack_bytes 1048576 16777216
 max_module_bytes 8388608 15728640
 max_type_section_elements 4096 60000

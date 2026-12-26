@@ -436,9 +436,55 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
     drop(instances);
 
     // A module that fits no slot at all belongs to the engine without a
-    // pool from the start (gofractally/psibase#2272).
-    let mut large = options.clone();
+    // pool from the start (gofractally/psibase#2272): one that declares
+    // psizam's memory16 profile, of which the pool has no slot. (A table
+    // made larger than a slot took the same road: the test below.)
+    let sixteen = corpus("host-memory16.wat");
+    let key = key_of(&sixteen, &options, 1);
+    let compiled = cache
+        .obtain(
+            &key,
+            &options,
+            Scope::DebugChain,
+            || Ok::<_, String>(sixteen.clone()),
+            None,
+        )
+        .unwrap();
+    assert!(compiled.poolless);
+    assert_eq!(cache.stats().compiled_poolless, 1);
+    let mut instance = cache
+        .instantiate(&key, &compiled, Double::default, limits())
+        .unwrap();
+    instance.init(1 << 20, 1).unwrap();
+    instance
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
+        .unwrap();
+    assert_eq!(instance.host().console, b"sixteen");
+}
+
+/// A TABLE MADE LARGER THAN A SLOT OF THE POOL, UNDER LIMITS BUILT BY HAND
+/// (gofractally/psibase#2272). The engine with a pool refuses to compile
+/// a module whose table is made with more elements than a slot holds, and
+/// the engine without one compiles and runs it.
+///
+/// NO STATE HOLDS LIMITS THAT ADMIT SUCH A MODULE ANY MORE: the ceiling of
+/// `max_table_elements` is what a slot holds (gofractally/psibase#3399),
+/// so under every limits a chain can write admission refuses the module
+/// before a compiler sees it, and no chain reaches this road of the cache
+/// by a table. The road is as it was, and this holds the engine to it
+/// under limits no state can hold: 70,000 elements under a limit of
+/// 100,000. (The road itself is still taken by a module that fits no slot
+/// for another reason: `what_the_pool_cannot_hold_runs_on_the_engine_without_one`.)
+#[test]
+fn a_table_made_larger_than_a_slot_runs_without_a_pool_under_limits_built_by_hand() {
+    let runtimes = Runtimes::new(false, 1, &host_imports::<Double>().unwrap()).unwrap();
+    let mut large = VmOptions::default();
     large.max_table_elements = 100_000;
+    assert_eq!(
+        large.check_ceilings().unwrap_err().to_string(),
+        "wasm configuration: max_table_elements is 100000, above its ceiling of 65536",
+        "limits no state can hold"
+    );
     let big = corpus("big-table.wat");
     let cache = ModuleCache::new(&runtimes, 8, None);
     let key = key_of(&big, &large, 0);
@@ -461,30 +507,14 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         instance.call_dynamic("size", &[]).unwrap(),
         [Value::I32(70000)]
     );
-    drop(instance);
-
-    // So does a module that declares psizam's memory16 profile: the pool
-    // has no slot of that shape.
-    let sixteen = corpus("host-memory16.wat");
-    let key = key_of(&sixteen, &options, 1);
-    let compiled = cache
-        .obtain(
-            &key,
-            &options,
-            Scope::DebugChain,
-            || Ok::<_, String>(sixteen.clone()),
-            None,
-        )
-        .unwrap();
-    assert!(compiled.poolless);
-    let mut instance = cache
-        .instantiate(&key, &compiled, Double::default, limits())
-        .unwrap();
-    instance.init(1 << 20, 1).unwrap();
-    instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
-        .unwrap();
-    assert_eq!(instance.host().console, b"sixteen");
+    // Under the highest limits a state can hold the module is no code.
+    let mut highest = VmOptions::default();
+    highest.max_table_elements = VmOptions::member("max_table_elements").unwrap().ceiling;
+    let refusal = admit_with(&big, &highest, 0, Scope::Module).unwrap_err();
+    assert_eq!(
+        refusal.reason,
+        "native WASM exceeds max_table_elements: 70000 is more than 65536"
+    );
 }
 
 #[derive(Default)]
@@ -1288,18 +1318,31 @@ fn claim_engines() -> [(&'static str, Runtime<()>); 2] {
     ]
 }
 
-/// A GROW IS ANSWERED BY THE CHAIN'S LIMITS AND BY NOTHING OF THE NODE: an
-/// instance comes from the pool or, where no slot is free, from the engine
-/// without one, and which of the two a node gives is its own matter (the
-/// size of its pool, what else it is running). So a table grows alike in
-/// both. Under limits that allow one element more than a slot of the pool
-/// holds, a table made with one element is granted the grow to the limit
-/// by both, and refused one more by both.
+/// A GROW IS ANSWERED BY THE CHAIN'S LIMITS AND BY NOTHING OF THE NODE
+/// (gofractally/psibase#3399): an instance comes from the pool or, where
+/// no slot is free, from the engine without one, and which of the two a
+/// node gives is its own matter (the size of its pool, what else it is
+/// running). So a table grows alike in both, under every limits a state
+/// can hold.
+///
+/// A slot of the pool holds a table of so many elements, and in a slot the
+/// engine grows a table no further, whatever the limits say; out of a slot
+/// a table grows to the limit. So THE MOST ELEMENTS LIMITS MAY ALLOW IS
+/// WHAT A SLOT HOLDS: the ceiling of `max_table_elements` and the slot are
+/// one number, which is asked here so that neither is moved alone. Under
+/// limits at that ceiling, the highest a state can hold, a table made
+/// with one element is granted the grow to the limit by both engines and
+/// refused one more by both. A slot smaller than the ceiling fails this.
 #[test]
 fn a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one() {
     let slot = EngineOptions::pooled(FloatProfile::Strict, false, 4).pool_table_elements;
+    let ceiling = VmOptions::member("max_table_elements").unwrap().ceiling;
+    assert_eq!(
+        ceiling, slot,
+        "the ceiling of max_table_elements, and what a slot of the pool holds"
+    );
     let mut options = VmOptions::default();
-    options.max_table_elements = slot + 1;
+    options.max_table_elements = ceiling;
     options.check_ceilings().unwrap();
     let wasm = growing_table();
     let admitted = psizam::admission::admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap();
@@ -1319,11 +1362,11 @@ fn a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one() {
             [Value::I32(answer)] => answer,
             ref other => panic!("{other:?}"),
         };
-        let to_the_limit = ask("grow", &[Value::I32(slot as i32)]);
+        let to_the_limit = ask("grow", &[Value::I32(ceiling as i32 - 1)]);
         let one_more = ask("grow", &[Value::I32(1)]);
         answers.push((which, to_the_limit, one_more, ask("size", &[])));
     }
-    let granted = (1, -1, slot as i32 + 1);
+    let granted = (1, -1, ceiling as i32);
     assert_eq!(
         answers,
         [
@@ -1331,6 +1374,130 @@ fn a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one() {
             ("from the pool", granted.0, granted.1, granted.2),
         ]
     );
+}
+
+/// LIMITS THAT ALLOW A TABLE LARGER THAN A SLOT OF THE POOL ARE NO LIMITS
+/// OF A CHAIN (gofractally/psibase#3399): as many elements as a slot
+/// holds is the most, and one more is above the ceiling, in the words of
+/// every ceiling. (A node asks the ceilings wherever it takes limits
+/// from: `check_limits` of the node's `native_functions`, held by its
+/// tests of each of those places.)
+#[test]
+fn limits_that_allow_a_table_larger_than_a_slot_of_the_pool_are_refused() {
+    let slot = EngineOptions::pooled(FloatProfile::Strict, false, 4).pool_table_elements;
+    assert_eq!(slot, 65_536);
+    let mut options = VmOptions::default();
+    options.max_table_elements = slot;
+    assert_eq!(options.check_ceilings(), Ok(()));
+    options.max_table_elements = slot + 1;
+    assert_eq!(
+        options.check_ceilings().unwrap_err().to_string(),
+        "wasm configuration: max_table_elements is 65537, above its ceiling of 65536"
+    );
+    assert_eq!(VmOptions::at_ceiling().max_table_elements, slot);
+}
+
+/// WHAT A TABLE GROWN BY ONE `table.grow` ADDS TO AN INSTANCE, which no
+/// count pays for: a grow costs the operator's weight whatever it asks
+/// (doc/consensus/claims-build.md, 4.1, "Tables"). For each number of
+/// elements, under limits built by hand that allow it, on the engine of a
+/// claim's run without a pool and from the pool (where a slot holds that
+/// many): an instance whose start function grows its table of one element
+/// to that number, made, started and ended, beside the same instance with
+/// a grow of nothing. `more` is the difference of the two wholes, and
+/// what it is for an element.
+///
+/// A MEASURING TEST: it holds no rule and pins nothing. The times are of
+/// this build and this machine. Run by hand on a host that is to be
+/// measured; not in the set:
+/// `cargo test --release -p psizam --features engine --test engine measure_a_table_grown_by_one_grow -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn measure_a_table_grown_by_one_grow() {
+    const ROUNDS: usize = 201;
+    let slot = EngineOptions::pooled(FloatProfile::Strict, false, 4).pool_table_elements;
+    let module = |by: u32| {
+        wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+                 (table 1 funcref)
+                 (func $grow (drop (table.grow (ref.null func) (i32.const {by}))))
+                 (start $grow)
+                 (func (export "size") (result i32) (table.size)))"#
+        ))
+        .unwrap()
+    };
+    let engines = claim_engines();
+    println!(
+        "{:<16} {:>10} {:>9} {:>9} {:>9} {:>9} {:>12} {:>9} {:>11}",
+        "engine",
+        "elements",
+        "make us",
+        "start us",
+        "end us",
+        "whole us",
+        "no grow us",
+        "more us",
+        "ns/element"
+    );
+    for elements in [8_192u32, 65_536, 1_048_576] {
+        let mut options = VmOptions::default();
+        options.max_table_elements = elements;
+        for (which, runtime) in &engines {
+            if *which == "from the pool" && elements > slot {
+                continue;
+            }
+            // The medians of the parts and of the whole, in microseconds.
+            let time = |by: u32| -> [f64; 4] {
+                let wasm = module(by);
+                let costs = admit_with(&wasm, &options, 0, Scope::Module).unwrap().costs;
+                let compiled = runtime
+                    .engine()
+                    .compile_metered(&wasm, &costs, None)
+                    .unwrap();
+                let mut times: Vec<[Duration; 3]> = Vec::new();
+                for _ in 0..ROUNDS {
+                    let began = Instant::now();
+                    let mut instance = runtime
+                        .instantiate(&compiled, (), InstanceLimits::of(&options))
+                        .unwrap();
+                    let made = began.elapsed();
+                    instance.set_fuel(1 << 30);
+                    let began = Instant::now();
+                    instance.init_without_start(1 << 20).unwrap();
+                    let started = began.elapsed();
+                    assert_eq!(
+                        instance.call_dynamic("size", &[]).unwrap(),
+                        [Value::I32(by as i32 + 1)]
+                    );
+                    let began = Instant::now();
+                    drop(instance);
+                    times.push([made, started, began.elapsed()]);
+                }
+                let median = |mut of: Vec<Duration>| {
+                    of.sort();
+                    of[of.len() / 2].as_secs_f64() * 1e6
+                };
+                [
+                    median(times.iter().map(|time| time[0]).collect()),
+                    median(times.iter().map(|time| time[1]).collect()),
+                    median(times.iter().map(|time| time[2]).collect()),
+                    median(times.iter().map(|time| time.iter().sum()).collect()),
+                ]
+            };
+            let grown = time(elements - 1);
+            let plain = time(0);
+            let more = grown[3] - plain[3];
+            println!(
+                "{which:<16} {elements:>10} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>12.1} {more:>9.1} {:>11.3}",
+                grown[0],
+                grown[1],
+                grown[2],
+                grown[3],
+                plain[3],
+                more * 1e3 / f64::from(elements),
+            );
+        }
+    }
 }
 
 /// WHAT THE LARGEST INSTANCE THE LIMITS FOR PROOFS ALLOW TAKES TO MAKE, TO

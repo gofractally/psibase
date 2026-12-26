@@ -931,7 +931,7 @@ fn announced_limits() -> Vec<(
             "the stack at its floor, a table at its ceiling",
             |c| {
                 c.vmOptions.max_stack_bytes = 48;
-                c.vmOptions.max_table_elements = 1_048_576;
+                c.vmOptions.max_table_elements = 65_536;
             },
             None,
         ),
@@ -958,9 +958,11 @@ fn announced_limits() -> Vec<(
             Some("wasm configuration: max_stack_bytes is 47, under its floor of 48"),
         ),
         (
+            // (a table's ceiling is what a slot of the engine's instance
+            // pool holds: gofractally/psibase#3399)
             "a table over its ceiling",
-            |c| c.vmOptions.max_table_elements = 1_048_577,
-            Some("wasm configuration: max_table_elements is 1048577, above its ceiling of 1048576"),
+            |c| c.vmOptions.max_table_elements = 65_537,
+            Some("wasm configuration: max_table_elements is 65537, above its ceiling of 65536"),
         ),
         (
             "no execution memory",
