@@ -49,13 +49,16 @@ def raw_request(socketpath, request):
     return int(data[9:12])
 
 class ChallengingHandler(BaseHTTPRequestHandler):
-    """Answers with the one authentication challenge its server was told to give."""
+    """Answers with the one authentication challenge its server was told to give: with
+    the status and the further headers it was told to give, if it was told any."""
     def do_GET(self):
         body = expected.encode('utf-8')
-        self.send_response(200)
+        self.send_response(getattr(self.server, 'status', 200))
         self.send_header('Content-Type', 'text/plain')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('WWW-Authenticate', self.server.challenge)
+        for name, value in getattr(self.server, 'more_headers', []):
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -206,6 +209,92 @@ class TestFetch(unittest.TestCase):
                           'Bearer error=invalid_token',
                           'Bearer realm=up, error="invalid_token"']:
                 self.assertIsNone(through_the_proxy(taken), taken)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # THE SIGN STANDS BESIDE THE ANSWER'S OWN CHALLENGE
+    # (gofractally/psibase#2817). A client is sent ONE `WWW-Authenticate`
+    # header: a node writes a reply's headers one name at a time and keeps
+    # the last value of a name. So where an answer challenges already, in
+    # another form than the sign's (here a server behind the proxy that
+    # asks for a password: 401, `Basic`), and the request carried a sign-in
+    # token that was passed over, the sign joins that challenge in the one
+    # header, as one more challenge of its list. The same for the names a
+    # page of another origin may read (`Access-Control-Expose-Headers`):
+    # the header's name joins the LAST list the answer gave, which is the
+    # one the client is sent.
+    #
+    # Before this: the sign was a header of its own and took the
+    # challenge's place (a browser was never asked for the password), and
+    # the name joined the first of several lists, which the client is not
+    # sent.
+    #
+    # Fails if the sign is added as a second header of the name, and if
+    # the name is added to another list than the last.
+    @testutil.psinode_test
+    def test_proxy_upstream_challenge_stays_beside_the_sign(self, cluster):
+        from predicates import new_block
+        from services import Transact
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install_local(['XProxy'])
+        a.wait(new_block())
+
+        server = HTTPServer(('', 0), ChallengingHandler)
+        server.status = 401
+        server.challenge = 'Basic realm="up"'
+        server.more_headers = [('Access-Control-Expose-Headers', 'X-One'),
+                               ('Access-Control-Expose-Headers', 'X-Two')]
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            upstream = "localhost:%d" % server.server_address[1]
+            # outside: no service of the chain has this name
+            with a.post('/register_server', service='x-http',
+                        json={"service": 'outside', "server": "x-proxy"}) as reply:
+                reply.raise_for_status()
+            with a.post('/set_origin_server', service='x-proxy',
+                        json={"subdomain": 'outside', "host": upstream}) as reply:
+                reply.raise_for_status()
+
+            # Two sign-ins of alice's, one of which she gives up
+            transact = Transact(a)
+            good = transact.login('alice')
+            ended = transact.login('alice')
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + ended}) as reply:
+                reply.raise_for_status()
+
+            def answered(headers):
+                """(every WWW-Authenticate header, the names of every list of exposed names)
+                the client is sent for the server's 401, asked with these headers"""
+                with a.get('/', service='outside', headers=headers) as reply:
+                    self.assertEqual((reply.status_code, reply.text), (401, expected), headers)
+                    lists = reply.raw.headers.getlist('Access-Control-Expose-Headers')
+                    return (reply.raw.headers.getlist('WWW-Authenticate'),
+                            [name.strip() for value in lists for name in value.split(',')])
+
+            # No token, and a token that is a session: the server's
+            # challenge as it came. (Of its two lists of names the client
+            # is sent the last, with or without a token.)
+            for headers in [{}, {'Authorization': 'Bearer ' + good}]:
+                challenges, exposed = answered(headers)
+                self.assertEqual(challenges, ['Basic realm="up"'], headers)
+                self.assertIn('X-Two', exposed, headers)
+                self.assertNotIn('X-One', exposed, headers)
+                self.assertNotIn('WWW-Authenticate', exposed, headers)
+            # A token that was passed over, as the bearer and in the session
+            # cookie: both challenges, in the one header, and the header's
+            # name in the list the client is sent
+            for headers in [{'Authorization': 'Bearer ' + ended},
+                            {'Cookie': '__Host-SESSION=' + ended}]:
+                challenges, exposed = answered(headers)
+                self.assertEqual(challenges,
+                                 ['Basic realm="up", Bearer error="invalid_token"'], headers)
+                self.assertIn('X-Two', exposed, headers)
+                self.assertIn('WWW-Authenticate', exposed, headers)
         finally:
             server.shutdown()
             t.join()
