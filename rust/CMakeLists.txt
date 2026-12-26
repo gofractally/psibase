@@ -776,7 +776,7 @@ add_test(
     COMMAND cargo test -r
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
-        -p host-login --test kept_token --test sign_out
+        -p host-login --test kept_token --test sign_out --test adopt
 )
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ use psibase_plugin_workspace_hack as _;
 #[allow(warnings)]
 mod bindings;
 
+mod adopt;
 mod errors;
 mod helpers;
 mod import;
