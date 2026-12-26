@@ -12,6 +12,13 @@ five vector files beside it:
                               (the tools' choice, no rule of the chain)
 
     claim_vectors.py OUTPUT_DIRECTORY
+    claim_vectors.py --check [DIRECTORY]
+
+The first writes the five files into OUTPUT_DIRECTORY. The second WRITES NOTHING: it makes the
+five in memory and compares each with the file of that name in DIRECTORY (without one: the
+folder this script is in, where the committed files are), names every file that differs or is
+not there, and ends with status 1 where there is one. It is what holds this script to the
+files beside it: a change to the script that changes a file, or a file changed by hand, fails.
 
 It packs the few records it needs by itself (it imports neither node's library), so that the
 files are a third reading of the rules, not a copy of one implementation.
@@ -1527,21 +1534,52 @@ def code_window_file():
     }
 
 
+def files():
+    """The five files, each with its name: the text that is written, and that is compared."""
+    return [(name, json.dumps(make(), indent=1) + "\n")
+            for name, make in (("signed-transaction.json", signed_transaction_file),
+                               ("claim-gas.json", claim_gas_file),
+                               ("code-id.json", code_id_file),
+                               ("stored-code.json", stored_code_file),
+                               ("code-window.json", code_window_file))]
+
+
+def differing(directory):
+    """The names of the files in `directory` that are not what this script writes."""
+    names = []
+    for name, text in files():
+        try:
+            with open(os.path.join(directory, name)) as f:
+                same = f.read() == text
+        except OSError:
+            same = False
+        if not same:
+            names.append(name)
+    return names
+
+
 def main():
-    out_dir = sys.argv[1]
+    arguments = sys.argv[1:]
+    check = arguments[:1] == ["--check"]
+    if len(arguments) != 1 and not (check and len(arguments) == 2):
+        sys.exit("usage: claim_vectors.py OUTPUT_DIRECTORY | claim_vectors.py --check [DIRECTORY]")
     checked = check_named_block()
     assert value(0xFFFF) == TOP
     assert all(value(p) < value(p + 1) for p in range(0xFFFF)), "strictly increasing"
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
-    for name, make in (("signed-transaction.json", signed_transaction_file),
-                       ("claim-gas.json", claim_gas_file),
-                       ("code-id.json", code_id_file),
-                       ("stored-code.json", stored_code_file),
-                       ("code-window.json", code_window_file)):
-        with open(os.path.join(out_dir, name), "w") as f:
-            json.dump(make(), f, indent=1)
-            f.write("\n")
     sys.stderr.write("named-block checks against a walk of the record: %d\n" % checked)
+    if check:
+        beside = arguments[1] if len(arguments) == 2 else os.path.dirname(os.path.abspath(__file__))
+        names = differing(beside)
+        for name in names:
+            sys.stderr.write("%s is not what this script writes\n" % os.path.join(beside, name))
+        if names:
+            sys.exit(1)
+        sys.stderr.write("the five files in %s are what this script writes\n" % beside)
+        return
+    for name, text in files():
+        with open(os.path.join(arguments[0], name), "w") as f:
+            f.write(text)
 
 
 if __name__ == "__main__":

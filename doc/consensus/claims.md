@@ -943,7 +943,11 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
-node's code: a third reading of the rules. Both nodes' tests and the browser library read the
+node's code: a third reading of the rules. The script is held to its five files by its own
+check, `python3 -I vectors/claim_vectors.py --check`: it writes nothing, makes the five in
+memory, compares each with the file beside it, names every one that differs and ends with
+status 1 where there is one. It is run by hand, with the checks of a commit: no test and no
+build runs it. Both nodes' tests and the browser library read the
 files (the last, which states no rule, is read by the tests of the tools' compressor only:
 `rust/psibase_code_c/tests/c_interface.rs`). `claim-gas-unit.json` alone is written by the
 Rust node's engine crate, from counts made by hand: it is the engine's count, which no third
