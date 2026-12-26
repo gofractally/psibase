@@ -46,15 +46,21 @@
 //! HOW MUCH IS KEPT: at most [`MAX_RUNS`] runs and at most [`MAX_BYTES`]
 //! bytes ([`bytes_of`] each). One more than either and the memory STARTS
 //! OVER with that one; the claims whose runs were dropped are run where
-//! they are checked.
+//! they are checked. All or nothing: whoever can have the node pre-check
+//! that many claims that accept has it drop every run it holds, at the
+//! cost of one run for each such claim and of no verdict.
 //!
 //! THE COUNTS ([`Counts`]): runs of a claim's code made as pre-checks,
 //! runs made where a transaction is checked for a block, and remembered
 //! runs taken there in place of a run. Each thread counts its own, in a
-//! block no other thread writes, by a plain load and store: nothing on the
-//! path of a run takes a lock or writes a line another thread writes
-//! (`health::counters` has the rule). A reader sums the blocks, with what
-//! threads that have ended had counted.
+//! block no other thread writes, by a plain load and store: COUNTING takes
+//! no lock (a thread's first count apart, which makes its block known to a
+//! reader) and writes no line another thread writes (`health::counters`
+//! has the rule). A reader sums the blocks, with what threads that have
+//! ended had counted. That is said of the counts only. What is remembered
+//! is one map behind one lock, taken once where a pre-check that accepted
+//! remembers its run and once where a check asks for a run ([`recall`],
+//! which lets go of it before the state is asked).
 
 use crate::db::Database;
 use crate::Result;

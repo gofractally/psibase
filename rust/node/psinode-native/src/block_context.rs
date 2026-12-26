@@ -2306,9 +2306,14 @@ impl BlockContext {
     /// 4. The run, which is then priced as a run made here is, under the
     ///    pair the transaction is held to (`verify_proofs_asking`).
     ///
-    /// Step 2 decides nothing by itself: a hash that differs makes a
-    /// context that differs, which step 3 finds. A code that is gone is
-    /// found there by asking for it.
+    /// THE LOOKUP OF STEP 2 IS WHAT THE VERDICT HANGS ON. It may not be
+    /// left out, nor answered by the binding of the id alone, nor by the
+    /// hash the memory holds: a called code whose last copy is gone keeps
+    /// its binding, and the token made from the binding or from the
+    /// remembered hash is the token handed, so the run would be taken and
+    /// a claim accepted that a node which runs it refuses. Only the
+    /// COMPARISON in step 2 decides nothing, since step 3 would find a
+    /// differing hash.
     fn remembered_run(
         &self,
         act: &Action,
