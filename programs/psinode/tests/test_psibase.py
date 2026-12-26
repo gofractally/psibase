@@ -756,12 +756,15 @@ class TestPsibase(unittest.TestCase):
         with open(public_file, 'w') as f:
             f.write(psibase_output(['key', 'show', key_file]))
 
-        # A claim for the key cannot be checked, and the transaction that
-        # carries it is refused: the claim is not ignored.
+        # No claim can be formed for the key: a claim names the code that
+        # checks it, and the node lists no code for the checker of this
+        # type of key. The tool says so and signs and sends nothing. (Had
+        # it signed anyway, with whatever claim, the node's refusal would
+        # be other words than the tool's, or the account would be there.)
         a.wait(new_block())
         refused = a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('eeeee12345'), text=True, check=False, stderr=subprocess.PIPE)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('verify-384::verifysys', refused.stderr)
+        self.assertIn('this chain has no checker for that type of key (its node lists no code for `verify-384`): no transaction can be signed with such a key here', refused.stderr)
         self.assertIsNone(auth_service('eeeee12345'))
 
         # The key is refused as an account's key, with or without its
