@@ -320,8 +320,12 @@ mod tests {
     fn the_claims_are_in_the_order_of_their_proofs() {
         let (extra, evidence) = ([kept(2), kept(3)], [(kept(4), vec![]), (kept(5), vec![])]);
         let tags_with = |user: Option<Claim>| {
-            transaction_claims(user, &extra, &evidence)
-                .map(|claims| claims.iter().map(|claim| claim.rawData[0]).collect::<Vec<_>>())
+            transaction_claims(user, &extra, &evidence).map(|claims| {
+                claims
+                    .iter()
+                    .map(|claim| claim.rawData[0])
+                    .collect::<Vec<_>>()
+            })
         };
         assert_eq!(
             [tags_with(Some(handed(&[0xc5; 8], &[1]))), tags_with(None)],

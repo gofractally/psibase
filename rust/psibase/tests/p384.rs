@@ -103,7 +103,11 @@ fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     });
     assert_eq!(signed.transaction.bytes(), &transaction[..]);
     let id: [u8; 32] = Sha256::digest(&transaction).into();
-    (claim, head.signed_hash(&id), signed.proofs[0].clone().into())
+    (
+        claim,
+        head.signed_hash(&id),
+        signed.proofs[0].clone().into(),
+    )
 }
 
 /// `psibase key generate --type p384`: a PKCS #8 PEM file that signs for
@@ -196,7 +200,10 @@ fn a_fixed_key_in_both_forms_of_its_point() {
         let signed = sign_transaction(trx, &head, &[key.checked_by(CHECKER)]).unwrap();
         let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
         let proof: Vec<u8> = signed.proofs[0].clone().into();
-        assert!(verifies(&key.public_key(), &head.signed_hash(&id), &proof), "message {i}");
+        assert!(
+            verifies(&key.public_key(), &head.signed_hash(&id), &proof),
+            "message {i}"
+        );
     }
 
     // 0 and a too-short secret are not keys

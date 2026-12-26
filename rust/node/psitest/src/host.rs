@@ -931,10 +931,8 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         |mut caller: Caller<'_, State>, code: u32, code_len: u32| -> HostResult<i64> {
             let span = check_span(memory_size(&mut caller), code, code_len)?;
             let (memory, state) = memory_and_state(&mut caller);
-            let answer = psibase::inflated_size(
-                slice(memory, span),
-                u64::from(psibase::MAX_INFLATED_CODE),
-            );
+            let answer =
+                psibase::inflated_size(slice(memory, span), u64::from(psibase::MAX_INFLATED_CODE));
             state.result_key.clear();
             Ok(match answer {
                 Ok(size) => {

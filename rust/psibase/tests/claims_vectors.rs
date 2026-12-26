@@ -6,32 +6,45 @@
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
     account, bind_code_id, code_id, compress_code, inflate_code, inflated_size, method,
-    named_block,
-    recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256,
-    NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK,
-    MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
+    named_block, recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module,
+    Checksum256, NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction,
+    FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
 
 fn vectors(name: &str) -> Value {
-    let path = format!("{}/../../doc/consensus/vectors/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../../doc/consensus/vectors/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 fn hex(v: &Value) -> Vec<u8> {
     let s = v.as_str().unwrap_or_else(|| panic!("not text: {v}"));
-    assert!(s.len() % 2 == 0 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{s}");
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    assert!(
+        s.len() % 2 == 0 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{s}"
+    );
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn hash(v: &Value) -> Checksum256 {
-    hex(v).try_into().unwrap_or_else(|b: Vec<u8>| panic!("{} bytes, not 32", b.len()))
+    hex(v)
+        .try_into()
+        .unwrap_or_else(|b: Vec<u8>| panic!("{} bytes, not 32", b.len()))
 }
 
 /// A 64-bit integer, which the files write as decimal text.
 fn n64(v: &Value) -> u64 {
-    v.as_str().unwrap_or_else(|| panic!("not text: {v}")).parse().unwrap()
+    v.as_str()
+        .unwrap_or_else(|| panic!("not text: {v}"))
+        .parse()
+        .unwrap()
 }
 
 fn n32(v: &Value) -> u32 {
@@ -39,7 +52,9 @@ fn n32(v: &Value) -> u32 {
 }
 
 fn cases<'a>(file: &'a Value, member: &str) -> &'a Vec<Value> {
-    let list = file[member].as_array().unwrap_or_else(|| panic!("no list `{member}`"));
+    let list = file[member]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list `{member}`"));
     assert!(!list.is_empty(), "`{member}` is empty");
     list
 }
@@ -71,7 +86,11 @@ fn the_header_is_the_13_bytes_the_vectors_say() {
         assert_eq!(packed.len(), 13, "{case}");
         let tapos = tapos_of(case);
         assert_eq!(psio::to_pssz(&tapos), packed, "{case}: packed");
-        assert_eq!(psio::from_pssz::<Tapos>(&packed).unwrap(), tapos, "{case}: unpacked");
+        assert_eq!(
+            psio::from_pssz::<Tapos>(&packed).unwrap(),
+            tapos,
+            "{case}: unpacked"
+        );
         budgets.insert(tapos.claimBudget);
     }
     assert!(budgets.len() > 3, "the cases do not vary the budget");
@@ -91,12 +110,24 @@ fn every_transaction_of_the_vectors_unpacks_and_packs_back() {
         psio::validate_pssz::<Transaction>(&packed)
             .unwrap_or_else(|e| panic!("{name}: refused: {e:?}"));
         let transaction = psio::from_pssz::<Transaction>(&packed).unwrap();
-        assert_eq!(transaction.tapos, tapos_of(&case["tapos"]), "{name}: the header");
-        assert_eq!(packed[4..17], psio::to_pssz(&transaction.tapos)[..], "{name}: bytes 4 to 16");
+        assert_eq!(
+            transaction.tapos,
+            tapos_of(&case["tapos"]),
+            "{name}: the header"
+        );
+        assert_eq!(
+            packed[4..17],
+            psio::to_pssz(&transaction.tapos)[..],
+            "{name}: bytes 4 to 16"
+        );
         assert!(!transaction.actions.is_empty(), "{name}");
         claims += transaction.claims.len();
         assert_eq!(psio::to_pssz(&transaction), packed, "{name}: packed back");
-        assert_eq!(sha256(&psio::to_pssz(&transaction)), hash(&case["id"]), "{name}: the id");
+        assert_eq!(
+            sha256(&psio::to_pssz(&transaction)),
+            hash(&case["id"]),
+            "{name}: the id"
+        );
         // A sign-in (it names no block) carries "do not broadcast"
         let sign_in = case["namedBlock"].is_null();
         assert_eq!(
@@ -134,13 +165,29 @@ fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
         let packed = hex(&case["packed"]);
         assert_eq!(packed.len(), 67, "{name}");
         assert_eq!(psio::to_pssz(&head), packed, "{name}: packed");
-        assert_eq!(SigningHead::of_packed(&packed), Ok(head), "{name}: unpacked");
+        assert_eq!(
+            SigningHead::of_packed(&packed),
+            Ok(head),
+            "{name}: unpacked"
+        );
         // The index it gives names the block it gives
-        assert_eq!(named_block(head.headNum, head.refBlockIndex), Some(head.refBlockNum), "{name}");
-        assert_eq!(head.refBlockId[..4], head.refBlockNum.to_be_bytes(), "{name}");
+        assert_eq!(
+            named_block(head.headNum, head.refBlockIndex),
+            Some(head.refBlockNum),
+            "{name}"
+        );
+        assert_eq!(
+            head.refBlockId[..4],
+            head.refBlockNum.to_be_bytes(),
+            "{name}"
+        );
         finals.insert(head.isFinal);
     }
-    assert_eq!(finals.len(), 2, "one head names a final block, one does not");
+    assert_eq!(
+        finals.len(),
+        2,
+        "one head names a final block, one does not"
+    );
 }
 
 /// What a signer reads a head from is the whole record and nothing else,
@@ -155,7 +202,12 @@ fn bytes_that_are_not_a_head_to_sign_for_are_refused() {
     // Not the record: nothing, one byte short, one byte more, other bytes
     let mut longer = packed.clone();
     longer.push(0);
-    for body in [&b""[..], &packed[..66], &longer[..], &b"<html>502</html>"[..]] {
+    for body in [
+        &b""[..],
+        &packed[..66],
+        &longer[..],
+        &b"<html>502</html>"[..],
+    ] {
         assert_eq!(
             SigningHead::of_packed(body),
             Err(NoSigningHead::NotTheRecord { len: body.len() }),
@@ -173,10 +225,22 @@ fn bytes_that_are_not_a_head_to_sign_for_are_refused() {
     let mut other_id = good.refBlockId;
     other_id[3] ^= 1;
     for bad in [
-        SigningHead { refBlockIndex: good.refBlockIndex ^ 1, ..good },
-        SigningHead { refBlockNum: good.refBlockNum ^ 256, ..good },
-        SigningHead { headNum: good.refBlockNum - 1, ..good },
-        SigningHead { refBlockId: other_id, ..good },
+        SigningHead {
+            refBlockIndex: good.refBlockIndex ^ 1,
+            ..good
+        },
+        SigningHead {
+            refBlockNum: good.refBlockNum ^ 256,
+            ..good
+        },
+        SigningHead {
+            headNum: good.refBlockNum - 1,
+            ..good
+        },
+        SigningHead {
+            refBlockId: other_id,
+            ..good
+        },
     ] {
         assert_eq!(
             SigningHead::of_packed(&psio::to_pssz(&bad)),
@@ -188,9 +252,12 @@ fn bytes_that_are_not_a_head_to_sign_for_are_refused() {
             "{bad:?}"
         );
     }
-    let said = SigningHead::of_packed(&psio::to_pssz(&SigningHead { refBlockId: other_id, ..good }))
-        .unwrap_err()
-        .to_string();
+    let said = SigningHead::of_packed(&psio::to_pssz(&SigningHead {
+        refBlockId: other_id,
+        ..good
+    }))
+    .unwrap_err()
+    .to_string();
     assert_eq!(
         said,
         format!(
@@ -213,17 +280,25 @@ fn a_node_names_the_newest_final_block_while_its_record_holds_it() {
         id[31] = num as u8;
         id.into()
     };
-    let pair = claim_gas::Pair { limit: 1_000_000_000, setup: 50_000 };
+    let pair = claim_gas::Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
     let time = TimePointSec::from_ticks(1_800_000_000);
     let (mut named_final, mut named_head, mut head_final) = (0, 0, 0);
     for case in cases(&file, "headNamed") {
         let name = case["name"].as_str().unwrap();
-        let (head, final_num, from) =
-            (n32(&case["headNum"]), n32(&case["finalNum"]), n32(&case["heldFrom"]));
+        let (head, final_num, from) = (
+            n32(&case["headNum"]),
+            n32(&case["finalNum"]),
+            n32(&case["heldFrom"]),
+        );
         let mut asked = None;
         let got = SigningHead::of_chain(head, &id_of(head), time, final_num, pair, |slot| {
             asked = Some(slot);
-            named_block(head, slot).filter(|named| *named >= from).map(id_of)
+            named_block(head, slot)
+                .filter(|named| *named >= from)
+                .map(id_of)
         });
         let expected_num = n32(&case["refBlockNum"]);
         let expected = SigningHead {
@@ -241,7 +316,11 @@ fn a_node_names_the_newest_final_block_while_its_record_holds_it() {
         if let Some(slot) = asked {
             assert_eq!(slot, (final_num & 0x7f) as u8, "{name}: the slot read");
         }
-        assert_eq!(named_block(head, got.refBlockIndex), Some(got.refBlockNum), "{name}");
+        assert_eq!(
+            named_block(head, got.refBlockIndex),
+            Some(got.refBlockNum),
+            "{name}"
+        );
         match (got.refBlockNum == head, got.isFinal) {
             (false, true) => named_final += 1,
             (true, false) => named_head += 1,
@@ -271,7 +350,11 @@ fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
             hex(&case["method"]),
             "the number of the method loginSys"
         );
-        assert_eq!(Vec::<u8>::from(action.rawData.clone()), hex(&case["packed"]), "{case}");
+        assert_eq!(
+            Vec::<u8>::from(action.rawData.clone()),
+            hex(&case["packed"]),
+            "{case}"
+        );
         let (read_host, read_nonce): (String, u32) = psio::from_pssz(&action.rawData).unwrap();
         assert_eq!((read_host.as_str(), read_nonce), (host, nonce), "{case}");
         nonces.insert(nonce);
@@ -338,20 +421,31 @@ fn what_a_key_signs_is_as_the_vectors_say() {
         } else {
             // An id begins with its block's number, most significant
             // byte first.
-            assert_eq!(block_id[..4], n32(&case["namedBlock"]).to_be_bytes(), "{name}");
+            assert_eq!(
+                block_id[..4],
+                n32(&case["namedBlock"]).to_be_bytes(),
+                "{name}"
+            );
         }
         assert_eq!(
             signed_hash_preimage(&block_id, &id).to_vec(),
             hex(&case["preimage"]),
             "{name}: the 86 bytes"
         );
-        assert_eq!(signed_hash(&block_id, &id), hash(&case["signedHash"]), "{name}");
-        ids.entry(id).or_insert_with(Vec::new).push(signed_hash(&block_id, &id));
+        assert_eq!(
+            signed_hash(&block_id, &id),
+            hash(&case["signedHash"]),
+            "{name}"
+        );
+        ids.entry(id)
+            .or_insert_with(Vec::new)
+            .push(signed_hash(&block_id, &id));
     }
     assert_eq!(sign_ins, 1, "one case names no block");
     // The file holds one transaction on two forks: one id, two things to sign.
     assert!(
-        ids.values().any(|signed| signed.len() == 2 && signed[0] != signed[1]),
+        ids.values()
+            .any(|signed| signed.len() == 2 && signed[0] != signed[1]),
         "no transaction is in the file under two block ids"
     );
 }
@@ -364,7 +458,11 @@ fn the_block_an_index_names_is_as_the_vectors_say() {
         let head = n32(&case["head"]);
         let index = u8::try_from(n32(&case["refBlockIndex"])).unwrap();
         let expected = (!case["names"].is_null()).then(|| n32(&case["names"]));
-        assert_eq!(named_block(head, index), expected, "head {head}, index {index}");
+        assert_eq!(
+            named_block(head, index),
+            expected,
+            "head {head}, index {index}"
+        );
         if expected.is_some() {
             named += 1
         } else {
@@ -388,7 +486,11 @@ fn the_block_an_index_names_is_what_the_record_holds() {
         }
         if head < 400 || head % 8192 < 3 || head % 8192 > 8189 || head == last {
             for index in 0..=255u8 {
-                assert_eq!(named_block(head, index), record[index as usize], "{head} {index}");
+                assert_eq!(
+                    named_block(head, index),
+                    record[index as usize],
+                    "{head} {index}"
+                );
             }
         }
     }
@@ -415,17 +517,29 @@ fn the_budget_pattern_is_as_the_vectors_say() {
     assert_eq!(claim_gas::value(0xffff), claim_gas::TOP);
     for case in cases(&file, "value") {
         let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
-        assert_eq!(claim_gas::value(pattern), case["value"].as_u64().unwrap(), "{pattern:#x}");
+        assert_eq!(
+            claim_gas::value(pattern),
+            case["value"].as_u64().unwrap(),
+            "{pattern:#x}"
+        );
     }
     for case in cases(&file, "gas") {
         let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
         let limit = n64(&case["limit"]);
-        assert_eq!(claim_gas::gas(limit, pattern), n64(&case["gas"]), "{limit} {pattern:#x}");
+        assert_eq!(
+            claim_gas::gas(limit, pattern),
+            n64(&case["gas"]),
+            "{limit} {pattern:#x}"
+        );
     }
     for case in cases(&file, "smallest") {
         let (limit, needed) = (n64(&case["limit"]), n64(&case["needed"]));
         let expected = (!case["pattern"].is_null()).then(|| n32(&case["pattern"]) as u16);
-        assert_eq!(claim_gas::smallest(limit, needed), expected, "{limit} {needed}");
+        assert_eq!(
+            claim_gas::smallest(limit, needed),
+            expected,
+            "{limit} {needed}"
+        );
     }
 }
 
@@ -434,7 +548,10 @@ fn the_budget_pattern_is_as_the_vectors_say() {
 #[test]
 fn a_larger_pattern_is_never_less_gas_and_the_smallest_is_the_smallest() {
     for pattern in 0..0xffffu16 {
-        assert!(claim_gas::value(pattern) < claim_gas::value(pattern + 1), "{pattern:#x}");
+        assert!(
+            claim_gas::value(pattern) < claim_gas::value(pattern + 1),
+            "{pattern:#x}"
+        );
     }
     for limit in [1, 953, claim_gas::TOP, 1_000_000_000, u64::MAX] {
         assert_eq!(claim_gas::gas(limit, 0xffff), limit);
@@ -443,7 +560,10 @@ fn a_larger_pattern_is_never_less_gas_and_the_smallest_is_the_smallest() {
             let pattern = claim_gas::smallest(limit, needed).unwrap();
             assert!(claim_gas::gas(limit, pattern) >= needed, "{limit} {needed}");
             if pattern > 0 {
-                assert!(claim_gas::gas(limit, pattern - 1) < needed, "{limit} {needed}");
+                assert!(
+                    claim_gas::gas(limit, pattern - 1) < needed,
+                    "{limit} {needed}"
+                );
             }
         }
         if limit < u64::MAX {
@@ -454,8 +574,14 @@ fn a_larger_pattern_is_never_less_gas_and_the_smallest_is_the_smallest() {
 
 fn record(case: &Value) -> Record {
     Record {
-        current: Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) },
-        previous: Pair { limit: n64(&case["previousLimit"]), setup: n64(&case["previousSetup"]) },
+        current: Pair {
+            limit: n64(&case["limit"]),
+            setup: n64(&case["setup"]),
+        },
+        previous: Pair {
+            limit: n64(&case["previousLimit"]),
+            setup: n64(&case["previousSetup"]),
+        },
         change_block: n32(&case["changeBlock"]),
     }
 }
@@ -468,8 +594,10 @@ fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
         let record = record(case);
         let named = (!case["namedBlock"].is_null()).then(|| n32(&case["namedBlock"]));
         let pair = claim_gas::in_force(&record, named);
-        let expected =
-            Pair { limit: n64(&case["limitInForce"]), setup: n64(&case["setupInForce"]) };
+        let expected = Pair {
+            limit: n64(&case["limitInForce"]),
+            setup: n64(&case["setupInForce"]),
+        };
         assert_eq!(pair, expected, "{} named {named:?}", case["record"]);
         if record.current != record.previous {
             if pair == record.current {
@@ -479,7 +607,10 @@ fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
             }
         }
     }
-    assert!(current > 0 && previous > 0, "both pairs are in force in some case");
+    assert!(
+        current > 0 && previous > 0,
+        "both pairs are in force in some case"
+    );
     let (mut accepted, mut refused) = (0, 0);
     for case in cases(&file, "change") {
         let may = claim_gas::may_change(&record(case), n32(&case["block"]));
@@ -498,14 +629,39 @@ fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
     assert!(accepted > 0 && refused > 0);
     // A change keeps what was in force as the previous pair.
     let first = Record {
-        current: Pair { limit: 10, setup: 1 },
-        previous: Pair { limit: 10, setup: 1 },
+        current: Pair {
+            limit: 10,
+            setup: 1,
+        },
+        previous: Pair {
+            limit: 10,
+            setup: 1,
+        },
         change_block: 0,
     };
-    let second = claim_gas::changed(&first, 700, Pair { limit: 20, setup: 2 });
+    let second = claim_gas::changed(
+        &first,
+        700,
+        Pair {
+            limit: 20,
+            setup: 2,
+        },
+    );
     assert_eq!(claim_gas::in_force(&second, Some(699)), first.current);
-    assert_eq!(claim_gas::in_force(&second, Some(700)), Pair { limit: 20, setup: 2 });
-    assert_eq!(claim_gas::in_force(&second, None), Pair { limit: 20, setup: 2 });
+    assert_eq!(
+        claim_gas::in_force(&second, Some(700)),
+        Pair {
+            limit: 20,
+            setup: 2
+        }
+    );
+    assert_eq!(
+        claim_gas::in_force(&second, None),
+        Pair {
+            limit: 20,
+            setup: 2
+        }
+    );
 }
 
 /// The record's row (native table 32) has the key and the bytes the file
@@ -813,10 +969,17 @@ fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
     let mut outcomes = std::collections::BTreeSet::new();
     for case in cases(&file, "budget") {
         let name = case["name"].as_str().unwrap();
-        let pair = Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) };
+        let pair = Pair {
+            limit: n64(&case["limit"]),
+            setup: n64(&case["setup"]),
+        };
         let pattern = u16::try_from(n32(&case["claimBudget"])).unwrap();
         let used: Vec<u64> = case["used"].as_array().unwrap().iter().map(n64).collect();
-        assert_eq!(claim_gas::gas(pair.limit, pattern), n64(&case["gas"]), "{name}");
+        assert_eq!(
+            claim_gas::gas(pair.limit, pattern),
+            n64(&case["gas"]),
+            "{name}"
+        );
         let outcome = match claim_gas::settle(pair, pattern, &used) {
             Ok(billed) => {
                 assert_eq!(billed, n64(&case["billed"]), "{name}: billed");
@@ -830,7 +993,11 @@ fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
         assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}");
         outcomes.insert(outcome);
     }
-    assert_eq!(outcomes.len(), 5, "accepted and each of the four refusals: {outcomes:?}");
+    assert_eq!(
+        outcomes.len(),
+        5,
+        "accepted and each of the four refusals: {outcomes:?}"
+    );
 }
 
 #[test]
@@ -839,7 +1006,12 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
     for case in cases(&file, "ids") {
         let code_hash = sha256(&hex(&case["code"]));
         assert_eq!(code_hash, hash(&case["codeHash"]), "{}", case["name"]);
-        assert_eq!(code_id(&code_hash).to_vec(), hex(&case["codeId"]), "{}", case["name"]);
+        assert_eq!(
+            code_id(&code_hash).to_vec(),
+            hex(&case["codeId"]),
+            "{}",
+            case["name"]
+        );
     }
     let mut outcomes = std::collections::BTreeSet::new();
     for case in cases(&file, "binding") {
@@ -847,12 +1019,24 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
         let put = hash(&case["put"]);
         let bound = (!case["bound"].is_null()).then(|| {
             // The case is about ONE id: what is bound has the id of what is put.
-            assert_eq!(hex(&case["bound"]["codeId"]), code_id(&put).to_vec(), "{name}");
+            assert_eq!(
+                hex(&case["bound"]["codeId"]),
+                code_id(&put).to_vec(),
+                "{name}"
+            );
             hash(&case["bound"]["codeHash"])
         });
         let result = bind_code_id(bound.as_ref(), &put);
-        let outcome = if result.is_ok() { "accepted" } else { "refused" };
-        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}: {result:?}");
+        let outcome = if result.is_ok() {
+            "accepted"
+        } else {
+            "refused"
+        };
+        assert_eq!(
+            outcome,
+            case["outcome"].as_str().unwrap(),
+            "{name}: {result:?}"
+        );
         // What the id is bound to afterwards: the code put where it was
         // accepted, what it was before where it was refused.
         let after = if result.is_ok() { Some(put) } else { bound };
@@ -873,7 +1057,10 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
     assert_eq!(row.codeId.to_vec(), hex(&table["row"]["codeId"]));
     assert_eq!(psio::to_pssz(&row), hex(&table["row"]["value"]));
     assert_eq!(psio::to_key(&row.key()), hex(&table["row"]["key"]));
-    assert_eq!((psio::to_pssz(&row).len(), psio::to_key(&row.key()).len()), (40, 11));
+    assert_eq!(
+        (psio::to_pssz(&row).len(), psio::to_key(&row.key()).len()),
+        (40, 11)
+    );
     assert!(row.id_is_of_its_hash());
     let mut taken = 0;
     for case in cases(table, "rows") {
@@ -882,14 +1069,27 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
         }
         let value = hex(&case["value"]);
         let row: psibase::CodeIdRow = psio::from_pssz(&value).unwrap();
-        assert_eq!(row, psibase::CodeIdRow::of_code(&row.codeHash), "{}", case["name"]);
-        assert_eq!(psio::to_key(&row.key()), hex(&case["key"]), "{}", case["name"]);
+        assert_eq!(
+            row,
+            psibase::CodeIdRow::of_code(&row.codeHash),
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            psio::to_key(&row.key()),
+            hex(&case["key"]),
+            "{}",
+            case["name"]
+        );
         assert!(row.id_is_of_its_hash(), "{}", case["name"]);
         taken += 1;
     }
     assert_eq!(taken, 2);
     // An id that is not its hash's, and the id of zero bytes
-    let other = psibase::CodeIdRow { codeId: [7u8; 8], ..row };
+    let other = psibase::CodeIdRow {
+        codeId: [7u8; 8],
+        ..row
+    };
     assert!(!other.id_is_of_its_hash());
     assert!(!psibase::CodeIdRow::of_code(&[0u8; 32]).id_is_of_its_hash());
 }
@@ -911,7 +1111,11 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
         // The id as the number `called` is handed: its bytes, least
         // significant first.
         let number = u64::from_le_bytes(id);
-        assert_eq!(number.to_string(), case["number"].as_str().unwrap(), "{name}");
+        assert_eq!(
+            number.to_string(),
+            case["number"].as_str().unwrap(),
+            "{name}"
+        );
         let signed = hash(&case["signedHash"]);
         let proof = hex(&case["proof"]);
         let claim = psibase::Claim {
@@ -923,7 +1127,11 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
         assert_eq!(action.service.value, number, "{name}");
         assert_eq!(action.method, verify, "{name}");
         assert_eq!(action.rawData, hex(&case["args"]), "{name}: args");
-        assert_eq!(psio::to_pssz(&action), hex(&case["action"]), "{name}: action");
+        assert_eq!(
+            psio::to_pssz(&action),
+            hex(&case["action"]),
+            "{name}: action"
+        );
         // What the code unpacks is what the node packed.
         let args: psibase::VerifyArgs = psio::from_pssz(&hex(&case["args"])).unwrap();
         assert_eq!(args.transactionHash, signed, "{name}");
@@ -931,7 +1139,11 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
         assert_eq!(args.proof, proof, "{name}");
         // And packed again it is the file's bytes: the node's other
         // builder of the arguments packs this record.
-        assert_eq!(psio::to_pssz(&args), hex(&case["args"]), "{name}: args packed back");
+        assert_eq!(
+            psio::to_pssz(&args),
+            hex(&case["args"]),
+            "{name}: args packed back"
+        );
         seen += 1;
     }
     assert_eq!(seen, 4);
@@ -959,8 +1171,16 @@ fn code_is_one_brotli_stream_as_the_vectors_say() {
                 // the size itself: one byte less refuses
                 assert_eq!(inflated_size(&code, size), Ok(size), "{name}");
                 if size > 0 {
-                    assert_eq!(inflated_size(&code, size - 1), Err(NotCode::TooLarge), "{name}");
-                    assert_eq!(inflate_code(&code, size - 1), Err(NotCode::TooLarge), "{name}");
+                    assert_eq!(
+                        inflated_size(&code, size - 1),
+                        Err(NotCode::TooLarge),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        inflate_code(&code, size - 1),
+                        Err(NotCode::TooLarge),
+                        "{name}"
+                    );
                 }
                 taken += 1;
             }
@@ -977,14 +1197,26 @@ fn code_is_one_brotli_stream_as_the_vectors_say() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(wrongly_taken.is_empty(), "taken, and the file says refused: {wrongly_taken:#?}");
-    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
+    assert!(
+        wrongly_taken.is_empty(),
+        "taken, and the file says refused: {wrongly_taken:#?}"
+    );
+    assert!(
+        taken >= 13 && refused >= 13,
+        "{taken} accepted, {refused} refused"
+    );
     // Which of the two refusals: bytes after the end are told from damage
     let stored = hex(&cases(&file, "streams")[0]["code"]);
     let mut longer = stored.clone();
     longer.push(0);
-    assert_eq!(inflated_size(&longer, 1 << 20), Err(NotCode::BytesAfterTheEnd));
-    assert_eq!(inflated_size(&stored[..stored.len() - 1], 1 << 20), Err(NotCode::NotAStream));
+    assert_eq!(
+        inflated_size(&longer, 1 << 20),
+        Err(NotCode::BytesAfterTheEnd)
+    );
+    assert_eq!(
+        inflated_size(&stored[..stored.len() - 1], 1 << 20),
+        Err(NotCode::NotAStream)
+    );
 }
 
 /// What a node holds stored code to: one stream that inflates to exactly
@@ -1000,7 +1232,11 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
         let got = stored_module(&code, stated);
         match case["outcome"].as_str().unwrap() {
             "accepted" => {
-                assert_eq!(got.map(|module| module.len()), Ok(stated as usize), "{name}");
+                assert_eq!(
+                    got.map(|module| module.len()),
+                    Ok(stated as usize),
+                    "{name}"
+                );
                 taken += 1;
             }
             "refused" => {
@@ -1013,31 +1249,52 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 4 && refused >= 18,
+        "{taken} accepted, {refused} refused"
+    );
 
     // Which refusal: another size is told from bytes that are no code
     let why = |name: &str| {
-        let case = cases(&file, "stated").iter().find(|c| c["name"] == name).expect(name);
+        let case = cases(&file, "stated")
+            .iter()
+            .find(|c| c["name"] == name)
+            .expect(name);
         stored_module(&hex(&case["code"]), n32(&case["inflatedSize"])).unwrap_err()
     };
     assert_eq!(why("one byte less than the module has"), NotCode::OtherSize);
     assert_eq!(why("one byte more than the module has"), NotCode::OtherSize);
-    assert_eq!(why("the largest number, stated for a module"), NotCode::AboveTheLimit);
+    assert_eq!(
+        why("the largest number, stated for a module"),
+        NotCode::AboveTheLimit
+    );
     assert_eq!(why("nothing, stated for a module"), NotCode::OtherSize);
     assert_eq!(
         why("the right size for a stream with a byte after its end"),
         NotCode::BytesAfterTheEnd
     );
-    assert_eq!(why("the right size for a stream cut short"), NotCode::NotAStream);
-    assert_eq!(why("the size of a module that was not compressed"), NotCode::NotAStream);
+    assert_eq!(
+        why("the right size for a stream cut short"),
+        NotCode::NotAStream
+    );
+    assert_eq!(
+        why("the size of a module that was not compressed"),
+        NotCode::NotAStream
+    );
 
     // The example upload is of the first stream, with its hash and size
     let (set, first) = (&file["setCode"], &cases(&file, "streams")[0]);
     assert_eq!(set["code"], first["code"]);
     assert_eq!(set["inflatedSize"], first["inflatedSize"]);
     assert_eq!(sha256(&hex(&set["code"])), hash(&set["codeHash"]));
-    assert_eq!(account!("setcode").value.to_le_bytes()[..], hex(&set["service"]));
-    assert_eq!(method!("setCode").value.to_le_bytes()[..], hex(&set["method"]));
+    assert_eq!(
+        account!("setcode").value.to_le_bytes()[..],
+        hex(&set["service"])
+    );
+    assert_eq!(
+        method!("setCode").value.to_le_bytes()[..],
+        hex(&set["method"])
+    );
 }
 
 /// A `setCode` as a tool sends it: the library's wrapper packs the vector
@@ -1126,7 +1383,10 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
     assert_eq!(psio::to_pssz(&row), hex(&file["row"]["value"]));
     let read: psibase::CodeByHashRow = psio::from_pssz(&hex(&file["row"]["value"])).unwrap();
     assert_eq!(read, row);
-    assert_eq!(row.module().unwrap().len(), n32(&set["inflatedSize"]) as usize);
+    assert_eq!(
+        row.module().unwrap().len(),
+        n32(&set["inflatedSize"]) as usize
+    );
 
     assert_eq!(n32(&file["limit"]), MAX_INFLATED_CODE);
     let counted = cases(&file, "counted");
@@ -1141,7 +1401,11 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
             // the row's value is 46 bytes and the stream
             Some(code) => {
                 let row = psibase::CodeByHashRow::of_code(hex(code), size as u32, 1, 1);
-                assert_eq!(row.module().map(|module| module.len() as u64), Ok(size), "{case}");
+                assert_eq!(
+                    row.module().map(|module| module.len() as u64),
+                    Ok(size),
+                    "{case}"
+                );
                 let len = psio::to_pssz(&row).len() as u64;
                 assert_eq!(case["valueLen"].as_u64(), Some(len), "{case}");
                 len
@@ -1156,17 +1420,30 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
         }
         assert_eq!(
             case["counted"].as_u64(),
-            Some(psibase::storage_cost(key.len() as u64, value_len.max(4 * size))),
+            Some(psibase::storage_cost(
+                key.len() as u64,
+                value_len.max(4 * size)
+            )),
             "{case}"
         );
     }
     // Both sides of the rule are among the cases, a stream with bytes that
     // give no output among them, and both arms of the cost, and the limit.
-    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    assert!(
+        by_value >= 6 && by_size >= 6,
+        "{by_value} by value, {by_size} by size"
+    );
     // Nothing is counted when a row of code is removed.
-    assert!(counted.iter().all(|case| case["removed"].as_u64() == Some(0)));
-    let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
-    assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
+    assert!(counted
+        .iter()
+        .all(|case| case["removed"].as_u64() == Some(0)));
+    let sizes: Vec<u64> = counted
+        .iter()
+        .map(|c| c["inflatedSize"].as_u64().unwrap())
+        .collect();
+    assert!(
+        sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64))
+    );
 }
 
 /// A module put in a stream without compressing it has the bytes the
@@ -1199,7 +1476,10 @@ fn a_module_that_is_not_compressed_is_the_bytes_the_vectors_say() {
             more += 1;
         }
     }
-    assert!(one_piece >= 5 && more >= 3, "{one_piece} of one piece, {more} of more");
+    assert!(
+        one_piece >= 5 && more >= 3,
+        "{one_piece} of one piece, {more} of more"
+    );
 }
 
 /// What the library compresses, a node takes: the stream inflates back to
@@ -1215,17 +1495,34 @@ fn a_module_the_library_compresses_is_code_a_node_takes() {
         .map(|case| inflate_code(&hex(&case["code"]), MAX_INFLATED_CODE as u64).unwrap())
         .collect();
     // One that does not compress, and one larger than a window of 2^16
-    modules.push((0..5_000u32).flat_map(|n| sha256(&n.to_le_bytes())).collect());
+    modules.push(
+        (0..5_000u32)
+            .flat_map(|n| sha256(&n.to_le_bytes()))
+            .collect(),
+    );
     modules.push(b"a larger module, mostly the same. ".repeat(40_000));
     for module in &modules {
         let code = compress_code(module);
-        assert_eq!(stored_module(&code, module.len() as u32).as_ref(), Ok(module));
+        assert_eq!(
+            stored_module(&code, module.len() as u32).as_ref(),
+            Ok(module)
+        );
         assert_eq!(compress_code(module), code);
-        assert_ne!(code.first().map(|first| first & 0x7f), Some(0x11), "the large window");
+        assert_ne!(
+            code.first().map(|first| first & 0x7f),
+            Some(0x11),
+            "the large window"
+        );
         if !module.is_empty() {
-            assert_eq!(stored_module(&code, module.len() as u32 - 1), Err(NotCode::OtherSize));
+            assert_eq!(
+                stored_module(&code, module.len() as u32 - 1),
+                Err(NotCode::OtherSize)
+            );
         }
-        assert_eq!(stored_module(&code, module.len() as u32 + 1), Err(NotCode::OtherSize));
+        assert_eq!(
+            stored_module(&code, module.len() as u32 + 1),
+            Err(NotCode::OtherSize)
+        );
     }
     let (plain, repeated) = (&modules[modules.len() - 2], &modules[modules.len() - 1]);
     assert!(compress_code(repeated).len() < repeated.len() / 100);

@@ -183,9 +183,9 @@ impl Applied {
                 answers.len()
             ))
         })?;
-        psio::from_pssz(bytes)
-            .map(Some)
-            .map_err(|why| crate::Error::new(format!("an action's answer could not be read: {why}")))
+        psio::from_pssz(bytes).map(Some).map_err(|why| {
+            crate::Error::new(format!("an action's answer could not be read: {why}"))
+        })
     }
 }
 
@@ -1869,14 +1869,14 @@ mod applied_tests {
             answers: None,
         };
         assert_eq!(applied.answer::<u32>(0).unwrap(), None);
-        applied.answers = Some(vec![
-            psio::to_pssz(&7u32),
-            psio::to_pssz(&(true, 64u16)),
-        ]);
+        applied.answers = Some(vec![psio::to_pssz(&7u32), psio::to_pssz(&(true, 64u16))]);
         assert_eq!(applied.answer::<u32>(0).unwrap(), Some(7));
         assert_eq!(applied.answer::<(bool, u16)>(1).unwrap(), Some((true, 64)));
         let none = applied.answer::<u32>(2).unwrap_err().to_string();
-        assert!(none.contains("2 answers") && none.contains("none numbered 2"), "{none}");
+        assert!(
+            none.contains("2 answers") && none.contains("none numbered 2"),
+            "{none}"
+        );
         let other = applied.answer::<u64>(0).unwrap_err().to_string();
         assert!(other.contains("could not be read"), "{other}");
     }

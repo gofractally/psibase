@@ -183,7 +183,10 @@ pub mod claim_gas {
     /// each 64 KiB page of memory its instances hold ([`page`]).
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
     pub const DEFAULT_SETUP: u64 = 1_000_000;
-    pub const DEFAULT_PAIR: Pair = Pair { limit: DEFAULT_LIMIT, setup: DEFAULT_SETUP };
+    pub const DEFAULT_PAIR: Pair = Pair {
+        limit: DEFAULT_LIMIT,
+        setup: DEFAULT_SETUP,
+    };
 
     /// GOING: ONE FIGURE FOR EVERY CHECK, which is what the signers state
     /// that have not moved to the verifiers' own needs
@@ -276,12 +279,18 @@ pub mod claim_gas {
     /// before it.
     pub fn may_change(record: &Record, block: u32) -> bool {
         record.current == record.previous
-            || block.checked_sub(record.change_block).is_some_and(|d| d >= REACH)
+            || block
+                .checked_sub(record.change_block)
+                .is_some_and(|d| d >= REACH)
     }
 
     /// The record after the pair changes to `to` in block `block`.
     pub fn changed(record: &Record, block: u32, to: Pair) -> Record {
-        Record { current: to, previous: record.current, change_block: block }
+        Record {
+            current: to,
+            previous: record.current,
+            change_block: block,
+        }
     }
 
     /// The record of a chain that never set a pair (it has no row in native
@@ -456,7 +465,11 @@ pub mod claim_gas {
     pub fn run_limit(pair: Pair, pattern: u16, claims: usize) -> Result<u64, Refusal> {
         let stated = gas(pair.limit, pattern);
         if claims == 0 {
-            return if pattern == 0 { Ok(0) } else { Err(Refusal::NoClaim) };
+            return if pattern == 0 {
+                Ok(0)
+            } else {
+                Err(Refusal::NoClaim)
+            };
         }
         let setups = claims as u128 * pair.setup as u128;
         if setups > stated as u128 {
@@ -542,7 +555,11 @@ impl core::fmt::Display for NoSigningHead {
             NoSigningHead::NotTheRecord { len } => {
                 write!(f, "its {len} bytes are not the record")
             }
-            NoSigningHead::NamesAnotherBlock { headNum, refBlockIndex, refBlockNum } => write!(
+            NoSigningHead::NamesAnotherBlock {
+                headNum,
+                refBlockIndex,
+                refBlockNum,
+            } => write!(
                 f,
                 "with head {headNum} its index {refBlockIndex} does not name block \
                  {refBlockNum}, or the id is not that block's"
@@ -626,7 +643,10 @@ impl SigningHead {
     }
 
     pub fn pair(&self) -> claim_gas::Pair {
-        claim_gas::Pair { limit: self.claimGasLimit, setup: self.claimGasSetup }
+        claim_gas::Pair {
+            limit: self.claimGasLimit,
+            setup: self.claimGasSetup,
+        }
     }
 
     /// The header of a HASH-MODE transaction signed now ([`Tapos::hash`]):
@@ -639,7 +659,10 @@ impl SigningHead {
     /// [`hash_tapos`](Self::hash_tapos) with a shorter life: `seconds`
     /// after this head's time.
     pub fn hash_tapos_expiring(&self, seconds: i64) -> Tapos {
-        Tapos { expiration: self.headTime + Seconds::from_ticks(seconds), ..self.hash_tapos() }
+        Tapos {
+            expiration: self.headTime + Seconds::from_ticks(seconds),
+            ..self.hash_tapos()
+        }
     }
 
     /// GOING, with [`claim_gas::SIGNATURE_CHECK`]: the pattern for a
@@ -688,6 +711,9 @@ impl SigningHead {
     /// `claims` claims, each the check of one signature or of a proof that
     /// needs no more. `None` where the chain's limit does not cover them.
     pub fn hash_tapos_for(&self, claims: usize) -> Option<Tapos> {
-        Some(Tapos { claimBudget: self.signature_budget(claims)?, ..self.hash_tapos() })
+        Some(Tapos {
+            claimBudget: self.signature_budget(claims)?,
+            ..self.hash_tapos()
+        })
     }
 }

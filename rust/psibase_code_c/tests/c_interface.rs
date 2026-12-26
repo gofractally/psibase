@@ -81,7 +81,10 @@ fn every_stream_of_the_vectors_gets_the_files_answer() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 9 && refused >= 12, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 9 && refused >= 12,
+        "{taken} accepted, {refused} refused"
+    );
 }
 
 #[test]
@@ -98,7 +101,11 @@ fn every_stated_size_of_the_vectors_gets_the_files_answer_and_its_text() {
             "accepted" => {
                 assert_eq!(answer, OK, "{name}");
                 // The module is the one the library gives.
-                assert_eq!(module, psibase_code::stored_module(&code, stated).ok(), "{name}");
+                assert_eq!(
+                    module,
+                    psibase_code::stored_module(&code, stated).ok(),
+                    "{name}"
+                );
                 taken += 1;
             }
             "refused" => {
@@ -116,7 +123,10 @@ fn every_stated_size_of_the_vectors_gets_the_files_answer_and_its_text() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 16 && above >= 3, "{taken}, {refused}, {above}");
+    assert!(
+        taken >= 4 && refused >= 16 && above >= 3,
+        "{taken}, {refused}, {above}"
+    );
 }
 
 #[test]
@@ -271,16 +281,23 @@ fn the_window_a_stream_states_is_the_one_the_vector_file_gives() {
 fn the_header_names_this_crates_numbers_and_functions() {
     let header = include_str!("../include/psibase_code.h");
     let number_of = |name: &str| -> i32 {
-        let at = header.find(&format!("{name} = ")).unwrap_or_else(|| panic!("{name}"));
+        let at = header
+            .find(&format!("{name} = "))
+            .unwrap_or_else(|| panic!("{name}"));
         let rest = &header[at + name.len() + 3..];
-        let end = rest.find(|c: char| c != '-' && !c.is_ascii_digit()).unwrap();
+        let end = rest
+            .find(|c: char| c != '-' && !c.is_ascii_digit())
+            .unwrap();
         rest[..end].parse().unwrap()
     };
     assert_eq!(number_of("PSIBASE_CODE_OK"), OK);
     assert_eq!(number_of("PSIBASE_CODE_FAULT"), FAULT);
     for (name, why) in [
         ("PSIBASE_CODE_NOT_A_STREAM", NotCode::NotAStream),
-        ("PSIBASE_CODE_BYTES_AFTER_THE_END", NotCode::BytesAfterTheEnd),
+        (
+            "PSIBASE_CODE_BYTES_AFTER_THE_END",
+            NotCode::BytesAfterTheEnd,
+        ),
         ("PSIBASE_CODE_TOO_LARGE", NotCode::TooLarge),
         ("PSIBASE_CODE_OTHER_SIZE", NotCode::OtherSize),
         ("PSIBASE_CODE_ABOVE_THE_LIMIT", NotCode::AboveTheLimit),

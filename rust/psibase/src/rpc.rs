@@ -1390,25 +1390,38 @@ mod tapos_tests {
         let says = |result: Result<SigningHead, anyhow::Error>| {
             let message = result.unwrap_err().to_string();
             assert!(
-                message
-                    .contains("the node's /common/tapos/head does not give the head a signer needs"),
+                message.contains(
+                    "the node's /common/tapos/head does not give the head a signer needs"
+                ),
                 "{message}"
             );
             message
         };
         let packed = psio::to_pssz(&a_head());
         // Before the first block: 404 with a plain text
-        assert!(says(head_of_reply(404, Some("text/plain"), b"The chain has no block yet\n"))
-            .contains("HTTP 404: The chain has no block yet"));
+        assert!(says(head_of_reply(
+            404,
+            Some("text/plain"),
+            b"The chain has no block yet\n"
+        ))
+        .contains("HTTP 404: The chain has no block yet"));
         // A node whose services are older answers JSON: not read, not guessed from
         let old = br#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#;
         assert!(says(head_of_reply(200, Some("application/json"), old))
             .contains("its reply is application/json"));
         assert!(says(head_of_reply(200, None, &packed)).contains("of no stated type"));
         // Not the record: cut short, or not it at all
-        says(head_of_reply(200, Some(PACKED), &packed[..packed.len() - 1]));
+        says(head_of_reply(
+            200,
+            Some(PACKED),
+            &packed[..packed.len() - 1],
+        ));
         says(head_of_reply(200, Some(PACKED), b"<html>502</html>"));
-        says(head_of_reply(500, Some("text/plain"), b"service unavailable"));
+        says(head_of_reply(
+            500,
+            Some("text/plain"),
+            b"service unavailable",
+        ));
         // Bytes after the record are not a head
         let mut longer = packed.clone();
         longer.push(0);
@@ -1420,10 +1433,22 @@ mod tapos_tests {
         let mut other_id = good.refBlockId;
         other_id[3] ^= 1;
         for bad in [
-            SigningHead { refBlockIndex: 4, ..good },
-            SigningHead { refBlockNum: 259, ..good },
-            SigningHead { headNum: 386, ..good },
-            SigningHead { refBlockId: other_id, ..good },
+            SigningHead {
+                refBlockIndex: 4,
+                ..good
+            },
+            SigningHead {
+                refBlockNum: 259,
+                ..good
+            },
+            SigningHead {
+                headNum: 386,
+                ..good
+            },
+            SigningHead {
+                refBlockId: other_id,
+                ..good
+            },
         ] {
             assert!(!bad.names_its_block(), "{bad:?}");
             assert!(says(head_of_reply(200, Some(PACKED), &psio::to_pssz(&bad)))
@@ -1431,8 +1456,12 @@ mod tapos_tests {
         }
         // A failed run of the service: the refusal's words, not the object
         let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;
-        assert!(says(head_of_reply(500, Some("application/json"), refused.as_bytes()))
-            .ends_with("(HTTP 500: unknown service account: db)"));
+        assert!(says(head_of_reply(
+            500,
+            Some("application/json"),
+            refused.as_bytes()
+        ))
+        .ends_with("(HTTP 500: unknown service account: db)"));
         assert_eq!(refusal_words(refused), "unknown service account: db");
         assert_eq!(refusal_words("plain words"), "plain words");
     }
@@ -1441,7 +1470,10 @@ mod tapos_tests {
     fn hash_tapos_expires_eight_seconds_after_the_heads_time() {
         let head = a_head();
         let tapos = head.hash_tapos();
-        assert_eq!(tapos.expiration, head.headTime + crate::Seconds::from_ticks(8));
+        assert_eq!(
+            tapos.expiration,
+            head.headTime + crate::Seconds::from_ticks(8)
+        );
         assert_eq!(
             tapos.expiration.ticks() - head.headTime.ticks(),
             Tapos::HASH_SIGN_AHEAD_SECONDS
@@ -1449,7 +1481,10 @@ mod tapos_tests {
         assert_eq!(tapos.flags, 0);
         // It names the block the head says to name, not the head
         assert_eq!(tapos.refBlockIndex, head.refBlockIndex);
-        assert_eq!(crate::named_block(head.headNum, tapos.refBlockIndex), Some(head.refBlockNum));
+        assert_eq!(
+            crate::named_block(head.headNum, tapos.refBlockIndex),
+            Some(head.refBlockNum)
+        );
         // This computer's clock has no part in it: a head of long ago
         // gives an expiration of long ago.
         let old = SigningHead {
@@ -1571,7 +1606,10 @@ mod tapos_tests {
         let head = a_head();
         assert_eq!(head.hash_tapos_expiring(8), head.hash_tapos());
         let short = head.hash_tapos_expiring(3);
-        assert_eq!(short.expiration, head.headTime + crate::Seconds::from_ticks(3));
+        assert_eq!(
+            short.expiration,
+            head.headTime + crate::Seconds::from_ticks(3)
+        );
         assert_eq!((short.flags, short.refBlockIndex), (0, head.refBlockIndex));
     }
 

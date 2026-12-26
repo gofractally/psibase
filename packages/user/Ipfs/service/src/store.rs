@@ -1196,7 +1196,10 @@ fn changed_code(entry: &Entry, current: &Checksum256) -> Option<(Vec<u8>, u32)> 
         }
         bytes
     };
-    require(!module.is_empty(), &format!("the code file {name} is empty"));
+    require(
+        !module.is_empty(),
+        &format!("the code file {name} is empty"),
+    );
     let Ok(size) = u32::try_from(module.len()) else {
         fail(&format!("the code file {name} is too large to be code"))
     };

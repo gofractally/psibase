@@ -76,10 +76,7 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
     let mut host = Host::start();
     host.view("set_code", set_code_as_given("alice", 7, GIVEN, None))
         .unwrap();
-    assert_eq!(
-        host.submitted,
-        vec![the_action_as_given("alice", 7, GIVEN)]
-    );
+    assert_eq!(host.submitted, vec![the_action_as_given("alice", 7, GIVEN)]);
     let read: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
     assert_eq!((read.inflatedSize, read.code.to_vec()), (7, GIVEN.to_vec()));
 
@@ -104,10 +101,16 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
     host.answer(&id, true, false).unwrap();
     let other = needed(&call(&mut host, 8).unwrap_err());
     assert_ne!(other, id);
-    assert!(host.allowed.is_empty(), "nothing was added on the other's approval");
+    assert!(
+        host.allowed.is_empty(),
+        "nothing was added on the other's approval"
+    );
     let rows = host.requests();
     assert_eq!(rows.len(), 1);
-    assert_eq!((&rows[0]["id"], &rows[0]["size"]), (&other.as_str().into(), &8.into()));
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["size"]),
+        (&other.as_str().into(), &8.into())
+    );
     // Approved as stated: added exactly as given.
     host.answer(&other, true, false).unwrap();
     call(&mut host, 8).unwrap();
@@ -159,7 +162,12 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
                 ("accounts", VIEW)
             };
             let refused = host
-                .call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx))
+                .call_on(
+                    origin,
+                    from,
+                    "set_code",
+                    set_code_as_given("alice", size, &code, tx),
+                )
                 .unwrap_err();
             assert!(
                 refused.starts_with("refused: The program is too large: ")

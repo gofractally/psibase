@@ -1113,7 +1113,9 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 }
 
 fn genesis(load: Load) -> SignedTransaction {
-    let service = |name: &str, flags: u64, code: Vec<u8>| GenesisService::of_module(account(name), flags, 1, &code);
+    let service = |name: &str, flags: u64, code: Vec<u8>| {
+        GenesisService::of_module(account(name), flags, 1, &code)
+    };
     let privileged = CodeRow::IS_PRIVILEGED;
     let data = GenesisActionData {
         debug: None,

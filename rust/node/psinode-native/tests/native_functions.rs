@@ -664,7 +664,10 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 4 && refused >= 18,
+        "{taken} accepted, {refused} refused"
+    );
 
     // A row's own checks come first, in their order: its form, its hash,
     // its key, the limit; then its code. Every refused row of the file is
@@ -697,14 +700,21 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
         match case["outcome"].as_str().unwrap() {
             "accepted" => {
                 let size = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
-                assert_eq!(chain.run(row_of(&code, size, 1)).error_text(), None, "{name}");
+                assert_eq!(
+                    chain.run(row_of(&code, size, 1)).error_text(),
+                    None,
+                    "{name}"
+                );
                 taken += 1;
             }
             "refused" => {
                 for stated in [0, 16, 41, code.len() as u32] {
                     let error = chain.run(row_of(&code, stated, 1)).error_text();
                     assert!(
-                        matches!(error.as_deref(), Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)),
+                        matches!(
+                            error.as_deref(),
+                            Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)
+                        ),
                         "{name}, stated {stated}: {error:?}"
                     );
                 }
@@ -713,7 +723,10 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 13 && refused >= 13,
+        "{taken} accepted, {refused} refused"
+    );
 
     // The limit itself may be stated (the stream is then held to it), and
     // one byte above it is refused before anything is inflated.
@@ -917,11 +930,17 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
         // (and it is gone: written again, it is counted again)
         let (trace, usage) = chain.run_usage(native_put(&key, &value));
         assert_eq!(trace.error_text(), None, "{size}");
-        assert_eq!(usage.objectiveAdded, counted, "{size}: written after it was removed");
+        assert_eq!(
+            usage.objectiveAdded, counted,
+            "{size}: written after it was removed"
+        );
         assert_eq!(chain.run(native_remove(&key)).error_text(), None, "{size}");
     }
     // Both sides of the rule were among the cases.
-    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    assert!(
+        by_value >= 6 && by_size >= 6,
+        "{by_value} by value, {by_size} by size"
+    );
     // CODE OF THE KIND THE CHAIN RUNS (vmType 0). The rows above are of a
     // kind it does not run and pass no admission; this one is admitted
     // before it is counted, which is another path through the write. It
@@ -1126,7 +1145,9 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
 
     // A PUT WHOSE CONDITION DOES NOT HOLD writes nothing and binds nothing.
     assert_eq!(
-        chain.run(native_puts(&[(&key_a, &value_a, 2)])).error_text(),
+        chain
+            .run(native_puts(&[(&key_a, &value_a, 2)]))
+            .error_text(),
         None
     );
     assert_eq!(stored(&chain, &key_a), None);
@@ -1183,7 +1204,10 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     let (taken_key, taken_value) = binding_pair(&taken);
     node_writes(&mut chain, &taken_key, Some(&taken_value));
     assert_eq!(
-        chain.run(native_put(&key_b, &value_b)).error_text().as_deref(),
+        chain
+            .run(native_put(&key_b, &value_b))
+            .error_text()
+            .as_deref(),
         Some(TAKEN)
     );
     assert_eq!(stored(&chain, &key_b), None);
@@ -1214,7 +1238,9 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     assert_eq!(bindings(&chain), with(&[bound_a, taken]));
     // By itself c is stored and bound, where no row was (flags 1).
     assert_eq!(
-        chain.run(native_puts(&[(&key_c, &value_c, 1)])).error_text(),
+        chain
+            .run(native_puts(&[(&key_c, &value_c, 1)]))
+            .error_text(),
         None
     );
     assert!(stored(&chain, &key_c).is_some());
@@ -1313,7 +1339,11 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
             "{name}: what the id is bound to after"
         );
     }
-    assert_eq!(texts.len(), 3, "taken, and each of the two refusals: {texts:?}");
+    assert_eq!(
+        texts.len(),
+        3,
+        "taken, and each of the two refusals: {texts:?}"
+    );
 }
 
 /// A checker for the test below: a module whose `called` is `body`. At
@@ -1407,18 +1437,16 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     // none): the error or None where the claim is taken, and whether the
     // node went to run the claim's code (the check then leaves the trace of
     // the claim's action; a token that stood for the run leaves none).
-    let check_with = |chain: &Chain,
-                      trx: &Rc<SignedTransaction>,
-                      token: &[u8; 32]|
-     -> (Option<String>, bool) {
-        let bc = chain.block();
-        let (traces, result) =
-            bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[*token]);
-        (
-            result.err().map(|e| e.what()),
-            traces.iter().any(|trace| !trace.action_traces.is_empty()),
-        )
-    };
+    let check_with =
+        |chain: &Chain, trx: &Rc<SignedTransaction>, token: &[u8; 32]| -> (Option<String>, bool) {
+            let bc = chain.block();
+            let (traces, result) =
+                bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[*token]);
+            (
+                result.err().map(|e| e.what()),
+                traces.iter().any(|trace| !trace.action_traces.is_empty()),
+            )
+        };
     let check = |chain: &Chain, verifier: [u8; 8]| {
         check_with(chain, &claim_of(chain, verifier, b"a proof"), &[0u8; 32]).0
     };
@@ -1445,11 +1473,8 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     // The other entry to the check of a claim (`exec_verify_proof`)
     let entry = |chain: &Chain, verifier: [u8; 8]| -> Option<String> {
         let bc = chain.block();
-        let tc = TransactionContext::new(
-            &bc,
-            Rc::new(SignedTransaction::default()),
-            DbMode::verify(),
-        );
+        let tc =
+            TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
         tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
         tc.exec_verify_proof(
@@ -1481,7 +1506,10 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     // ONLY A RETURNED TRUE ACCEPTS: nothing returned, the byte 00, two
     // bytes, are refused; an abort is refused with the checker's text.
     let nothing = store(&mut chain, &checker(""), 0);
-    assert_eq!(check(&chain, id_of(&nothing)).as_deref(), Some(NOT_ACCEPTED));
+    assert_eq!(
+        check(&chain, id_of(&nothing)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
     let zero = store(
         &mut chain,
         &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
@@ -1517,7 +1545,10 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         &checker_with(in_export, "(call $setRetval (i32.const 1) (i32.const 1))"),
         0,
     );
-    assert_eq!(check(&chain, id_of(&overruled)).as_deref(), Some(NOT_ACCEPTED));
+    assert_eq!(
+        check(&chain, id_of(&overruled)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
     let start_aborts = store(
         &mut chain,
         &checker_with(
@@ -1570,7 +1601,10 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     assert_eq!(check(&chain, [0u8; 8]).as_deref(), Some(NO_CODE));
     assert_eq!(check(&chain, [7u8; 8]).as_deref(), Some(NOT_HELD));
     let other_kind = CodeByHashRow::of_module(&checker("(nop)"), 1, 0);
-    let put = native_put(&psio::to_key(&other_kind.key()), &psio::to_pssz(&other_kind));
+    let put = native_put(
+        &psio::to_key(&other_kind.key()),
+        &psio::to_pssz(&other_kind),
+    );
     assert_eq!(chain.run(put).error_text(), None);
     assert_eq!(check(&chain, id_of(&other_kind)).as_deref(), Some(NOT_HELD));
 
@@ -1682,9 +1716,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     // NOTHING ELSE: no database.
     let opens = store(
         &mut chain,
-        &checker(
-            "(drop (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 1)))",
-        ),
+        &checker("(drop (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 1)))"),
         0,
     );
     assert_eq!(check(&chain, id_of(&opens)).as_deref(), Some(NO_DATABASE));
@@ -1790,9 +1822,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     proof.extend_from_slice(&8u32.to_le_bytes());
     let trx = claim_of(&chain, entered, &proof);
     let bc = chain.block();
-    let (traces, result) =
-        bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
-    assert_eq!(result.err().map(|e| e.what()).as_deref(), Some(NOT_ACCEPTED));
+    let (traces, result) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!(
+        result.err().map(|e| e.what()).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
     assert_eq!(traces.len(), 1);
     let trace = &traces[0];
     let signed = bc
@@ -2164,7 +2198,12 @@ fn modes_and_local_checks() {
         (
             "by id: calls itself",
             DbMode::verify(),
-            calls(by_id.value, by_id.value, 0, script(&[(10, vec![Bytes(vec![1])])])),
+            calls(
+                by_id.value,
+                by_id.value,
+                0,
+                script(&[(10, vec![Bytes(vec![1])])]),
+            ),
             None,
         ),
         (

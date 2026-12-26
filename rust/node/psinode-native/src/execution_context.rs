@@ -124,8 +124,7 @@ pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<(
 fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId, u8)> {
     let database = &tc.block_context.db;
     if tc.db_mode.get().verify_by_id() {
-        let Some((code_hash, stored_version)) =
-            code_of_id(database, code_id_of_number(service))?
+        let Some((code_hash, stored_version)) = code_of_id(database, code_id_of_number(service))?
         else {
             // (the code a claim names was looked for before this, with
             // the claim's text: what is not held here is code it calls)
@@ -294,10 +293,7 @@ impl ExecutionContext {
                             tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
                             // The row holds the module compressed; it was
                             // held to its stated size when it was written.
-                            crate::native_functions::stored_code_module(
-                                &row.code,
-                                row.inflatedSize,
-                            )
+                            crate::native_functions::stored_code_module(&row.code, row.inflatedSize)
                         })
                     })
                     .map_err(|e| match e {

@@ -28,7 +28,9 @@ fn verifies(key: &AnyPrivateKey, hash: &Checksum256, proof: &[u8]) -> bool {
         return false;
     };
     let message = secp256k1::Message::from_slice(hash).unwrap();
-    secp256k1::SECP256K1.verify_ecdsa(&message, &signature, &public).is_ok()
+    secp256k1::SECP256K1
+        .verify_ecdsa(&message, &signature, &public)
+        .is_ok()
 }
 
 fn a_key() -> AnyPrivateKey {
@@ -79,7 +81,10 @@ fn the_bytes_to_sign_are_given_only_under_a_header_that_names_the_heads_block() 
         head.bytes_to_sign(&packed),
         Some(signed_hash_preimage(&head.refBlockId, &id))
     );
-    assert_eq!(sha256(&head.bytes_to_sign(&packed).unwrap()), head.signed_hash(&id));
+    assert_eq!(
+        sha256(&head.bytes_to_sign(&packed).unwrap()),
+        head.signed_hash(&id)
+    );
     // The same transaction with the index of another block
     let mut other = a_transaction(&head);
     other.tapos.refBlockIndex ^= 1;
@@ -96,17 +101,26 @@ fn the_bytes_to_sign_are_given_only_under_a_header_that_names_the_heads_block() 
 fn a_signature_is_for_one_block_and_no_other() {
     let key = a_key();
     let head = head_at(&block_id(387, 0x11));
-    let signed =
-        sign_transaction(a_transaction(&head), &head, &signing(std::slice::from_ref(&key)))
-            .unwrap();
+    let signed = sign_transaction(
+        a_transaction(&head),
+        &head,
+        &signing(std::slice::from_ref(&key)),
+    )
+    .unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     let id = sha256(signed.transaction.bytes());
     let proof: Vec<u8> = signed.proofs[0].clone().into();
 
     // The header names the head's block; the claim is the key's.
     assert_eq!(transaction.tapos.refBlockIndex, (387u32 & 0x7f) as u8);
-    assert_eq!(named_block(head.headNum, transaction.tapos.refBlockIndex), Some(387));
-    assert_eq!(transaction.claims, vec![key_claim(CHECKER, &key.public_key())]);
+    assert_eq!(
+        named_block(head.headNum, transaction.tapos.refBlockIndex),
+        Some(387)
+    );
+    assert_eq!(
+        transaction.claims,
+        vec![key_claim(CHECKER, &key.public_key())]
+    );
     assert_eq!(signed.proofs.len(), 1);
 
     // What the node's verify code is given, and accepts
@@ -135,7 +149,11 @@ fn a_signature_is_for_one_block_and_no_other() {
     assert_eq!(on_fork.transaction.bytes(), signed.transaction.bytes());
     let fork_proof: Vec<u8> = on_fork.proofs[0].clone().into();
     assert!(verifies(&key, &signed_hash(&other, &id), &fork_proof));
-    assert!(!verifies(&key, &signed_hash(&head.refBlockId, &id), &fork_proof));
+    assert!(!verifies(
+        &key,
+        &signed_hash(&head.refBlockId, &id),
+        &fork_proof
+    ));
 }
 
 /// A P-256 key in a file, as a tool is given one.

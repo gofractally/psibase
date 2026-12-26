@@ -1301,13 +1301,12 @@ fn sign_naming(
             .collect::<Result<Vec<u64>, _>>()
             .map_err(|why| K1Error::Msg { s: why.to_string() })?,
     };
-    trx.tapos.claimBudget =
-        crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
-            s: format!(
-                "{} signatures need more than the chain allows one transaction's proofs",
-                keys.len()
-            ),
-        })?;
+    trx.tapos.claimBudget = crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
+        s: format!(
+            "{} signatures need more than the chain allows one transaction's proofs",
+            keys.len()
+        ),
+    })?;
     let transaction = psio::to_pssz(&trx);
     // A key signs the SHA-256 of what it is given: given the 86 bytes, it
     // signs `signed_hash`.

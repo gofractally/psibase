@@ -1100,7 +1100,10 @@ mod replay_protection_tests {
         let head = TimePointSec::from_ticks(1_800_000_000);
         let tapos = Tapos::hash(head, 5);
         assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
-        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.claimBudget), (0, 5, 0));
+        assert_eq!(
+            (tapos.flags, tapos.refBlockIndex, tapos.claimBudget),
+            (0, 5, 0)
+        );
         assert!(!tapos.is_sequenced());
         assert_eq!(
             tapos.replay_protection(),

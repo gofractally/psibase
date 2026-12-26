@@ -138,7 +138,9 @@ mod tests {
         let bytes = unhex(&written["transaction"]);
         // (The claim is the vector's own: the key is not this crate's.)
         let claims = psio::from_pssz::<Transaction>(&bytes).unwrap().claims;
-        let budget = budget(claims.len(), || Ok::<_, ()>(head())).unwrap().unwrap();
+        let budget = budget(claims.len(), || Ok::<_, ()>(head()))
+            .unwrap()
+            .unwrap();
         let made = transaction(
             account("alice"),
             account("transact"),

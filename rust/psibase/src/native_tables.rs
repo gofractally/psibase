@@ -791,7 +791,12 @@ impl CodeByHashRow {
     /// [`crate::code_not_compressed`] and calls `of_code`.
     pub fn of_module(module: &[u8], vm_type: u8, vm_version: u8) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
-        Self::of_code(crate::compress_code_quick(module), size, vm_type, vm_version)
+        Self::of_code(
+            crate::compress_code_quick(module),
+            size,
+            vm_type,
+            vm_version,
+        )
     }
 
     /// The module the row holds: `code` inflated, which must come to
