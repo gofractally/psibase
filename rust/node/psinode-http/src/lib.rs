@@ -22,6 +22,7 @@
 pub mod handle_request;
 pub mod health;
 pub mod init;
+pub mod marked;
 pub mod message;
 pub mod node;
 pub mod parking;
@@ -222,6 +223,7 @@ pub fn start(
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), Arc::new(executor.clone()));
     }
+    node.attach_marked_outlet(Arc::new(executor.clone()));
     node.config.status.borrow_mut().startup = false;
     Ok(Serving {
         node,
@@ -266,8 +268,9 @@ pub fn start_on(
         server.status.clone(),
     )?;
     if let Some(health) = &node.config.health {
-        health.attach(server.status.clone(), executor);
+        health.attach(server.status.clone(), executor.clone());
     }
+    node.attach_marked_outlet(executor);
     node.config.status.borrow_mut().startup = false;
     Ok(server)
 }

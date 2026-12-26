@@ -11,32 +11,32 @@ set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
 add_test(
     NAME rs-test-psibase-macros
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-subjective-test
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract-2
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-package
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-panic
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 # One style for the tree's Rust (rustfmt.toml at the root). Fails when a file
@@ -119,6 +119,21 @@ add_test(
 )
 set_tests_properties(section-bodies-do-not-send section-bodies-do-not-send-unit PROPERTIES TIMEOUT 300)
 
+# No tracked file holds a path under a person's home folder (/Users/<name>/,
+# /home/<name>/): by pattern, never by a name (gofractally/psibase#3122). The
+# script lists what it allows and what it leaves alone. Reads the tracked
+# files, so it needs no build. -unit is the pattern's own cases.
+add_test(
+    NAME no-home-paths
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-no-home-paths.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME no-home-paths-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-no-home-paths.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the
@@ -169,6 +184,32 @@ add_test(
 )
 set_tests_properties(t-page-queries-example-test rs-test-page-queries-example PROPERTIES TIMEOUT 600)
 
+# The build step that prepares the queries of a page of plain JavaScript files
+# (web-apps.cmake, psibase_plain_page_queries), on its own query
+# (tools/plain-page-queries-selftest). It needs the build (the targets
+# PlainPageQueriesSelftest and PlainPageQueriesSelftestDist: one writes
+# into the build directory, the other into a git-ignored dist directory of
+# the source tree). The test imports queries.js and pql-runtime.js from each
+# output directory as a page does, and is red when an export or a file is
+# missing, or when one of the three files names a module other than by a
+# relative path. plain-page-queries-out-rule: where the step may write, on
+# paths of this tree; no build is needed.
+if(ENTER_PAGE_TEST_NODE)
+    add_test(
+        NAME plain-page-queries-selftest
+        COMMAND ${ENTER_PAGE_TEST_NODE} ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/selftest.mjs
+            ${CMAKE_BINARY_DIR}/plain-page-queries-selftest
+            ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/dist
+    )
+    set_tests_properties(plain-page-queries-selftest PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME plain-page-queries-out-rule
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -P ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/out-rule.cmake
+)
+set_tests_properties(plain-page-queries-out-rule PROPERTIES TIMEOUT 300)
+
 # A package's bytes must not depend on when it was packed: a package is named
 # by the IPFS handle of its file, and the index states it
 # (gofractally/psibase#2563). The packer of the packages CMake makes
@@ -208,7 +249,7 @@ set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract 
 # says what it covers and what it does not.
 add_test(
     NAME rs-reproducible-wasm
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} ${CMAKE_BINARY_DIR}/reproducible-wasm
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${PSIBASE_CARGO_PSIBASE} ${PSIBASE_TESTER_EXECUTABLE} ${CMAKE_BINARY_DIR}/reproducible-wasm
 )
 # Its own label, so that it can be chosen or left out by `-L` / `-LE`; the
 # landing run chooses tests by name ('^rs-test-|^rs-tests$' among others)
@@ -411,6 +452,17 @@ add_test(
 )
 set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
 
+# PowerPlay's page (packages/user/PowerPlay/ui): its unit tests. They read the page's prepared queries
+# (ui/src/generated), which the page's build writes, and the page's miner as built (client-plugin/dist/miner.wasm:
+# the tries of a run are compared with the round's program run by itself): build `PowerPlay_js` and
+# `ClientPlugins` first.
+add_test(
+    NAME PowerPlay-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/PowerPlay/ui
+)
+set_tests_properties(PowerPlay-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -430,7 +482,7 @@ add_test(
 )
 set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
-# Every other page's unit tests (22 folders): rust/page-unit-tests.cmake.
+# Every other page's unit tests (23 folders): rust/page-unit-tests.cmake.
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
 include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
 
@@ -540,18 +592,30 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
+# ex's (packages/user/Ex): the plugin's state kept from the service's events, its live queries, a person's
+# history and what it packs and sends, over the mock backends with a played host and a played wallet; and the
+# mock backends' own tests (ex-mock-backends: what the plugin's and the views' tests stand on).
+add_client_plugin_tests(Ex ex-client-plugin ex-mock-backends)
 add_client_plugin_tests(Favor favor-client-plugin)
 add_client_plugin_tests(Forum forum-client-plugin)
+add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Mail mail-client-plugin)
+add_client_plugin_tests(Mailbox mailbox-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 # psi's (packages/user/Psi): the plugin's live queries and intents with a played host and a played wallet, the
 # declarations the service shares with it (core: the calendar, the shares, a bond's name, what rolls over), and
 # its terminal view as text, its prepared queries answered by the plugin itself behind the same played host.
 add_client_plugin_tests(Psi psi-core psi-client-plugin psi-client-api psi-cli-view)
+# PowerPlay's (packages/user/PowerPlay): the plugin's live query and intents with a played host, the rules the
+# service shares with it (core), the round's program against its reference (generator), and the page's miner
+# against the rules.
+add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
 add_client_plugin_tests(Relay relay-client-plugin)
 add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)
@@ -571,23 +635,65 @@ if(RUST_HOST_TRIPLE)
     )
     set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
-# NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
-# mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
-# length the test took for too long). Their entries are added with the fix of those four tests.
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
     auth-multi-cli-view auth-sig-cli-view favor-cli-view forum-cli-view hosts-cli-view invite-cli-view
     key-notes-cli-view mail-cli-view mailbox-cli-view teams-cli-view union-vote-cli-view www-cli-view)
+# ex's terminal view (packages/user/Ex/cli-view), key by key, over its plugin and the mock backends: an entry of
+# its own, so that the exchange's suites are told apart.
+add_user_workspace_tests(Ex-cli-view-tests ex-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
-    bridge-core chat-core chat-wire cli-host escrow-core event-wire forum-core merkle-core mining-core
-    relay-core tokens-core tokens-terms xfiles-client xfiles-wire)
+    bridge-core chat-core chat-wire cli-host escrow-core event-wire favor-core forum-core merkle-core mining-core
+    relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
+
+# Ex, the exchange (packages/user/Ex), apart from any chain. These ran by hand only. (Its chain tests are
+# rs-test-Ex, packages/CMakeLists.txt: that one test binary also holds the eleven `join::` tests, the service
+# with the client plugin and the terminal view's model linked in, which the package's README lists as a suite
+# of its own. Its page's unit tests are Ex-ui-tests, rust/page-unit-tests.cmake; its plugin's and its terminal
+# view's are Ex-client-tests and Ex-cli-view-tests above.)
+# - Ex-model-tests: the rules alone, as a pure model (packages/user/Ex/model): its arithmetic, the written
+#   cases (packages/user/Ex/vectors) played and compared, the files being what the model writes, and every
+#   planted fault of the model caught by a case of its family.
+# - Ex-vectors-check-tests, Ex-vectors-faults-tests, Ex-vectors-coverage-tests: the vector tool as a person
+#   runs it (`ex-vec`, the model's binary) on packages/user/Ex/vectors: every case passes; no planted fault
+#   passes its family; no rule and no refusal text is without a case.
+# - Ex-stress-tests: the stress driver's own tests (packages/user/Ex/stress, a workspace of its own): every
+#   strategy holds its bound on the correct model but the open finding, every planted fault is found by its
+#   strategy, a finding shrinks to a case every engine can replay.
+# WITHOUT -r, unlike the entries above: a debug build keeps the overflow checks, so an overflow in the model's
+# arithmetic is a failed test and not a wrapped number. The tests alone, built, on the machine they were
+# written on (two test threads): the model 17 s, the stress driver's 143 s.
+if(RUST_HOST_TRIPLE)
+    set(EX_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Ex)
+    add_test(
+        NAME Ex-model-tests
+        COMMAND cargo test --locked --manifest-path ${EX_SOURCE}/model/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ex-model-tests --target ${RUST_HOST_TRIPLE}
+    )
+    foreach(what check faults coverage)
+        add_test(
+            NAME Ex-vectors-${what}-tests
+            COMMAND cargo run --locked --manifest-path ${EX_SOURCE}/model/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ex-model-tests --target ${RUST_HOST_TRIPLE} --bin ex-vec -- ${what} ${EX_SOURCE}/vectors
+        )
+    endforeach()
+    add_test(
+        NAME Ex-stress-tests
+        COMMAND cargo test --locked --manifest-path ${EX_SOURCE}/stress/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ex-stress-tests --target ${RUST_HOST_TRIPLE}
+    )
+    # The model's four build into one cargo target directory: one at a time there.
+    set_tests_properties(Ex-model-tests Ex-vectors-check-tests Ex-vectors-faults-tests Ex-vectors-coverage-tests PROPERTIES
+        RESOURCE_LOCK ex-model-tests-target TIMEOUT 1200)
+    set_tests_properties(Ex-stress-tests PROPERTIES TIMEOUT 1800)
+    if(NPROC)
+        set_tests_properties(Ex-model-tests Ex-stress-tests PROPERTIES PROCESSORS ${NPROC})
+    endif()
+endif()
 
 # The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
 # shared account's rules and the two verify services' published vectors.
@@ -858,7 +964,8 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
 # long run, fuzz_many_seeds, is ignored and is not run here). Part of
 # rust-node-crates too; an entry of its own so that it has a name. Its
 # chains boot with the MockTransact.wasm stored beside the tests (built
-# from the Rust source there).
+# from the Rust source there), or with MockTransactMarked.wasm, the same
+# with a marked UI event in every block (gofractally/psibase#2856).
 add_test(
     NAME rust-node-consensus-sim
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
@@ -923,7 +1030,9 @@ endif()
 # Explorer's "pages of large blocks are cut short" is there and makes the
 # case equal; without it the case is different; two C++ runs that differ
 # make it varying. (On a chain the rule is consulted only when the two
-# C++ runs of the case agree.)
+# C++ runs of the case agree.) The same for the cases named as passed by
+# the Rust tester only, and for the cases that print a value made anew in
+# every run (RUN_DEPENDENT_LINES), each with its own lines.
 add_test(
     NAME rust-node-psitest-compare-selftest
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare_selftest.py

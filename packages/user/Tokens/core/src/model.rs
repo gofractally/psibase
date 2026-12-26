@@ -5,7 +5,7 @@ use crate::actions::{execute, Action, Done};
 use crate::events::{Audience, Event};
 use crate::ledger::{
     held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows,
-    Slice, Token, Totals,
+    Slice, Token, Totals, Words,
 };
 use crate::log::{self, Entry, LogStore, Seq, LOG_RETENTION_SECONDS};
 use crate::name::TokenName;
@@ -27,6 +27,13 @@ pub struct State {
     pub totals: BTreeMap<Tid, Totals>,
     /// Each token's icon: the handle of its image.
     pub icons: BTreeMap<Tid, Handle>,
+    /// THE DISPLAY DATA: what each token's issuer says it is, each
+    /// account's mark, each trustee's names for its kinds of account,
+    /// and the two tokens a token stands for.
+    pub words: BTreeMap<Tid, Words>,
+    pub marks: BTreeMap<Account, Handle>,
+    pub kind_names: BTreeMap<(Account, u8), String>,
+    pub halves: BTreeMap<Tid, (Tid, Tid)>,
     /// The name each token's issuer gave it, and the same by issuer.
     pub names: BTreeMap<Tid, TokenName>,
     pub named: BTreeMap<(Account, TokenName), Tid>,
@@ -545,6 +552,46 @@ impl Ledger for MemLedger {
             None => self.state.icons.remove(&token),
         };
     }
+    fn words(&self, token: Tid) -> Option<Words> {
+        self.state.words.get(&token).cloned()
+    }
+    fn set_words(&mut self, token: Tid, words: Option<&Words>) {
+        self.writes += 1;
+        match words {
+            Some(words) => self.state.words.insert(token, words.clone()),
+            None => self.state.words.remove(&token),
+        };
+    }
+    fn mark(&self, issuer: Account) -> Option<Handle> {
+        self.state.marks.get(&issuer).copied()
+    }
+    fn set_mark(&mut self, issuer: Account, handle: Option<Handle>) {
+        self.writes += 1;
+        match handle {
+            Some(handle) => self.state.marks.insert(issuer, handle),
+            None => self.state.marks.remove(&issuer),
+        };
+    }
+    fn kind_name(&self, trustee: Account, kind: u8) -> Option<String> {
+        self.state.kind_names.get(&(trustee, kind)).cloned()
+    }
+    fn set_kind_name(&mut self, trustee: Account, kind: u8, name: Option<&str>) {
+        self.writes += 1;
+        match name {
+            Some(name) => self.state.kind_names.insert((trustee, kind), name.into()),
+            None => self.state.kind_names.remove(&(trustee, kind)),
+        };
+    }
+    fn halves(&self, token: Tid) -> Option<(Tid, Tid)> {
+        self.state.halves.get(&token).copied()
+    }
+    fn set_halves(&mut self, token: Tid, halves: Option<(Tid, Tid)>) {
+        self.writes += 1;
+        match halves {
+            Some(halves) => self.state.halves.insert(token, halves),
+            None => self.state.halves.remove(&token),
+        };
+    }
     fn file_size(&self, handle: &Handle) -> Option<u64> {
         self.files.get(handle).copied()
     }
@@ -1022,6 +1069,48 @@ pub mod fuzz {
                     may_proxy,
                 }
             }
+            // THE DISPLAY DATA: each of its five actions, with texts and
+            // handles at and past their bounds, by whoever the sender
+            // happens to be (mostly not the issuer, who alone may say
+            // what a token is).
+            24 => match r.below(8) {
+                0 | 1 => Action::Describe {
+                    token,
+                    display_name: r
+                        .pick(&["", "Gold", "Psi bond", "a display name of 33 bytes: xxxxx"])
+                        .into(),
+                    description: r
+                        .pick(&[
+                            "",
+                            "A bond that pays one psi at the full moon it is named for",
+                            "sixty-one characters is one more than a description may be...",
+                            "two\nlines",
+                        ])
+                        .into(),
+                    rim: r.pick(&["", "2026-12-21", "seventeen bytes!!"]).into(),
+                },
+                2 | 3 => Action::SetMark { handle: icon(r, c) },
+                4 => Action::RemoveMark,
+                5 | 6 => Action::NameKind {
+                    kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::FIRST_FREE - 1, 255]),
+                    name: r
+                        .pick(&[
+                            "Trading balance",
+                            "Savings",
+                            "",
+                            "a name of twenty-five by.",
+                        ])
+                        .into(),
+                },
+                _ => {
+                    let (a, b) = match r.below(4) {
+                        0 => (0, 0),
+                        1 => (token, r.pick(tokens)),
+                        _ => (r.pick(tokens), r.pick(tokens)),
+                    };
+                    Action::SetHalves { token, a, b }
+                }
+            },
             25 => Action::SetProxies {
                 token,
                 proxies: r.below(17) as u8,

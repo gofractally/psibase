@@ -1,0 +1,1 @@
+query($tokens: [Int!]) { balances(tokens: $tokens) { token { id name precision listable } wallet spot inOrders claimable } }

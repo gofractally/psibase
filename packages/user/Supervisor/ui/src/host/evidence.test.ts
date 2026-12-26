@@ -25,6 +25,7 @@ import {
     whyNotSigned,
 } from "./consent";
 import { NO_ARGUMENTS, type PackedClaim, type Transfer, accountNumber, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf } from "./transaction";
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { MAX_PACKAGE_SERVICES, allowedVerifiers, packageServices, readVerifiers, tooManyServices } from "./verifiers";
 
@@ -503,7 +504,9 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         const reserved = [...filler, "relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"];
         const installed = [reserving("root", ...reserved), pkg("root", "relay", "verify-rly", "relay+1"), pkg("root", "bridge", "r-bridge"), pkg("root", "zz-last", "verify-zz")];
         const now = owners(Object.fromEntries(reserved.map((name) => [name, "root"])));
-        expect(allowedVerifiers("relay", "root", installed, now)).toEqual(["relay", "relay+1", "verify-rly"]);
+        // (`relay+1`, which relay's package installs under relay's owner, is on no list: NO SUB-ACCOUNT COMES FROM A
+        // PACKAGE'S WORD, gofractally/psibase#2954. The terminal's scene of this name drops it the same.)
+        expect(allowedVerifiers("relay", "root", installed, now)).toEqual(["relay", "verify-rly"]);
         // One package of its owner NAMES both: that makes them nothing to each other.
         expect(allowedVerifiers("bridge", "root", installed, now)).toEqual(["bridge", "r-bridge"]);
         expect(allowedVerifiers("zz-last", "root", installed, now)).toEqual(["verify-zz", "zz-last"]);
@@ -511,7 +514,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(allowedVerifiers("tokens", "root", installed, now)).toEqual(["tokens"]);
         // The reserving package alone gives nothing, in whichever order the chain lists it.
         expect(allowedVerifiers("relay", "root", installed.slice(0, 1), now)).toEqual(["relay"]);
-        expect(allowedVerifiers("relay", "root", [...installed].reverse(), now)).toEqual(["relay", "relay+1", "verify-rly"]);
+        expect(allowedVerifiers("relay", "root", [...installed].reverse(), now)).toEqual(["relay", "verify-rly"]);
         // A key verifier, though a real package installs it beside the app.
         expect(allowedVerifiers("relay", "root", [pkg("root", "relay", "verify-rly", "verify-sig", "verify-k1")], now)).toEqual(["relay", "verify-rly"]);
         // A service the package says it installs but does not list among its accounts is not taken;
@@ -574,8 +577,17 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     /**
      * A node that answers the requests from tables; every request is recorded. `auth`: an account's auth service
      * (absent: `auth-delg`, when it has an owner's row or is listed; an account named there with "" does not exist).
+     * A SUB-ACCOUNT (`name+N`) is an account only where `auth` names it. `code`: the code rows `setcode` has, by
+     * account (absent: no row). The two are apart, as on a chain: `setcode` keeps a row for a number that is no
+     * account's.
      */
-    const node = (world: { owner: Record<string, string>; auth?: Record<string, string>; pages: { owner: string; accounts: string[]; services: string[] }[][] }, asked: [string, string][] = []) => {
+    type World = {
+        owner: Record<string, string>;
+        auth?: Record<string, string>;
+        code?: Record<string, { codeHash?: unknown; flags?: unknown }>;
+        pages: { owner: string; accounts: string[]; services: string[] }[][];
+    };
+    const node = (world: World, asked: [string, string][] = []) => {
         const ask = async (service: string, query: string) => {
             asked.push([service, query]);
             if (service === "auth-delg") {
@@ -586,9 +598,14 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             if (service === "accounts") {
                 const data: Record<string, unknown> = {};
                 for (const m of query.matchAll(/(?:(\w+): )?getAccount\(accountName: "([^"]+)"\)/g)) {
-                    const auth = world.auth?.[m[2]] ?? "auth-delg";
+                    const auth = world.auth?.[m[2]] ?? (m[2].includes("+") ? "" : "auth-delg");
                     data[m[1] ?? "getAccount"] = auth === "" ? null : { authService: auth };
                 }
+                return JSON.stringify({ data });
+            }
+            if (service === "setcode") {
+                const data: Record<string, unknown> = {};
+                for (const m of query.matchAll(/(?:(\w+): )?code\(account: "([^"]+)"\)/g)) data[m[1] ?? "code"] = world.code?.[m[2]] ?? null;
                 return JSON.stringify({ data });
             }
             const after = /after: "(\d+)"/.exec(query)?.[1];
@@ -600,13 +617,13 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         return { ask, asked };
     };
 
-    it("reads the app's auth service and owner, the installed packages until the app's is found, then the auth services and the owners now in ONE request each", async () => {
+    it("reads the app's auth service and owner, the installed packages until the app's is found, then the auth services and the owners now in ONE request each; and last, whether the app's own validator is an account", async () => {
         const { ask, asked } = node({
             owner: { bridge: "root", bridgev: "root", sold: "mallory" },
             pages: [[pkg("root", "tokens")], [pkg("root", "bridge", "bridgev", "sold")], [pkg("root", "never-read")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
-        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "accounts", "auth-delg"]);
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "accounts", "auth-delg", "accounts"]);
         expect(asked[0][1]).toBe('query { getAccount(accountName: "bridge") { authService } }');
         expect(asked[1][1]).toBe('query { owner(account: "bridge") { owner } }');
         expect(asked[4][1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } a1: getAccount(accountName: "sold") { authService } }');
@@ -619,7 +636,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             pages: [[reserving("root", ...reserved)], [pkg("root", "relay", "verify-rly")], [pkg("root", "bridge", "bridgev")], [pkg("root", "never-read")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
-        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "packages", "accounts", "auth-delg"]);
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "packages", "accounts", "auth-delg", "accounts"]);
         expect(asked[2][1]).toContain("node { owner accounts services }");
         // Two hundred reserved names, and one account is asked about: the one the app's own package installs.
         expect(asked[5][1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
@@ -637,10 +654,10 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(over.asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages"]);
         expect(await readVerifiers("bridge", world(many.slice(0, MAX_PACKAGE_SERVICES)).ask)).toHaveLength(MAX_PACKAGE_SERVICES + 1);
     });
-    it("an app with no owner may name itself, and nothing more is asked", async () => {
+    it("an app with no owner may name itself, and nothing is asked of the packages: only whether its own validator is an account", async () => {
         const { ask, asked } = node({ owner: {}, pages: [[pkg("root", "bridge", "bridgev")]] });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge"]);
-        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg"]);
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "accounts"]);
     });
     it("OWNED NOW needs the AUTH SERVICE: an account that left auth-delg keeps its old owner row, and the row then proves nothing", async () => {
         const world = {
@@ -661,7 +678,8 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             pages: [[pkg("root", "bridge", "bridgev")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge"]);
-        expect(asked.map(([service]) => service)).toEqual(["accounts"]);
+        // (The second: whether its own validator is an account. The old row at auth-delg is not read.)
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "accounts"]);
         // An app that is no account at all: the same (itself; the broker and the chain refuse what it sends).
         expect(await readVerifiers("bridge", node({ owner: { bridge: "root" }, auth: { bridge: "" }, pages: [[pkg("root", "bridge", "bridgev")]] }).ask)).toEqual(["bridge"]);
     });
@@ -691,7 +709,306 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     it("a name the chain lists that is not an account's is not put into a query (and so is not allowed)", async () => {
         const { ask, asked } = node({ owner: { bridge: "root", bridgev: "root" }, pages: [[pkg("root", "bridge", "bridgev", 'x") { owner } }')]] });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
-        expect(asked.at(-2)![1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
-        expect(asked.at(-1)![1]).toBe('query { a0: owner(account: "bridgev") { owner } }');
+        // (The last request is about the app's own validator: the two before it are about the package's accounts.)
+        expect(asked.at(-3)![1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
+        expect(asked.at(-2)![1]).toBe('query { a0: owner(account: "bridgev") { owner } }');
+    });
+    // AN ACCOUNT'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845): 1 to 24 characters. The name put
+    // into a query was held to twenty.
+    for (const app of ["app-of-21-characters0", "a-name-of-24-characters0"])
+        it(`AN APP WHOSE NAME IS ${app.length} CHARACTERS GOT NO VERIFIER LIST (every evidence its plugin attached was refused): it gets its list, and a verify service with a name that long is asked about and allowed`, async () => {
+            // (A verify service of the longest name, and one whose name begins with a digit: accounts, not apps.)
+            const verifier = "verify-of-24-characters0";
+            const { ask, asked } = node({ owner: { [app]: "root", [verifier]: "root", "4verify": "root" }, pages: [[pkg("root", app, verifier, "4verify")]] });
+            expect(await readVerifiers(app, ask)).toEqual(["4verify", app, verifier]);
+            expect(asked[0][1]).toBe(`query { getAccount(accountName: "${app}") { authService } }`);
+            expect(asked.at(-2)![1]).toBe(`query { a0: owner(account: "4verify") { owner } a1: owner(account: "${verifier}") { owner } }`);
+        });
+    it("what is no account's name was put into a query: a hyphen at its end, two together, a sub-account's number that is none (0, a leading zero, more than 255); nor is one of more than 24 characters or the text of a number; NOR A SUB-ACCOUNT'S NAME, which was asked about and allowed on a package's word (gofractally/psibase#2954)", async () => {
+        // (The two sub-accounts are accounts, under auth-delg, and auth-delg names the app's owner for each: all a package's service needs.)
+        const world = { owner: { bridge: "root", bridgev: "root", "bridgev+7": "root", "bridgev+255": "root" }, auth: { "bridgev+7": "auth-delg", "bridgev+255": "auth-delg" } };
+        const not = ["bridgev-", "bridge--v", "bridgev+0", "bridgev+07", "bridgev+256", "bridgev+", "+7", "bridgev+7+7", "a-name-of-25-characters00", "#nxrm5mstz3saa"];
+        const { ask, asked } = node({ ...world, pages: [[pkg("root", "bridge", "bridgev", "bridgev+7", "bridgev+255", ...not)]] });
+        expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
+        expect(asked.at(-3)![1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
+        expect(asked.at(-2)![1]).toBe('query { a0: owner(account: "bridgev") { owner } }');
+        // (And an app so named gets no list, with nothing asked.)
+        const none: [string, string][] = [];
+        for (const app of [...not, ""]) await readVerifiers(app, async (_s, q) => (none.push([app, q]), undefined));
+        expect(none).toEqual([]);
+    });
+
+    // ---- AN APP'S OWN VALIDATOR: `<app>+255` (gofractally/psibase#2954) ----
+    // The terminal's scenes (rust/clpsi/src/driver.rs, "an app's own validator"), one for one and on the same
+    // tables; then what the terminal has no scene for: the requests, their order and their count.
+
+    /** A code hash as `setcode` says one; the hash of a row without code; and what is as long as a hash and none. */
+    const SOME_CODE = "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4";
+    const NO_CODE = "0".repeat(64);
+    const NO_HASH = "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AAG";
+    const FLAGGED = { codeHash: SOME_CODE, flags: ["isVerify"] };
+    /**
+     * Apps, by the name their address has, which is what a plugin's piece names: one whose number gives its name
+     * back, and two whose name is HASHED (the chain's own text of each begins `#`): a short one, and one of 24
+     * characters, as every name that long is.
+     */
+    const APPS = ["ethrelay", "tkbznonku", "abcdefghijklmnopqrstuvwx"];
+    /** Accounts BY NUMBER, in the order of their numbers: the tree's one rule (an account is not its text, and the order of a list is nobody's). */
+    const numbers = (list: string[] | undefined) => list?.map((account) => accountNumberFromString(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    /**
+     * An app that was deployed from a folder, and what the chain says of its validator: no owner at auth-delg and
+     * no package (a folder's deploy records none); the validator's account, or none; its code row, or none.
+     */
+    const folder = (app: string, exists: boolean, code?: { codeHash?: unknown; flags?: unknown }) =>
+        node({ owner: {}, auth: { [app]: "auth-sig", ...(exists ? { [`${app}+255`]: "auth-sig" } : {}) }, ...(code ? { code: { [`${app}+255`]: code } } : {}), pages: [] });
+
+    /** Cases compared in ONE assertion: a fault shows every case it turns, by its name, and not only the first of them. */
+    const cases = () => {
+        const got: [string, unknown][] = [];
+        const want: [string, unknown][] = [];
+        return { got, want, add: (name: string, is: unknown, shouldBe: unknown) => void (got.push([name, is]), want.push([name, shouldBe])) };
+    };
+    /** A list as it is compared: its accounts by number; or that there is none. */
+    const byNumber = (list: string[] | undefined) => numbers(list) ?? "NO LIST";
+    /** The entries of `list` that are `account` (by number), AS TEXT: how the list spells that account. */
+    const spelled = (list: string[] | undefined, account: string) => list?.filter((entry) => accountNumberFromString(entry) === accountNumberFromString(account));
+
+    it("AN APP'S FLAGGED VALIDATOR IS ITS PLUGIN'S TO NAME: `<app>+255`, where the chain says now that it is an account, that it has code and that its code row is flagged as a verify service; no owner and no package is needed", async () => {
+        const c = cases();
+        for (const app of APPS) {
+            const validator = `${app}+255`;
+            const list = await readVerifiers(app, folder(app, true, FLAGGED).ask);
+            c.add(`${app}: its list`, byNumber(list), numbers([app, validator]));
+            // THE TEXT of the entry is the app's own name and `+255`, for a hashed app too: what a plugin's piece
+            // names, to the letter (the check before signing compares the two texts: consent.ts, EVIDENCE).
+            c.add(`${app}: how its list spells the validator`, spelled(list, validator), [validator]);
+            // (A hash in small letters, and other flags beside the one.)
+            const small = folder(app, true, { codeHash: SOME_CODE.toLowerCase(), flags: ["allowSubjectiveMode", "isVerify", "allowCallbackMode"] });
+            c.add(`${app}: a hash in small letters, other flags beside the one`, byNumber(await readVerifiers(app, small.ask)), numbers([app, validator]));
+        }
+        // Beside what the app's package installed with it under its owner; a key verifier of that package stays out.
+        const beside = node({
+            owner: { ethrelay: "bridgeco", "verify-rly": "bridgeco", "verify-sig": "bridgeco" },
+            auth: { "ethrelay+255": "auth-sig" },
+            code: { "ethrelay+255": FLAGGED },
+            pages: [[pkg("bridgeco", "ethrelay", "verify-rly", "verify-sig")]],
+        });
+        c.add("ethrelay: beside its package's verify service and a key verifier", byNumber(await readVerifiers("ethrelay", beside.ask)), numbers(["ethrelay", "ethrelay+255", "verify-rly"]));
+        expect(c.got).toEqual(c.want);
+    });
+    it("THE RULE ITSELF (`allowedVerifiers`): the three things the chain says, all of them; the app's own sub-account 255 and no other account; a key verifier stays out beside it", () => {
+        const all = { exists: true, hasCode: true, verifies: true };
+        const c = cases();
+        for (const app of APPS) {
+            c.add(`${app}: all three`, numbers(allowedVerifiers(app, undefined, [], owners({}), all)), numbers([app, `${app}+255`]));
+            for (const lacking of [{ ...all, exists: false }, { ...all, hasCode: false }, { ...all, verifies: false }, { exists: false, hasCode: false, verifies: false }])
+                c.add(`${app}: ${JSON.stringify(lacking)}`, numbers(allowedVerifiers(app, undefined, [], owners({}), lacking)), numbers([app]));
+            // (Nothing said of a validator is none.)
+            c.add(`${app}: nothing said`, numbers(allowedVerifiers(app, undefined, [], owners({}))), numbers([app]));
+        }
+        // A sub-account is no app: its 255 is its primary's, not its own.
+        c.add("ethrelay+7, a sub-account: all three", numbers(allowedVerifiers("ethrelay+7", undefined, [], owners({}), all)), numbers(["ethrelay+7"]));
+        // A key verifier the app's package installed stays out beside it.
+        const installed = [pkg("bridgeco", "ethrelay", "verify-sig", "verify-rly")];
+        c.add(
+            "ethrelay: all three, beside its package's verify service and a key verifier",
+            numbers(allowedVerifiers("ethrelay", "bridgeco", installed, owners({ "verify-sig": "bridgeco", "verify-rly": "bridgeco" }), all)),
+            numbers(["ethrelay", "ethrelay+255", "verify-rly"]),
+        );
+        expect(c.got).toEqual(c.want);
+    });
+    it("NOT WHERE THE CHAIN DOES NOT SAY ALL THREE: no such account (though a flagged code row of its number is there), no code row, a flagged row without code, code that is not flagged", async () => {
+        const c = cases();
+        for (const app of APPS) {
+            const alone = numbers([app]);
+            const listed = async (exists: boolean, code?: { codeHash?: unknown; flags?: unknown }) => byNumber(await readVerifiers(app, folder(app, exists, code).ask));
+            // No such account, though a code row of its number is flagged (`setcode.setFlags` writes a row for any number).
+            c.add(`${app}: no such account, a flagged code row of its number`, await listed(false, FLAGGED), alone);
+            // AN ACCOUNT IS WHERE `getAccount` IS AN OBJECT, as the terminal reads it: an answer that is anything else is no account.
+            for (const answer of [true, 1, "auth-sig", ["auth-sig"]]) {
+                const good = folder(app, true, FLAGGED).ask;
+                const ask = async (service: string, query: string) => (service === "accounts" && query.includes(`"${app}+255"`) ? JSON.stringify({ data: { getAccount: answer } }) : good(service, query));
+                c.add(`${app}: getAccount is ${JSON.stringify(answer)}`, byNumber(await readVerifiers(app, ask)), alone);
+            }
+            // The account, and no code row.
+            c.add(`${app}: the account, no code row`, await listed(true), alone);
+            // A flagged row without code (the zero hash), and one whose hash is no hash: short, no hex, empty, too long, no text.
+            for (const codeHash of [NO_CODE, "8F43", NO_HASH, "", `${SOME_CODE}00`, 7, null, undefined, [SOME_CODE]])
+                c.add(`${app}: flagged, codeHash ${JSON.stringify(codeHash) ?? "not said"}`, await listed(true, { codeHash, flags: ["isVerify"] }), alone);
+            // Code that is not flagged as a verify service: no flag, every other flag, what only looks like the flag, and flags that are no list of texts.
+            const others = ["isPrivileged", "allowSubjectiveMode", "allowCallbackMode"];
+            const near = [["isverify"], ["isVerify "], ["IsVerify"], ["isVerifyService"]];
+            for (const flags of [[], others, ...near, null, undefined, "isVerify", [["isVerify"]], { isVerify: true }])
+                c.add(`${app}: code, flags ${JSON.stringify(flags) ?? "not said"}`, await listed(true, { codeHash: SOME_CODE, flags }), alone);
+        }
+        expect(c.got).toEqual(c.want);
+    });
+    it("NO OTHER SUB-ACCOUNT OF AN APP IS ITS VALIDATOR: `+1` and `+254` are accounts and flagged, and are on no list", async () => {
+        const auth = { ethrelay: "auth-sig", "ethrelay+1": "auth-sig", "ethrelay+254": "auth-sig" };
+        const code = { "ethrelay+1": FLAGGED, "ethrelay+254": FLAGGED };
+        expect(numbers(await readVerifiers("ethrelay", node({ owner: {}, auth, code, pages: [] }).ask))).toEqual(numbers(["ethrelay"]));
+        const with255 = node({ owner: {}, auth: { ...auth, "ethrelay+255": "auth-sig" }, code: { ...code, "ethrelay+255": FLAGGED }, pages: [] });
+        expect(numbers(await readVerifiers("ethrelay", with255.ask))).toEqual(numbers(["ethrelay", "ethrelay+255"]));
+    });
+    it("ANOTHER APP'S VALIDATOR IS ON NO OTHER APP'S LIST (the bridge's plugin naming `ethrelay+255`): not though one owner has both apps and one package installed both; and NO SUB-ACCOUNT COMES FROM A PACKAGE'S WORD, though the package lists it and auth-delg gives it the apps' owner", async () => {
+        const owner = { ethbridge: "bridgeco", ethrelay: "bridgeco", "verify-eth": "bridgeco" };
+        const both = node({
+            owner,
+            auth: { "ethrelay+255": "auth-sig", "ethbridge+255": "auth-sig" },
+            code: { "ethrelay+255": FLAGGED, "ethbridge+255": FLAGGED },
+            pages: [[pkg("bridgeco", "ethbridge", "ethrelay", "verify-eth")]],
+        });
+        // (The bridge has its own, and the relay's is flagged as the bridge's is: the bridge's list has the one and not the other.)
+        expect(numbers(await readVerifiers("ethbridge", both.ask))).toEqual(numbers(["ethbridge", "ethbridge+255", "ethrelay", "verify-eth"]));
+        // ON A PACKAGE'S WORD ONLY: the package lists the sub-accounts themselves, and each is an account under
+        // auth-delg whose row names the apps' owner (all that a package's service needs).
+        const subs = ["ethrelay+255", "ethbridge+255", "ethbridge+7"];
+        const worded = node({
+            owner: { ...owner, ...Object.fromEntries(subs.map((sub) => [sub, "bridgeco"])) },
+            auth: Object.fromEntries(subs.map((sub) => [sub, "auth-delg"])),
+            code: { "ethrelay+255": FLAGGED, "ethbridge+255": { codeHash: SOME_CODE, flags: [] }, "ethbridge+7": FLAGGED },
+            pages: [[pkg("bridgeco", "ethbridge", "ethrelay", "verify-eth", ...subs)]],
+        });
+        // (The bridge's own validator is not flagged: it is not named either, for all the package and auth-delg say.)
+        expect(numbers(await readVerifiers("ethbridge", worded.ask))).toEqual(numbers(["ethbridge", "ethrelay", "verify-eth"]));
+        // And none of the three is asked about as a package's service: the two requests name the two primary accounts.
+        expect(worded.asked.slice(3, 5)).toEqual([
+            ["accounts", 'query { a0: getAccount(accountName: "ethrelay") { authService } a1: getAccount(accountName: "verify-eth") { authService } }'],
+            ["auth-delg", 'query { a0: owner(account: "ethrelay") { owner } a1: owner(account: "verify-eth") { owner } }'],
+        ]);
+        expect(numbers(packageServices("ethbridge", "bridgeco", [pkg("bridgeco", "ethbridge", "ethrelay", "verify-eth", ...subs)]))).toEqual(numbers(["ethrelay", "verify-eth"]));
+        // Nor does a sub-account count among the services a client reads the owners of: the most a client reads, and three sub-accounts beside them, is a list.
+        const most = Array.from({ length: MAX_PACKAGE_SERVICES }, (_, i) => `s${String(i).padStart(3, "0")}`);
+        const beside = ["bridge+1", "s000+255", "s001+7"];
+        const full = node({
+            owner: Object.fromEntries(["bridge", ...most, ...beside].map((name) => [name, "root"])),
+            auth: Object.fromEntries(beside.map((sub) => [sub, "auth-delg"])),
+            pages: [[pkg("root", "bridge", ...most, ...beside)]],
+        });
+        expect(numbers(await readVerifiers("bridge", full.ask))).toEqual(numbers(["bridge", ...most]));
+    });
+    it("A READ OF THE VALIDATOR THAT FAILS IS NO LIST AT ALL (never the list without it): `accounts` or `setcode` not answering, refusing, answering what is no JSON, or not reached", async () => {
+        const failures: [string, (good: string) => string | undefined][] = [
+            ["no answer", () => undefined],
+            ["a refusal", () => JSON.stringify({ errors: [{ message: "no" }] })],
+            ["a refusal beside the answer", (good) => JSON.stringify({ ...JSON.parse(good), errors: [{ message: "no" }] })],
+            ["no JSON", () => "<html>"],
+            [
+                "not reached",
+                () => {
+                    throw new Error("offline");
+                },
+            ],
+        ];
+        const c = cases();
+        for (const app of APPS)
+            for (const service of ["accounts", "setcode"])
+                for (const [what, fail] of failures) {
+                    // (Everything else is answered, and the validator is flagged: but for the one failed read the list has it.)
+                    const good = folder(app, true, FLAGGED).ask;
+                    const ask = async (to: string, query: string) => {
+                        const answer = (await good(to, query))!;
+                        return to === service && query.includes(`"${app}+255"`) ? fail(answer) : answer;
+                    };
+                    c.add(`${app}: ${service}, ${what}`, byNumber(await readVerifiers(app, ask)), "NO LIST");
+                }
+        expect(c.got).toEqual(c.want);
+    });
+    it("THE REQUESTS ABOUT THE VALIDATOR, THEIR ORDER AND THEIR COUNT: `accounts` for the account's row, then `setcode` for its code row ONLY where `accounts` said there is such an account; both after every other request; none for an app that is itself a sub-account", async () => {
+        // An app with an owner and a package: the requests that were there, then the two.
+        const world = { owner: { ethrelay: "bridgeco", "verify-rly": "bridgeco" }, pages: [[pkg("bridgeco", "ethrelay", "verify-rly")]] };
+        const there = node({ ...world, auth: { "ethrelay+255": "auth-sig" }, code: { "ethrelay+255": FLAGGED } });
+        await readVerifiers("ethrelay", there.ask);
+        expect(there.asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts", "setcode"]);
+        expect(there.asked.slice(-2)).toEqual([
+            ["accounts", 'query { getAccount(accountName: "ethrelay+255") { authService } }'],
+            ["setcode", 'query { code(account: "ethrelay+255") { codeHash flags } }'],
+        ]);
+        // No such account, though `setcode` has a flagged row with code for its number: the code row is NOT asked for.
+        const absent = node({ ...world, code: { "ethrelay+255": FLAGGED } });
+        await readVerifiers("ethrelay", absent.ask);
+        expect(absent.asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts"]);
+        // A folder's app (no owner, no package), by a readable and by a hashed name: its own row, then the two.
+        // Each names the validator by the app's own name and `+255`, never by the text of a number.
+        const c = cases();
+        for (const app of APPS) {
+            const { ask, asked } = folder(app, true, FLAGGED);
+            await readVerifiers(app, ask);
+            c.add(app, asked, [
+                ["accounts", `query { getAccount(accountName: "${app}") { authService } }`],
+                ["accounts", `query { getAccount(accountName: "${app}+255") { authService } }`],
+                ["setcode", `query { code(account: "${app}+255") { codeHash flags } }`],
+            ]);
+        }
+        expect(c.got).toEqual(c.want);
+        // AN APP THAT IS ITSELF A SUB-ACCOUNT HAS NO VALIDATOR: nothing is asked about one, and "its" 255 (its
+        // primary's, an account and flagged) is not on its list.
+        const sub = node({ owner: {}, auth: { "ethrelay+7": "auth-sig", "ethrelay+255": "auth-sig" }, code: { "ethrelay+255": FLAGGED }, pages: [] });
+        expect(numbers(await readVerifiers("ethrelay+7", sub.ask))).toEqual(numbers(["ethrelay+7"]));
+        expect(sub.asked).toEqual([["accounts", 'query { getAccount(accountName: "ethrelay+7") { authService } }']]);
+    });
+
+    describe("WHERE THE LIST MEETS WHAT A PLUGIN NAMES (the check before signing, consent.ts EVIDENCE): the list's entry and the piece's verify service are one text, `<app>+255`", () => {
+        /** A person signed in by a name their number gives back, and by one that is hashed. */
+        const USERS = ["alice", "carol-whose-name-is-long"];
+        const CLAIM = Uint8Array.of(7, 7);
+        const PROOF = Uint8Array.of(9, 9, 9);
+        /** The check, for `user` at `page`'s own page, of one action of `page` with these pieces, against the lists `verifiers` answers. */
+        const checkedAs = async (user: string, page: string, evidence: Evidence[], verifiers: NonNullable<ConsentStores["verifiers"]>) => {
+            const result = await checkHostTransaction(packTransaction([{ sender: user, ...act(page, "relay") }]), claims({ user, page, opener: page, evidence }), {
+                ...stores("none"),
+                enteredAs: async () => user,
+                verifiers,
+            });
+            return result.ok ? result.checked : result.why;
+        };
+        /** The lists as verifiers.ts reads them from a chain. */
+        const fromChain = (ask: (service: string, query: string) => Promise<string | undefined>) => (app: string) => readVerifiers(app, ask);
+        /** What was checked: the page's own transaction, with this one piece and the claim of this verify service's number. */
+        const signedFor = (validator: string, service: bigint) => expect.objectContaining({ branch: "own", evidence: [{ verifyService: validator, claim: { service, data: CLAIM }, proof: PROOF }] });
+
+        it("an app's own flagged validator, named by its own plugin, is signed for; the claim's verify service is the validator's NUMBER (the app's, and 255)", async () => {
+            const c = cases();
+            for (const user of USERS)
+                for (const app of APPS) {
+                    const validator = `${app}+255`;
+                    c.add(`${user}, ${app}`, await checkedAs(user, app, [piece(validator, CLAIM, PROOF, app)], fromChain(folder(app, true, FLAGGED).ask)), signedFor(validator, n(app) + 255n));
+                }
+            expect(c.got).toEqual(c.want);
+        });
+        it("ATTACHED BY ANOTHER APP'S PLUGIN: on the bridge's page, the relay's plugin attaches a piece for the relay's own validator, and it is signed for", async () => {
+            const chain = node({
+                owner: { ethbridge: "bridgeco", ethrelay: "bridgeco" },
+                auth: { "ethrelay+255": "auth-sig" },
+                code: { "ethrelay+255": FLAGGED },
+                pages: [[pkg("bridgeco", "ethbridge", "ethrelay")]],
+            });
+            const c = cases();
+            for (const user of USERS) c.add(user, await checkedAs(user, "ethbridge", [piece("ethrelay+255", CLAIM, PROOF, "ethrelay")], fromChain(chain.ask)), signedFor("ethrelay+255", n("ethrelay") + 255n));
+            expect(c.got).toEqual(c.want);
+        });
+        it("ANOTHER APP'S VALIDATOR IS REFUSED WHATEVER A LIST SAYS, as the broker refuses it: the page's own plugin naming the relay's, and the relay's plugin naming the page's", async () => {
+            const lists: Record<string, string[]> = { ethbridge: ["ethbridge", "ethrelay+255", "ethbridge+255"], ethrelay: ["ethrelay", "ethrelay+255", "ethbridge+255"] };
+            const listed = async (app: string) => lists[app];
+            const c = cases();
+            for (const user of USERS) {
+                c.add(`${user}: the page's own plugin names the relay's`, await checkedAs(user, "ethbridge", [piece("ethrelay+255", CLAIM, PROOF, "ethbridge")], listed), "evidence: ethrelay+255 is not a verify service of ethbridge's");
+                // (On the bridge's page: whose validator a piece may name follows who ATTACHED it, not whose page it is.)
+                c.add(`${user}: the relay's plugin names the page's`, await checkedAs(user, "ethbridge", [piece("ethbridge+255", CLAIM, PROOF, "ethrelay")], listed), "evidence: ethbridge+255 is not a verify service of ethrelay's");
+            }
+            expect(c.got).toEqual(c.want);
+        });
+        it("NO OTHER SUB-ACCOUNT AND NO OTHER SPELLING is what a piece may name, though a list has that very text: another number, a leading zero, a space, upper case, a second `+`, the text of the validator's number", async () => {
+            const not = ["ethrelay+1", "ethrelay+254", "ethrelay+0255", "ethrelay+255 ", " ethrelay+255", "Ethrelay+255", "ethrelay++255"];
+            const refused = "evidence: a verify service is not an account";
+            const c = cases();
+            for (const user of USERS) {
+                for (const name of not) c.add(`${user}, ${JSON.stringify(name)}`, await checkedAs(user, "ethrelay", [piece(name, CLAIM, PROOF, "ethrelay")], async () => ["ethrelay", name]), refused);
+                // A hashed app's validator by the text of its NUMBER: the same account, and not what a piece names.
+                const text = "#lahl5g6q6hxia+255";
+                c.add(`${user}, ${JSON.stringify(text)} (tkbznonku's)`, await checkedAs(user, "tkbznonku", [piece(text, CLAIM, PROOF, "tkbznonku")], async () => ["tkbznonku", "tkbznonku+255", text]), refused);
+            }
+            expect(c.got).toEqual(c.want);
+        });
     });
 });

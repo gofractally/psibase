@@ -43,9 +43,9 @@ namespace
       a.rawRetval      = {4};
       a.totalTime      = std::chrono::nanoseconds{5};
       a.error          = "error";
-      a.innerTraces.push_back({ConsoleTrace{"console"}});
+      a.innerTraces.emplace_back(ConsoleTrace{"console"});
       if (k > 1)
-         a.innerTraces.push_back({chain(k - 1)});
+         a.innerTraces.emplace_back(chain(k - 1));
       return a;
    }
    TransactionTrace deepTrace(unsigned k)

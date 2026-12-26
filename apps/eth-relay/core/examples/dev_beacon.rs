@@ -1,4 +1,4 @@
-//! TEST ONLY: synthetic beacon commitments around a private local EVM.
+//! TEST ONLY: synthetic beacon commitments around a block of a test chain.
 //! Never configure this known committee or network as an Ethereum mainnet anchor.
 #[allow(dead_code)]
 #[path = "make_fixture.rs"]
@@ -19,17 +19,10 @@ fn main() {
     };
     let (sk, committee) = fixture::committee(41 + (period % 128) as u8);
     let (_, next) = fixture::committee(41 + (((slot + 2) / PERIOD + 1) % 128) as u8);
+    // (Each in the form of the forks of its slots, by the network's
+    // schedule: the payload header before Gloas, the header built on after.)
     let witness = if v["bootstrap"] == true {
-        let (execution, body) = fixture::execution(&v["block"]);
-        let leaves = [(86, committee.root().unwrap())];
-        let (state, committee_branch) = fixture::merkle(86, &leaves);
-        Witness::Bootstrap(Bootstrap {
-            network,
-            header: fixture::beacon(slot, state, body),
-            committee,
-            committee_branch,
-            execution,
-        })
+        Witness::Bootstrap(fixture::bootstrap(&network, &committee, slot, &v["block"]))
     } else {
         Witness::Update(fixture::update(
             &network,

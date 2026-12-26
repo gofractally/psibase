@@ -6,6 +6,8 @@
 # All of them passed on the gate machine at f4f4d366e5 (19 Dec) before they
 # were entered here. A page whose tests need a built module finds it where the
 # build leaves it, as the entries before these do: they run after the build.
+# (Ex-ui-tests came with its package on 20 Dec: it passed by this command on
+# the machine it was written on, and needs no built module.)
 #
 # PAGE_UNIT_TESTS_PACKAGES: the `packages` folder (set by rust/CMakeLists.txt).
 
@@ -40,6 +42,7 @@ add_page_unit_tests(Chat-ui-tests          user/Chat/ui)
 add_page_unit_tests(Cli-ui-tests           user/Cli/ui)
 add_page_unit_tests(Config-ui-tests        user/Config/ui)
 add_page_unit_tests(Escrow-ui-tests        user/Escrow/ui)
+add_page_unit_tests(Ex-ui-tests            user/Ex/ui)
 add_page_unit_tests(Forum-ui-tests         user/Forum/ui)
 add_page_unit_tests(Invite-ui-tests        user/Invite/ui)
 add_page_unit_tests(Ipfs-ui-tests          user/Ipfs/ui)
@@ -55,3 +58,10 @@ add_page_unit_tests(Www-ui-tests           user/Www/ui)
 add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.test.mjs)
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
 add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)
+
+# Teams' and Activity's pages are plain files (packages/user/<App>/site: no
+# bundler, no yarn project). Their tests are node's own, in the package's
+# `tests` folder, and need no build: every file there named *.test.* (the
+# pattern is node's to read, 21 or later; an older node fails on it).
+add_page_node_tests(Teams-ui-tests    user/Teams    --test "tests/*.test.*")
+add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")

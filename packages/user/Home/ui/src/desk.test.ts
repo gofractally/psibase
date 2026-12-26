@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -155,30 +155,8 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
     });
 });
 
-describe("the account's favourite apps (the network's panel)", () => {
-    const installed = ["tokens", "ipfs", "forum"];
-    it("a new account sees every installed app, until it edits the list", () => {
-        const desk: Desk = { open: [], routes: {} };
-        expect(favouritesOf(desk, installed)).toEqual(installed);
-        expect(installed.every((app) => isFavourite(desk, app))).toBe(true);
-    });
-    it("the first star taken away writes the list down as it was shown, less that one; a star given joins the end", () => {
-        const desk: Desk = { open: [], routes: {} };
-        toggleFavourite(desk, "ipfs", installed);
-        expect(desk.favs).toEqual(["tokens", "forum"]);
-        expect(isFavourite(desk, "ipfs")).toBe(false);
-        toggleFavourite(desk, "ipfs", installed);
-        expect(favouritesOf(desk, installed)).toEqual(["tokens", "forum", "ipfs"]);
-    });
-    it("an edited list may be empty, and stays empty; an app that is no longer installed is not shown; one that is not installed is not starred", () => {
-        const desk: Desk = { open: [], routes: {}, favs: ["gone", "forum"] };
-        expect(favouritesOf(desk, installed)).toEqual(["forum"]);
-        toggleFavourite(desk, "forum", installed);
-        toggleFavourite(desk, "gone", installed);
-        toggleFavourite(desk, "NOT AN APP", installed);
-        expect(favouritesOf(desk, installed)).toEqual([]);
-    });
-    it("is kept with the account's desk, and what is read back is held to app names", () => {
+describe("the stars a device kept before the account had settings", () => {
+    it("are carried with the account's desk as they were kept, held to app names (keeping the desk does not take them away)", () => {
         const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
         expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
         expect(stored.desks.bob.favs).toBeUndefined();
@@ -537,6 +515,56 @@ describe("the first thing painted after a new account arrives is the right one (
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
         expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
+    });
+});
+
+describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderWay; gofractally/psibase#3293)", () => {
+    // (The new account was on its way somewhere: its welcome waits for the dock's own first page.)
+    const waits = welcomeLater({ inviter: "", at: 0 });
+    const underWay = { inviter: "dan", at: 1, invite: "p4w8ah" };
+    it("is offered at the dock's first page", () => {
+        expect(waitingWelcomeFires(waits, { settings: false })).toBe(true);
+    });
+    it("GOES ON WAITING AT SETTINGS, which is at the dock's own address too (with a fragment): a press on Settings is not answered with the welcome", () => {
+        expect(waitingWelcomeFires(waits, { settings: true })).toBe(false);
+    });
+    it("nothing is offered where no welcome is kept", () => {
+        expect(waitingWelcomeFires(undefined, { settings: false })).toBe(false);
+    });
+    it("one under way is not offered by this: its itinerary shows its own steps", () => {
+        expect(waitingWelcomeFires(underWay, { settings: false })).toBe(false);
+    });
+    it("DOES NOT KEEP SETTINGS DOWN: one that only waits is not under way", () => {
+        expect(welcomeUnderWay(waits)).toBe(false);
+    });
+    it("one whose steps are being shown is under way", () => {
+        expect(welcomeUnderWay(underWay)).toBe(true);
+    });
+    it("no welcome is none under way", () => {
+        expect(welcomeUnderWay(undefined)).toBe(false);
+    });
+});
+
+describe("an arrival's welcome, once the invite's record has borne it out, at the place the person is by then (borneOutWelcomeDoes)", () => {
+    // (The dock's own first page, nothing kept, on the way nowhere, no app in front: each test changes one thing.)
+    const first = { kept: false, next: false, active: false, pathname: "/", settings: false };
+    it("STARTS at the dock's first page", () => {
+        expect(borneOutWelcomeDoes(first)).toBe("start");
+    });
+    it("WAITS where the account was on its way somewhere: it is taken there", () => {
+        expect(borneOutWelcomeDoes({ ...first, next: true })).toBe("wait");
+    });
+    it("WAITS AT SETTINGS: a person who opened Settings meanwhile is not shown the welcome over it (gofractally/psibase#3293)", () => {
+        expect(borneOutWelcomeDoes({ ...first, settings: true })).toBe("wait");
+    });
+    it("does nothing where the person went to an app meanwhile", () => {
+        expect(borneOutWelcomeDoes({ ...first, active: true })).toBe("nothing");
+    });
+    it("does nothing at an address that is not the dock's own", () => {
+        expect(borneOutWelcomeDoes({ ...first, pathname: "/@forum/c/dev" })).toBe("nothing");
+    });
+    it("does not take the place of a welcome that is kept already", () => {
+        expect(borneOutWelcomeDoes({ ...first, kept: true })).toBe("nothing");
     });
 });
 

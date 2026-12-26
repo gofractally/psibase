@@ -10,12 +10,22 @@
 //   5. a reload on a section returns to that section; an address of a section that does not exist shows General;
 //   6. narrow: the section's row back shows the list; the browser's Back does the same; Back again leaves Settings.
 //      Wide: Back leaves Settings;
-//   7. IN A ROLE (a shared account the walk makes on the chain, with the person a member): "Settings" is that role's
-//      own page, the person's sections are not there, and what is set there is kept apart from the person's own.
+//   7a. the person ACCEPTS AN INVITATION to a shared account. The walk makes the account on the chain in step 1: an
+//      account of the walk's own makes it (auth-multi::newAccount), is its one member and invites the person. Nobody
+//      is made a member by somebody else (MultiAuth service/src/lib.rs), so the person accepts as a person does: the
+//      account menu's "＋ New shared account", the invitation there, ONE press of "Accept": one transaction, no
+//      passkey prompt (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs);
+//   7b. IN THAT ROLE: "Settings" is that role's own page, the person's sections are not there, and what is set there
+//      is kept apart from the person's own. (The page the invitation was accepted on is in front when the role is
+//      entered: Home loads it afresh as the role, and the walk opens the menu once it is drawn again, `behindAgain`.)
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
 // thing is drawn: one that is not in the window, or that something is drawn over, or (narrow) that is smaller than
 // 44 by 44, is a RED. WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): NOT Safari.
+//
+// A CHAIN MADE FOR TESTING: the walk makes an account of its own with no key (`psibase create -i`: the chain has
+// auth-any) and sends as it and as the first producer through the node's own socket, unsigned. A node in production
+// mode has neither, and this walk's first step ends there.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory: its socket and psi-token> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
@@ -23,6 +33,8 @@
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node, where no name
 //   server is asked; Chromium is launched knowing the chain's names as this machine and no other name at all]
 //       node settings.mjs <https-port>
+// With that proxy brought up for the run, and stopped after it (./with-proxy.mjs, which sets WALK_PROXY in WebKit):
+//       node with-proxy.mjs settings.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -31,6 +43,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+import { isHashed, kindOf } from "../../../Tokens/ui/e2e/names.mjs";
+import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 import { chainTool } from "./chain-tool.mjs";
 
 const port = process.argv[2];
@@ -61,7 +75,16 @@ const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // (Free names: four characters or more, with a digit.)
 const NAME = `s${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
-const TEAM = `tm${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+// (THE SHARED ACCOUNT IS MADE BY ITS SERVICE, auth-multi::newAccount: the accounts service takes from a service only a
+// name of eight characters or more whose number reads back as the name, and about half the names of this shape are
+// stored hashed instead (Tokens ui/e2e/names.mjs). Drawn until one is of the readable kind.)
+const TEAM = (() => {
+    for (let i = 0; i < 10000; i++) {
+        const name = `tm${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+        if (!isHashed(name)) return name;
+    }
+    throw new Error("no readable name was found under tm in 10000 tries");
+})();
 const MATE = `mt${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
 const { P, fuel } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
@@ -226,6 +249,24 @@ const menuSettings = async () => {
     await press(page, '#panel-me [data-do="me-settings"]', "the account's menu");
     await until("Settings on the stage", async () => (await shown()).up);
 };
+/**
+ * AFTER A ROLE SWITCH THE PAGE BEHIND IS DRAWN AGAIN BEFORE THE WALK GOES ON. When the account in use changes, Home
+ * takes the page of the app in front down and loads it afresh as that account, a moment later (once its frame knows
+ * the role). The walk waits for that, as somebody does who sees the page go and come back: it does not open the menu
+ * into the gap. (2026-12-20, WebKit, 3 runs of 8: "Settings" pressed in the gap was up for an instant, and the page
+ * behind came back in front of it. That is Home's and is reported apart; this walk is of Settings in a role.)
+ * `app`: what was in front before the switch; none: no page is loaded afresh, and nothing is waited for.
+ */
+const behindAgain = async (app, as) => {
+    if (!app) return "";
+    await until(`${app}'s page, in front when the role was entered, drawn again as ${as} (Home loads it afresh after a role switch; the menu is not opened before)`, async () => {
+        const home = await page.evaluate(() => ({ active: window.__home?.active ?? null, frames: window.__home?.frames ?? [] }));
+        if (home.active !== app || !home.frames.includes(app)) return false;
+        const frame = page.frames().find((f) => hostOf(f) === `${app}.${root}`);
+        return !!frame && (await frame.evaluate(() => document.readyState === "complete" && document.body.getClientRects().length > 0));
+    });
+    return `${app}'s page was in front and was drawn again as ${as} before the menu was opened; `;
+};
 const toSection = async (id) => {
     await press(page, `#settings [data-settings-go="${id}"]`, "the list of sections");
     return until(`the section ${id}`, async () => {
@@ -279,18 +320,15 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
     page = home;
     if (invite !== home) await invite.close().catch(() => {});
     opened = undefined;
-    // THE SHARED ACCOUNT of step 7, made now on the chain (its own socket lets a walk act as an account of the walk's):
-    // the person and one other are its members. Nothing of it is pressed here.
+    // THE SHARED ACCOUNT of steps 7a and 7b, made now on the chain (its own socket lets a walk act as an account of the
+    // walk's): MATE, an account of the walk's own, makes it and is its one member, and the person is INVITED. They are
+    // no member until they accept, which only they can do: step 7a. Nothing of it is pressed here.
+    // (Fuel: MATE pays for what it sends; the shared account is given it as it was before.)
     P(["create", "-i", MATE]);
-    P(["create", "-i", TEAM]);
+    fuel(MATE);
+    P(["push", "-"], JSON.stringify([{ sender: MATE, service: "auth-multi", method: "newAccount", data: { name: TEAM, needed: 1, control: 1, invited: [{ person: NAME, level: 3 }] } }]));
     fuel(TEAM);
-    const member = (account) => ({ account, key: null, level: 3, label: "" });
-    P(["push", "-"], JSON.stringify([
-        { sender: TEAM, service: "auth-multi", method: "setRecord", data: { account: TEAM, members: [member(NAME), member(MATE)], needed: 1, control: 1, public: false, lifetime: 604800 } },
-        { sender: TEAM, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
-    ]));
-    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: TEAM } }]));
-    return `in Home as ${NAME}; the shared account ${TEAM} is on the chain`;
+    return `in Home: ${kindOf(NAME)}; ${MATE} made the shared account ${TEAM} on the chain and invited ${NAME}`;
 });
 
 // ------------------------------------------------------------------ 2: from the menu
@@ -335,11 +373,11 @@ await step("3. each section by the list's own row: General, Apps, Published keys
         return { looks: r?.querySelectorAll('#me-appearance [role="radio"]').length ?? 0, favourites: text('[data-do="net-all"]'), ways: text("#me-ways"), forget: text('[data-do="forget-places"]'), kept: text("#me-kept"), install: text("#pwa-install, #pwa-reload, .pwa-steps, [data-pwa]") };
     });
     check(general.looks === 3, `Appearance has ${general.looks} choices`);
-    check(general.favourites.startsWith("Favourite apps"), `no "Favourite apps" row ("${general.favourites}")`);
+    check(general.favourites === "", `General still has a row for favourite apps ("${general.favourites}")`);
     check(general.ways.startsWith("Ways to use"), `no "Ways to use the network" row ("${general.ways}")`);
     check(general.forget.startsWith("Forget where each app was"), `no "Forget where each app was" row ("${general.forget}")`);
     check(general.kept.startsWith("Kept "), `where the settings are kept is not said ("${general.kept}")`);
-    out.push(`General: appearance, favourite apps, ways to use the network, forget, "${general.kept}"${general.install ? `, "${general.install.slice(0, 40)}"` : ""}`);
+    out.push(`General: appearance, ways to use the network, forget, "${general.kept}"${general.install ? `, "${general.install.slice(0, 40)}"` : ""}`);
     await backToList();
     const a = await toSection("apps");
     check(a.title === "Apps", `Apps is titled "${a.title}"`);
@@ -461,11 +499,25 @@ await step(NARROW ? "6. narrow: the list, a section, the row back; the browser's
     return `left to ${out.hash}`;
 });
 
-// ------------------------------------------------------------------ 7: in a role
-await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the person's sections are not there, and Light set there leaves the person's Dark as it was`, async () => {
+// ------------------------------------------------------------------ 7a: the invitation, accepted as a person does
+await step(`7a. ${NAME} was invited to ${TEAM} and accepts on the page the account's menu offers, "＋ New shared account": ONE press of "Accept", one transaction, no passkey prompt`, async () => {
+    await openMe();
+    const got = await acceptInvitation({ tag, presses: 0 }, page, TEAM, { prompts: async () => soft.asked.length });
+    // (What the walks' library called a red at its presses is this walk's red; and a phone's finger, as at every press here.)
+    reds.push(...got.reds);
+    if (NARROW) for (const one of got.pressed) if (one.width < 43.5 || one.height < 43.5) red(`SMALLER THAN 44x44 at ${VIEW}: ${one.what}: "${one.label}" is ${Math.round(one.width)}x${Math.round(one.height)}`);
+    await shot("accepted");
+    return got.said;
+});
+
+// ------------------------------------------------------------------ 7b: in a role
+await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the person's sections are not there, and Light set there leaves the person's Dark as it was`, async () => {
+    // (The page the invitation was accepted on is in front. Home loads it afresh as the role: `behindAgain`.)
+    const front = (await homeState()).active;
     await openMe();
     await press(page, `#panel-me [data-role-enter="${TEAM}"]`, "the account's menu, the shared accounts");
     await until(`in the role ${TEAM}`, async () => (await homeState()).role.join() === TEAM);
+    const waited = await behindAgain(front, TEAM);
     await menuSettings();
     const s = await until("the role's settings", async () => {
         const now = await shown();
@@ -473,7 +525,7 @@ await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the p
     });
     check(s.list.length === 0 && !s.back, `in a role the person's sections are listed (${s.list.join()})`);
     check(s.title.startsWith("Settings for you in "), `the role's page is titled "${s.title}"`);
-    const person = await page.evaluate(() => document.querySelectorAll('#settings [data-do="net-all"], #settings [data-do="forget-places"], #settings #me-ways, #settings [data-key-row], #settings [data-do="reach"]').length);
+    const person = await page.evaluate(() => document.querySelectorAll('#settings [data-do="forget-places"], #settings #me-ways, #settings [data-key-row], #settings [data-do="reach"]').length);
     check(person === 0, `the role's page shows ${person} of the person's own settings`);
     check((await page.locator("#settings #role-copy").count()) === 1, 'the role\'s page has no "Copy settings from" row');
     await press(page, '#settings [data-do="look-light"]', "the role's settings, Appearance");
@@ -486,7 +538,8 @@ await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the p
     });
     check(kept[own] === "dark", `the person's own appearance is now ${kept[own]}: the role's choice was written to it`);
     check(Object.keys(kept).join() === [own, roles].join(), `the settings are kept under ${Object.keys(kept).join(", ")}`);
-    // (Out of the role, by the menu's own row; the person's settings are their own again.)
+    // (Out of the role, by the menu's own row; the person's settings are their own again. Settings is in front at
+    // this switch and no app is: Home loads no page afresh, so nothing is waited for but the person's own Settings.)
     await openMe();
     await press(page, "#panel-me #role-return", "the account's menu in a role");
     await until("out of the role", async () => (await homeState()).role.length === 0);
@@ -496,7 +549,7 @@ await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the p
     });
     if (NARROW) await toSection("general");
     await until("Dark, as the person set it", async () => (await shown()).look === "look-dark" && (await homeState()).appearance === "dark");
-    return `"${s.title}"; kept as ${JSON.stringify(kept)}; back as ${NAME}: ${back.list.join()} with Dark`;
+    return `${waited}"${s.title}"; kept as ${JSON.stringify(kept)}; back as ${NAME}: ${back.list.join()} with Dark`;
 });
 
 await finish();

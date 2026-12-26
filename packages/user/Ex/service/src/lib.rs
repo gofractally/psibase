@@ -1,0 +1,928 @@
+//! `ex`: the exchange, stage 1 (`mocks/trade/build/actions.md`). A market
+//! is one constant-product pool and one limit book on a 10-bit price grid;
+//! the orders of a price are pooled and filled in proportion.
+//!
+//! - [`math`]: the numbers, exact, with every rounding direction.
+//! - [`rules`]: the actions, over a `World` (so the query service can ask
+//!   "what would this do" of the same code).
+//! - [`chain`]: the world on the chain: the tables below, the token
+//!   service asked as `ex`, the UI events.
+//!
+//! CUSTODY. `ex` keeps no balance of anybody. Every amount is in a row of
+//! the token service (`tokens-contract.md` A): a person's exchange balance
+//! in SPOT `{ex, person, 16, 0}`, a pool in POOL `{ex, ex, 18, market}`,
+//! what rests at a price in LEVEL `{ex, ex, 19, market << 32 | side << 24 |
+//! rank}`, unclaimed proceeds in PAID `{ex, ex, 22, market}`. The figures
+//! in the tables below are `ex`'s own count of those rows (I1 to I3).
+#![allow(non_snake_case)]
+
+pub mod chain;
+pub mod index;
+pub mod math;
+pub mod rules;
+#[cfg(test)]
+#[path = "../../tests/src/mod.rs"]
+mod tests;
+
+/// A resting price: `m * 2^x` quote atoms per base atom.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Price {
+    pub m: u16,
+    pub x: i8,
+}
+
+/// A price REACHED (lists 13, 14): `m * 2^x` quote atoms per base atom,
+/// with `2^31 <= m < 2^32`, so equal prices are equal bytes and prices
+/// compare by `x`, then `m`. A grid price is exact in it; a pool's `Y / X`
+/// is taken down to it (`math::px_of_pool`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Px {
+    pub m: u32,
+    pub x: i8,
+}
+
+/// Any exact price: `quote / base` quote atoms per base atom.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Ratio {
+    pub quote: u64,
+    pub base: u64,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Pair {
+    pub base: u64,
+    pub quote: u64,
+}
+
+/// `placeLimit`'s argument. `mode`: 0 spot (1, margin, is stage 2).
+/// `side`: 0 buy, 1 sell. `amount`: base atoms. `kind`: 0 standard,
+/// 1 post only (2, lend, is stage 2).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct OrderInput {
+    pub market: u32,
+    pub mode: u8,
+    pub side: u8,
+    pub amount: u64,
+    pub limit: Ratio,
+    pub kind: u8,
+}
+
+/// What a `take` did: base and quote traded (quote without the fee), the
+/// fee in the asset paid, the level legs that traded.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct TakeResult {
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub levels: u32,
+}
+
+/// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
+/// `returned` are base atoms.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct PlaceResult {
+    pub order: u64,
+    pub base: u64,
+    pub quote: u64,
+    pub fee: u64,
+    pub restsAt: Option<Price>,
+    pub rested: u64,
+    pub returned: u64,
+}
+
+/// What `cancelAll` did (rule 7b). `cancelled`: the orders it cancelled, at
+/// most 32. `more`: an order of the sender's in the market lies beyond the
+/// last one the action judged (calling again reaches it).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CancelAllResult {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
+/// What `enterPool` did.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct EnterResult {
+    pub shares: u64,
+    pub sold: Pair,
+    pub bought: Pair,
+    pub fee: u64,
+    pub paidIn: Pair,
+    pub returned: Pair,
+    pub levels: u32,
+}
+
+/// The UI events' numbers (`event-wire`) and their data: the pssz record
+/// of the fields in the order `actions.md` section 5 gives.
+pub mod ui {
+    use psibase::AccountNumber;
+
+    pub const MARKET_CREATED: u8 = 0;
+    pub const POOL_CHANGED: u8 = 1;
+    pub const LEVEL_CHANGED: u8 = 2;
+    pub const TRADED: u8 = 3;
+    pub const ORDER_CHANGED: u8 = 4;
+    /// (5 was `balanceChanged`, an account's spot balance. It is gone: a
+    /// balance is the token service's to say, and the wallet's plugin says
+    /// it live. The number is not given to another event.)
+    pub const CONFIG_CHANGED: u8 = 6;
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ConfigChanged {
+        pub maxLevels: u32,
+        /// The least take as it stands (`math::least_take`): the event says
+        /// the whole configuration, whichever figure was set.
+        pub minTake: u64,
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct MarketCreated {
+        pub market: u32,
+        pub base: u32,
+        pub quote: u32,
+        pub feePpm: u32,
+        pub shareToken: u32,
+        pub basePrecision: u8,
+        pub sidePoolOf: u32,
+        /// The quote token's precision as the market keeps it (`MarketRow.qp`):
+        /// a buy's least take is held to one whole quote token.
+        pub quotePrecision: u8,
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PoolChanged {
+        pub market: u32,
+        pub base: u64,
+        pub quote: u64,
+        pub shares: u64,
+        pub feeBase: u64,
+        pub feeQuote: u64,
+        /// The block's time, seconds: `traded.time` of the same block.
+        pub time: u32,
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LevelChanged {
+        pub market: u32,
+        pub side: u8,
+        pub m: u16,
+        pub x: i8,
+        pub generation: u32,
+        pub remaining: u64,
+        pub shares: u128,
+        pub acc: u128,
+        pub open: bool,
+        /// What the generation is still due, and how many orders it has,
+        /// as the action left them. An order ALONE in it (`n` = 1) can
+        /// collect all of `due`; one that shares it, the figure by its
+        /// shares. (Swept: 0 and 0.)
+        pub due: u64,
+        pub n: u32,
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Traded {
+        pub market: u32,
+        pub side: u8,
+        pub base: u64,
+        pub quote: u64,
+        pub fee: u64,
+        pub poolBase: u64,
+        pub levels: u32,
+        /// The price the take's final fill reached (list 13).
+        pub px: crate::Px,
+        pub time: u32,
+        /// Block number << 32 | the trade's number in its block.
+        pub seq: u64,
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OrderChanged {
+        pub account: AccountNumber,
+        pub order: u64,
+        pub market: u32,
+        pub side: u8,
+        pub m: u16,
+        pub x: i8,
+        pub generation: u32,
+        pub s: u128,
+        /// The level's `acc` when the order joined or was last paid.
+        pub acc0: u128,
+        pub kind: u8,
+        pub open: bool,
+    }
+}
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::AccountNumber;
+
+    /// The service's one row of counters and the level limit (N7).
+    #[table(name = "ConfigTable", index = 0)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ConfigRow {
+        pub next_market: u32,
+        pub next_order: u64,
+        pub max_levels: u32,
+        /// The least a take may hand over, in atoms of the token it pays
+        /// with (`math::least_take`; point 6, (b)). Rule 11b sets it.
+        pub min_take: u64,
+    }
+    impl ConfigRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// What a market IS: never written again after `createMarket`.
+    #[table(name = "MarketTable", index = 1)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct MarketRow {
+        #[primary_key]
+        pub id: u32,
+        pub base: u32,
+        pub quote: u32,
+        /// The base token's precision, read once at creation (N5).
+        pub bp: u8,
+        pub fee_ppm: u32,
+        pub share_token: u32,
+        /// The two tokens, the lower number first: the pair's key.
+        pub lo: u32,
+        pub hi: u32,
+        /// The quote token's precision, read once at creation as `bp` is: a
+        /// buy's least take is held to one whole quote token.
+        pub qp: u8,
+    }
+    impl MarketRow {
+        /// One market per pair and fee, either orientation (B6).
+        #[secondary_key(1)]
+        fn by_pair(&self) -> (u32, u32, u32) {
+            (self.lo, self.hi, self.fee_ppm)
+        }
+        /// The markets a token is in (the queries `sidePoolsOf`).
+        #[secondary_key(2)]
+        fn by_base(&self) -> (u32, u32) {
+            (self.base, self.id)
+        }
+        #[secondary_key(3)]
+        fn by_quote(&self) -> (u32, u32) {
+            (self.quote, self.id)
+        }
+    }
+
+    /// A market's figures: the pool's reserves `x`, `y`, the fee pot
+    /// `fx`, `fy` (the POOL row holds reserve plus pot: I1), the shares
+    /// outstanding `t` (I5), and what PAID holds of each token (I3).
+    #[table(name = "PoolTable", index = 2)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PoolRow {
+        #[primary_key]
+        pub id: u32,
+        pub x: u64,
+        pub y: u64,
+        pub fx: u64,
+        pub fy: u64,
+        pub t: u64,
+        /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made
+        /// and after each entry and exit. A trade does not change it; every
+        /// pool leg is priced from it (`math::buy_cost`, `sell_proceeds`).
+        pub k: u128,
+        pub unclaimed_base: u64,
+        pub unclaimed_quote: u64,
+        /// The number the market's next generation takes (list 13): one
+        /// counter a market, never used twice.
+        pub next_g: u32,
+        /// The records of this market handed to the index service `ex+2`,
+        /// which counts those it indexed: the two are equal a block later
+        /// unless a record was lost (the query `indexed`).
+        pub handed: u64,
+    }
+
+    /// A token `ex` has accepted in the token service (A9).
+    /// `share_of`: the market whose share token it is, or 0.
+    #[table(name = "TokenTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct TokenRow {
+        #[primary_key]
+        pub token: u32,
+        pub share_of: u32,
+    }
+
+    /// A price level with an OPEN generation, and that generation's
+    /// number. Removed when the generation closes or is swept (list 13:
+    /// nothing is kept per emptied level). `open` is always true.
+    #[table(name = "LevelTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LevelRow {
+        pub market: u32,
+        pub side: u8,
+        pub rank: u32,
+        pub g: u32,
+        pub open: bool,
+    }
+    impl LevelRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u8, u32) {
+            (self.market, self.side, self.rank)
+        }
+    }
+
+    /// A GENERATION of a level. `r`: what the LEVEL row holds for it
+    /// (I2). `s`: its shares. `acc`: proceeds per share, scaled by 2^64.
+    /// `due`: proceeds paid for its fills and not yet claimed (in PAID).
+    /// `n`: its orders. A closed generation is frozen (TS A5): its orders
+    /// are paid `floor(s * r0 / S)` of what it held when it closed, and
+    /// `r` falls as they are paid; what is left goes to the pool (E5).
+    #[table(name = "GenTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct GenRow {
+        pub market: u32,
+        pub side: u8,
+        pub rank: u32,
+        pub g: u32,
+        pub open: bool,
+        pub r: u64,
+        pub r0: u64,
+        pub s: u128,
+        pub acc: u128,
+        pub due: u64,
+        pub n: u32,
+    }
+    impl GenRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u8, u32, u32) {
+            (self.market, self.side, self.rank, self.g)
+        }
+    }
+
+    /// THE BOOK: the levels whose open generation has shares, in price
+    /// order. What a take walks.
+    #[table(name = "BookTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct BookRow {
+        pub market: u32,
+        pub side: u8,
+        pub rank: u32,
+    }
+    impl BookRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u8, u32) {
+            (self.market, self.side, self.rank)
+        }
+    }
+
+    /// A resting order. It rests until its owner cancels it (T0: no rule
+    /// reads the time for an order).
+    /// The trades of the block being built, counted for `traded.seq`.
+    #[table(name = "SeqTable", index = 8)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SeqRow {
+        pub block: u32,
+        pub next: u32,
+    }
+    impl SeqRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    #[table(name = "OrderTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OrderRow {
+        #[primary_key]
+        pub id: u64,
+        pub owner: AccountNumber,
+        pub market: u32,
+        /// 0 bid, 1 ask.
+        pub side: u8,
+        /// 0 standard, 1 post only.
+        pub kind: u8,
+        pub rank: u32,
+        pub g: u32,
+        pub s: u128,
+        /// The level's figure (`acc`) when the order joined or was last
+        /// paid: what it can claim is what it earned since then.
+        pub acc0: u128,
+    }
+    impl OrderRow {
+        #[secondary_key(1)]
+        fn by_owner_market(&self) -> (AccountNumber, u32, u64) {
+            (self.owner, self.market, self.id)
+        }
+        #[secondary_key(2)]
+        fn by_owner(&self) -> (AccountNumber, u64) {
+            (self.owner, self.id)
+        }
+    }
+}
+
+#[psibase::service(name = "ex", tables = "tables")]
+pub mod service {
+    use crate::chain::OnChain;
+    use crate::math;
+    use crate::rules::{self, OrderIn, R};
+    use crate::{
+        CancelAllResult, EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+    };
+    use psibase::*;
+
+    fn done<T>(r: R<T>) -> T {
+        match r {
+            Ok(v) => v,
+            Err(why) => abort_message(why),
+        }
+    }
+
+    fn pair(p: (u64, u64)) -> Pair {
+        Pair {
+            base: p.0,
+            quote: p.1,
+        }
+    }
+
+    /// What an entry did, as rules 4 and 4c answer it.
+    fn entered(o: rules::EnterOut) -> EnterResult {
+        EnterResult {
+            shares: o.shares,
+            sold: pair(o.sold),
+            bought: pair(o.bought),
+            fee: o.fee,
+            paidIn: pair(o.paid_in),
+            returned: pair(o.returned),
+            levels: o.levels,
+        }
+    }
+
+    fn ratio(r: Ratio) -> math::Ratio {
+        math::Ratio {
+            quote: r.quote,
+            base: r.base,
+        }
+    }
+
+    /// Rule 0. `ex` accepts `token` if it has not, then opens the
+    /// sender's spot row for it, empty, if it is not open. A deposit is
+    /// the sender's own transfer into that row.
+    #[action]
+    fn open(token: u32) {
+        done(rules::open(&mut OnChain::new(), token))
+    }
+
+    /// Rule 3. A new market of two listable tokens with its first
+    /// liquidity, paid from the sender's spot rows; answers its number.
+    #[action]
+    fn createMarket(base: u32, quote: u32, baseAmount: u64, quoteAmount: u64, feePpm: u32) -> u32 {
+        done(rules::create_market(
+            &mut OnChain::new(),
+            base,
+            quote,
+            baseAmount,
+            quoteAmount,
+            feePpm,
+        ))
+    }
+
+    /// Rule 4. Enters the pool with one token or both, in any proportion.
+    #[action]
+    fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
+        entered(done(rules::enter_pool(
+            &mut OnChain::new(),
+            market,
+            base,
+            quote,
+            atLeast,
+        )))
+    }
+
+    /// Rule 4b, A READ. What of the market's other token goes with
+    /// `amount` of `token` (its base or its quote) in the pool's own
+    /// proportion: the least amount with which `amount` is not in excess,
+    /// `ceil(amount * other row / token row)` on the pool's rows, fee pot
+    /// included. `enterPool` with the two, in the market's order, converts
+    /// nothing. No row is written; no transfer and no event is sent.
+    #[action]
+    fn inProportion(market: u32, token: u32, amount: u64) -> u64 {
+        done(rules::in_proportion(
+            &mut OnChain::new(),
+            market,
+            token,
+            amount,
+        ))
+    }
+
+    /// Rule 4c. Enters the pool with `amount` of `token` (the market's
+    /// base or its quote) and exactly what goes with it of the other token
+    /// in the pool's own proportion, rule 4b's figure taken by this action
+    /// itself: `ceil(amount * other row / token row)` on the pool's rows,
+    /// fee pot included. Refused `too much` where that is over `atMost`
+    /// (equal is accepted). The two amounts are entered as rule 4 enters
+    /// them, from the sender's spot rows; nothing is ever sold: `sold` and
+    /// `bought` are `{0, 0}`, `fee` and `levels` 0. `paidIn` is what left
+    /// the sender's rows, at most the two amounts (shares are whole);
+    /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
+    #[action]
+    fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
+        entered(done(rules::enter_in_proportion(
+            &mut OnChain::new(),
+            market,
+            token,
+            amount,
+            atMost,
+        )))
+    }
+
+    /// Rule 5. Sells `shares` of the pool, paid at once.
+    #[action]
+    fn exitPool(market: u32, shares: u64, atLeast: Pair) {
+        done(rules::exit_pool(
+            &mut OnChain::new(),
+            market,
+            shares,
+            (atLeast.base, atLeast.quote),
+        ));
+    }
+
+    /// Rule 6. A limit order: it takes what its limit allows, and what is
+    /// left rests at the limit rounded back onto the grid.
+    #[action]
+    fn placeLimit(order: OrderInput) -> PlaceResult {
+        let o = OrderIn {
+            market: order.market,
+            mode: order.mode,
+            side: order.side,
+            amount: order.amount,
+            limit: ratio(order.limit),
+            kind: order.kind,
+        };
+        let out = done(rules::place_limit(&mut OnChain::new(), &o));
+        PlaceResult {
+            order: out.order,
+            base: out.base,
+            quote: out.quote,
+            fee: out.fee,
+            restsAt: out.rests_at.map(|p| Price { m: p.m, x: p.x }),
+            rested: out.rested,
+            returned: out.returned,
+        }
+    }
+
+    /// Rule 7. Owner only.
+    #[action]
+    fn cancel(order: u64) {
+        done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
+    }
+
+    /// Rule 7b. The first 64 of the sender's orders of the market by id are
+    /// examined (the index owner, market, order id: 64 entries and one more,
+    /// no further), and of them at most 32 are cancelled, lowest id first.
+    /// Answers how many, and whether an order of the sender's in the market
+    /// lies beyond the last one judged. `nothing done` only when that is
+    /// false too.
+    #[action]
+    fn cancelAll(market: u32) -> CancelAllResult {
+        let out = done(rules::cancel_all(&mut OnChain::new(), market));
+        CancelAllResult {
+            cancelled: out.cancelled,
+            more: out.more,
+        }
+    }
+
+    /// Rule 8. Owner only.
+    #[action]
+    fn claim(order: u64) {
+        done(rules::cancel_or_claim(&mut OnChain::new(), order, true))
+    }
+
+    /// Rule 9. Trades `amount` of base now (side 0: buys it, 1: sells
+    /// it), not beyond `worstPrice` and over at most the level limit.
+    #[action]
+    fn take(
+        market: u32,
+        mode: u8,
+        side: u8,
+        amount: u64,
+        worstPrice: Ratio,
+        atLeast: u64,
+    ) -> TakeResult {
+        let o = done(rules::take(
+            &mut OnChain::new(),
+            market,
+            mode,
+            side,
+            amount,
+            ratio(worstPrice),
+            atLeast,
+        ));
+        TakeResult {
+            base: o.base,
+            quote: o.quote,
+            fee: o.fee,
+            levels: o.levels,
+        }
+    }
+
+    /// Rule 11. Only `ex` itself.
+    #[action]
+    fn setMaxLevels(n: u32) {
+        done(rules::set_max_levels(&mut OnChain::new(), n))
+    }
+
+    /// Rule 11b: the least take, in atoms. Only `ex` itself.
+    #[action]
+    fn setMinTake(n: u64) {
+        done(rules::set_min_take(&mut OnChain::new(), n))
+    }
+
+    /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.
+    #[action]
+    #[allow(unused_variables)]
+    fn toMargin(market: u32, token: u32, amount: u64) {
+        abort_message(rules::MARGIN)
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn toSpot(market: u32, token: u32, amount: u64) {
+        abort_message(rules::MARGIN)
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn withdrawMargin(market: u32, token: u32, amount: u64) {
+        abort_message(rules::MARGIN)
+    }
+}

@@ -9,18 +9,138 @@
 // When what a subscription delivered can no longer be trusted to be
 // complete, the subscription is ENDED with the reason (a kind and a
 // sentence), and whoever made it asks again. A plugin may ask again at once:
-// the wait before the node is asked again is kept here, for every plugin
-// together, and a subscription asked for meanwhile goes with the next
-// connection.
+// when the node is asked again is kept here, for every plugin together, and
+// a subscription asked for meanwhile goes with the next connection.
 //   - the connection dropped (the node closes one that reads too slowly
 //     with 1008): connect again, with a growing pause;
 //   - the node is at its limit of subscribers (it answers the query, then
 //     closes with 1013): the answer stands as a snapshot, the state is "not
-//     live", and the next attempt waits 30 to 60 s;
+//     live", and NO APP DATA IS ASKED AGAIN BECAUSE TIME PASSED: see below;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
+//
+// A NODE THAT HAS NO PLACE IS NOT ASKED ITS QUERIES AGAIN BECAUSE TIME
+// PASSED. It said it is full; every subscription asked once more on a timer
+// would be a poll of it. Two things happen instead.
+//
+// 1. A PROBE, on a timer (the owner, 2026-12-20: "bare probe that reads no
+//    app data"). 30 to 60 s after the node said it has no place (spread, so
+//    that those it turned away do not come back together) a BARE connection
+//    is made: it says who it is and sends the filters of the host's own
+//    listeners (the one request every connection opens with: one filter for
+//    each service the host listens to, the block event's among them; see
+//    THE HOST'S OWN LISTENERS below), and NO QUERY. Only when the node says
+//    that connection is subscribed (`EventsSubscribed`) is everything that
+//    is subscribed to asked on it, the state "live", and a listener told
+//    from which block it is heard. A probe the node has no place for
+//    (1013), or that is lost on the way, asked no query: nothing is ended,
+//    nobody is told, the state stays "not live", and the next probe is
+//    scheduled.
+//
+// 2. A PERSON'S MOMENT, on no timer. Then the node IS asked, on a new
+//    connection and with everything subscribed to at its opening, so that
+//    what the person looks at is read again (a refresh on action or
+//    navigation in place of live updates): a person is there for the answer.
+//   - AT ONCE, for what has nothing to show yet: a page connected
+//     (`moment(true)`: whoever holds this socket says so), or a query is
+//     subscribed to that the node was not asked since it said it has no
+//     place (`subscribe`). A view a person opens is not left empty.
+//   - AT A MOMENT THAT ONLY ASKS AGAIN (`moment()`: a page called, or its
+//     window came to the front) what the node was asked: not sooner than
+//     `NO_PLACE_FLOOR_MS` after the node last closed a connection that had
+//     asked. That floor is a BOUND on what such moments cause, not a wait
+//     that ends in anything: a moment inside it is dropped, and when it is
+//     over nothing happens until the next moment. (A probe's end does not
+//     move it: a probe asked no query.)
+//   - NEVER for a subscription that asks again WHAT THE NODE WAS ASKED
+//     since it said it has no place: on the connection it closed saying so
+//     (whether the query was still subscribed to at the close or had been
+//     let go of) and on every one made since. A plugin subscribes again at
+//     once when its subscription ends, answered or not; and for an app whose
+//     query the service refused, the host passes the plugin's next one on at
+//     a moment of that app (host.ts `due`: on no timer). Either is HELD for
+//     the next connection that asks. So a node that closes at once is not
+//     asked at once, round and round, and nobody's timer asks it its queries.
+//     THE LOSS: a query the node was asked in that time, that was let go of
+//     and is wanted again, gets nothing new until that next connection (a
+//     moment after the floor, a page that connects, another query, a probe
+//     the node keeps); its plugin shows what it holds.
+// One connection is under way at a time. A moment that comes while a probe
+// is under way TAKES THE PROBE'S CONNECTION OVER: what is subscribed to is
+// asked on it then (or when it opens), and from there it is a moment's
+// connection like any other. No second socket is opened at a node that is
+// short of them.
+//
+// THE TIMERS, and what each asks:
+//   - after a DROPPED connection (any close but 1013, or one that could not
+//     be made): the next one, after a pause that grows to 10 s. A connection
+//     that was lost is being made again; it is no poll of a node that said
+//     no.
+//   - after a close for HAVING NO PLACE: the probe, 30 to 60 s on, and the
+//     next after each probe that came to nothing. THIS IS THE ONE TIMER THAT
+//     ASKS A NODE THAT SAID NO, by the owner's word; what it asks is whether
+//     there is a place, and no app data.
+//   - for a connection opened ahead (`prepare`): it is closed if nothing
+//     took it within `PREPARED_MS`. It runs once and asks nothing.
+//
+// THE STATE that is told (`SocketState`):
+//   "connecting"  a connection is being made, or is made and the node has
+//                 not said yet that it is subscribed;
+//   "live"        THE NODE SAID THIS SOCKET IS SUBSCRIBED (`EventsSubscribed`,
+//                 its answer to the listeners' filters, the block's among
+//                 them, which every connection sends first): events
+//                 follow. An answer to a query does not say so: a node at
+//                 its limit answers too, and then closes. A connection on
+//                 which no query was asked (the head and the host's other
+//                 listeners alone) is live the same way: their filters are
+//                 a subscription, and a socket the node subscribed stays
+//                 subscribed for the queries asked on it later;
+//   "stale"       the connection dropped: it is made again after the pause;
+//   "not live"    the node closed it for having no place (1013). It stays
+//                 so, through every probe and every attempt a moment
+//                 makes, until the node says a connection is subscribed
+//                 ("live") or a moment's connection drops ("stale"): an
+//                 attempt is not a change of state, and nobody is told of
+//                 one ("connecting" is not said, and "not live" is not said
+//                 again for the same reason).
+//
+// THE HOST'S OWN LISTENERS (`register`) travel on the same connection: events
+// of a service that the host itself listens to, whether or not a plugin
+// subscribed to it. The reader of the node's block event is the first of
+// them, and one like any other.
+//
+// THE NODE KEEPS ONE FILTER FOR A SERVICE ON A SOCKET
+// (packages/local/XEvents/src/XEvents.cpp: a `subscribe` erases the socket's
+// filter for the service and adds the new one, lines 182-183; a `query` does
+// the same, 231-232; an `unsubscribe` removes it whoever asked, 169). So:
+//   - WHAT IS SENT FOR A SERVICE IS ONE FILTER: the bits and the kinds of
+//     every listener of it, OR-ed (`merged`). Never one listener's alone:
+//     that would end every other's.
+//   - That one filter matches more than any listener asked for (an event of
+//     one's kind with another's bit). AN EVENT IS HANDED TO A LISTENER ONLY
+//     IF ITS KIND BIT AND ITS EVENT BIT ARE BOTH THE LISTENER'S (`hand`): no
+//     listener sees another's events.
+//   - A PLUGIN'S SUBSCRIPTION to such a service is a `query`, sent with no
+//     mask and no kinds, which the node reads as every event of the service
+//     of every kind: that contains every listener's, and it IS the service's
+//     one filter while the subscription lasts. The listeners' events then
+//     arrive under the plugin's number and are handed out from there; a
+//     listener registered meanwhile needs nothing sent; and when the
+//     subscription is over the merged filter is put back in its place
+//     instead of the service being unsubscribed.
+//
+// THEY ARE EVERY CONNECTION'S FIRST REQUEST, A PROBE'S TOO: the one filter
+// of each service the host listens to, the block event's among them. A
+// filter of events is no query: it reads no app data. The node's word that
+// the connection is subscribed (`EventsSubscribed`) is its answer to that
+// request, and NOTHING IS SAID BEFORE IT: not "live", and to no listener a
+// block it is heard from (`heard`). A listener registered while a probe is
+// open has its service's filter sent on it like on any open connection:
+// that is no query either, no timer caused it, and it is told a block with
+// the next connection.
+import { fullWaitMs } from "../node-full";
 import { failure } from "./failure";
-import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
+import { BLOCK_EVENT_BIT, type Codec, KIND_UI, eventOf } from "./codec";
 
 export type SocketState =
     | { status: "connecting" }
@@ -49,7 +169,41 @@ export type EventSocketDeps = {
     /** The user's token as it is now; none: the socket reads as nobody. */
     token(): string | undefined;
     setTimeout: (run: () => void, ms: number) => unknown;
+    /** The host's clock, in ms. Read at a moment, to hold the floor (`NO_PLACE_FLOOR_MS`); nothing is scheduled by it. */
+    now(): number;
+    /** In [0, 1): spreads the probes of a node that has no place over 30 to 60 s (../node-full.ts). None: `Math.random`. */
     random?: () => number;
+};
+
+/**
+ * A LISTENER OF THE HOST'S OWN (`register`): the events of ONE service that are of one of `kinds` and one of
+ * `bits`. (For a GUEST none is to be registered: a node that asks who is asking tells a guest of blocks only. It
+ * closes the socket of a guest that asks for another service's events, and narrows a filter for `transact` to the
+ * block event: packages/local/XEvents/src/XEvents.cpp `mayRead`.)
+ */
+export type Listener = {
+    service: string;
+    /** Which of the service's events: the event bit of each (psibase/UiEvent.hpp, the low 56 bits of an event's type), OR-ed. */
+    bits: bigint;
+    /** Of which kinds: the bit of each (codec.ts `KIND_UI`, `KIND_HISTORY`), OR-ed. */
+    kinds: number;
+    /**
+     * One event of `block` whose kind bit and whose event bit are both among those, as its bytes. No other event
+     * is handed here. THE SAME EVENT MAY BE HANDED TWICE: when the service's one filter changes hands within a
+     * block (a plugin's subscription takes its place, or ends), the node gives the filter that is new under its
+     * number what was already sent of the block being delivered (rust/node/psinode-native/src/ui_events.rs
+     * `replay_open`). A listener takes an event it has had without harm.
+     */
+    event(block: number, body: Uint8Array): void;
+    /**
+     * WHETHER ITS EVENTS ARE HEARD. A block: its filter is in effect on this connection, and its events of every
+     * block AFTER that one follow; what there was at or before it, since it was last heard, was not heard.
+     * `undefined`: not heard now (the connection is gone, or the node stopped sending for its service), until a
+     * block is said again. A block is said to a listener that was registered BEFORE a connection's first request
+     * (the node's first answer on a connection is the answer to that request); one registered on an open
+     * connection is sent its events from then on and is told no block before the next connection.
+     */
+    heard?(block: number | undefined): void;
 };
 
 export type EventSocketHandlers = {
@@ -60,17 +214,29 @@ export type EventSocketHandlers = {
     events(sub: number, block: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
-    /** The node's reset notice (the chain switched forks), told once, before the subscriptions are ended for it. */
-    reset?(): void;
+    /** The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it. */
+    reset?(block: number): void;
 };
 
 /** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
 export type QueryDoor = { target: string; contentType: string };
 type Wanted = { service: string; query: string | Uint8Array; door?: QueryDoor; sent: boolean };
+/** Whether two subscriptions ask the node the same thing: the same door, and the same text or the same bytes. */
+const sameQuery = (a: Wanted, b: Wanted): boolean => {
+    if (a.door?.target !== b.door?.target || a.door?.contentType !== b.door?.contentType) return false;
+    const [x, y] = [a.query, b.query];
+    if (typeof x === "string" || typeof y === "string") return x === y;
+    return x.length === y.length && x.every((byte, i) => byte === y[i]);
+};
 
-const BLOCK_SUB = 0;
 /** How long a connection opened ahead (`prepare`) is kept for a subscription that has not come. */
 export const PREPARED_MS = 10_000;
+/**
+ * The least time between the node's close of a connection that had asked, for having no place (1013), and a
+ * connection that a person's moment makes only to ask the same again (`moment`). A bound, not a timer: nothing is
+ * scheduled for it, and nothing happens when it is over.
+ */
+export const NO_PLACE_FLOOR_MS = 30_000;
 const TRANSACT = "transact";
 
 export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers) => {
@@ -82,6 +248,88 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     let failures = 0;
     let stopped = false;
     let started = false;
+    /**
+     * THE NODE'S LAST WORD WAS THAT IT HAS NO PLACE (1013): when it said so to a connection that had asked, by the
+     * host's clock, and the reason that was told. Set from that close until a connection is subscribed or a
+     * moment's connection drops; while it is set the state is "not live", and a connection is made by the probe's
+     * timer (bare), at a moment (`moment`) or for a query the node was not asked in that time (`subscribe`).
+     */
+    let noPlace: { at: number; reason: string } | undefined;
+    /**
+     * THE CONNECTION UNDER WAY IS A PROBE: bare. Who this is and the listeners' filters (the request every connection
+     * opens with, the block's among them; and a service's filter again if a listener of it is registered meanwhile)
+     * are all that is sent on it, and NO QUERY, until the node says it is subscribed (then everything wanted is
+     * asked, and it is a connection like any other) or a moment takes it over (`takeOver`). While it is set no
+     * query is sent on the connection. Set for each connection as it is made (`connect`), and read only while
+     * there is one.
+     */
+    let probing = false;
+    /** Counts the probes scheduled: a timer that is not the last one scheduled does nothing. */
+    let probes = 0;
+    /**
+     * WHAT THE NODE WAS ASKED AND DID NOT KEEP, by service (the last query a service): every query sent on a
+     * connection the node had not said is subscribed, and whatever a close for having no place ended (sent or not,
+     * and also on a connection it had kept till then). Emptied when the node says a connection is subscribed and
+     * when one drops: it is of the time the node has no place, and read only then (`noPlace`). A subscription that
+     * asks one of these again is HELD for the next connection that asks. It is what a plugin does at once when its
+     * subscription ends (it was answered, and the answer stands as a snapshot; or the node closed before it
+     * answered, and would again), and what the host passes on at a moment for an app whose query the service refused
+     * (host.ts `due`: let go of BEFORE the node's close, so no close ended it). One for anything else has
+     * nothing to show yet, and is asked at once (`subscribe`).
+     */
+    const asked = new Map<string, Wanted>();
+    /**
+     * The listeners, in the order they were registered. `awaited`: it was in this connection's first request, and
+     * the node has not answered that yet. `hearing`: it was last told a block.
+     */
+    type Held = { listener: Listener; number: bigint; awaited: boolean; hearing: boolean };
+    const listeners: Held[] = [];
+    const listen = (listener: Listener) => void listeners.push({ listener, number: deps.accountNumber(listener.service), awaited: false, hearing: false });
+    // The node's block event: the chain's head moved.
+    listen({
+        service: TRANSACT,
+        bits: BLOCK_EVENT_BIT,
+        kinds: KIND_UI,
+        event: (_block, body) => {
+            const head = deps.codec.blockEvent(body, transact);
+            if (head) on.head(head.block);
+        },
+    });
+    /** THE ONE FILTER that is sent for `service`: the bits and the kinds of every listener of it, OR-ed. None: nobody listens to it. */
+    const merged = (service: string) => {
+        const of = listeners.filter((each) => each.listener.service === service);
+        if (of.length === 0) return undefined;
+        return { service: of[0].number, mask: of.reduce((all, each) => all | each.listener.bits, 0n), kinds: of.reduce((all, each) => all | each.listener.kinds, 0) };
+    };
+    /**
+     * AN EVENT IS HANDED to each listener whose service it is of, whose kinds its kind bit is among and whose bits
+     * its event bit is among: to no other. (Whose an event is and of which type is the NODE's word.)
+     */
+    const hand = (block: number, body: Uint8Array) => {
+        const event = eventOf(body);
+        if (!event) return;
+        for (const each of [...listeners])
+            if (each.number === event.service && (each.listener.kinds & event.kinds) !== 0 && (each.listener.bits & event.event) !== 0n) each.listener.event(block, body);
+    };
+    /** The listeners (of `service`; without one: all of them) are not heard now, and are told so if they were told a block. */
+    const notHeard = (service?: string) => {
+        for (const each of [...listeners]) {
+            if (service !== undefined && each.listener.service !== service) continue;
+            if (!each.hearing) continue;
+            each.hearing = false;
+            each.listener.heard?.(undefined);
+        }
+    };
+    /**
+     * The one filter of each of `services` that has a listener is sent AGAIN, in the place of what the socket has
+     * for it at the node: a plugin's subscription to it that is over. Nothing is sent for a service nobody here
+     * listens to. Whether anything was to be put back.
+     */
+    const putBack = (services: string[]) => {
+        const filters = [...new Set(services)].flatMap((service) => merged(service) ?? []);
+        if (filters.length > 0 && open) socket!.send(deps.codec.pack({ subscribe: filters }));
+        return filters.length > 0;
+    };
 
     const sendQuery = (sub: number, want: Wanted) => {
         socket!.send(
@@ -92,6 +340,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             }),
         );
         want.sent = true;
+        // (On a connection the node keeps, what is asked is followed: only what the close ends is of the record.)
+        if (!live) asked.set(want.service, want);
     };
 
     // Every subscription ends with `reason`. The list is emptied BEFORE anybody is told: whoever is told
@@ -103,19 +353,53 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         for (const sub of ending) on.ended(sub, reason);
     };
 
+    // THE NEXT PROBE of a node that has no place: one bare connection, 30 to 60 s on. Each one scheduled takes the
+    // place of the one before (the spacing counts from the node's last no), and it is made only if the node's last
+    // word is still that, and nothing is under way (a connection under way schedules the next when it ends so).
+    // (After `stop` nothing connects: `connect` sees to that.)
+    const scheduleProbe = () => {
+        const mine = ++probes;
+        deps.setTimeout(
+            () => {
+                if (mine === probes && noPlace && !socket) connect(true);
+            },
+            fullWaitMs((deps.random ?? Math.random)()),
+        );
+    };
+
     const lost = (reason: string, notLive: boolean) => {
         if (stopped) return;
+        const probe = probing;
         socket = undefined;
         open = false;
         live = false;
+        // (No listener is heard on a connection that is gone. A probe's were not told a block: it ends before the
+        // node says it is subscribed, so this tells nobody anything there.)
+        notHeard();
+        // A PROBE CAME TO NOTHING (the node has no place still, or the probe was lost on the way). It asked no query:
+        // nothing is ended, nobody is told, the floor is where it was, and the next one is scheduled.
+        if (probe) return scheduleProbe();
+        if (notLive) {
+            // THE NODE HAS NO PLACE. No app data is asked again because time passed: the next connection that asks
+            // is a moment's, or a new query's; the timer's is a bare probe (see the top). It is no failure of the
+            // connection either: it does not lengthen the pause after a drop. And a state is told when it changes:
+            // an attempt that ended as the one before tells nobody anything.
+            // (Noted BEFORE the subscriptions are ended: whoever is told may subscribe again in the same turn.)
+            const told = noPlace?.reason === reason;
+            noPlace = { at: deps.now(), reason };
+            for (const want of wanted.values()) asked.set(want.service, want);
+            endAll(reason);
+            if (!told) on.state({ status: "not live", reason });
+            scheduleProbe();
+            return;
+        }
+        // A LOST CONNECTION is made again, after a pause that grows: that is no poll of a node that said no.
+        noPlace = undefined;
+        asked.clear();
         endAll(reason);
         failures += 1;
-        const random = (deps.random ?? Math.random)();
-        const pause = notLive
-            ? 30_000 + Math.floor(random * 30_000)
-            : Math.min(10_000, 500 * 2 ** Math.min(failures, 5));
-        on.state(notLive ? { status: "not live", reason } : { status: "stale", reason });
-        deps.setTimeout(connect, pause);
+        on.state({ status: "stale", reason });
+        deps.setTimeout(connect, Math.min(10_000, 500 * 2 ** Math.min(failures, 5)));
     };
 
     const received = (data: ArrayBuffer) => {
@@ -125,34 +409,67 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         } catch {
             return; // none of the known messages
         }
-        if (!live) {
-            live = true;
-            failures = 0;
-            on.state({ status: "live" });
-        }
         switch (message.type) {
             case "subscribed":
+                // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the listeners' filters (the block's
+                // among them), which are the first thing sent on every connection (`opened`). Only now is the state
+                // "live". A socket the node has no place for is told nothing of the kind: its queries are answered
+                // (`result`, below) and it is closed with 1013, so an answer says nothing of whether events will follow.
+                if (!live) {
+                    live = true;
+                    failures = 0;
+                    noPlace = undefined;
+                    asked.clear();
+                    // (A PROBE FOUND A PLACE: what is subscribed to is asked now, as at the opening of any other.)
+                    if (probing) takeOver();
+                    on.state({ status: "live" });
+                }
+                // The FIRST of a connection answers its first request, which asked for the filters of the
+                // listeners there were then. (Every later change of what the socket receives is answered by one
+                // too: nothing is missed across those, and nothing is told.)
+                for (const each of [...listeners]) {
+                    if (!each.awaited) continue;
+                    each.awaited = false;
+                    each.hearing = true;
+                    each.listener.heard?.(message.block);
+                }
                 return;
             case "result":
                 if (wanted.has(message.sub)) on.answer(message.sub, message.block, message.status, message.body);
                 return;
-            case "events":
-                if (message.sub === BLOCK_SUB) {
-                    for (const body of message.bodies) {
-                        const head = deps.codec.blockEvent(body, transact);
-                        if (head) on.head(head.block);
-                    }
-                } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
+            case "events": {
+                // Under the node's number for what a `subscribe` asked for (0): what the listeners' filters
+                // brought. Under a plugin's number: its subscription, which is its service's one filter now, so
+                // the listeners' events of that service come under it too. UNDER WHATEVER NUMBER, each event is
+                // handed to the listeners it is for, by its type: also one still on its way under the number of
+                // a subscription that is over here (the node does not send it again under another number).
+                for (const body of message.bodies) hand(message.block, body);
+                if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
                 return;
+            }
             case "reset":
-                on.reset?.();
-                for (const sub of [...wanted.keys()]) on.ended(sub, failure("reset", "the chain switched forks"));
-                wanted.clear();
+                on.reset?.(message.block);
+                // Events were lost: a listener that is heard is heard from the block the node names on.
+                for (const each of [...listeners]) if (each.hearing) each.listener.heard?.(message.block);
+                // The node goes on with the filters of the subscriptions that end here. Where one of them took
+                // the place of the listeners' filter, that one is put back BEFORE anybody is told: whoever is
+                // told may subscribe again in the same turn, and that then takes its place in turn.
+                putBack([...wanted.values()].filter((want) => want.sent).map((want) => want.service));
+                endAll(failure("reset", "the chain switched forks"));
                 return;
-            case "gap":
-                if (wanted.delete(message.sub))
-                    on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"));
+            case "gap": {
+                const want = wanted.get(message.sub);
+                if (!want) return;
+                wanted.delete(message.sub);
+                // The node sends NOTHING for a subscription it answers so. If it took the place of the
+                // listeners' filter for its service, that one is put back; what it would have told meanwhile was
+                // not heard, and from which block on it is heard again is not said in a way that can be told
+                // from the answer to an earlier request: the listeners of that service count as not heard for
+                // the rest of this connection.
+                if (putBack([want.service])) notHeard(want.service);
+                on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"));
                 return;
+            }
         }
     };
 
@@ -167,9 +484,20 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         return true;
     };
 
-    function connect() {
+    // A MOMENT, OR THE NODE'S WORD THAT IT IS SUBSCRIBED, ENDS A PROBE'S HOLDING BACK OF THE QUERIES: the connection
+    // under way is a connection like any other from here. What is subscribed to is asked on it now, or when it
+    // opens (`opened`).
+    const takeOver = () => {
+        probing = false;
+        if (open) for (const [sub, want] of wanted) sendQuery(sub, want);
+    };
+
+    /** `probe`: a bare connection (see the top); made only where the node's last word is that it has no place. */
+    function connect(probe = false) {
         if (stopped) return;
-        on.state({ status: "connecting" });
+        // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
+        if (!noPlace) on.state({ status: "connecting" });
+        probing = probe;
         const ready = prepared;
         prepared = undefined;
         let mine: SocketLike;
@@ -183,14 +511,23 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         const opened = () => {
             if (socket !== mine) return;
             open = true;
-            // Who everything after is read as, and the node's block event.
+            // Who everything after is read as, and WHAT THE LISTENERS REGISTERED BY NOW LISTEN FOR, AS A LIST OF
+            // ONE FILTER FOR EACH SERVICE: the bits and the kinds of all its listeners OR-ed (`merged`). The node
+            // keeps one filter for a service on a socket (packages/local/XEvents/src/XEvents.cpp:182-183: a
+            // `subscribe` erases the socket's filter for the service, then adds the one it was sent), so two
+            // filters for one service, in this list or in a later message, would leave only the last and end
+            // what the other was for: the block event, with which the host knows the head, among them. Whoever
+            // listens to more REGISTERS (`register`); nothing else sends a `subscribe`.
             mine.send(
                 deps.codec.pack({
                     token: deps.token() ?? "",
-                    subscribe: [{ service: transact, mask: BLOCK_EVENT_BIT, kinds: KIND_UI }],
+                    subscribe: [...new Set(listeners.map((each) => each.listener.service))].flatMap((service) => merged(service) ?? []),
                 }),
             );
-            for (const [sub, want] of wanted) sendQuery(sub, want);
+            for (const each of listeners) each.awaited = true;
+            // (A PROBE SENDS NO QUERY: the request above, the listeners' filters, is what it opens with, and what is
+            // subscribed to is asked when the node says it is subscribed, or a moment takes it over: `takeOver`.)
+            if (!probing) for (const [sub, want] of wanted) sendQuery(sub, want);
         };
         mine.onopen = opened;
         mine.onmessage = (event) => {
@@ -229,13 +566,37 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             if (!started) {
                 started = true;
                 connect();
-            } else if (open) sendQuery(sub, want);
+            } else if (open && !probing) sendQuery(sub, want);
+            // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
+            // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
+            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
+            // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
+            else if (noPlace) {
+                const before = asked.get(service);
+                if (before && sameQuery(before, want)) return;
+                if (socket) takeOver();
+                else connect();
+            }
         },
         unsubscribe(sub: number) {
             const want = wanted.get(sub);
             if (!want) return;
             wanted.delete(sub);
-            if (open && want.sent) socket!.send(deps.codec.pack({ unsubscribe: [deps.accountNumber(want.service)] }));
+            if (!open || !want.sent) return;
+            // (A service the host itself listens to is not unsubscribed: its listeners' one filter takes the subscription's place again.)
+            if (!putBack([want.service])) socket!.send(deps.codec.pack({ unsubscribe: [deps.accountNumber(want.service)] }));
+        },
+        /**
+         * ONE MORE LISTENER OF THE HOST'S OWN. Before the connection is open: it goes with the connection's first
+         * request, in its service's one filter (`opened`). On an open connection: that service's one filter is
+         * sent again, with this listener's bits and kinds in it; unless a plugin's subscription holds the
+         * service's filter now, which is every event of the service already (and whose end puts the merged
+         * filter back).
+         */
+        register(listener: Listener) {
+            listen(listener);
+            if (!open || [...wanted.values()].some((want) => want.sent && want.service === listener.service)) return;
+            socket!.send(deps.codec.pack({ subscribe: [merged(listener.service)!] }));
         },
         /** Opens the socket for the head alone, if nothing has yet. */
         start() {
@@ -295,11 +656,33 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             } catch {
                 /* already gone */
             }
+            // (A PROBE that said the old token is let go like one that came to nothing: it asked no query, so nothing
+            // is ended, and the next one says the new token.)
+            if (probing) return lost(failure("lost", why), false);
             socket = undefined;
             open = false;
             live = false;
+            notHeard();
             endAll(failure("lost", why));
-            connect();
+            // (Whoever was told may have asked something new in the same turn, which at a node with no place connects by itself.)
+            if (!socket) connect();
+        },
+        /**
+         * A PERSON'S MOMENT, said by whoever holds this socket (host.ts). Where the node's last word was that it
+         * has no place, it is asked again NOW, with everything that is subscribed to: on a new connection, or on
+         * the probe's if one is under way; never while a connection that asks is under way. `page`: a page
+         * connected, and has nothing to show yet: at once. Otherwise
+         * (a page called its plugin, opened a live query on it, or came to the front) it would only ask again what
+         * the node was asked: not within `NO_PLACE_FLOOR_MS` of that word. Nothing is scheduled for a moment:
+         * one inside the floor is dropped. Anywhere else (never connected, connecting, live, a drop's retry waiting)
+         * a moment does nothing. (A clock that was set back does not hold the floor: the moment connects.)
+         */
+        moment(page = false) {
+            if (!noPlace || (socket && !probing)) return;
+            const since = deps.now() - noPlace.at;
+            if (!page && since >= 0 && since < NO_PLACE_FLOOR_MS) return;
+            if (socket) takeOver();
+            else connect();
         },
         stop() {
             stopped = true;

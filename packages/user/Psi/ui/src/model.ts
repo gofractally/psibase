@@ -212,9 +212,11 @@ export const DONE: Record<Ask["do"], string> = {
     bid: "Paid in.",
     bid_btc: "Paid in.",
     claim: "The bonds are yours, as tokens held at psi.",
-    redeem: "Redeemed for psi, held at psi.",
-    redeem_bonds: "Redeemed for psi, held at psi.",
-    claim_day: "The day's psi is yours, held at psi.",
+    // (What psi pays goes to the person's own balance where their Wallet lets it, or where they said yes when the
+    // Wallet asked; otherwise it is held at psi. The plugin's answer does not say which: the sentence is true of both.)
+    redeem: "Redeemed. The psi is in your balance, or held at psi if you said no.",
+    redeem_bonds: "Redeemed. The psi is in your balance, or held at psi if you said no.",
+    claim_day: "The day's psi is yours: in your balance, or held at psi if you said no.",
     pay_line: "The line was paid what it was due.",
     take_out: "Moved to your balance.",
     accept: "psi is accepted.",

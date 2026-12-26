@@ -151,8 +151,8 @@ cargo test --manifest-path packages/user/Cargo.toml \
   --target aarch64-apple-darwin -p ethrelay-core -p ethbridge-core --features ethrelay-core/bls
 node demo/ethbridge/test-ui.mjs
 cmake --build build --target psitest -j 2
-CC_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/clang \
-AR_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/llvm-ar \
+CC_wasm32_wasip1=$PWD/build/wasi-sdk-prefix/src/wasi-sdk/bin/clang \
+AR_wasm32_wasip1=$PWD/build/wasi-sdk-prefix/src/wasi-sdk/bin/llvm-ar \
 rust/target/release/cargo-psibase psibase --manifest-path packages/user/Cargo.toml \
   --psitest build/psitest -p ethbridge test
 ```

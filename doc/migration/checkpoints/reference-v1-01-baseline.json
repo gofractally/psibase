@@ -88,42 +88,42 @@
   },
   "gates": {
     "configure": {
-      "evidence": "/home/dlarimer/psibase-migration-20261121/evidence/20261121T205340Z-configure",
+      "evidence": "<home>/psibase-migration-20261121/evidence/20261121T205340Z-configure",
       "argv": [
         "cmake",
         "-S",
-        "/home/dlarimer/psibase-migration-20261121/source",
+        "<home>/psibase-migration-20261121/source",
         "-B",
-        "/home/dlarimer/psibase-migration-20261121/source/build",
+        "<home>/psibase-migration-20261121/source/build",
         "-G",
         "Unix Makefiles",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_DEBUG_WASM=OFF",
-        "-DPython_EXECUTABLE=/home/dlarimer/psibase-migration-20261121/deps/test-python/bin/python",
-        "-DPython3_EXECUTABLE=/home/dlarimer/psibase-migration-20261121/deps/test-python/bin/python",
-        "-DLIBSOFTHSM2=/home/dlarimer/psibase-migration-20261121/deps/softhsm2/root/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
+        "-DPython_EXECUTABLE=<home>/psibase-migration-20261121/deps/test-python/bin/python",
+        "-DPython3_EXECUTABLE=<home>/psibase-migration-20261121/deps/test-python/bin/python",
+        "-DLIBSOFTHSM2=<home>/psibase-migration-20261121/deps/softhsm2/root/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
         "-DCMAKE_C_COMPILER=/usr/bin/clang-20",
         "-DCMAKE_CXX_COMPILER=/usr/bin/clang++-20",
         "-DCMAKE_EXE_LINKER_FLAGS=-flto=thin",
         "-DCMAKE_SHARED_LINKER_FLAGS=-flto=thin",
         "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
         "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
-        "-DOPENSSL_ROOT_DIR=/home/dlarimer/local-deps/usr",
-        "-DOPENSSL_CRYPTO_LIBRARY=/home/dlarimer/local-deps/usr/lib/x86_64-linux-gnu/libcrypto.so",
-        "-DOPENSSL_SSL_LIBRARY=/home/dlarimer/local-deps/usr/lib/x86_64-linux-gnu/libssl.so",
-        "-DWASI_SDK_PREFIX=/home/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk",
-        "-DCMAKE_INSTALL_PREFIX=/home/dlarimer/psibase-migration-20261121/install"
+        "-DOPENSSL_ROOT_DIR=<home>/local-deps/usr",
+        "-DOPENSSL_CRYPTO_LIBRARY=<home>/local-deps/usr/lib/x86_64-linux-gnu/libcrypto.so",
+        "-DOPENSSL_SSL_LIBRARY=<home>/local-deps/usr/lib/x86_64-linux-gnu/libssl.so",
+        "-DWASI_SDK_PREFIX=<home>/psibase/build/wasi-sdk-prefix/src/wasi-sdk",
+        "-DCMAKE_INSTALL_PREFIX=<home>/psibase-migration-20261121/install"
       ],
       "elapsed_seconds": 0.7774731703102589,
       "driver_sha256": "a117a14c04d0c7f5f5691cc8f9979d66937cdcf6322ce9a88b95bd5c9ce9f33d",
       "log_sha256": "f1f139311d1685463b12e3b25f47d298082349a44d678a0680d7d776813700a9"
     },
     "build": {
-      "evidence": "/home/dlarimer/psibase-migration-20261121/evidence/20261121T205341Z-build",
+      "evidence": "<home>/psibase-migration-20261121/evidence/20261121T205341Z-build",
       "argv": [
         "cmake",
         "--build",
-        "/home/dlarimer/psibase-migration-20261121/source/build",
+        "<home>/psibase-migration-20261121/source/build",
         "--parallel",
         "12"
       ],
@@ -132,11 +132,11 @@
       "log_sha256": "92f69653a171569310e3b0337ed6d10fa65fd0a24cf575e690af0d6ac818dade"
     },
     "ctest-core": {
-      "evidence": "/home/dlarimer/psibase-migration-20261121/evidence/20261121T205838Z-ctest-core",
+      "evidence": "<home>/psibase-migration-20261121/evidence/20261121T205838Z-ctest-core",
       "argv": [
         "ctest",
         "--test-dir",
-        "/home/dlarimer/psibase-migration-20261121/source/build",
+        "<home>/psibase-migration-20261121/source/build",
         "--output-on-failure",
         "--parallel",
         "12",

@@ -2,6 +2,9 @@
 // shared account's hooks module take from it.
 import { world } from "./world";
 
+// (A field that is nobody's sign-in: the library's own source, as the network's library hands it on.)
+export { leaveField, quietField } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+
 export const account = {
     ready: Promise.resolve(null as string | null),
     on: (_event: "change", fn: (who: string | null) => void) => void (world.change = fn),

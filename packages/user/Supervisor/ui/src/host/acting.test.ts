@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { actingOf, hostKey, keysRefusal, mayBeTold, readOf, stackVerdict, failedBy, answeredNo, nodeAnswered, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
@@ -86,7 +87,7 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
         expect(legacySaid("union-vote", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
         // (An app's plugin that asks through the accounts app's plugin is answered the same.)
         expect(legacySaid("accounts", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
-        expect(legacySaid("union-vote", told, "active-app", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
+        expect(legacySaid("union-vote", told, "api", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
     });
     it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
         expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
@@ -97,12 +98,12 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
     });
     it("no role for this call: the accounts plugin answers as ever", () => {
         expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });
-        expect(legacySaid("union-vote", undefined, "active-app", "login")).toEqual({ do: "run" });
+        expect(legacySaid("union-vote", undefined, "api", "login")).toEqual({ do: "run" });
     });
     it("rather nothing than the person: a role with no account named, and whatever changes or lists the person's session", () => {
         expect(legacySaid("union-vote", { as: undefined }, "api", "get-current-user")).toMatchObject({ do: "refuse" });
-        expect(legacySaid("union-vote", told, "active-app", "login")).toMatchObject({ do: "refuse" });
-        expect(legacySaid("union-vote", told, "active-app", "connect-account")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "api", "login")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "api", "connect-account")).toMatchObject({ do: "refuse" });
         // (`admin` is the accounts plugin's own to gate: it answers only the network's privileged plugins.)
         expect(legacySaid("accounts", told, "admin", "get-connected-accounts")).toEqual({ do: "run" });
         expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });
@@ -200,5 +201,53 @@ describe("a failed level: the service said no, or the read failed (answeredNo, n
     it("THE NODE ANSWERED: any status it sent, its refusals among them; not where nothing came back or it could not be reached", () => {
         for (const status of [200, 400, 401, 403, 404, 500]) expect(nodeAnswered(status)).toBe(true);
         for (const status of [undefined, 0, 502, 503, 504]) expect(nodeAnswered(status)).toBe(false);
+    });
+});
+
+// NAMES, BY THE TREE'S SHARED RULES (gofractally/psibase#2845). An account's name may begin with a digit (a bought
+// name); a service's is held to an app's. The two kinds of name a person may be signed in under: one whose number
+// reads back as the name, and one whose number is a hash of it (#2608). A name of the longest an account's may be.
+const READABLE = "4you";
+const HASHED = "2fast4u-9";
+const LONGEST = "4bcdefghijklmnopqrstuvwx";
+const LONGEST_APP = "abcdefghijklmnopqrstuvwx";
+const isHashed = (name: string) => accountNumber(name) >= 1n << 63n;
+if (isHashed(READABLE) || !isHashed(HASHED) || LONGEST.length !== 24 || LONGEST_APP.length !== 24) throw new Error("the names these tests use are not of the kinds they say");
+
+describe("names in a role, by the tree's shared rules (#2845)", () => {
+    for (const person of [READABLE, HASHED, LONGEST])
+        it(`a person whose name begins with a digit could not act in a role ("not a role the host can read"): ${person} (${isHashed(person) ? "hashed" : "readable"}) is read as a letter-leading person is, and the app is told the role`, () => {
+            const letter = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
+            const read = actingOf(person, ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"]);
+            expect(read).toEqual({ ...letter, person });
+            expect(toldAs(read, person, carried("tokens"))).toBe("tradeunion");
+            // (And the service of a deeper rung is told the rung below it, never the person.)
+            expect(toldAs(read, person, carried("union-vote"))).toBe("larimerllc");
+        });
+    for (const account of [READABLE, HASHED, LONGEST])
+        it(`a shared account whose name begins with a digit could not be acted as: ${account} is a rung like any other, first or deeper`, () => {
+            expect(actingOf("alice", [account], ["auth-sig", "auth-multi"])).toEqual({ person: "alice", account, stack: [account], auth: ["auth-sig", "auth-multi"] });
+            const deeper = actingOf("alice", [account, "tradeunion"], ["auth-sig", "auth-multi", "union-vote"]);
+            expect(deeper?.stack).toEqual([account, "tradeunion"]);
+            // (The union's own service is told the rung below it: the digit-leading account.)
+            expect(toldAs(deeper, "alice", carried("union-vote"))).toBe(account);
+        });
+    it("what is no account's name was taken for a person or a rung: a hyphen at its end, two hyphens together; and more than 24 characters or none is neither", () => {
+        for (const not of ["larimer-", "larimer--llc", "a".repeat(25), ""]) {
+            expect(actingOf(not, ["larimerllc"], ["auth-sig", "auth-multi"]), `person ${not}`).toBeUndefined();
+            expect(actingOf("alice", [not], ["auth-sig", "auth-multi"]), `rung ${not}`).toBeUndefined();
+        }
+        // (What is not text is no rung, though its text would spell a name: a number does, now that a name may begin with a digit.)
+        expect(actingOf("alice", [7], ["auth-sig", "auth-multi"])).toBeUndefined();
+    });
+    it("an auth service is held to an app's name (its plugin is asked, its page is at its address): a hyphen at its end or two together was taken for one; a digit first, more than 24 characters or none is not one, as before", () => {
+        for (const not of ["auth-", "auth--multi", "4auth", "a".repeat(25), ""]) {
+            expect(actingOf("alice", ["larimerllc"], [not, "auth-multi"]), `the person's ${not}`).toBeUndefined();
+            expect(actingOf("alice", ["larimerllc"], ["auth-sig", not]), `the rung's ${not}`).toBeUndefined();
+        }
+        // (What is not text is no service, though its text would spell a name.)
+        expect(actingOf("alice", ["larimerllc"], ["auth-sig", null])).toBeUndefined();
+        // (A service of the longest name an app may have is one.)
+        expect(actingOf("alice", ["larimerllc"], [LONGEST_APP, LONGEST_APP])?.auth).toEqual([LONGEST_APP, LONGEST_APP]);
     });
 });

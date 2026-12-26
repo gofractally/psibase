@@ -10,7 +10,7 @@ import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hook
 const registry = (answer: () => Promise<unknown>) => {
     const live = hooksLive();
     // (Nothing of background transactions, or of who may read the record of what was sent, is asked here: the door's part for them answers nothing.)
-    live.connect({ ask: () => answer(), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) });
+    live.connect({ ask: () => answer(), intent: () => Promise.reject(new Error("nothing is pressed here")), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) });
     return live.rolesOf;
 };
 
@@ -204,5 +204,19 @@ describe("5. a list that was cut off, and the order of the rows", () => {
         expect((await roles.rolesOf("alice")).some((r) => r.more)).toBe(false);
         connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: null }]), () => "alice");
         expect((await roles.rolesOf("alice"))[0].more).toBeUndefined();
+    });
+});
+
+// A SERVICE'S NAME IS HELD TO AN APP'S, BY THE TREE'S SHARED RULE (gofractally/psibase#2845).
+describe("the service that answered working-on, by the tree's shared rule for an app's name (#2845)", () => {
+    const said = (service: unknown) => ({ service, state: "deciding", headline: "1 of 2 approved", link: "/?proposal=4" });
+    it("what is no service's name was taken for the service (a hyphen at its end, two together), and a page was sent to it: with it, a digit first, more than 24 characters, none or what is not text, it could not be asked", async () => {
+        for (const service of ["auth-", "auth--multi", "4auth", "a".repeat(25), "", null]) {
+            connectRolesSend(() => Promise.resolve(said(service)));
+            expect({ state: await roles.workingState("acme", act("a", "b")), on: await roles.workingOn("acme", act("a", "b")) }, String(service)).toEqual({ state: undefined, on: undefined });
+        }
+        const longest = "abcdefghijklmnopqrstuvwx";
+        connectRolesSend(() => Promise.resolve(said(longest)));
+        expect(await roles.workingOn("acme", act("a", "b"))).toEqual({ state: "waiting", line: "1 of 2 approved", link: { app: longest, path: "/?proposal=4" } });
     });
 });

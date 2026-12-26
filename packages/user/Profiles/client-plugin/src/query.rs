@@ -70,16 +70,20 @@ impl Root {
         self.decisions.as_ref()
     }
 
-    /// What the user decided about the asking app.
+    /// What the user decided about the asking app. `app` is the broker's
+    /// NAME for it; a yes and a no are kept under the app's key, and a
+    /// request names the app as the broker did (`crate::app_key`).
     fn decided(&self, app: &str) -> Permission {
+        let key = crate::app_key(app);
         let (state, since) = match self.decisions() {
             None => (live::state::NONE, 0),
             Some(d) => {
-                if let Some(row) = d.granted.iter().find(|row| row.app == app) {
+                if let Some(row) = d.granted.iter().find(|row| row.app == key) {
                     (live::state::GRANTED, row.since)
-                } else if let Some(row) = d.declined.iter().find(|row| row.app == app) {
+                } else if let Some(row) = d.declined.iter().find(|row| row.app == key) {
                     (live::state::DECLINED, row.since)
-                } else if let Some(row) = d.asked.iter().find(|row| row.app == app) {
+                } else if let Some(row) = d.asked.iter().find(|row| crate::app_key(&row.app) == key)
+                {
                     (live::state::ASKED, row.asked_at)
                 } else {
                     (live::state::NONE, 0)

@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 wit-bindgen-rt = { version = "0.26.0", features = ["bitflags"] }
-psibase.workspace = true
 psibase-rust-workspace-hack.workspace = true
 
 [lib]

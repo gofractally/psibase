@@ -1,4 +1,11 @@
 //! Bounded public explorer queries. Cursors are exclusive for descending history.
+//!
+//! Every answer is read from the bridge's tables, as they are at the block asked. A credited
+//! deposit's receipt, a finished request and a settled batch are HISTORY: the service keeps each
+//! 548 days (`btcbridge::HISTORY_SECONDS`) and then removes it (its clean-up). A row that was
+//! cleaned up is simply not there: not in a list, and `null` or "Unknown" where it is asked for.
+//! A batch is several rows, removed a step at a time with its own row last: while its own row is
+//! there it is answered as BEING CLEANED UP ([`being_cleaned`]).
 use btcbridge::*;
 use psibase::*;
 use serde::Serialize;
@@ -74,54 +81,32 @@ fn page<T: Serialize>(mut rows: Vec<T>, limit: usize, next: impl FnOnce(&T) -> S
     let next = if more { rows.last().map(next) } else { None };
     json!({"rows":rows,"next":next})
 }
-/// History from the node's event log: rows of one of this service's events, newest first, as
-/// `r-events` returns them: `rowid`, the event's top-level arguments, and its record argument as
-/// a nested object. A node may prune its events; this returns what the node still has.
-fn events(
-    event: &str,
-    filter: Option<(&str, String)>,
-    before: Option<u64>,
-    limit: usize,
-) -> Result<Vec<Value>, String> {
-    let mut sql = format!("SELECT ROWID, * FROM \"history.btc.{event}\"");
-    let mut filters = vec![];
-    let mut params: Vec<psio::pssz::RawString> = vec![];
-    if let Some((column, value)) = filter {
-        filters.push(format!("{column} = ?"));
-        params.push(value.as_str().into());
+/// The cursor of a page of `/explorer/retired`: `<finished>-<number>`, when the last request
+/// of the page before finished (seconds since 1970) and its number. A time of 0 is an open
+/// request's, and no cursor of this list.
+fn finished_cursor(value: &str) -> Result<(u64, u64), String> {
+    let (finished, id) = value.split_once('-').ok_or("Invalid cursor")?;
+    let finished: u64 = finished.parse().map_err(|_| "Invalid cursor")?;
+    if finished == 0 {
+        return Err("Invalid cursor".into());
     }
-    if let Some(before) = before {
-        filters.push(format!("ROWID < {before}"));
-    }
-    if !filters.is_empty() {
-        sql += " WHERE ";
-        sql += &filters.join(" AND ");
-    }
-    sql += &format!(" ORDER BY ROWID DESC LIMIT {limit}");
-    let json = psibase::services::r_events::Wrapper::call().sqlQuery(sql, params);
-    serde_json::from_slice(&json).map_err(|_| "Event history unavailable".to_string())
+    Ok((finished, id.parse().map_err(|_| "Invalid cursor")?))
 }
-/// A page of event rows, each shown as `show` makes it; the cursor is the last row's `rowid`.
-fn event_page(mut rows: Vec<Value>, limit: usize, show: impl Fn(&Value) -> Value) -> Value {
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    let next = if more {
-        rows.last().map(|row| {
-            let id = &row["rowid"];
-            id.as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| id.to_string())
-        })
+/// A finished request as `/explorer/retired` lists it: its row, with `status` as THE STATE IT
+/// FINISHED FROM (a cancelled one's `cancelled_from`: 0, 4 or 5; a paid one's 1, in a batch, the
+/// one state a request is paid from; the row's own `status` is 3 or 2), why (`reason`:
+/// "cancelled" or "paid") and when (`retired`, the row's `finished`). The row's other members
+/// are there as they are: `finished`, `cancelled_from`, and of a paid one `txid` and `paid_fee`.
+fn retired_request(r: &Withdrawal) -> Value {
+    let paid = r.status == ui::status::PAID;
+    let mut request = json!(r);
+    request["status"] = if paid {
+        json!(ui::status::IN_BATCH)
     } else {
-        None
+        json!(r.cancelled_from)
     };
-    json!({"rows":rows.iter().map(show).collect::<Vec<_>>(),"next":next})
-}
-/// A retired request as the page lists it: the request row as it was, with why and when.
-fn retired_request(row: &Value) -> Value {
-    let mut request = row["request"].clone();
-    request["reason"] = row["reason"].clone();
-    request["retired"] = row["retired"].clone();
+    request["reason"] = json!(if paid { "paid" } else { "cancelled" });
+    request["retired"] = json!(r.finished);
     request
 }
 fn revision_summary(r: &Revision) -> Value {
@@ -164,11 +149,41 @@ fn displayed_revision(batch: &Batch) -> u32 {
         batch.current_revision
     }
 }
-fn batch_summary(b: &Batch) -> Value {
-    let r = RevisionTable::read()
-        .get_index_pk()
-        .get(&(b.id, displayed_revision(b)))
-        .unwrap();
+/// The first second that is not expired at the block asked: the service's own figure
+/// (`first_kept`) of that block's time, as its clean-up takes it.
+fn kept_from() -> u64 {
+    first_kept(now())
+}
+/// WHETHER A BATCH IS BEING CLEANED UP: it is settled, and was settled before `kept_from`, the
+/// first second that is not expired. It is the clean-up's own comparison (`prune_batches`: a
+/// time settled from 1 up to that second, and not that second; an outstanding batch's is 0).
+/// NOTHING RECORDS THAT A BATCH'S CLEAN-UP BEGAN: from the second it expires any action may
+/// remove its signing links, its signatures and its revisions, its own row last, and what is
+/// left of them says nothing true of how it was signed. So from that second, whether or not a
+/// row of it has gone, it is answered as ITS OWN ROW AND `cleaning: true` ([`cleaned`]), and no
+/// figure read from the others. A batch that is not expired has every row it ever had.
+fn being_cleaned(b: &Batch, kept_from: u64) -> bool {
+    b.settled != 0 && b.settled < kept_from
+}
+/// What a read fails with, in words, if a batch that is not being cleaned up has no row for the
+/// revision it shows. That cannot be: only the clean-up removes a revision, and only of a batch
+/// that is expired at its own block's time, which is never after the time a read is answered at.
+/// The words are for the day that is broken: the read then fails saying so, not with a bare trap.
+const NO_REVISION: &str = "A batch that is not being cleaned up has no row for its revision";
+/// A batch that is being cleaned up, as the detail and the lists answer it.
+fn cleaned(b: &Batch) -> Value {
+    json!({"batch":b,"cleaning":true})
+}
+fn batch_summary(b: &Batch, kept_from: u64) -> Value {
+    if being_cleaned(b, kept_from) {
+        return cleaned(b);
+    }
+    let transaction = revision_summary(
+        &RevisionTable::read()
+            .get_index_pk()
+            .get(&(b.id, displayed_revision(b)))
+            .expect(NO_REVISION),
+    );
     let revisions: Vec<_> = (0..=b.current_revision)
         .filter_map(|n| RevisionTable::read().get_index_pk().get(&(b.id, n)))
         .map(|r| {
@@ -176,18 +191,22 @@ fn batch_summary(b: &Batch) -> Value {
             json!({"revision":r.revision,"txid":plan.txid,"ready":!r.raw.is_empty()})
         })
         .collect();
-    json!({"batch":b,"transaction":revision_summary(&r),"revisions":revisions})
+    json!({"batch":b,"transaction":transaction,"revisions":revisions})
 }
 fn batch_detail(id: u32) -> Result<Value, String> {
+    // "Unknown batch": no batch has this number, or its own row was cleaned up, its last.
     let b = BatchTable::read()
         .get_index_pk()
         .get(&id)
         .ok_or("Unknown batch")?;
+    if being_cleaned(&b, kept_from()) {
+        return Ok(cleaned(&b));
+    }
     let active_revision = displayed_revision(&b);
     let revision = RevisionTable::read()
         .get_index_pk()
         .get(&(id, active_revision))
-        .unwrap();
+        .expect(NO_REVISION);
     let plan: btcbridge_core::Plan = serde_json::from_str(&revision.plan).unwrap();
     let links: Vec<_> = SigningLinkTable::read()
         .get_index_pk()
@@ -313,19 +332,12 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                     .collect();
                 Ok(json!({"rows":rows,"next":next}))
             }
-            // A deposit's receipt is an event; `null` if this node no longer has it.
-            "/explorer/deposit" => Ok(events(
-                "depositCredited",
-                Some((
-                    "id",
-                    key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?,
-                )),
-                None,
-                1,
-            )?
-            .first()
-            .map(|row| row["deposit"].clone())
-            .unwrap_or(Value::Null)),
+            // A credited deposit's receipt: its row. `null`: never credited, or credited more than
+            // 548 days ago and cleaned up since. (Whether an output was ever credited is its
+            // `UtxoTable` row's to say, which is never removed: `/outpoint`, `/explorer/utxos`.)
+            "/explorer/deposit" => Ok(json!(DepositTable::read()
+                .get_index_pk()
+                .get(&key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?))),
             "/explorer/transaction" => {
                 let txid = q.get("txid").ok_or("Missing transaction ID")?;
                 if txid.len() != 64 || !txid.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -335,34 +347,72 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                     .get_index_pk()
                     .get(&txid.to_lowercase())))
             }
+            // Credited deposits' receipts, newest first by the height of the Bitcoin block the
+            // deposit is in (then by output id), all or one account's. The cursor is the last
+            // row's `<height>-<txid>-<output, 8 hex digits>`. A receipt that was cleaned up is
+            // not listed.
             "/explorer/deposits" => {
-                let before = after
-                    .map(|s| s.parse::<u64>())
-                    .transpose()
-                    .map_err(|_| "Invalid cursor")?;
-                let rows = events(
-                    "depositCredited",
-                    owner.map(|o| ("owner", o.to_string())),
-                    before,
-                    limit + 1,
-                )?;
-                Ok(event_page(rows, limit, |row| row["deposit"].clone()))
+                let end = after
+                    .map(|s| height_cursor(s))
+                    .transpose()?
+                    .unwrap_or((u32::MAX, "z".into()));
+                let rows = if let Some(owner) = owner {
+                    DepositTable::read()
+                        .get_index_by_owner()
+                        .range((owner, 0, String::new())..(owner, end.0, end.1))
+                        .rev()
+                        .take(limit + 1)
+                        .collect::<Vec<_>>()
+                } else {
+                    DepositTable::read()
+                        .get_index_by_height()
+                        .range(..end)
+                        .rev()
+                        .take(limit + 1)
+                        .collect::<Vec<_>>()
+                };
+                Ok(page(rows, limit, |r| cursor(r.height, &r.id)))
             }
-            // Requests that left objective state (cancelled), from the event log: newest first.
-            // A node may prune its events; this returns what the node still has.
-            // Requests that left objective state (cancelled), from the event log.
+            // THE REQUESTS THAT ARE FINISHED, paid and cancelled, THE ONE THAT FINISHED LAST
+            // FIRST (of one second, the newest number first), each as `retired_request` says:
+            // everybody's, or with `owner` one account's. A finished request that was cleaned
+            // up is not listed. Either way it is ONE RANGE OF ONE INDEX, read from its end, a
+            // page and one row more (which says whether there is a next page): no row is
+            // looked at that is not answered, and an open request, whose time is 0, is below
+            // both ranges. The cursor is the last row answered, `<finished>-<number>`: the
+            // next page is what is below it in the index, so a second's requests are neither
+            // skipped nor repeated where a page ends among them.
             "/explorer/retired" => {
-                let before = after
-                    .map(|s| s.parse::<u64>())
-                    .transpose()
-                    .map_err(|_| "Invalid cursor")?;
-                let rows = events(
-                    "withdrawalRetired",
-                    owner.map(|o| ("owner", o.to_string())),
-                    before,
-                    limit + 1,
-                )?;
-                Ok(event_page(rows, limit, retired_request))
+                let end = after
+                    .map(|s| finished_cursor(s))
+                    .transpose()?
+                    .unwrap_or((u64::MAX, u64::MAX));
+                let mut rows: Vec<Withdrawal> = match owner {
+                    // `by_owner_open` (owner, time finished, number), after the account's
+                    // open ones.
+                    Some(owner) => RequestTable::read()
+                        .get_index_by_owner_open()
+                        .range((owner, 1, 0)..(owner, end.0, end.1))
+                        .rev()
+                        .take(limit + 1)
+                        .collect(),
+                    // `by_finished` (time finished, number), after everybody's open ones.
+                    None => RequestTable::read()
+                        .get_index_by_finished()
+                        .range((1, 0)..end)
+                        .rev()
+                        .take(limit + 1)
+                        .collect(),
+                };
+                let more = rows.len() > limit;
+                rows.truncate(limit);
+                Ok(json!({
+                    "rows": rows.iter().map(retired_request).collect::<Vec<_>>(),
+                    "next": rows
+                        .last()
+                        .filter(|_| more)
+                        .map(|r| format!("{}-{}", r.finished, r.id)),
+                }))
             }
             "/explorer/withdrawals" => {
                 let end = after
@@ -391,6 +441,9 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 } else {
                     None
                 };
+                // (`batch`: null for a request in no batch, and for one whose batch's own row
+                // was cleaned up.)
+                let kept_from = kept_from();
                 let rows: Vec<_> = rows
                     .into_iter()
                     .take(limit)
@@ -399,7 +452,7 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                             BatchTable::read()
                                 .get_index_pk()
                                 .get(&w.batch)
-                                .map(|b| batch_summary(&b))
+                                .map(|b| batch_summary(&b, kept_from))
                         } else {
                             None
                         };
@@ -443,8 +496,9 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 } else {
                     None
                 };
+                let kept_from = kept_from();
                 Ok(
-                    json!({"rows":rows.iter().take(limit).map(batch_summary).collect::<Vec<_>>(),"next":next}),
+                    json!({"rows":rows.iter().take(limit).map(|b| batch_summary(b, kept_from)).collect::<Vec<_>>(),"next":next}),
                 )
             }
             "/explorer/batch" => batch_detail(

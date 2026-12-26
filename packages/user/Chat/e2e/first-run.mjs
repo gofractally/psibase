@@ -1,5 +1,5 @@
 // first-run.mjs: THE FIRST RUN OF CHAT, as brand-new accounts, in a headless Chromium through the Home dock, against
-// the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
 //   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/first-run.mjs
 //
@@ -15,13 +15,17 @@
 //   - Profiles' question ("may Chat show names and pictures?") is not raised before the first message is sent.
 //
 // Three NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-// Pictures: ~/agents/app/forum-build/chat/logs/first-run/.
+// Pictures: SHOTS, or the system's temporary folder under chat-e2e/first-run.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+// The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
+const libPath = process.env.CHAT_LIB;
+if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/first-run";
+const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "first-run");
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;

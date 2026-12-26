@@ -287,7 +287,8 @@ namespace psibase::health
       {
          std::vector<char> out;
          out.reserve(5 + records.size());
-         out.push_back(static_cast<char>(frame::backfill));
+         // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+         out.assign(1, static_cast<char>(frame::backfill));
          append(out, records.size() / recordSize, 4);
          out.insert(out.end(), records.begin(), records.end());
          return out;
@@ -314,7 +315,8 @@ namespace psibase::health
       {
          std::vector<char> out;
          out.reserve(1 + text.size());
-         out.push_back(static_cast<char>(frame::notice));
+         // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+         out.assign(1, static_cast<char>(frame::notice));
          out.insert(out.end(), text.begin(), text.end());
          return out;
       }

@@ -1,0 +1,313 @@
+/* The exchange page. The look is the confirmed mock's (mocks/trade/trade.html), rule for rule; what the React page adds is at the end. */
+:root{
+  --bg:#f4f5f7; --panel:#ffffff; --line:#e2e5ea; --line2:#eef0f3;
+  --ink:#14181f; --ink2:#566070; --ink3:#8590a0;
+  --up:#008f7a; --down:#d9412e; --up-ink:#00735f; --down-ink:#bf3220;
+  --up-soft:rgba(0,143,122,.13); --down-soft:rgba(217,65,46,.12); --pool:#7a4fd0; --pool-soft:rgba(122,79,208,.16);
+  --accent:#2f5fd0; --accent-ink:#ffffff; --field:#ffffff; --chip:#eef0f3;
+  --warn:#9a5b00; --warn-soft:#fff3d6; --shadow:0 8px 30px rgba(20,24,31,.16);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-scheme=light]){
+    --bg:#0e1116; --panel:#171b22; --line:#2a303a; --line2:#20252e;
+    --ink:#e8ebf0; --ink2:#a3acba; --ink3:#727c8b;
+    --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
+    --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
+    --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
+    --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+    color-scheme:dark;
+  }
+}
+:root[data-scheme=dark]{
+  --bg:#0e1116; --panel:#171b22; --line:#2a303a; --line2:#20252e;
+  --ink:#e8ebf0; --ink2:#a3acba; --ink3:#727c8b;
+  --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
+  --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
+  --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
+  --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0}
+.up{color:var(--up-ink)} .down{color:var(--down-ink)} .dim{color:var(--ink2)} .faint{color:var(--ink3)}
+[hidden]{display:none!important}
+
+#app{display:grid;gap:8px;padding:8px;max-width:1600px;margin:0 auto;
+  grid-template-columns:minmax(0,1fr) 290px 320px;
+  grid-template-areas:"strip strip strip" "chart book form" "account trades form" "details details details"}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0;overflow:hidden}
+.phead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;min-height:44px;
+  border-bottom:1px solid var(--line2)}
+.phead h2{margin:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+
+/* strip */
+#strip{grid-area:strip;display:flex;align-items:center;gap:6px 22px;padding:6px 12px;flex-wrap:wrap;overflow:visible;position:relative}
+#pick{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px 0 10px;border-radius:8px;background:var(--chip);
+  font-size:17px;font-weight:650}
+#pick .car{width:0;height:0;border:5px solid transparent;border-top-color:var(--ink2);margin-top:5px}
+#last{font-size:22px;font-weight:650;min-width:120px}
+.stat{display:flex;flex-direction:column;line-height:1.2}
+.stat small{font-size:11px;color:var(--ink3)}
+.stat b{font-weight:550;font-size:13px}
+#live{margin-left:auto;display:flex;align-items:center;gap:8px}
+#whynot{font-size:12px;line-height:1.25;color:var(--ink2);max-width:14em}
+#whynot::first-letter{text-transform:uppercase}
+.unread{display:flex;align-items:center;gap:8px}
+#app[data-markets="none"]{display:block}
+.first{min-height:48px;padding:0 22px;border-radius:8px;font-size:16px;font-weight:650;background:var(--accent);color:var(--accent-ink)}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--ink2)}
+.badge i{width:8px;height:8px;border-radius:50%;background:var(--up)}
+.badge.off{background:var(--warn-soft);color:var(--warn)} .badge.off i{background:var(--warn);border-radius:1px}
+.ghost{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-weight:550}
+.ghost:hover{border-color:var(--ink3)}
+.mini{min-height:44px;padding:0 10px;border-radius:8px;color:var(--accent);font-weight:550}
+.mini:hover{background:var(--chip)}
+
+#picker{position:absolute;left:12px;top:56px;z-index:20;width:min(420px,calc(100vw - 40px));background:var(--panel);
+  border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px}
+#picker .row{display:grid;grid-template-columns:1fr auto 64px;gap:10px;align-items:center;width:100%;min-height:48px;padding:0 10px;
+  border-radius:8px;text-align:left}
+#picker .row:hover,#picker .row[aria-current=true]{background:var(--chip)}
+#picker .row b{font-weight:600} #picker .row span{text-align:right}
+#picker .new{width:100%;min-height:44px;margin-top:4px;border-top:1px solid var(--line2);color:var(--accent);font-weight:550;border-radius:0 0 8px 8px}
+
+/* chart */
+#chart{grid-area:chart;display:flex;flex-direction:column;height:440px}
+.seg{display:flex;gap:2px;background:var(--chip);border-radius:8px;padding:2px}
+.seg button{min-height:44px;min-width:44px;padding:0 10px;border-radius:6px;font-size:13px;color:var(--ink2);font-weight:550}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+#chart .phead{flex-wrap:wrap;padding-top:2px;padding-bottom:2px}
+#ohlc{font-size:12px;color:var(--ink2);padding:6px 12px 0;min-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ohlc b{font-weight:550;color:var(--ink);margin-right:10px}
+#plot{flex:1;min-height:0;position:relative;touch-action:pan-y}
+#plot svg{display:block;width:100%;height:100%}
+#plot text,#poolchart text{font:11px system-ui,sans-serif;fill:var(--ink3)}
+.grid{stroke:var(--line2);stroke-width:1} .axis{stroke:var(--line);stroke-width:1}
+.cross{stroke:var(--ink3);stroke-width:1;stroke-dasharray:3 3}
+.key{white-space:nowrap}
+tr[data-mark]{cursor:pointer} tr[data-mark][aria-pressed=true]{background:var(--chip);box-shadow:inset 3px 0 0 var(--ink)}
+tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.edge{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:2 4} .markline{stroke:var(--ink)}
+#zooms[hidden],#ivals[hidden],#rtok[hidden],#punit[hidden]{display:none}
+#poolchart{height:250px;margin:6px 0 0;position:relative} #poolchart svg{display:block;width:100%;height:100%}
+.pooltools{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px 0;flex-wrap:wrap} #poolread{font-size:12px;color:var(--ink2)} #poolread b{color:var(--ink);font-weight:550;margin-right:10px} #ohlc.wrap{white-space:normal;line-height:20px}
+.key{display:inline-flex;align-items:center;gap:6px;margin-right:14px;color:var(--ink2)} .key svg{flex:none} .key b{margin:0}
+
+/* book + trades */
+#book{grid-area:book;height:440px;display:flex;flex-direction:column}
+#trades{grid-area:trades;display:flex;flex-direction:column;max-height:380px}
+.cols,.lv,.tr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;padding:0 12px;align-items:center}
+.cols{font-size:11px;color:var(--ink3);min-height:26px;border-bottom:1px solid var(--line2)}
+.cols span:nth-child(n+2),.lv span:nth-child(n+2),.tr span:nth-child(n+2){text-align:right}
+#bookrows{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.side{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.side.asks{justify-content:flex-end}
+.lv{position:relative;width:100%;min-height:22px;font-size:13px;text-align:left}
+.lv:hover{background:var(--chip)}
+.lv i{position:absolute;right:0;top:1px;bottom:1px;border-radius:2px 0 0 2px}
+.lv.ask i{background:var(--down-soft)} .lv.bid i{background:var(--up-soft)}
+.lv span{position:relative}
+.lv.mine span:first-child::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-left:6px;vertical-align:middle}
+#spread{display:flex;align-items:baseline;gap:10px;padding:6px 12px;border-top:1px solid var(--line2);border-bottom:1px solid var(--line2)}
+#spread b{font-size:16px;font-weight:650}
+#spread small{color:var(--ink3);font-size:12px;margin-left:auto}
+#traderows{overflow:auto;flex:1}
+.tr{min-height:24px;font-size:13px}
+
+/* form */
+#form{grid-area:form;align-self:start;padding-bottom:12px}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:12px 12px 0}
+.sides button{min-height:44px;border-radius:8px;font-weight:650;background:var(--chip);color:var(--ink2)}
+.sides button[aria-pressed=true].b{background:var(--up);color:#fff}
+.sides button[aria-pressed=true].s{background:var(--down);color:#fff}
+.types{display:flex;gap:4px;padding:8px 12px 0}
+.types button{min-height:44px;padding:0 14px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent}
+.types button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.fld{display:block;margin:10px 12px 0}
+/* the form with a price in it (Available, Rests at, You pay) ends above the bottom of a window 800 high under the dock's bar */
+#form>.fld{margin-top:8px}
+.fld>span{display:block;font-size:12px;color:var(--ink2);margin-bottom:4px}
+.inp{display:flex;align-items:center;border:1px solid var(--line);background:var(--field);border-radius:8px;min-height:46px;padding:0 12px}
+.inp:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.inp input{flex:1;min-width:0;border:0;outline:0;background:none;font-size:16px;text-align:right;padding:0 8px 0 0;height:44px}
+.inp em{font-style:normal;color:var(--ink3);font-size:13px}
+.pct{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 12px 0}
+.pct button{min-height:44px;border-radius:8px;background:var(--chip);color:var(--ink2);font-size:13px;font-weight:550}
+.pct button:hover{color:var(--ink)}
+.check{display:flex;align-items:center;gap:10px;margin:6px 12px 0;min-height:44px;cursor:pointer}
+.kind{display:flex;gap:8px;align-items:center;position:relative}
+.kind select{flex:1;min-width:0;min-height:46px;border-radius:8px;border:1px solid var(--line);background:var(--field);padding:0 10px;font-size:15px}
+.kind .info{flex:none;width:46px;height:46px;border-radius:8px;background:var(--chip);color:var(--ink2);font-weight:700;font-size:16px}
+#kindpop{position:absolute;right:0;bottom:52px;z-index:20;width:min(300px,calc(100vw - 48px));background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 12px;font-size:13px}
+#kindpop div{display:grid;grid-template-columns:76px 1fr;gap:8px;padding:5px 0} #kindpop b{font-weight:600}
+#lendchip{margin:8px 12px 0;min-height:24px}
+.tag.warn{background:var(--warn-soft);color:var(--warn);font-weight:600}
+.check input{width:20px;height:20px;accent-color:var(--accent);margin:0}
+.sum{margin:10px 12px 0;padding-top:10px;border-top:1px solid var(--line2);display:grid;gap:5px;font-size:13px}
+.sum div{display:flex;justify-content:space-between;gap:10px}
+.sum span{color:var(--ink2)}
+#go{display:block;width:calc(100% - 24px);margin:12px 12px 0;min-height:48px;border-radius:8px;font-size:16px;font-weight:650;color:#fff;background:var(--up)}
+#go.s{background:var(--down)} #go.n{background:var(--accent);color:var(--accent-ink)}
+#go:disabled{background:var(--chip);color:var(--ink3);cursor:not-allowed}
+#msg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
+
+/* account */
+#account{grid-area:account;display:flex;flex-direction:column;max-height:380px}
+.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{min-height:44px;padding:0 12px;white-space:nowrap;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent}
+.tabs button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.tabs .n{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:999px;background:var(--chip);font-size:12px;text-align:center}
+.tabs .n.cap{background:var(--warn-soft);color:var(--warn)}
+#acct{overflow:auto;flex:1;min-height:150px}
+table{border-collapse:collapse;width:100%}
+th{font-size:11px;font-weight:500;color:var(--ink3);text-align:right;padding:8px 10px;white-space:nowrap;position:sticky;top:0;background:var(--panel);z-index:1;border-bottom:1px solid var(--line2)}
+td{padding:2px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line2);height:48px;font-size:13px}
+th:first-child,td:first-child{text-align:left;padding-left:12px}
+td.act{padding-right:4px;width:1%}
+#acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
+td.act .mini{padding:0 7px}
+.l2{display:block;margin-top:2px} .show-n{display:none}
+#trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2);white-space:nowrap}
+.tag.long{white-space:normal;border-radius:10px;text-align:left}
+.tag.wait{background:var(--warn-soft);color:var(--warn)}
+.tag.b{background:var(--up-soft);color:var(--up-ink)} .tag.s{background:var(--down-soft);color:var(--down-ink)}
+.bar{display:inline-block;width:54px;height:6px;border-radius:3px;background:var(--chip);vertical-align:middle;margin-right:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px 12px;color:var(--ink3);min-height:150px}
+.empty svg{width:44px;height:44px;opacity:.7}
+.toolbar{display:flex;justify-content:flex-end;padding:0 4px;border-bottom:1px solid var(--line2)}
+.toolbar .more{align-self:center;margin-right:auto;padding:6px 8px;color:var(--ink2);font-size:12.5px;line-height:1.3}
+.pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
+.pool .stat b{font-size:15px}
+.pool .acts{grid-column:1/-1;display:flex;gap:8px}
+
+/* details */
+#details{grid-area:details;font-size:12px;color:var(--ink2)}
+#details summary{min-height:44px;display:flex;align-items:center;padding:0 12px;cursor:pointer;color:var(--ink3)}
+#details pre{margin:0;padding:0 12px 12px;white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace}
+
+/* dialog */
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);padding:0;width:min(400px,calc(100vw - 24px));box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(10,12,16,.5)}
+dialog h3{margin:0;padding:14px 16px;font-size:16px;border-bottom:1px solid var(--line2)}
+dialog .body{padding:4px 4px 0}
+dialog .foot{display:flex;gap:8px;justify-content:flex-end;padding:14px 16px 16px}
+dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(--line);background:var(--field);padding:0 10px;font-size:16px}
+.primary{min-height:44px;padding:0 20px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0}
+.two>*{min-width:0}
+.inp input{width:100%}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:22px;
+  font-size:13px;box-shadow:var(--shadow);z-index:50;width:max-content;max-width:calc(100vw - 24px);text-align:center}
+
+#ntabs{display:none}
+.modes{margin:12px 12px 0}.modes button{flex:1}
+.health{display:inline-flex;align-items:center;gap:8px}
+.health .hb{width:64px;height:8px;border-radius:4px;background:var(--chip);overflow:hidden;display:inline-block}
+.health .hb i{display:block;height:100%;background:var(--up)}
+.health.mid .hb i{background:var(--warn)} .health.low .hb i{background:var(--down)}
+.tag.risk{background:var(--down);color:#fff;font-weight:650}
+.posgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:14px 12px}
+.posgrid .stat b{font-size:15px}
+.poshead{display:flex;align-items:center;gap:10px;padding:10px 12px 0;flex-wrap:wrap}
+.poshead b{font-size:16px} .poshead .sp{flex:1}
+.close{min-height:44px;padding:0 18px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
+th.grp{text-align:center;border-bottom:0;padding-bottom:0}
+
+@media (max-width:1100px) and (min-width:701px){
+  #app{grid-template-columns:minmax(0,1fr) 300px;
+    grid-template-areas:"strip strip" "chart form" "book form" "trades trades" "account account" "details details"}
+  #book{height:420px}
+}
+@media (max-width:700px){
+  #app{display:block;padding:0 0 8px}
+  .panel{border-radius:0;border-left:0;border-right:0;margin-top:0}
+  #strip{gap:2px 16px;padding:6px 10px;border-top:0}
+  #last{font-size:20px;min-width:0}
+  #strip .wideonly{display:none}
+  #live{margin-left:auto}
+  #ntabs{display:flex;position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line)}
+  #ntabs button{flex:1;min-height:46px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent;font-size:13px}
+  #ntabs button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
+  #app[data-ntab=chart]>.panel:not(#strip):not(#chart):not(#details),
+  #app[data-ntab=book]>.panel:not(#strip):not(#book),
+  #app[data-ntab=trades]>.panel:not(#strip):not(#trades),
+  #app[data-ntab=order]>.panel:not(#strip):not(#form),
+  #app[data-ntab=account]>.panel:not(#strip):not(#account):not(#details){display:none}
+  #chart{height:440px}
+  #book{height:auto} #bookrows{overflow:visible} .side{overflow:visible}
+  .lv{min-height:44px;font-size:15px} .tr{min-height:32px;font-size:14px}
+  #trades,#account{max-height:none}
+  #acct{min-height:260px;max-height:560px}
+  .pool,.posgrid{grid-template-columns:1fr 1fr}
+  #picker{left:8px;top:54px}
+  td,th{padding-left:8px;padding-right:8px}
+  .hide-n{display:none} .show-n{display:block}
+  #acct td,#acct th{padding-left:5px;padding-right:5px} #acct th:first-child,#acct td:first-child{padding-left:10px}
+  td.act .mini{padding:0 6px}
+}
+
+/* ---- added to the mock's rules ---- */
+#root{min-width:0}
+.sum .note{color:var(--ink2);font-size:12px;justify-content:flex-start}
+.sum b.rest{color:var(--accent)}
+#msg:empty{min-height:18px}
+.sidetag{display:block;font-size:11px;font-weight:500;color:var(--ink3);margin-top:1px}
+#picker .row{grid-template-columns:1fr auto minmax(64px,auto)}
+#picker .row span{white-space:nowrap}
+dialog{max-height:calc(100vh - 24px);overflow:auto}
+dialog .body{padding:4px 4px 0}
+dialog .sum{margin-bottom:4px}
+dialog .sum .mini{margin:-12px -10px}
+dialog #dmsg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
+.primary:disabled{background:var(--chip);color:var(--ink3);cursor:not-allowed}
+.more{display:block;width:100%;min-height:44px;color:var(--accent);font-weight:550}
+.more:hover{background:var(--chip)}
+#hresting{margin-bottom:8px}
+.pool .acts{flex-wrap:wrap}
+td .l2 .tag{margin-right:4px}
+#strip .stat b{white-space:nowrap}
+select{color:var(--ink)}
+button:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.check input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.plotbox{position:absolute;inset:0}
+#poolchart .plotbox{position:absolute;inset:0}
+.wallet-ask{padding:10px 12px 0;font-size:13px;color:var(--ink2)}
+@media (max-width:700px){
+  dialog .foot button{flex:1}
+  .pool .acts .ghost{flex:1 1 40%}
+  #acct table{table-layout:auto}
+  td.act .mini{min-width:44px}
+}
+
+/* open orders: an order's time and what it has to collect are controls of their own */
+.mini.when{font-size:12.5px;font-weight:500;padding:4px 6px;white-space:normal;line-height:1.25;max-width:176px;text-align:right}
+.when .l2,.when-n .l2,.does .l2{font-size:11.5px;font-weight:400;color:var(--ink3);white-space:normal}
+.fld .note{color:var(--ink3);font-size:12px;margin-top:6px}
+td.does{font-size:12.5px;max-width:190px;line-height:1.25;padding-top:4px;padding-bottom:4px}
+/* (narrow: what a stop does is under the market's name, and wraps there) */
+span.does{font-size:12.5px;line-height:1.25;white-space:normal}
+.mini.when.dim{color:var(--ink3)}
+#toast a,#toast button{color:inherit;font-weight:650;margin-left:8px;min-height:0;text-decoration:underline}
+@media (max-width:700px){
+  button.mini.show-n{display:block;margin-left:auto}
+  /* an order's time, under the market's name: pressed there to change it */
+  button.mini.when-n{margin-left:-6px;padding:0 6px;font-size:12.5px;font-weight:500;white-space:normal;line-height:1.25;text-align:left}
+  button.mini.when-n.dim{color:var(--ink3)}
+  /* everything a row can do is there on a narrow page too: its controls wrap under one another */
+  #acct td.act{white-space:normal;width:auto}
+  #acct td.act .mini{display:inline-block}
+}
+/* a select is as tall as every other control in every engine (WebKit's own menu button ignores a height) */
+.kind select,dialog select{appearance:none;-webkit-appearance:none;padding-right:34px;background-repeat:no-repeat;background-position:right 12px center;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238a93a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+/* the word at the foot of the page never takes a press meant for what is under it (its link or its one button does) */
+#toast{pointer-events:none} #toast a,#toast button{pointer-events:auto}
+td.wrap{white-space:normal}

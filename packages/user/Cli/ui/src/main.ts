@@ -17,8 +17,10 @@ import { Files, type FromChooser } from "./files";
 import { cellAt, keyOf, keysOfText } from "./keys";
 import { CANDIDATES } from "./apps";
 import { type Channel, connect, rootHost, waitsForDock } from "./link";
-import { startModule, toHex } from "./module";
+import { fromHex, startModule, toHex } from "./module";
+import { ENTER, shown } from "./screen";
 import { type Cmd, type Input, startShell } from "./shell";
+import { startWakes } from "./wakes";
 
 /** Numbers for the host's questions about files, apart from the shell's own. */
 const HOST_ASK = 1 << 30;
@@ -82,16 +84,11 @@ const start = async () => {
         return { cols, rows };
     };
     fit();
-    term.write("\x1b[?25l\x1b[2;3Hstarting…");
+    // The alternate screen before anything is drawn (screen.ts `ENTER`): there a change of size wraps nothing again.
+    term.write(`${ENTER}\x1b[2;3Hstarting…`);
 
     // For a test, and for anybody who wants the screen as text: what the terminal shows now.
-    const shown = () => {
-        const lines: string[] = [];
-        const buffer = term.buffer.active;
-        for (let y = 0; y < term.rows; ++y) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
-        return lines.join("\n");
-    };
-    const hooks = { text: shown, cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
+    const hooks = { text: () => shown(term), cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
     (window as unknown as { __cli: typeof hooks }).__cli = hooks;
 
     // IN THE DOCK the supervisor is the dock's one frame, and this page reaches it through the dock (link.ts).
@@ -145,6 +142,9 @@ const start = async () => {
         for (const cmd of outcome.cmds) run(cmd);
     };
 
+    // A VIEW'S ONE TIMER (wakes.ts): set when the shell says a view asked for it, and the shell is told when it comes.
+    const wakes = startWakes((app, id) => feed({ t: "tick", app, id }));
+
     const chooser = (id: number, many: boolean) => {
         const input = document.createElement("input");
         input.type = "file";
@@ -186,6 +186,8 @@ const start = async () => {
                 reply: (id, ok, text) => feed({ t: "reply", id, ok, text }),
                 event: (name, json) => feed({ t: "event", app, name, text: json }),
                 present: (route, request) => feed({ t: "present", app, name: route, text: request }),
+                live: (id, { block, pending, followed, answer }) => feed({ t: "live", id, block, pending, followed, text: toHex(answer) }),
+                liveEnd: (id, why) => feed({ t: "live_end", id, ok: why === undefined, text: why ?? "" }),
                 ask: (id, method, json) => {
                     const mine = channels.get(app)!;
                     const args = JSON.parse(json);
@@ -211,7 +213,7 @@ const start = async () => {
                 // Which file this is: what a test compares with the file clpsi loads.
                 hooks.views[app] = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)));
                 const view = await startModule(`${app}/view`, bytes, (line) => log(`[${app}/view] ${line}`));
-                feed({ t: "loaded", app, member: shell.add(view), text: toHex(answer.schema as Uint8Array) });
+                feed({ t: "loaded", app, member: shell.add(view), contract: view.contract, text: toHex(answer.schema as Uint8Array) });
             } catch (e) {
                 feed({ t: "failed", app, text: String((e as Error)?.message ?? e) });
             }
@@ -240,6 +242,14 @@ const start = async () => {
                 return load(cmd.app);
             case "call":
                 return channels.get(cmd.app)?.call(cmd.id, cmd.method, cmd.args);
+            case "live":
+                return channels.get(cmd.app)?.live(cmd.id, fromHex(cmd.args));
+            case "live_stop":
+                return channels.get(cmd.app)?.liveStop(cmd.id);
+            case "wake":
+                return wakes.set(cmd.app, cmd.id, Number(cmd.args));
+            case "wake_stop":
+                return wakes.stop(cmd.app);
             case "choose":
                 if (asking === cmd.id) asking = undefined;
                 return chooser(cmd.id, cmd.args === "many");

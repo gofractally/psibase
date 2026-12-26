@@ -5,6 +5,12 @@ const who = new URLSearchParams(location.search).get("as") ?? (await said("/__wa
 export const account = { ready: Promise.resolve(who), current: who };
 export const ownsTab = () => window.parent === window;
 export const dockOrigin = () => `${location.protocol}//home.${location.host.split(".").slice(1).join(".")}`;
+// THE NAMES CODER is not played: it is the tree's own (packages/shared-ui/lib/account-codec.ts, the one the network's
+// library exports), which the walk serves, with what it imports, with the types taken out.
+export { accountName, accountNumber } from "/common/account-codec.ts";
+// A FIELD THAT IS NOBODY'S SIGN-IN is not played either: the library's own source (common-lib quiet-field.ts, which
+// imports nothing), served by the walk with the types taken out.
+export { leaveField, quietField } from "/common/quiet-field.ts";
 export const getSupervisor = () => ({
     functionCall: async ({ service, plugin, intf, method, params }) => {
         const reply = await said("/__walk/plugin", { service, plugin, intf, method, params, user: who });
@@ -30,4 +36,13 @@ window.__tell = (name, args, block) => {
     if (Number.isSafeInteger(block) && block > floor) floor = block;
     (heard.get(name) ?? []).forEach((fn) => fn(args, { block }));
 };
-export const clientPlugin = () => ({ on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]) });
+// Its calls (`call(method, args)`, arguments by name) are answered by the walk as the plugin would answer the one
+// who is signed in. The host holds the page's read floor for them too, so the floor goes with each.
+export const clientPlugin = () => ({
+    on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]),
+    call: async (method, args = {}) => {
+        const reply = await said("/__walk/client", { method, args, user: who, floor });
+        if (reply.error) throw new Error(reply.error);
+        return reply.value;
+    },
+});

@@ -666,6 +666,21 @@ fn a_token_change_is_logged_with_its_value() {
     assert_eq!(changes(&l), vec![(Change::Created, 1_000_000, ISSUER)]);
     let name = crate::name::TokenName::parse("gold").unwrap();
     let icon = crate::model::icon_handle(1);
+    // (Two other tokens of the issuer's, for the halves.)
+    let [one, two] = [(); 2].map(|_| {
+        l.push(
+            ISSUER,
+            &Action::Create {
+                precision: 0,
+                max_issued: 1,
+                flags: 0,
+                may_proxy: 0,
+            },
+        )
+        .unwrap()
+        .token()
+        .unwrap()
+    });
     for action in [
         Action::SetName { token: t, name },
         Action::SetIcon {
@@ -673,6 +688,30 @@ fn a_token_change_is_logged_with_its_value() {
             handle: icon,
         },
         Action::RemoveIcon { token: t },
+        // (What the issuer says the token is, twice the same: one entry.
+        // And the two tokens it stands for; none again is another.)
+        Action::Describe {
+            token: t,
+            display_name: "Gold".into(),
+            description: String::new(),
+            rim: "2026".into(),
+        },
+        Action::Describe {
+            token: t,
+            display_name: "Gold".into(),
+            description: String::new(),
+            rim: "2026".into(),
+        },
+        Action::SetHalves {
+            token: t,
+            a: one,
+            b: two,
+        },
+        Action::SetHalves {
+            token: t,
+            a: 0,
+            b: 0,
+        },
         Action::SetProxies {
             token: t,
             proxies: proxy::READ,
@@ -698,6 +737,13 @@ fn a_token_change_is_logged_with_its_value() {
             (Change::Named, name.number(), ISSUER),
             (Change::IconSet, 0, ISSUER),
             (Change::IconRemoved, 0, ISSUER),
+            (Change::Described, 0, ISSUER),
+            (
+                Change::HalvesSet,
+                u64::from(one) | u64::from(two) << 32,
+                ISSUER
+            ),
+            (Change::HalvesSet, 0, ISSUER),
             (
                 Change::Proxies,
                 u64::from(proxy::READ) | u64::from(proxy::ALL) << 8,

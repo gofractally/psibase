@@ -1,0 +1,1 @@
+query($market: Int!, $last: Int, $before: UInt64) { trades(market: $market, last: $last, before: $before) { seq side base quote time } }

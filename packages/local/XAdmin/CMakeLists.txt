@@ -6,6 +6,9 @@ function(add suffix)
     target_include_directories(XAdmin${suffix} PRIVATE
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3-internal)
+    # The internal headers include public ones that say, by #pragma message,
+    # that they will be made internal.
+    target_compile_options(XAdmin${suffix} PRIVATE "-Wno-#pragma-messages")
     # The proof that comes back with a person's keys for the producer's
     # account is checked here too (src/HandoverProof.hpp): secp256k1, on
     # libsecp256k1 as verify-k1 has it; see packages/system/VerifyK1.

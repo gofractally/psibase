@@ -63,14 +63,22 @@ impl Seat {
 
     fn key(&mut self, key: Key) {
         match self {
-            Seat::Local(app, driver) => app.key(driver, key),
+            Seat::Local(app, driver) => {
+                // (Nobody tells this process that the home's session was
+                // written: it looks now, before the key goes anywhere.)
+                app.looks_at_the_session(driver);
+                app.key(driver, key)
+            }
             Seat::Remote(remote) => remote.key(key),
         }
     }
 
     fn mouse(&mut self, kind: &str, x: u16, y: u16) {
         match self {
-            Seat::Local(app, driver) => app.mouse(driver, kind, x, y),
+            Seat::Local(app, driver) => {
+                app.looks_at_the_session(driver);
+                app.mouse(driver, kind, x, y)
+            }
             Seat::Remote(remote) => remote.mouse(kind, x, y),
         }
     }
@@ -183,6 +191,15 @@ pub struct App {
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
+    /// The view the person's LAST key went to (a press on a region a view
+    /// declared is that key): what lets that view, and no other, have an
+    /// app opened or bring the client's sign-in screen up
+    /// ([`App::heard`]). It is over with any other act of theirs (a key
+    /// that went elsewhere, a press of the pointer) and when a view is
+    /// brought up for a decision: what a view asks of itself, on a clock
+    /// or in a loop, brings nothing up, so no view can keep a screen
+    /// coming back or stand in the way home.
+    keyed: Option<String>,
     /// The app the user came home from: the home key, pressed at home,
     /// goes back to it.
     back: Option<String>,
@@ -249,6 +266,7 @@ impl App {
             typed: String::new(),
             home,
             signin: None,
+            keyed: None,
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
@@ -406,6 +424,29 @@ impl App {
         self.front.clone()
     }
 
+    /// What THE VIEW THAT IS HEARD asked for, of what views `asked` (each
+    /// with what it asked for): an app to open, the sign-in screen.
+    ///
+    /// A view is heard only while it is the view in front AND the person's
+    /// last key went to it ([`App::keyed`]), with no screen of the client's
+    /// own over it: not its sign-in screen, not a question (which has the
+    /// bars and every key), not the notice that the session moved. A VIEW
+    /// BROUGHT UP FOR ANOTHER APP'S DECISION IS NEVER THE VIEW IN FRONT FOR
+    /// THESE CALLS, whatever key it is given: the person is there to decide.
+    /// Every other ask is dropped, and the view is told nothing either way.
+    fn heard(&self, driver: &Driver, asked: Vec<(String, String)>) -> Option<String> {
+        let front = self.front.as_ref()?;
+        let heard = self.keyed.as_ref() == Some(front)
+            && self.signin.is_none()
+            && self.presenting.is_none()
+            && self.moved.is_none()
+            && driver.question(self.seat).is_none();
+        asked
+            .into_iter()
+            .find(|(view, _)| heard && view == front)
+            .map(|(_, what)| what)
+    }
+
     /// Carries messages, then hears what plugins told their views: a
     /// `notice(text)` from an app that is not in front goes on the frame.
     /// How this session ended, for whoever started it.
@@ -426,8 +467,11 @@ impl App {
     /// For a broker process: the key whose kept passphrase THIS terminal
     /// is to be asked for now (its person chose that account on the
     /// sign-in screen, and its key is locked). Once for each asking.
-    pub fn wants_key(&mut self) -> Option<String> {
-        self.signin.as_mut().and_then(|signin| signin.wanted())
+    pub fn wants_key(&mut self, driver: &mut Driver) -> Option<String> {
+        let wanted = self.signin.as_mut().and_then(|signin| signin.wanted());
+        // (The wait for the terminal's answer began: the screen's wake is for its end.)
+        self.signin_wake(driver);
+        wanted
     }
 
     /// This terminal's answer to that: what it keeps for the key `name`.
@@ -463,6 +507,9 @@ impl App {
     /// was the terminal's in the driver is dropped.
     pub fn leave(mut self, driver: &mut Driver) {
         self.leave_presentation(driver);
+        // (Its sign-in screen goes with it, and that screen's wake.)
+        self.signin = None;
+        self.signin_wake(driver);
         driver.detach(self.seat);
     }
 
@@ -490,6 +537,7 @@ impl App {
             .given(terminal.passphrase.clone())
             .keeping(terminal.kept.clone())
             .opening(self.headless.map(|headless| !headless))
+            .delivering(driver.hand_over(self.seat))
             .at(&driver.root_authority())
             .on(&self.network, &driver.chain)
     }
@@ -573,8 +621,23 @@ impl App {
                 self.notice = format!("{app}: {text}");
             }
         }
-        // A view asked the client to open an app, or for the sign-in screen.
-        if let Some(app) = driver.terminal(self.seat).open_request.take() {
+        // A view asked the client for its sign-in screen, or to open an app
+        // (`term::screen::Api::sign_in`, `open`). ONLY THE VIEW THE PERSON IS
+        // IN IS HEARD, AND ONLY AFTER A KEY THEY GAVE IT ([`App::heard`]).
+        // What any other view asked, and what a view asks of itself, is
+        // dropped here, and nothing is kept for later.
+        // ONE SIGN-IN SCREEN however often it is asked for: while one is
+        // shown no view is heard, so what the person typed there stays, and
+        // once it is left only a key of theirs brings another.
+        let asked = std::mem::take(&mut driver.terminal(self.seat).sign_in_asked);
+        if let Some(then) = self.heard(driver, asked) {
+            let signin = self.sign_in_screen(driver, driver.accounts(), &then);
+            self.signin = Some(signin);
+        }
+        // (Each ask is judged at its turn: with the sign-in screen just
+        // brought up, nothing is opened under it.)
+        let asked = std::mem::take(&mut driver.terminal(self.seat).open_asked);
+        if let Some(app) = self.heard(driver, asked) {
             let known = driver.term(self.seat).listed.contains(&app)
                 || self.home.as_deref() == Some(app.as_str());
             if !known {
@@ -583,10 +646,6 @@ impl App {
                 self.notice = format!("{app} could not be opened: {error:#}");
                 self.go_home(driver);
             }
-        }
-        if let Some(then) = driver.terminal(self.seat).sign_in_request.take() {
-            let signin = self.sign_in_screen(driver, driver.accounts(), &then);
-            self.signin = Some(signin);
         }
         // The account's key was replaced: said on the frame, and the
         // client's sign-in screen comes up for signing in again.
@@ -654,6 +713,9 @@ impl App {
                         psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
                     driver.tell_view(self.seat, &presentation.app, "present", body);
                     self.presenting = Some((presentation, back));
+                    // (The person was taken to another view: the key the
+                    // view behind was given has had its time.)
+                    self.keyed = None;
                     driver.settle();
                 }
                 Err(error) => {
@@ -715,19 +777,44 @@ impl App {
         }
     }
 
-    /// One step of a session that has the driver to itself.
-    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
-        // Another terminal signed out, or in as somebody: said on the
-        // whole screen, in clpsi's own colour; the user says when to go on.
+    /// THE PERSON AT A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS DID
+    /// SOMETHING (a key, a press of the pointer): the home's session file
+    /// is read now, before what they did goes anywhere. Such a process has
+    /// no socket on which a writer of the file could tell it (a broker
+    /// process has, and is told: `brokerd::kind::SESSION`), and it reads
+    /// the file on no clock: here, and where a transaction reaches the
+    /// key ([`Driver::look_at_session`]). Where another process changed
+    /// the session, this terminal says so on its whole screen, and what
+    /// was typed goes nowhere ([`App::key`]).
+    pub fn looks_at_the_session(&mut self, driver: &mut Driver) {
+        driver.look_at_session();
+        self.session_notice(driver);
+    }
+
+    /// What the driver found of the home's session, on this terminal:
+    /// another terminal signed out, or in as somebody. Said on the whole
+    /// screen, in clpsi's own colour; the user says when to go on.
+    /// (Nothing is read here.) `true`: the screen changed.
+    fn session_notice(&mut self, driver: &mut Driver) -> bool {
         if self.moved.is_none() && !self.over(driver) {
             if let Some((what, how)) = driver.session_moved() {
                 self.moved(what, how);
                 return true;
             }
         }
-        // (No step waits longer than the home's session is looked at
-        // again, however quiet the node and the user are.)
-        let handled = driver.step(limit.min(Duration::from_secs(1))).await;
+        false
+    }
+
+    /// One step of a session that has the driver to itself.
+    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
+        // (What a transaction found when it reached the key, in the step
+        // before this one.)
+        if self.session_notice(driver) {
+            return true;
+        }
+        // (As long as the caller says: the driver's step ends by itself
+        // when a time somebody set is reached, with a question open too.)
+        let handled = driver.step(limit).await;
         self.after(driver).await || handled
     }
 
@@ -736,11 +823,19 @@ impl App {
     /// acts on what came up for it, and its sign-in screen goes on.
     pub async fn after(&mut self, driver: &mut Driver) -> bool {
         self.settle(driver);
-        // What the browser brought to the sign-in screen, and its countdown.
+        // What the browser brought for this terminal's sign-in screen: it
+        // came on the driver's channel, which the loop waited on. (With no
+        // screen that waits for it, it is dropped.) And what time did to
+        // that screen.
+        let handed = driver.handed_over(self.seat);
         let mut handled = false;
         if let Some(signin) = self.signin.as_mut() {
-            handled |= signin.poll(driver.vault());
+            for (handoff, delivery) in handed {
+                handled |= signin.delivered(handoff, delivery, driver.vault());
+            }
+            handled |= signin.time_passed();
         }
+        self.signin_wake(driver);
         // The sign-in screen has something to ask the node.
         if let Some(attempt) = self
             .signin
@@ -762,9 +857,29 @@ impl App {
                     Err(error) => signin.failed(format!("{error:#}"), driver.vault()),
                 }
             }
+            self.signin_wake(driver);
             return true;
         }
         handled
+    }
+
+    /// THE SIGN-IN SCREEN'S OWN WAKE. While it shows what changes with
+    /// time alone (the countdown of the wait for the browser; the wait
+    /// for this terminal's answer about a kept passphrase) it has ONE
+    /// wake pending, for the moment that next changes, as a view has
+    /// ([`Driver::wake`]): the loop turns then, and the screen is looked
+    /// at. A wake that is pending is left as it is: asked for again at
+    /// every turn of the loop, it would never come. When the screen
+    /// shows nothing of the kind, or is gone, its wake is taken back, and
+    /// nothing wakes the terminal for it.
+    fn signin_wake(&mut self, driver: &mut Driver) {
+        use crate::driver::SIGN_IN_WAKE;
+        let wanted = self.signin.as_ref().and_then(|signin| signin.wake_ms());
+        match (wanted, driver.wake_pending(self.seat, SIGN_IN_WAKE)) {
+            (Some(ms), None) => driver.wake(self.seat, SIGN_IN_WAKE, ms),
+            (None, Some(_)) => driver.wake(self.seat, SIGN_IN_WAKE, 0),
+            _ => {}
+        }
     }
 
     pub fn resize(&mut self, driver: &mut Driver, size: (u16, u16)) {
@@ -782,6 +897,8 @@ impl App {
     /// A key: to the open question if there is one, and to nobody else then;
     /// clpsi's own (F1: the home screen); otherwise to the view in front.
     pub fn key(&mut self, driver: &mut Driver, key: Key) {
+        // (Until this key is handed to a view, the person's last key went to none.)
+        self.keyed = None;
         // The home's session changed elsewhere: nothing typed here goes to
         // a view, a question or a command any more (it was meant for the
         // session that is over). Enter goes on, and not a key that was
@@ -795,15 +912,24 @@ impl App {
             return;
         }
         let Some(question) = driver.question(self.seat) else {
-            // The client's own sign-in screen takes every key while shown.
+            // The client's own keys: F1 and Ctrl-G. Never sent to a view.
+            let home_key = key.code == "F1" || (key.ctrl && key.code.eq_ignore_ascii_case("g"));
+            // The home key leads away from the client's own sign-in screen,
+            // as a press on the bar's `clpsi` does: the screen is left, and
+            // the person is where they were.
+            if home_key && self.signin.take().is_some() {
+                self.signin_wake(driver);
+                return;
+            }
+            // The client's own sign-in screen takes every other key while shown.
             if let Some(signin) = self.signin.as_mut() {
                 if let crate::signin::Step::Leave = signin.key(&key, driver.vault()) {
                     self.signin = None;
                 }
+                // (A key may have begun the wait for the browser, or ended it.)
+                self.signin_wake(driver);
                 return;
             }
-            // The client's own keys: F1 and Ctrl-G. Never sent to a view.
-            let home_key = key.code == "F1" || (key.ctrl && key.code.eq_ignore_ascii_case("g"));
             if home_key && self.presenting.is_some() {
                 // Out of the presented view, undecided.
                 self.leave_presentation(driver);
@@ -831,6 +957,7 @@ impl App {
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc")
                         .then(|| driver.term(self.seat).frames.get(&app).cloned());
+                    self.keyed = Some(app.clone());
                     driver.tell_view(self.seat, &view, "key", psio::to_pssz(&(key,)));
                     self.settle(driver);
                     match before {
@@ -992,6 +1119,11 @@ impl App {
         if self.moved.is_some() {
             return;
         }
+        // (A press is the person's act as a key is: their last key is the last no more. A press
+        // on a region a view declared is handed on as that key, below.)
+        if kind == "down" {
+            self.keyed = None;
+        }
         // The chooser of files declares its rows as a view does.
         if let Some((_, picker)) = self.chooser.as_ref().filter(|_| {
             driver
@@ -1114,9 +1246,12 @@ impl App {
             if self.signin.take().is_none() && !self.direct {
                 self.toggle_home(driver);
             }
+            self.signin_wake(driver);
         } else if account.contains(&x) && self.signin.is_none() {
-            driver.terminal(self.seat).sign_in_request = Some(String::new());
-            self.settle(driver);
+            // (The person's own act, on the client's own bar: no view asked,
+            // and no rule of a view's is in the way.)
+            let signin = self.sign_in_screen(driver, driver.accounts(), "");
+            self.signin = Some(signin);
         }
     }
 
@@ -1515,6 +1650,21 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         .lock()
         .await;
 
+    attended(&mut app, &mut rx, &mut out).await
+}
+
+/// THE LOOP OF AN ATTENDED TERMINAL. The screen is painted where it
+/// changed, and then the loop WAITS FOR WHAT CAN COME: an event of the
+/// terminal (`events`), or the end of the session's step, which ends when
+/// the network, the socket or the broker process brought something, or
+/// at a time somebody set (a deadline, a wake a view or a screen asked
+/// for). It has NO CLOCK OF ITS OWN: while nothing happens it does not
+/// turn.
+pub(crate) async fn attended(
+    app: &mut Seat,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<ct::Event>,
+    out: &mut impl Write,
+) -> Result<Outcome> {
     let mut shown: Option<Grid> = None;
     loop {
         if let Some(outcome) = app.over() {
@@ -1522,19 +1672,19 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         }
         let grid = app.grid();
         if shown.as_ref() != Some(&grid) {
-            paint(&mut out, &grid, shown.as_ref())?;
+            paint(&mut *out, &grid, shown.as_ref())?;
             shown = Some(grid);
         }
         // Whichever comes first: the terminal, or the network and the socket.
         tokio::select! {
-            _ = app.step(Duration::from_millis(250)) => {}
-            event = rx.recv() => {
+            _ = app.step(crate::driver::NO_LIMIT) => {}
+            event = events.recv() => {
                 let Some(event) = event else { return Ok(app.leave()) };
-                if terminal_event(&mut app, event) {
+                if terminal_event(app, event) {
                     return Ok(app.leave());
                 }
-                while let Ok(event) = rx.try_recv() {
-                    if terminal_event(&mut app, event) {
+                while let Ok(event) = events.try_recv() {
+                    if terminal_event(app, event) {
                         return Ok(app.leave());
                     }
                 }
@@ -1690,7 +1840,9 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
+    use crate::driver::tests::{
+        a_driver, another_process_writes_the_session, answer_of, asks_host, the_view_asks,
+    };
     use crate::views::tests::Fake;
     use psibase_client_plugin::host;
 
@@ -1872,6 +2024,246 @@ mod tests {
         );
     }
 
+    /// THE SIGN-IN SCREEN LOOKS FOR NOTHING ON A CLOCK. What the browser
+    /// delivered comes to it from the loop, which waited for it on the
+    /// driver's channel. While it shows a countdown it has one wake
+    /// pending, its own; when it shows none, or is gone, it has none.
+    /// (The listener is one that listens nowhere: no port is opened.)
+    ///
+    /// FAULTS CAUGHT: a delivery the driver drops; one the terminal does
+    /// not give to its screen; a countdown with no wake; a wake asked for
+    /// again at every turn of the loop; a wake that stays when the
+    /// countdown is gone, at a turn and at a key.
+    #[tokio::test]
+    async fn the_sign_in_screen_gets_the_browsers_delivery_from_the_loop_and_is_woken_for_its_countdown_only(
+    ) {
+        use crate::driver::SIGN_IN_WAKE;
+        use crate::handoff::Delivery;
+        use crate::signin::SignIn;
+        let (mut driver, _plugin, _home) = a_driver("tui-signin-loop", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        let pending = |driver: &Driver| driver.wake_pending(1, SIGN_IN_WAKE);
+        let limit = Duration::from_secs(10);
+        let far = || Instant::now() + Duration::from_secs(300);
+        // (No record sealed to this terminal: the screen that takes it says so, to the tab too.)
+        let delivery = || {
+            let (delivery, answer, _said) = Delivery::of_a_test("bm90IGEgcmVjb3Jk");
+            (delivery, answer)
+        };
+
+        // The screen's list: nothing on it changes with time, and nothing is to wake the terminal.
+        app.show_sign_in(&driver);
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
+
+        // IT WAITS FOR THE BROWSER, with a countdown: one wake is pending, and it stays THAT one while
+        // the loop turns for other things.
+        let (screen, handoff) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        let first = pending(&driver).expect("a countdown is shown and no wake is pending");
+        app.after(&mut driver).await;
+        assert_eq!(
+            pending(&driver),
+            Some(first),
+            "the wake was asked for again"
+        );
+        // THE WAKE COMES (within the second): a step of the driver ends for it, and at the terminal's
+        // turn the next one is asked for.
+        let came = tokio::time::timeout(limit, async {
+            while pending(&driver) == Some(first) {
+                driver.step(Duration::from_secs(5)).await;
+            }
+        });
+        assert!(came.await.is_ok(), "the screen's wake did not come");
+        assert_eq!(pending(&driver), None);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some_and(|next| next != first));
+        assert!(app.waits_for_the_browser());
+
+        // THE BROWSER DELIVERS. The listener's thread hands it into the driver's channel; the next step
+        // of the driver takes it from there, and at the terminal's turn the screen has it.
+        let hand = driver.hand_over(1);
+        let (handed, answer) = delivery();
+        let taken = std::thread::spawn(move || hand(handoff, handed));
+        assert!(taken.join().unwrap());
+        assert!(app.waits_for_the_browser(), "nothing turned yet");
+        let turned = tokio::time::timeout(limit, async {
+            while app.waits_for_the_browser() {
+                driver.step(Duration::from_secs(5)).await;
+                app.after(&mut driver).await;
+            }
+        });
+        assert!(
+            turned.await.is_ok(),
+            "the delivery did not reach the screen"
+        );
+        assert!(matches!(answer.try_recv(), Ok(Err(_))), "the tab is told");
+        // The hand-off is over: no countdown, and no wake.
+        assert_eq!(pending(&driver), None);
+
+        // A DELIVERY FOR A TERMINAL WHOSE SCREEN IS GONE is dropped at its next turn: that tab's verdict
+        // is nobody's.
+        app.signin = None;
+        let (handed, answer) = delivery();
+        assert!(driver.hand_over(1)(handoff, handed));
+        driver.step(Duration::from_secs(5)).await;
+        app.after(&mut driver).await;
+        assert_eq!(
+            answer.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+
+        // THE WAIT IS CANCELLED WITH A KEY while it counts down: the wake goes with the countdown, at
+        // the key.
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(!app.waits_for_the_browser());
+        assert_eq!(
+            pending(&driver),
+            None,
+            "no countdown, and its wake is pending"
+        );
+        // And a countdown that is gone at a turn of the loop (the screen was taken away).
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        app.signin = None;
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF AN ATTENDED TERMINAL DOES NOT
+    /// TURN. It waits for the terminal's events and for its session's
+    /// step, which ends when something came or at a time somebody set;
+    /// it has no clock of its own. Seen as the loop's task: nothing wakes
+    /// it while nobody touches the terminal, and the key that leaves ends
+    /// it. (A terminal whose session runs in its own process, on its
+    /// home screen; its screen goes to a buffer.)
+    ///
+    /// FAULTS CAUGHT: a limit of the loop's own on its step (as it was:
+    /// 250 ms); the step's limit cut to a second.
+    #[tokio::test]
+    async fn the_loop_of_an_attended_terminal_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{another_process_writes_the_session, at_rest, Polled};
+        let (mut driver, _plugin, home) = a_driver("tui-loop-rest", false);
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.attend();
+        let mut seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+        let (terminal, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (looped, polls) = Polled::of(async move {
+            let mut out = Vec::new();
+            let outcome = attended(&mut seat, &mut events, &mut out).await;
+            outcome.map(|_| out)
+        });
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            // NOBODY TOUCHES THE TERMINAL: its loop comes to rest, and nothing wakes it.
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            // The key that leaves (Ctrl-Q) wakes it and ends it; what it painted was the screen.
+            let leave = ct::KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+            terminal.send(ct::Event::Key(leave)).unwrap();
+            let painted = tokio::time::timeout(Duration::from_secs(10), looped)
+                .await
+                .expect("the loop did not end at the key that leaves")
+                .unwrap()
+                .unwrap();
+            assert!(!painted.is_empty(), "nothing was painted");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A TERMINAL'S STEP WITH NOTHING TO DO LASTS AS LONG AS ITS CALLER
+    /// SAID: it is cut short by no second of its own. (That second stood
+    /// in for a deadline `Driver::step` did not compute with a question
+    /// open; it computes it now.)
+    ///
+    /// FAULT CAUGHT: the step's limit cut to a second.
+    #[tokio::test]
+    async fn a_terminals_step_with_nothing_to_do_lasts_as_long_as_its_caller_said() {
+        let (mut driver, _plugin, _home) = a_driver("tui-step-limit", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        app.after(&mut driver).await;
+        let (began, limit) = (Instant::now(), Duration::from_millis(1500));
+        assert!(!app.step(&mut driver, limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended by itself after {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS (`--private`,
+    /// nobody signed in, a second view) LEARNS THAT ANOTHER PROCESS
+    /// CHANGED THE HOME'S SESSION WHEN ITS PERSON NEXT DOES SOMETHING, a
+    /// key or a press of the pointer, AND NOT BY TIME. Nobody tells such a
+    /// process, and it reads the file on no clock. What was pressed goes
+    /// nowhere: the whole screen says what the home is now.
+    ///
+    /// FAULTS CAUGHT: the file read as time passes (once a second, as it
+    /// was); a key, or a press, at which nothing is read.
+    #[tokio::test]
+    async fn a_terminal_with_a_broker_of_its_own_reads_the_homes_session_at_its_persons_next_key_and_on_no_clock(
+    ) {
+        let key = |code: &str| Key {
+            code: code.to_string(),
+            ..Key::default()
+        };
+        let signed_out = "clpsi: this home is now signed out (changed in another terminal).";
+        let terminal = |name: &str| {
+            let (mut driver, _plugin, home) = a_driver(name, false);
+            another_process_writes_the_session(&home, Some("alice"));
+            driver.attend();
+            let seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+            (seat, home)
+        };
+        // ANOTHER PROCESS SIGNS THE HOME OUT, and nobody touches this terminal. Its loop turns, for
+        // longer than the second after which the file was read before: nothing is read, nothing is said.
+        let (mut seat, home) = terminal("tui-session-key");
+        another_process_writes_the_session(&home, None);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1300) {
+            seat.step(Duration::from_millis(100)).await;
+        }
+        assert!(
+            !seat
+                .grid()
+                .to_text()
+                .contains("changed in another terminal"),
+            "the file was read with no key pressed: {}",
+            seat.grid().to_text()
+        );
+        // THE PERSON PRESSES A KEY: the file is read before the key goes anywhere, and the whole screen
+        // says what the home is now. The session is not over: its person says when (Enter, later).
+        seat.key(key("Enter"));
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+        assert!(
+            text.contains("Press Enter to continue signed out."),
+            "{text}"
+        );
+        assert!(seat.over().is_none());
+
+        // The same at A PRESS OF THE POINTER.
+        let (mut seat, home) = terminal("tui-session-press");
+        another_process_writes_the_session(&home, None);
+        seat.mouse("down", 3, 3);
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+
+        // AND WHERE THE FILE SAYS WHAT IT SAID, a key is a key: nothing is said.
+        let (mut seat, _home) = terminal("tui-session-same");
+        seat.key(key("Down"));
+        let text = seat.grid().to_text();
+        assert!(!text.contains("changed in another terminal"), "{text}");
+    }
+
     /// A plugin's request for the user's files brings up clpsi's OWN
     /// chooser on the terminal whose view asked: in the view's region,
     /// under a bar in clpsi's colour that names the app; every key goes
@@ -1985,5 +2377,339 @@ mod tests {
         let kept: Option<host::Picked> = answer_of(&plugin, 22);
         assert_eq!(kept.unwrap().name, "report.pdf");
         assert!(dir.join("site/.report.pdf.part").exists());
+    }
+
+    /// alice at a terminal with the views of `shop` and `bank` open, `shop`
+    /// in front, and no landing page (home is clpsi's own list). With the
+    /// driver: `shop`'s plugin, the home, the screen, and the two views.
+    fn at_two_views(name: &str) -> (Driver, Fake, crate::driver::tests::OwnHome, App, Fake, Fake) {
+        let (mut driver, plugin, home) = a_driver(name, true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let (shop, bank) = (Fake::default(), Fake::default());
+        driver.open_view(1, "shop", Box::new(shop.clone()));
+        driver.open_view(1, "bank", Box::new(bank.clone()));
+        let listed = vec!["shop".to_string(), "bank".to_string()];
+        let mut app = App::new(
+            &mut driver,
+            1,
+            false,
+            listed.clone(),
+            "psibase.test",
+            (100, 24),
+        );
+        app.open = listed;
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        (driver, plugin, home, app, shop, bank)
+    }
+
+    /// The view will ask for the client's sign-in screen when it is next told anything.
+    fn will_ask_to_sign_in(view: &Fake) {
+        use psibase_client_plugin::envelope::HOST;
+        let asked = term::screen::api::args::sign_in {
+            then: String::new(),
+        };
+        view.will_send(HOST, 0, "sign_in", &psio::to_pssz(&asked));
+    }
+
+    /// The view will ask for `app` to be opened when it is next told anything.
+    fn will_ask_to_open(view: &Fake, app: &str) {
+        use psibase_client_plugin::envelope::HOST;
+        let asked = term::screen::api::args::open {
+            app: app.to_string(),
+        };
+        view.will_send(HOST, 0, "open", &psio::to_pssz(&asked));
+    }
+
+    /// The view is told something that is NO KEY OF THE PERSON'S, as a tick
+    /// is: what it was to ask, it asks of itself.
+    fn poked(app: &mut App, driver: &mut Driver, view: &str) {
+        driver.tell_view(1, view, "poke", vec![]);
+        app.settle(driver);
+    }
+
+    /// What the client's bar says is in front, and for whom.
+    fn bar(app: &App, driver: &Driver) -> String {
+        let text = app.grid(driver).to_text();
+        let first = text.lines().next().unwrap_or_default().trim();
+        first.trim_end_matches(" @ psibase.test").to_string()
+    }
+
+    /// A press on the client's bar: on its `clpsi` (the home key, by the
+    /// pointer), or on the account.
+    fn bar_pressed(app: &mut App, driver: &mut Driver, on_the_account: bool) {
+        let name = app.bar_name();
+        let (home, _, account) = screen::bar_regions(&name, "alice", "psibase.test");
+        let x = if on_the_account {
+            account.start
+        } else {
+            home.start
+        };
+        app.mouse(driver, "down", x, 0);
+    }
+
+    const SHOP: &str = "clpsi  shop │ alice";
+    const BANK: &str = "clpsi  bank │ alice";
+    const SIGN_IN: &str = "clpsi  sign in │ alice";
+
+    /// THE CLIENT'S SIGN-IN SCREEN COMES UP FOR A VIEW ONLY WHEN THAT VIEW IS
+    /// IN FRONT AND THE PERSON'S LAST KEY WENT TO IT (gofractally/psibase#3106).
+    /// What a view behind asks, and what the view in front asks of itself (at
+    /// its start, at a tick, in a loop), is dropped and not kept. The
+    /// client's own press on the bar's account is under no such rule.
+    #[test]
+    fn a_view_behind_or_one_given_no_key_does_not_bring_the_sign_in_screen_up() {
+        let (mut driver, _plugin, _home, mut app, shop, bank) = at_two_views("tui-sign-in-heard");
+
+        // WITH NO KEY, at its start: the view in front asks of itself. Nothing comes up.
+        will_ask_to_sign_in(&shop);
+        poked(&mut app, &mut driver, "shop");
+        assert_eq!(bar(&app, &driver), SHOP);
+
+        // NOT IN FRONT: a view behind asks while the person's key goes to the one in front.
+        // Nothing comes up, and nothing is kept for when that view is in front and is given a key.
+        will_ask_to_sign_in(&bank);
+        driver.tell_view(1, "bank", "poke", vec![]);
+        press(&mut app, &mut driver, &["x"]);
+        let behind = bar(&app, &driver);
+        app.open(&mut driver, "bank").unwrap();
+        press(&mut app, &mut driver, &["x"]);
+        assert_eq!((behind.as_str(), bar(&app, &driver).as_str()), (SHOP, BANK));
+
+        // OF ITSELF: the key a view was given counts no more once the person did anything else.
+        // They went home and back with the home key, and then by a press on the bar: what the
+        // view asks after either brings nothing up.
+        press(&mut app, &mut driver, &["F1", "F1"]);
+        will_ask_to_sign_in(&bank);
+        poked(&mut app, &mut driver, "bank");
+        let after_the_home_key = bar(&app, &driver);
+        press(&mut app, &mut driver, &["x"]);
+        bar_pressed(&mut app, &mut driver, false);
+        bar_pressed(&mut app, &mut driver, false);
+        will_ask_to_sign_in(&bank);
+        poked(&mut app, &mut driver, "bank");
+        assert_eq!(
+            (after_the_home_key.as_str(), bar(&app, &driver).as_str()),
+            (BANK, BANK)
+        );
+
+        // THE CLIENT'S OWN PRESS on the bar's account brings the screen up, where the view's
+        // ask with no key was just dropped: no view asked, and no rule of a view's is in the way.
+        bar_pressed(&mut app, &mut driver, true);
+        assert_eq!(bar(&app, &driver), SIGN_IN);
+    }
+
+    /// ASKED FOR AGAIN AND AGAIN BY A VIEW THAT HAS A KEY OF THE PERSON'S, THE
+    /// SIGN-IN SCREEN IS ONE SCREEN (gofractally/psibase#3106): what the
+    /// person typed on it stays, the view sees none of its keys, and the home
+    /// key leads away from it for good. A sign-in screen the client brought
+    /// up itself is not replaced by a view's.
+    #[test]
+    fn the_sign_in_screen_is_one_screen_however_often_a_view_asks_and_the_home_key_leads_away() {
+        let (mut driver, _plugin, _home, mut app, shop, bank) = at_two_views("tui-sign-in-one");
+        app.open(&mut driver, "bank").unwrap();
+
+        // AFTER A KEY THE PERSON GAVE IT the view's ask is heard, also when it comes at a tick
+        // after that key. (A view behind asks after it in the same turn: the one in front is
+        // the one heard.)
+        let heard = bank.got().len();
+        press(&mut app, &mut driver, &["x"]);
+        will_ask_to_sign_in(&bank);
+        will_ask_to_sign_in(&shop);
+        driver.tell_view(1, "bank", "poke", vec![]);
+        driver.tell_view(1, "shop", "poke", vec![]);
+        app.settle(&mut driver);
+        assert_eq!(bar(&app, &driver), SIGN_IN);
+
+        // ASKED FOR AGAIN while it is shown, it is the one screen: what the person typed on it
+        // is still there.
+        press(&mut app, &mut driver, &["Enter", "b", "o"]);
+        will_ask_to_sign_in(&bank);
+        poked(&mut app, &mut driver, "bank");
+        let shown = app.grid(&driver).to_text();
+        assert!(
+            bar(&app, &driver) == SIGN_IN && shown.contains("Account  bo"),
+            "{shown}"
+        );
+
+        // THE VIEW IS TOLD NOTHING OF IT: it heard the one key the person gave it and this
+        // test's two pokes, and none of the keys typed on the screen.
+        let told: Vec<String> = bank
+            .got()
+            .iter()
+            .skip(heard)
+            .map(|told| told.method.clone())
+            .collect();
+        assert_eq!(told, ["key", "poke", "poke"]);
+
+        // THE HOME KEY LEADS AWAY FROM IT, to where the person was; and the view, which asks
+        // on, does not bring it back.
+        press(&mut app, &mut driver, &["F1"]);
+        let left = bar(&app, &driver);
+        will_ask_to_sign_in(&bank);
+        poked(&mut app, &mut driver, "bank");
+        assert_eq!((left.as_str(), bar(&app, &driver).as_str()), (BANK, BANK));
+
+        // A SIGN-IN SCREEN THE CLIENT BROUGHT UP ITSELF (the account's key was replaced) is not
+        // replaced by a view's: the person's last key went to the view, the client's screen came
+        // of itself, and the view's ask changes nothing on it.
+        press(&mut app, &mut driver, &["x"]);
+        driver.terminal(1).key_replaced = true;
+        app.settle(&mut driver);
+        will_ask_to_sign_in(&bank);
+        poked(&mut app, &mut driver, "bank");
+        let shown = app.grid(&driver).to_text();
+        assert!(shown.contains("alice's key was replaced, so"), "{shown}");
+    }
+
+    /// NOT UNDER A SCREEN OF THE CLIENT'S OWN, AND NOT FROM A VIEW BROUGHT UP
+    /// FOR ANOTHER APP'S DECISION: a view in front, with the person's key,
+    /// asks for the sign-in screen and for an app, and nothing comes of it
+    /// while a question is open, while its view was brought up for a
+    /// decision, or under the notice that the session moved.
+    #[test]
+    fn a_view_under_a_question_or_brought_up_for_a_decision_or_under_the_moved_notice_is_not_heard()
+    {
+        let (mut driver, plugin, _home, mut app, shop, bank) = at_two_views("tui-not-heard");
+        // What came of what a view asked: the sign-in screen, and the app in front.
+        let came = |app: &App| (app.signin.is_some(), app.front.clone().unwrap_or_default());
+        let nothing = |front: &str| (false, front.to_string());
+
+        // UNDER A QUESTION: the person's key went to shop, and a question came up for them
+        // since. What shop asks now waits for nobody: it is dropped.
+        press(&mut app, &mut driver, &["x"]);
+        let serving = the_view_asks(&mut driver, &plugin, &shop, 1);
+        let question = host::Question {
+            title: "Really?".to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            20,
+            "ask",
+            &(question,),
+        );
+        app.settle(&mut driver);
+        will_ask_to_sign_in(&shop);
+        will_ask_to_open(&shop, "bank");
+        poked(&mut app, &mut driver, "shop");
+        assert_eq!(
+            (driver.question(1).is_some(), came(&app)),
+            (true, nothing("shop"))
+        );
+        press(&mut app, &mut driver, &["Esc"]);
+
+        // BROUGHT UP FOR ANOTHER APP'S DECISION, whatever key it is given: the person is there
+        // to decide.
+        let decision = |request: &str| psibase_broker::Presentation {
+            app: "shop".to_string(),
+            route: "decide".to_string(),
+            request: request.to_string(),
+            asker: "bank".to_string(),
+            origin: "bank".to_string(),
+        };
+        app.open(&mut driver, "bank").unwrap();
+        driver.terminal(1).presentations.push_back(decision("r1"));
+        app.settle(&mut driver);
+        will_ask_to_sign_in(&shop);
+        will_ask_to_open(&shop, "bank");
+        press(&mut app, &mut driver, &["x"]);
+        let presented = app.grid(&driver).to_text();
+        assert!(
+            presented.contains("You are now in shop") && came(&app) == nothing("shop"),
+            "{presented}"
+        );
+        // (Out of it, undecided: bank is in front again.)
+        press(&mut app, &mut driver, &["F1"]);
+
+        // A VIEW BROUGHT UP FOR A DECISION TOOK THE PERSON AWAY: the key the view behind was
+        // given before counts no more when it is in front again, though the decision was made
+        // with no key of theirs.
+        press(&mut app, &mut driver, &["x"]);
+        driver.terminal(1).presentations.push_back(decision("r2"));
+        app.settle(&mut driver);
+        let away = app.front.clone().unwrap_or_default();
+        driver.terminal(1).dismissed.push_back(decision("r2"));
+        app.settle(&mut driver);
+        will_ask_to_sign_in(&bank);
+        will_ask_to_open(&bank, "shop");
+        poked(&mut app, &mut driver, "bank");
+        assert_eq!((away.as_str(), came(&app)), ("shop", nothing("bank")));
+
+        // UNDER THE NOTICE THAT THE SESSION MOVED: the person's key went to bank before the
+        // notice came; nothing of bank's comes up under it.
+        press(&mut app, &mut driver, &["x"]);
+        app.moved("alice signed out".to_string(), "Enter: go on".to_string());
+        will_ask_to_sign_in(&bank);
+        will_ask_to_open(&bank, "shop");
+        poked(&mut app, &mut driver, "bank");
+        assert_eq!(came(&app), nothing("bank"));
+    }
+
+    /// AN APP IS OPENED FOR A VIEW ONLY WHEN THAT VIEW IS IN FRONT AND THE
+    /// PERSON'S LAST KEY WENT TO IT (gofractally/psibase#3106): as a link
+    /// that a person followed. An `open` with no key of theirs, and one from
+    /// a view behind, is dropped. (The question a browser's dock asks before
+    /// an open by code is not built here.)
+    #[test]
+    fn an_app_is_opened_for_the_view_in_front_after_the_persons_key_and_for_no_other() {
+        let (mut driver, _plugin, _home, mut app, shop, bank) = at_two_views("tui-open-heard");
+
+        // WITH NO KEY: the view in front asks of itself. Nothing is opened, and nothing is kept
+        // for the key the person gives it next. NOT IN FRONT: a view behind asks while the
+        // person's key goes to the one in front. Nothing is opened either.
+        will_ask_to_open(&shop, "bank");
+        poked(&mut app, &mut driver, "shop");
+        let of_itself = bar(&app, &driver);
+        press(&mut app, &mut driver, &["x"]);
+        let not_kept = bar(&app, &driver);
+        app.open(&mut driver, "bank").unwrap();
+        will_ask_to_open(&shop, "shop");
+        driver.tell_view(1, "shop", "poke", vec![]);
+        press(&mut app, &mut driver, &["x"]);
+        assert_eq!(
+            (
+                of_itself.as_str(),
+                not_kept.as_str(),
+                bar(&app, &driver).as_str()
+            ),
+            (SHOP, SHOP, BANK)
+        );
+
+        // AFTER A KEY THE PERSON GAVE IT the app is opened, also when the view asks at a tick
+        // after that key (the landing page's wait for a number's second digit).
+        will_ask_to_open(&bank, "shop");
+        poked(&mut app, &mut driver, "bank");
+        assert_eq!(bar(&app, &driver), SHOP);
+
+        // THE VIEW IN FRONT IS THE ONE HEARD though a view behind asked after it in the same
+        // turn; and of what one view asked twice, the last is what it asked for.
+        press(&mut app, &mut driver, &["x"]);
+        will_ask_to_open(&shop, "nowhere");
+        will_ask_to_open(&shop, "bank");
+        will_ask_to_open(&bank, "nowhere");
+        driver.tell_view(1, "shop", "poke", vec![]);
+        driver.tell_view(1, "bank", "poke", vec![]);
+        app.settle(&mut driver);
+        let text = app.grid(&driver).to_text();
+        assert!(
+            bar(&app, &driver) == BANK && !text.contains("nowhere"),
+            "{text}"
+        );
+
+        // BOTH WITH THE ONE KEY: the sign-in screen comes up, and nothing is opened under it.
+        will_ask_to_open(&bank, "shop");
+        will_ask_to_sign_in(&bank);
+        press(&mut app, &mut driver, &["x"]);
+        let both = bar(&app, &driver);
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(
+            (both.as_str(), bar(&app, &driver).as_str()),
+            (SIGN_IN, BANK)
+        );
     }
 }

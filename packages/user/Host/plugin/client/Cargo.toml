@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 wit-bindgen-rt.workspace = true
 url = "2.4"
-psibase.workspace = true
 psibase-plugin-workspace-hack.workspace = true
 
 [lib]
