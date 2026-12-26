@@ -349,7 +349,7 @@ pub struct SignsFor {
     /// Whether the tool has the option `--key-of`, by which a person names
     /// accounts. What the library says to a person speaks of the option
     /// only where this is so ([`SignsFor::with_key_of`]): a tool without
-    /// it is told which records were read, and of no option.
+    /// it is told which accounts were asked about, and of no option.
     pub has_key_of: bool,
 }
 
@@ -390,17 +390,26 @@ impl SignsFor {
         }
     }
 
-    /// The accounts whose records are read: the named ones, then the
-    /// senders; each once.
+    /// The accounts `auth-sig` is asked about: the named ones, then the
+    /// senders; each once. It may have a record for one of them and none
+    /// for another.
     pub fn accounts(&self) -> Vec<AccountNumber> {
         self.named.iter().chain(&self.senders).copied().collect()
     }
 
-    /// The accounts whose records are read, as a person is told of them:
-    /// the named ones, said to be named where the tool has the option,
-    /// then the others. A person is told of these and of no other: what
-    /// a tool calls a sender is spoken of only if its record was read.
-    pub(crate) fn read_words(&self) -> String {
+    /// The accounts `auth-sig` was asked about, as a person is told of
+    /// them ("the accounts it was asked about (...)"): the named ones,
+    /// said to be named where the tool has the option, then the others.
+    /// ASKED ABOUT, and not "whose records were read": an account that
+    /// `auth-sig` has no record for is one of them. A person is told of
+    /// these and of no other: what a tool calls a sender is spoken of
+    /// only if `auth-sig` was asked about it.
+    ///
+    /// Only a tool that signs says this to a person, so it is built where
+    /// its users are ([`crate::key_of_hint`], and the reading of the list
+    /// of checkers).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn asked_words(&self) -> String {
         let listed = |accounts: &[AccountNumber]| -> String {
             let names: Vec<String> = accounts.iter().map(|a| format!("`{a}`")).collect();
             names.join(", ")
@@ -414,11 +423,12 @@ impl SignsFor {
         if !self.senders.is_empty() {
             groups.push(listed(&self.senders));
         }
-        if groups.is_empty() {
+        let asked = if groups.is_empty() {
             "none".to_string()
         } else {
             groups.join("; ")
-        }
+        };
+        format!("the accounts it was asked about ({asked})")
     }
 }
 
@@ -500,7 +510,7 @@ impl ClaimIds {
 
     /// Each of `keys` as it signs a transaction: with the id its claim
     /// names, and whether that id is the list's (no record holds the key;
-    /// such a key knows whose records were read).
+    /// such a key knows which accounts `auth-sig` was asked about).
     #[cfg(not(target_family = "wasm"))]
     pub fn keys(&self, keys: &[crate::AnyPrivateKey]) -> Result<Vec<crate::CheckedKey>, NoChecker> {
         keys.iter()

@@ -924,9 +924,9 @@ pub struct AnyPrivateKey {
 pub struct CheckedKey {
     key: AnyPrivateKey,
     checker: crate::CodeId,
-    /// For a key whose id is the list's: whose records were read. None of
-    /// them holds this key.
-    read: Option<crate::SignsFor>,
+    /// For a key whose id is the list's: the accounts `auth-sig` was asked
+    /// about. It holds this key for none of them.
+    asked: Option<crate::SignsFor>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -948,7 +948,7 @@ impl CheckedKey {
     /// now, taken from the node's list because no record that was read
     /// holds the key: the key signs as a key no account holds.
     pub fn from_the_list(&self) -> bool {
-        self.read.is_some()
+        self.asked.is_some()
     }
 }
 
@@ -967,11 +967,12 @@ pub fn key_ending(spki: &[u8]) -> String {
 
 /// One line for a person whose transaction a node refused, where a key
 /// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
-/// key, and the accounts whose records were read, none of which holds it.
-/// `None` where every key's id came from a record.
+/// key, and the accounts `auth-sig` was asked about, for none of which it
+/// holds the key. `None` where every key's id came from a record.
 ///
-/// The accounts are the ones that were read, whatever the tool sends as:
-/// a tool that reads fewer records than it has senders says so by this.
+/// The accounts are the ones that were asked about, with a record or
+/// without one, whatever the tool sends as: a tool that asks about fewer
+/// accounts than it has senders says so by this.
 ///
 /// Where the tool has the option `--key-of` ([`crate::SignsFor::has_key_of`])
 /// and no account was named with it, the line says how to name the account
@@ -983,13 +984,14 @@ pub fn key_ending(spki: &[u8]) -> String {
 /// `auth-sig`'s records are read. A tool without the option is told of
 /// none.
 ///
-/// The line is for a node's REFUSAL ([`crate::failed_send`] adds it there
-/// and nowhere else): it says how a key signed, not why a send failed.
+/// The line is for a node's REFUSAL of what was sent
+/// ([`crate::refused_key_line`] gives it there and nowhere else): it says
+/// how a key signed, not why a send failed.
 #[cfg(not(target_family = "wasm"))]
 pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
     let listed: Vec<(&CheckedKey, &crate::SignsFor)> = keys
         .iter()
-        .filter_map(|key| Some((key, key.read.as_ref()?)))
+        .filter_map(|key| Some((key, key.asked.as_ref()?)))
         .collect();
     let endings: Vec<String> = listed
         .iter()
@@ -1000,25 +1002,25 @@ pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
         1 => (
             "The key ending in",
             "a key",
-            "auth-sig holds it for none of the accounts",
+            "auth-sig holds it for none of",
             "If auth-sig holds it for another account",
         ),
         _ => (
             "The keys ending in",
             "keys",
-            "auth-sig holds none of them for any of the accounts",
+            "auth-sig holds none of them for any of",
             "If auth-sig holds one of them for another account",
         ),
     };
-    // One reading asks the same accounts for every key
-    let read = listed[0].1;
+    // One reading asks about the same accounts for every key
+    let asked = listed[0].1;
     let mut line = format!(
-        "{which} {} signed as {what} no account holds: {held} whose records were read ({})",
+        "{which} {} signed as {what} no account holds: {held} {}",
         endings.join(", "),
-        read.read_words()
+        asked.asked_words()
     );
-    if read.has_key_of {
-        if read.named.is_empty() {
+    if asked.has_key_of {
+        if asked.named.is_empty() {
             line += &format!(". {advice}, name that account with --key-of ACCOUNT");
         }
         line += " (the option does not reach a shared account's member keys, auth-multi)";
@@ -1052,21 +1054,21 @@ impl AnyPrivateKey {
         CheckedKey {
             key: self.clone(),
             checker,
-            read: None,
+            asked: None,
         }
     }
 
     /// The same, `checker` being the id the key type's checker account
     /// holds now, taken from the node's list because no record that was
-    /// read holds the key ([`CheckedKey::from_the_list`]). `read`: whose
-    /// records were read.
+    /// read holds the key ([`CheckedKey::from_the_list`]). `asked`: the
+    /// accounts `auth-sig` was asked about.
     pub fn checked_by_the_list(
         &self,
         checker: crate::CodeId,
-        read: &crate::SignsFor,
+        asked: &crate::SignsFor,
     ) -> CheckedKey {
         CheckedKey {
-            read: Some(read.clone()),
+            asked: Some(asked.clone()),
             ..self.checked_by(checker)
         }
     }

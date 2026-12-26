@@ -151,8 +151,9 @@ fn account_names(accounts: &[psibase::AccountName]) -> String {
 /// (doc/consensus/claims-build.md, 3.4). The id is the one stored with
 /// the key for --funder or a --key-of account, else the one the key
 /// type's checker account holds now. Read with every head, never kept.
-/// Only those records are read: not `root`'s, which sends the setup, and
-/// not those of the accounts the setup makes, which send transfers.
+/// `auth-sig` is asked about those accounts only: not about `root`,
+/// which sends the setup, and not about the accounts the setup makes,
+/// which send transfers.
 async fn read_signing(
     args: &Args,
     client: &reqwest::Client,
@@ -285,6 +286,18 @@ async fn transfer_impl(
     Ok(())
 }
 
+/// A transfer's push that failed, as it is printed. The library's push
+/// has named the failure ("Failed to push transaction"), so it is not
+/// named again: only the line of a key that signed as a key no account
+/// holds is added, where the node refused what was sent
+/// (`psibase::refused_key_line`).
+fn failed_transfer(keys: &[psibase::CheckedKey], failure: anyhow::Error) -> anyhow::Error {
+    match psibase::refused_key_line(keys, &failure) {
+        Some(line) => failure.context(line),
+        None => failure,
+    }
+}
+
 async fn transfer(
     args: &Args,
     accounts: &[psibase::AccountNumber],
@@ -304,7 +317,7 @@ async fn transfer(
             args, accounts, token_id, counter, ref_block, keys, client, afmt,
         )
         .await
-        .map_err(|failure| psibase::failed_send("Failed to push transaction", keys, failure))
+        .map_err(|failure| failed_transfer(keys, failure))
         {
             Ok(()) => true,
             Err(e) => {
@@ -373,7 +386,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 // the node refuses it, the error names a key that signed as
                 // a key no account holds: --key-of was not given, or the
                 // account it named does not hold the key. It names the
-                // accounts whose records were read (--funder's and the
+                // accounts `auth-sig` was asked about (--funder and the
                 // named ones), and `root` is not one of them.
                 const FAILED: &str = "Failed to push setup transaction";
                 match push_setup(&args, &new_accounts, &ref_block, &keys, &client, &afmt)
@@ -439,5 +452,89 @@ async fn main() -> Result<(), anyhow::Error> {
                 tokio::time::sleep(remaining).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::str::FromStr;
+
+    /// A node, on the loopback, that answers one push by refusing it
+    /// (status 500, the words as text). Gives the address it listens on.
+    fn a_node_that_refuses(words: &'static str) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // The request's head; the push below has no body
+            let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
+            while !request.windows(4).any(|four| four == b"\r\n\r\n") {
+                let read = stream.read(&mut piece).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&piece[..read]);
+            }
+            let reply = format!(
+                "HTTP/1.1 500 Played\r\nContent-Type: text/plain\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{words}",
+                words.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_refused_transfer_is_named_once_and_names_the_key() {
+        const WORDS: &str = "Authorization for a1b2c3d4 failed";
+        let address = a_node_that_refuses(WORDS);
+        // The chain's address as the tool is given it; the push service's
+        // name is found on the loopback and nowhere else.
+        let url = url::Url::parse(&format!("http://node.test:{}/", address.port())).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("transact.node.test", address)
+            .build()
+            .unwrap();
+        let afmt = ActionFormatter::new(HttpSchemaFetcher {
+            client: &client,
+            base_url: &url,
+        });
+        // A key that took the list's id: `auth-sig` holds it for none of
+        // the accounts it was asked about.
+        let key = psibase::generate_k1_private_key();
+        let wif = psibase::wif_encode(&key.secret, key.compressed, key.network).unwrap();
+        let asked = psibase::SignsFor::of_accounts(&[], &[]).with_key_of();
+        let keys = [AnyPrivateKey::from_str(&wif)
+            .unwrap()
+            .checked_by_the_list([7; 8], &asked)];
+
+        // The push a transfer makes (what it sends is nothing to a node
+        // that refuses it), and what is printed of its failure.
+        let failure = psibase::push_transaction_optimistic(
+            &url,
+            client.clone(),
+            vec![],
+            TraceFormat::Error,
+            false,
+            None,
+            &afmt,
+        )
+        .await
+        .unwrap_err();
+        let printed = format!("{:?}", failed_transfer(&keys, failure));
+        assert!(printed.contains(WORDS), "{printed}");
+        assert_eq!(
+            printed.matches("Failed to push transaction").count(),
+            1,
+            "{printed}"
+        );
+        assert!(
+            printed.contains("signed as a key no account holds"),
+            "{printed}"
+        );
     }
 }

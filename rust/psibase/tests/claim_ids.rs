@@ -693,13 +693,14 @@ fn a_key_that_signs_is_given_alone() {
 }
 
 /// The line for a push that a node refused says which key signed as a key
-/// no account holds, and the accounts whose records were read. A key
+/// no account holds, and the accounts `auth-sig` was asked about, with a
+/// record or without one. A key
 /// whose id came from a record is not spoken of. A tool that has the
 /// option to name an account is told of it, or, where an account was
 /// named with it, that the account does not hold the key; a tool without
 /// the option is told of none.
 #[test]
-fn a_key_that_signed_as_no_accounts_key_is_named_with_the_records_that_were_read() {
+fn a_key_that_signed_as_no_accounts_key_is_named_with_the_accounts_asked_about() {
     let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
     let (alices, prods) = (a_key(), a_key());
     let stored_key = stored(&alices.public_key(), OLD);
@@ -729,7 +730,7 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_records_that_were_read
     );
 
     // `alice` sends, with a tool that has the option, and no account was
-    // named: the key, her record, and how to name the key's account. The
+    // named: the key, her account, and how to name the key's account. The
     // option reaches the keys `auth-sig` holds, and the line does not
     // promise more: a shared account's member keys are not read.
     let hint = read(
@@ -738,7 +739,10 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_records_that_were_read
     );
     assert!(hint.contains(&format!("`...{ending}`")), "{hint}");
     assert!(!hint.contains(&key_ending(&alices.public_key())), "{hint}");
-    assert!(hint.contains("whose records were read (`alice`)"), "{hint}");
+    assert!(
+        hint.contains("auth-sig holds it for none of the accounts it was asked about (`alice`)"),
+        "{hint}"
+    );
     assert!(
         hint.contains("If auth-sig holds it for another account"),
         "{hint}"
@@ -749,7 +753,10 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_records_that_were_read
 
     // `carol` was named as the holder and does not hold the key (she has
     // no record; `alice`, named too, holds another key): the line says
-    // that of both, and does not ask for an account to be named.
+    // that of both, and does not ask for an account to be named. It says
+    // that `auth-sig` was asked about them, which is so of `carol` and of
+    // `root` too: neither has a record, and none is said to have been
+    // read.
     let named = [account("carol"), account("alice")];
     let said = read(
         SignsFor::of_accounts(&[account("root")], &named).with_key_of(),
@@ -757,29 +764,30 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_records_that_were_read
     );
     assert!(said.contains(&format!("`...{ending}`")), "{said}");
     assert!(
-        said.contains("whose records were read (`carol`, `alice`, named with --key-of; `root`)"),
+        said.contains("it was asked about (`carol`, `alice`, named with --key-of; `root`)"),
         "{said}"
     );
+    assert!(!said.contains("records were read"), "{said}");
     assert!(!said.contains("--key-of ACCOUNT"), "{said}");
     assert!(!said.contains('\n'), "{said}: more than one line");
 
-    // A tool reads the records of fewer accounts than send its
-    // transactions (`burst-transfer`: the funder's and the named ones';
-    // `root` and the accounts it makes send too): the line names the
-    // accounts that were read, and says nothing of senders.
+    // A tool asks about fewer accounts than send its transactions
+    // (`burst-transfer`: the funder and the named ones; `root` and the
+    // accounts it makes send too): the line names the accounts that were
+    // asked about, and says nothing of senders.
     let funded = SignsFor::of_accounts(&[account("funder")], &[account("carol")]).with_key_of();
     let said = read(funded, std::slice::from_ref(&prods));
     assert!(
-        said.contains("whose records were read (`carol`, named with --key-of; `funder`)"),
+        said.contains("it was asked about (`carol`, named with --key-of; `funder`)"),
         "{said}"
     );
     assert!(!said.contains("sender"), "{said}");
 
     // A tool without the option (a load tool, a program with one key):
-    // the key and the records read, and nothing of an option.
+    // the key and the accounts asked about, and nothing of an option.
     let said = read(SignsFor::of_accounts(&[account("alice")], &[]), &both);
     assert!(said.contains(&format!("`...{ending}`")), "{said}");
-    assert!(said.contains("whose records were read (`alice`)"), "{said}");
+    assert!(said.contains("it was asked about (`alice`)"), "{said}");
     assert!(!said.contains("--key-of"), "{said}");
     assert!(!said.contains("option"), "{said}");
 

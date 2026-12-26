@@ -1026,10 +1026,11 @@ The readers of the two are held to one vector file.
 
 **The terminal's tools, as built** (rows 1 and 2; the choices the table leaves open):
 
-- Whose records are read: the accounts a person names as the holders of the keys
-  (`--key-of ACCOUNT`), then the senders of the transaction's actions. For a key a named
-  account holds, that record decides and the senders' are not looked at. Two accounts of one
-  group that hold one key under different ids stop the signing: one claim names one id.
+- Which accounts `auth-sig` is asked about: the accounts a person names as the holders of
+  the keys (`--key-of ACCOUNT`), then the senders of the transaction's actions; it may have
+  no record for one of them. For a key a named account holds, that record decides and the
+  senders' are not looked at. Two accounts of one group that hold one key under different
+  ids stop the signing: one claim names one id.
 - What follows from "the named account decides". Where a named account holds a key under
   one id and a sender holds it under another, the tool signs with the named account's id
   and the node refuses that sender's own actions: no id passes both, and the tool does not
@@ -1049,28 +1050,45 @@ The readers of the two are held to one vector file.
   role's id and the node refuses the transaction; the two go in transactions of their own.
   A key that is in the replaced owner keys twice under two ids is taken at its first
   entry, also where that entry has used its one `pause` and the second has not.
-- A key in no record that was read takes the list's id. If the node then REFUSES the push,
-  or the login of `psibase login`, the tool says in one more line which key that was (the
-  end of its PEM text) and the accounts whose records were read, none of which holds it.
-  Those accounts and no others: `burst-transfer` reads the funder's record and the named
-  ones', not `root`'s and not those of the accounts it makes, though they send.
-- The line follows a refusal and nothing else: the node answered with a 4xx or a 500, or
-  its reply says the transaction failed. A send that failed otherwise carries no such
-  line: no answer, an answer that is not a reply, a 503 (the node ended the wait), a
-  transaction that expired unapplied. `psibase`'s pushes, its login and `burst-transfer`
-  add the line; the other tools and programs do not.
+- A key in no record that was read takes the list's id. If the node then REFUSES WHAT WAS
+  SENT, the push or the login of `psibase login`, the tool says in one more line which key
+  that was (the end of its PEM text) and the accounts `auth-sig` was asked about, for none
+  of which it holds the key. Asked about, and not "whose records were read": an account
+  `auth-sig` has no record for is one of them. Those accounts and no others:
+  `burst-transfer` asks about the funder and the named ones, not about `root` and not about
+  the accounts it makes, though they send.
+- What a refusal of what was sent is: a 400 (the node read what was sent and refuses it; a
+  login whose claims the account's auth service does not take is answered so); a 500, which
+  is what a node answers a failed run of a service with (doc/consensus/host-api.md, section
+  16: the rule follows that section AS PROPOSED there, and changes with it); a push's reply
+  that says the transaction failed, in the trial or in a block.
+- A send that failed otherwise carries no such line:
+  - no answer, or an answer that is not a reply;
+  - any other 4xx: a sign-in is wanted (401), the address is wrong or a redirect ended
+    there (404, 405), the request timed out (408), is too large (413), too many were sent
+    (429), and the rest (403, 409, 415: who asks, a push that was not tried, the content
+    type);
+  - any other 5xx (a 503: the node ended the wait);
+  - a refusal or a trace whose cause is the node's alone: its code 1, the run was stopped
+    at its limit of time (host-api.md, section 18), and its code 12, the node failed;
+  - an expiration that is refused, however it is said: a reply whose outcome is `expired`,
+    with a trace or without one; a 500 or a failed trial that says "transaction has
+    expired" or "submitted too early"; a login's "Login expired" or "Login expires too far
+    ahead". The node looks at the expiration before it looks at any key.
+- `psibase`'s pushes, its login and `burst-transfer` add the line; the other tools and
+  programs do not. A failed push is named once ("Failed to push transaction").
 - Where the list is needed and cannot be read, nothing is signed. The list is needed for
-  EACH key that no record read holds: the error names those keys and the accounts read,
-  and the list is unneeded only when each such key has its holder named.
+  EACH key that no record read holds: the error names those keys and the accounts asked
+  about, and the list is unneeded only when each such key has its holder named.
 - The stop for two accounts that hold one key under two ids names the key and the two
   accounts (for the other account's own actions see above: no id passes both).
 - The option is spoken of only by a tool that has it, and the tool says so to the library
   (`SignsFor::with_key_of`: `psibase` and `burst-transfer`). To such a tool the three
   texts above say more: how to name the key's account (`--key-of ACCOUNT`) or, where
-  accounts were named, which of the accounts read they are; that the option does not
-  reach a shared account's member keys; and, in the stop, that naming one account decides.
-  The load tools and the programs that sign with one key are told of the keys and of the
-  records read, and of no option.
+  accounts were named, which of the accounts asked about they are; that the option does
+  not reach a shared account's member keys; and, in the stop, that naming one account
+  decides. The load tools and the programs that sign with one key are told of the keys and
+  of the accounts asked about, and of no option.
 - Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming
   an account does not reach them. A record `auth-sig` still holds for an account that has
   since chosen another auth service is read like any other.

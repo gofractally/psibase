@@ -17,8 +17,9 @@ use std::str::FromStr;
 
 custom_error! { Error
     Message{message:String}                         = "{message}",
-    // The node answered, and its answer is that it refuses what was sent
+    // The node answered, and its answer refuses WHAT WAS SENT ([`node_refused`])
     Refused{message:String}                         = "{message}",
+    // A trace's error; of a push, only where it refuses what was sent
     ExecutionFailed{message:String}    = "{message}",
     UnknownTraceFormat = "Unknown trace format",
     NoDomain = "Virtual hosting requires a URL with a domain name",
@@ -53,50 +54,114 @@ pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow:
     Ok(response.text().await?)
 }
 
+/// Whether a status in the 4xx says something of WHAT WAS SENT. One does:
+/// 400, the node read what was sent and refuses it (a login whose key the
+/// account's auth service does not take is answered so). The others speak
+/// of something else: who asks (401, a sign-in is wanted; 403), the
+/// address or the method, also where a redirect ended (404, 405), the time
+/// the request took to arrive (408), a push the node did not try (409),
+/// the size (413), the content type (415), how many were sent (429).
+fn speaks_of_what_was_sent(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+}
+
+/// Whether a node's words refuse the EXPIRATION of what was sent and
+/// nothing else: a transaction's ([`outside_hash_window`], Transact's
+/// words) or a login's (RTransact's). The node looks at the expiration
+/// before it looks at any key, so such a refusal says nothing of a key.
+fn refuses_the_expiration(words: &str) -> bool {
+    outside_hash_window(words)
+        || words.contains("Login expired")
+        || words.contains("Login expires too far ahead")
+}
+
+/// The node's cause codes (`causes` of doc/consensus/host-api.json) that
+/// say nothing of WHAT WAS SENT: 1, `timeout`, the run's time ran out (of
+/// a served request: doc/consensus/host-api.md, section 18); 12, `node`,
+/// this node failed ("it says nothing of the transaction, and another
+/// node may apply it").
+const CAUSES_NOT_OF_WHAT_WAS_SENT: [u32; 2] = [1, 12];
+
+/// A node's answer that it does not do what was asked, as an error: its
+/// refusal of WHAT WAS SENT ([`Error::Refused`]) where `of_what_was_sent`
+/// and its words do not refuse the expiration alone
+/// ([`refuses_the_expiration`]); otherwise its words and no more
+/// ([`Error::Message`]).
+fn answered(message: String, of_what_was_sent: bool) -> anyhow::Error {
+    if of_what_was_sent && !refuses_the_expiration(&message) {
+        anyhow::Error::new(Error::Refused { message })
+    } else {
+        anyhow::Error::new(Error::Message { message })
+    }
+}
+
 /// What to say of a request the node answered 401: what it said, and, when
 /// that is the refusal of a node that answers only someone it knows
 /// (`{"error":"sign-in required"}`), how this tool says who it is.
 async fn unauthorized(response: reqwest::Response) -> anyhow::Error {
-    let url = response.url().clone();
+    let (url, status) = (response.url().clone(), response.status());
     let body = response.text().await.unwrap_or_default();
     let message = unauthorized_words(url.as_str(), &body);
-    anyhow::Error::new(Error::Refused { message })
+    answered(message, speaks_of_what_was_sent(status))
 }
 
-/// What to say of a request the node refused (a 4xx): the address, the
+/// What to say of a request the node did not do (a 4xx; for
+/// [`as_bytes`], any status that is not a success): the address, the
 /// status, and the node's own reason when it gave one.
 async fn refused(response: reqwest::Response) -> anyhow::Error {
-    let url = response.url().clone();
-    let status = response.status();
+    let (url, status) = (response.url().clone(), response.status());
     let body = response.text().await.unwrap_or_default();
     let message = refused_words(url.as_str(), &status.to_string(), &body);
-    anyhow::Error::new(Error::Refused { message })
+    answered(message, speaks_of_what_was_sent(status))
 }
 
 /// What to say of a request the node answered with a 5xx: its words. A
-/// 500 is the node's refusal of what was sent (what a node answers a
-/// failed run of a service with; doc/consensus/host-api.md, section 16).
-/// Any other is not: with a 503 the node ended the wait itself, and
-/// nothing is known of what was sent.
+/// 500 is the node's refusal of what was sent: it is what a node answers
+/// a failed run of a service with (doc/consensus/host-api.md, section 16,
+/// which is proposed there and not yet settled). Unless the refusal names
+/// a cause that is the node's alone ([`CAUSES_NOT_OF_WHAT_WAS_SENT`]: the
+/// limit of time of a served request, section 18; a node that failed).
+/// Any other 5xx is not a refusal: with a 503 the node ended the wait
+/// itself, and nothing is known of what was sent.
 async fn server_error(response: reqwest::Response) -> anyhow::Error {
-    let refused = response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR;
-    match response.text().await {
-        Ok(body) if refused => anyhow::Error::new(Error::Refused {
-            message: refusal_words(&body),
-        }),
-        Ok(body) => anyhow::Error::new(Error::Message {
-            message: refusal_words(&body),
-        }),
-        Err(lost) => lost.into(),
-    }
+    let failed_run = response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR;
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(lost) => return lost.into(),
+    };
+    let the_nodes_alone = serde_json::from_str::<PushRefusal>(&body)
+        .ok()
+        .and_then(|refusal| refusal.node_cause())
+        .is_some_and(|code| CAUSES_NOT_OF_WHAT_WAS_SENT.contains(&code));
+    answered(refusal_words(&body), failed_run && !the_nodes_alone)
 }
 
-/// Whether `failure` is a node's own refusal of what was sent to it: the
-/// node ANSWERED, and its answer is that the request is refused (a 4xx, a
-/// 500) or that the transaction failed (a push's reply). Not a refusal:
-/// an answer that could not be had (no connection, a connection lost), one
-/// that is not what was asked for (not JSON, another content type, a
-/// proof that does not hold), and a node that ended the wait itself (503).
+/// Whether `failure` is a node's own refusal of WHAT WAS SENT to it: the
+/// node ANSWERED, and its answer speaks of the transaction or the login
+/// itself. That is:
+/// - a 400: the node read what was sent and refuses it;
+/// - a 500: what a node answers a failed run of a service with
+///   (doc/consensus/host-api.md, section 16, as proposed there);
+/// - a push's reply that says the transaction failed, in the trial or in
+///   a block.
+///
+/// Not a refusal of what was sent:
+/// - an answer that could not be had (no connection, a connection lost),
+///   or one that is not what was asked for (not JSON, another content
+///   type, a proof that does not hold);
+/// - any other 4xx ([`speaks_of_what_was_sent`]): a sign-in is wanted
+///   (401), the address is wrong or a redirect ended there (404, 405),
+///   the request timed out (408), is too large (413), too many were sent
+///   (429);
+/// - any other 5xx: with a 503 the node ended the wait itself;
+/// - a failure that is the node's alone, by its cause code
+///   ([`CAUSES_NOT_OF_WHAT_WAS_SENT`]): a run stopped at its limit of
+///   time, a node that failed;
+/// - a refusal of the expiration, however it is said
+///   ([`refuses_the_expiration`]; a reply whose outcome is `expired`).
+///
+/// Each answer is one or the other where it is read ([`answered`],
+/// [`PushReply::refuses_what_was_sent`]); this looks at what was made.
 pub fn node_refused(failure: &anyhow::Error) -> bool {
     failure.chain().any(|cause| {
         matches!(
@@ -106,15 +171,36 @@ pub fn node_refused(failure: &anyhow::Error) -> bool {
     })
 }
 
-/// `failure`, a send that failed, named as a person reads it: `what` (as
-/// "Failed to push transaction") above it and, where `failure` is the
-/// node's refusal ([`node_refused`]) and a key signed as a key no account
-/// holds, the line that says so under it ([`crate::key_of_hint`]). The
-/// line follows the node's refusal and nothing else: a send that failed
-/// for another reason says nothing of how the keys signed.
+/// `failure` as its words and no more: an error [`node_refused`] does not
+/// count.
+fn not_a_refusal(failure: anyhow::Error) -> anyhow::Error {
+    match failure.downcast::<Error>() {
+        Ok(Error::Refused { message } | Error::ExecutionFailed { message }) => {
+            anyhow::Error::new(Error::Message { message })
+        }
+        Ok(other) => anyhow::Error::new(other),
+        Err(other) => other,
+    }
+}
+
+/// The line that follows a send the node refused, where a key signed as a
+/// key no account holds ([`crate::key_of_hint`]). None where `failure` is
+/// not the node's refusal of what was sent ([`node_refused`]), and none
+/// where every key's id came from a record. The line follows such a
+/// refusal and nothing else: a send that failed for another reason says
+/// nothing of how the keys signed.
+pub fn refused_key_line(keys: &[CheckedKey], failure: &anyhow::Error) -> Option<String> {
+    crate::key_of_hint(keys).filter(|_| node_refused(failure))
+}
+
+/// `failure`, a send that failed and that nothing has named yet, named as
+/// a person reads it: `what` (as "Failed to push transaction") above it
+/// and, under `what`, the line of [`refused_key_line`] where there is one.
+/// A failure that is named already ([`push_transaction`] names its own)
+/// takes the line alone.
 pub fn failed_send(what: &str, keys: &[CheckedKey], failure: anyhow::Error) -> anyhow::Error {
-    match crate::key_of_hint(keys).filter(|_| node_refused(&failure)) {
-        Some(hint) => failure.context(format!("{what}\n{hint}")),
+    match refused_key_line(keys, &failure) {
+        Some(line) => failure.context(format!("{what}\n{line}")),
         None => failure.context(what.to_string()),
     }
 }
@@ -524,26 +610,22 @@ async fn claim_ids<R: Readings>(
 
 /// What a person is told where the list of checkers is needed and cannot
 /// be read: the keys it is needed for (`endings`, each a key that
-/// `auth-sig` holds for none of the accounts whose records were read) and
+/// `auth-sig` holds for none of the accounts it was asked about) and
 /// those accounts. The list is needed for EACH such key, so it is
 /// unneeded only when each has its holder named; and that is said only
 /// where the tool has the option to name one
 /// ([`SignsFor::has_key_of`]).
 fn list_not_read(endings: &[String], signs_for: &SignsFor) -> String {
-    let read = signs_for.read_words();
+    let asked = signs_for.asked_words();
     let (needed, advice) = match endings {
         [one] => (
-            format!(
-                "the key ending in {one}, which auth-sig holds for none of the accounts whose \
-                 records were read ({read})"
-            ),
+            format!("the key ending in {one}, which auth-sig holds for none of {asked}"),
             "If auth-sig holds it for another account, naming that account with --key-of \
              ACCOUNT makes the list unneeded",
         ),
         several => (
             format!(
-                "the keys ending in {}, each of which auth-sig holds for none of the accounts \
-                 whose records were read ({read})",
+                "the keys ending in {}, each of which auth-sig holds for none of {asked}",
                 several.join(", ")
             ),
             "The list is unneeded once, for each of them, the account auth-sig holds it for \
@@ -724,9 +806,11 @@ where
 /// claim names is gone or is no longer the key's checker is refused:
 /// nothing signs again for that.
 ///
-/// A push the node refused says, in one more line, which key signed as a
-/// key no account holds, if any did ([`failed_send`]). A push that failed
-/// for another reason (no answer, an answer that cannot be read) does not.
+/// A push the node refused for what was sent says, in one more line,
+/// which key signed as a key no account holds, if any did
+/// ([`failed_send`], [`node_refused`]). A push that failed for another
+/// reason (no answer, an answer that cannot be read, a transaction that
+/// expired) does not.
 ///
 /// What an online tool uses: nothing is signed before the moment it is
 /// sent, so a hash-mode transaction's few seconds are not spent waiting.
@@ -814,9 +898,10 @@ where
 /// ([`crate::sign_login`]: a login names no block) and has `send` post it
 /// to the same node. What `send` answers is the answer.
 ///
-/// A login the node refused says, in one more line, which key signed as a
-/// key no account holds, if any did ([`crate::key_of_hint`]). A login
-/// that failed for another reason does not ([`node_refused`]).
+/// A login the node refused for what was sent says, in one more line,
+/// which key signed as a key no account holds, if any did
+/// ([`refused_key_line`]). A login that failed for another reason does
+/// not.
 pub async fn login_at_head<T, S, Fut>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -849,12 +934,12 @@ where
     let keys = checked_keys(node, keys, signs_for).await?;
     let pair = node.head().await?.pair();
     let packed = psio::to_pssz(&crate::sign_login(login, pair, &keys)?);
-    send(packed).await.map_err(|failure| {
-        match crate::key_of_hint(&keys).filter(|_| node_refused(&failure)) {
-            Some(hint) => failure.context(format!("Failed to log in\n{hint}")),
+    send(packed)
+        .await
+        .map_err(|failure| match refused_key_line(&keys, &failure) {
+            Some(line) => failure.context(format!("Failed to log in\n{line}")),
             None => failure,
-        }
-    })
+        })
 }
 
 /// A block named in a [`PushReply`].
@@ -911,6 +996,32 @@ pub struct PushReply {
     pub proof: Option<InclusionProof>,
 }
 
+impl PushReply {
+    /// Whether this reply, of a transaction that was not applied, is the
+    /// node's refusal of WHAT WAS SENT ([`node_refused`]). It is not
+    /// where the transaction expired (the outcome `expired`, or words
+    /// that refuse the expiration: [`refuses_the_expiration`]), and not
+    /// where the failure is the node's alone, by the cause code of the
+    /// refusal or of the trace ([`CAUSES_NOT_OF_WHAT_WAS_SENT`]).
+    fn refuses_what_was_sent(&self) -> bool {
+        let traced = self.trace.as_ref();
+        let traced_words = traced
+            .and_then(|trace| trace.error.as_ref())
+            .map(|error| error.to_string_lossy().to_string());
+        let says = |words: &Option<String>| words.as_deref().is_some_and(refuses_the_expiration);
+        if self.outcome == "expired" || says(&self.error) || says(&traced_words) {
+            return false;
+        }
+        // 0 in a trace is a service's abort: no code of the node's
+        let cause = self
+            .refusal
+            .as_ref()
+            .and_then(PushRefusal::node_cause)
+            .or_else(|| traced.and_then(|trace| trace.cause).map(u32::from));
+        !cause.is_some_and(|code| CAUSES_NOT_OF_WHAT_WAS_SENT.contains(&code))
+    }
+}
+
 /// The answer to a refused push (doc/consensus/host-api.md, section 16):
 /// the body of a status 500, and `PushReply::refusal`. Every member is
 /// text, as the reply's own are.
@@ -920,6 +1031,20 @@ pub struct PushRefusal {
     pub cause: String,
     pub error: PushRefusalError,
     pub text: String,
+}
+
+impl PushRefusal {
+    /// The node's cause code (`causes` of doc/consensus/host-api.json)
+    /// where the cause is the node's: `error.bytes`, a u32, low byte
+    /// first. None for a service's cause, and none where the bytes are
+    /// not that.
+    pub fn node_cause(&self) -> Option<u32> {
+        if self.cause != "node" {
+            return None;
+        }
+        let code = psio::from_hex_array::<4>(&self.error.bytes).ok()?;
+        Some(u32::from_le_bytes(code))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
@@ -1060,15 +1185,18 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
             words
         }
     };
-    // The node's answer that the transaction failed is its refusal
-    // ([`node_refused`]). `expired` is not one: the transaction was never
-    // applied, and nothing was found wrong with it.
+    // The node's answer that the transaction failed is its refusal of
+    // what was sent ([`node_refused`]), unless the reply says otherwise
+    // ([`PushReply::refuses_what_was_sent`]): a transaction that expired
+    // was never applied and nothing was found wrong with it, and one the
+    // node could not run to its end was not refused for what is in it.
+    let refused = reply.refuses_what_was_sent();
     let not_applied = || {
         let message = why();
-        if reply.outcome == "expired" {
-            Error::Message { message }
-        } else {
+        if refused {
             Error::ExecutionFailed { message }
+        } else {
+            Error::Message { message }
         }
     };
     let Some(trace) = reply.trace.clone() else {
@@ -1085,7 +1213,13 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
         .error
         .as_ref()
         .is_some_and(|e| !e.to_string_lossy().is_empty());
-    fmt.error_for_trace(trace, progress, afmt).await?;
+    // The error of the trace is the same answer, said by the trace
+    let traced = fmt.error_for_trace(trace, progress, afmt).await;
+    if refused {
+        traced?;
+    } else {
+        traced.map_err(not_a_refusal)?;
+    }
     if failed && !traced_error {
         Err(not_applied())?;
     }
@@ -1468,7 +1602,9 @@ mod tapos_tests {
 /// again; and what it tells a person where a send fails. The node is
 /// played: its readings by [`Played`], and, where a send has to fail in
 /// one way or another, its HTTP side by a listener on the loopback
-/// address that answers one request. Nothing leaves this machine.
+/// address. The push is the tools' own ([`push_transaction_impl`]) and
+/// the login is read as `psibase login` reads it ([`as_json`]). Nothing
+/// leaves this machine.
 #[cfg(test)]
 mod claim_id_tests {
     use super::*;
@@ -1715,12 +1851,135 @@ mod claim_id_tests {
         SignsFor::of_actions(&[sent_by("root")], &named).with_key_of()
     }
 
-    /// What a person reads when a node refuses the transaction `root`
-    /// sends, signed with `key`: its reply says the transaction failed.
-    async fn refused(records: Vec<StoredKeys>, key: AnyPrivateKey, signs_for: SignsFor) -> String {
+    /// What a played node answers a request with: a status, a content
+    /// type and a body; or nothing, and the connection is closed.
+    type Answer = Option<(u16, &'static str, String)>;
+
+    const JSON: &str = "application/json";
+    const TEXT: &str = "text/plain";
+
+    /// A node's HTTP side: it reads each request whole and answers it with
+    /// `answer`, or, given none, closes the connection without a word.
+    /// Every request gets the same (a push that is signed again asks
+    /// twice). Gives the address it listens on, on the loopback.
+    async fn a_node_that_answers(answer: Answer) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
+                // The head, then as many bytes of body as the head states
+                loop {
+                    let read = stream.read(&mut piece).await.unwrap_or(0);
+                    request.extend_from_slice(&piece[..read]);
+                    let head_end = request.windows(4).position(|four| four == b"\r\n\r\n");
+                    let whole = head_end.is_some_and(|end| {
+                        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                        let stated = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+                        request.len() >= end + 4 + stated
+                    });
+                    if whole || read == 0 {
+                        break;
+                    }
+                }
+                if let Some((status, content_type, body)) = &answer {
+                    let reply = format!(
+                        "HTTP/1.1 {status} Played\r\nContent-Type: {content_type}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        address
+    }
+
+    /// The same node as a chain's: the address a tool is given for it
+    /// (`http://node.test:PORT/`; a tool reaches a service under the
+    /// service's own name, `transact.node.test`), and a client that finds
+    /// that name on the loopback and asks nobody where it is.
+    async fn a_chain_that_answers(answer: Answer) -> (Url, reqwest::Client) {
+        let address = a_node_that_answers(answer).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("transact.node.test", address)
+            .build()
+            .unwrap();
+        let url = format!("http://node.test:{}/", address.port());
+        (Url::parse(&url).unwrap(), client)
+    }
+
+    /// The trace of a transaction that failed with `words`. `cause`: 0 a
+    /// service's abort, otherwise the node's cause code.
+    fn trace(words: &str, cause: u8) -> serde_json::Value {
+        serde_json::json!({ "actionTraces": [], "error": words, "cause": cause })
+    }
+
+    /// The refusal object (doc/consensus/host-api.md, section 16) as a
+    /// failed run of `serve` is answered with it: no id and no action.
+    /// `bytes`: for a service's cause the words, in hex; for the node's,
+    /// its cause code, a u32, low byte first.
+    fn refusal(cause: &str, bytes: &str, text: &str) -> serde_json::Value {
+        let error = serde_json::json!({
+            "trxId": "", "actionIndex": null, "service": null, "method": null, "bytes": bytes,
+        });
+        serde_json::json!({ "cause": cause, "error": error, "text": text })
+    }
+
+    /// The refusal of a service that aborted with `words`.
+    fn a_services(words: &str) -> serde_json::Value {
+        refusal("service", &psio::to_hex_lower(words.as_bytes()), words)
+    }
+
+    /// A push's reply (status 200) that says the transaction was not
+    /// applied, as the node writes it in JSON
+    /// (packages/system/Transact/PUSH-LEVELS.md, "Outcomes"): a failed
+    /// trial at the level `speculative`, with the refusal; the others at
+    /// `block`, without one.
+    fn reply(
+        outcome: &str,
+        trace: Option<serde_json::Value>,
+        error: &str,
+        refusal: Option<serde_json::Value>,
+    ) -> Answer {
+        let level = match outcome {
+            "trial_failed" => "speculative",
+            _ => "block",
+        };
+        let mut body = serde_json::json!({
+            "level": level, "outcome": outcome, "id": "5a".repeat(32),
+            "head": null, "block": null, "trace": trace, "error": error,
+        });
+        if let Some(refusal) = refusal {
+            body["refusal"] = refusal;
+        }
+        Some((200, JSON, body.to_string()))
+    }
+
+    /// What a person reads when the push of the transaction `root` sends,
+    /// signed with `key`, fails at a node that holds `records` and answers
+    /// the push with `answer`. The push is the tools' own
+    /// ([`push_transaction_impl`], given to [`sign_and_send`] as
+    /// [`push_at_head`] gives it): the request it makes, its reading of
+    /// the status and of the reply, and what it makes of each.
+    async fn failed_push(
+        records: Vec<StoredKeys>,
+        key: AnyPrivateKey,
+        signs_for: SignsFor,
+        answer: Answer,
+    ) -> String {
         let node = Played::holding(vec![records]);
         let actions = vec![sent_by("root")];
-        let refusal = sign_and_send(
+        let (url, client) = a_chain_that_answers(answer).await;
+        let afmt = ActionFormatter::new(crate::NullSchemaFetcher);
+        let failure = sign_and_send(
             &node,
             std::slice::from_ref(&key),
             &signs_for,
@@ -1731,15 +1990,39 @@ mod claim_id_tests {
                     keys,
                 )?)
             },
-            |_| async {
-                Err(anyhow::Error::new(Error::ExecutionFailed {
-                    message: "Authorization for root failed".to_string(),
-                }))
+            |packed| {
+                push_transaction_impl(
+                    &url,
+                    client.clone(),
+                    packed,
+                    TraceFormat::Error,
+                    false,
+                    None,
+                    PUSH_LEVEL_FINAL,
+                    &afmt,
+                )
             },
         )
         .await
         .unwrap_err();
-        format!("{refusal:?}")
+        format!("{failure:?}")
+    }
+
+    /// What Transact says of a sender whose auth service does not take
+    /// the claims.
+    const NOT_AUTHORIZED: &str = "Authorization for root failed";
+
+    /// What a person reads when a node refuses the transaction `root`
+    /// sends, signed with `key`: its reply says the transaction failed in
+    /// the block it was applied in.
+    async fn refused(records: Vec<StoredKeys>, key: AnyPrivateKey, signs_for: SignsFor) -> String {
+        let failed = reply(
+            "failed",
+            Some(trace(NOT_AUTHORIZED, 0)),
+            NOT_AUTHORIZED,
+            None,
+        );
+        failed_push(records, key, signs_for, failed).await
     }
 
     #[tokio::test]
@@ -1748,10 +2031,13 @@ mod claim_id_tests {
         let records = vec![holds("prod", &prods, OLD)];
 
         // `root` sends and has no record; the producer's was not named.
-        // The node's reason is there, and one line more: the key, whose
-        // record was read, and the option.
+        // The node's reason is there, and one line more: the key, the
+        // account `auth-sig` was asked about, and the option. Asked
+        // about: `root` has no record, and none is said to have been
+        // read.
         let words = refused(records.clone(), prods.clone(), root_sends(&[])).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
+        assert!(!words.contains("records were read"), "{words}");
         let line = words
             .lines()
             .find(|line| line.contains("--key-of ACCOUNT"))
@@ -1761,8 +2047,8 @@ mod claim_id_tests {
             "{line}: the key is not named"
         );
         assert!(
-            line.contains("whose records were read (`root`)"),
-            "{line}: the account read is not named"
+            line.contains("none of the accounts it was asked about (`root`)"),
+            "{line}: the account asked about is not named"
         );
         assert_eq!(
             words.matches("--key-of").count(),
@@ -1786,7 +2072,7 @@ mod claim_id_tests {
             .find(|line| line.contains(&key_ending(&prods.public_key())))
             .unwrap_or_else(|| panic!("no line names the key: {words}"));
         assert!(
-            line.contains("whose records were read (`alice`, named with --key-of; `root`)"),
+            line.contains("it was asked about (`alice`, named with --key-of; `root`)"),
             "{line}: the account named is not said not to hold the key"
         );
         assert!(!words.contains("--key-of ACCOUNT"), "{words}");
@@ -1808,8 +2094,8 @@ mod claim_id_tests {
             .find(|line| line.contains(&key_ending(&prods.public_key())))
             .unwrap_or_else(|| panic!("no line names the key: {words}"));
         assert!(
-            line.contains("whose records were read (`root`)"),
-            "{line}: the account read is not named"
+            line.contains("it was asked about (`root`)"),
+            "{line}: the account asked about is not named"
         );
         assert!(!words.contains("--key-of"), "{words}");
         assert!(!words.contains("option"), "{words}");
@@ -1822,8 +2108,8 @@ mod claim_id_tests {
 
         // `root` sends and has no record, so the list is asked for the
         // key, and this node does not answer it. Nothing is signed; the
-        // node's reason is there, and the key, whose record was read, and
-        // the option.
+        // node's reason is there, and the key, the account `auth-sig` was
+        // asked about, and the option.
         let node = Played::without_the_list(records.clone());
         let stopped = checked_keys(&node, &[prods.clone()], &root_sends(&[]))
             .await
@@ -1840,9 +2126,10 @@ mod claim_id_tests {
             "{line}: the key is not named"
         );
         assert!(
-            line.contains("whose records were read (`root`)"),
-            "{line}: the account read is not named"
+            line.contains("none of the accounts it was asked about (`root`)"),
+            "{line}: the account asked about is not named"
         );
+        assert!(!words.contains("records were read"), "{words}");
 
         // What the line says is so: with the key's account named, the same
         // node is enough, and the list is not asked.
@@ -1871,7 +2158,7 @@ mod claim_id_tests {
             .find(|line| line.contains(&key_ending(&prods.public_key())))
             .unwrap_or_else(|| panic!("no line names the key: {words}"));
         assert!(
-            line.contains("were read (`alice`, named with --key-of; `root`)"),
+            line.contains("asked about (`alice`, named with --key-of; `root`)"),
             "{line}: the account named is not said not to hold the key"
         );
     }
@@ -1948,8 +2235,8 @@ mod claim_id_tests {
             .find(|line| line.contains(&key_ending(&prods.public_key())))
             .unwrap_or_else(|| panic!("no line names the key: {words}"));
         assert!(
-            line.contains("whose records were read (`root`)"),
-            "{line}: the account read is not named"
+            line.contains("it was asked about (`root`)"),
+            "{line}: the account asked about is not named"
         );
         assert!(!words.contains("--key-of"), "{words}");
     }
@@ -1984,121 +2271,256 @@ mod claim_id_tests {
         assert!(words.contains("--key-of ACCOUNT"), "{words}");
     }
 
-    /// A node's HTTP side for ONE request: it reads the request whole and
-    /// answers it with `answer` (a status, a content type, a body), or,
-    /// given none, closes the connection without a word. Gives the address
-    /// to send to.
-    async fn a_node_that_answers(answer: Option<(u16, &'static str, &'static str)>) -> Url {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
-            // The head, then as many bytes of body as the head states
-            loop {
-                let read = stream.read(&mut piece).await.unwrap();
-                request.extend_from_slice(&piece[..read]);
-                let head_end = request.windows(4).position(|four| four == b"\r\n\r\n");
-                let whole = head_end.is_some_and(|end| {
-                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                    let stated = head
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length:"))
-                        .map_or(0, |length| length.trim().parse::<usize>().unwrap());
-                    request.len() >= end + 4 + stated
-                });
-                if whole || read == 0 {
-                    break;
-                }
-            }
-            if let Some((status, content_type, body)) = answer {
-                let reply = format!(
-                    "HTTP/1.1 {status} Played\r\nContent-Type: {content_type}\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(reply.as_bytes()).await.unwrap();
-                stream.shutdown().await.unwrap();
-            }
-        });
-        Url::parse(&format!("http://{address}/")).unwrap()
-    }
+    /// The line that names a key that signed as a key no account holds.
+    const KEY_LINE: &str = "signed as a key no account holds";
 
-    /// The body of a status 500: the refusal of a push
-    /// (doc/consensus/host-api.md, section 16).
-    const REFUSAL: &str = r#"{"cause":"service","error":{"trxId":"","bytes":""},"text":"Authorization for root failed"}"#;
+    /// What RTransact says of a transaction whose expiration passed
+    /// before it was in a block.
+    const EXPIRED: &str = "The transaction expired before it was in a block.";
 
     /// What a person reads when the push of the transaction `root` sends,
-    /// signed with a key no record read holds, fails at a node that
-    /// answers the push with `answer`.
-    async fn failed_push_at(answer: Option<(u16, &'static str, &'static str)>) -> String {
-        let key = a_key();
-        let node = Played::holding(vec![vec![]]);
-        let actions = vec![sent_by("root")];
-        let (url, client) = (a_node_that_answers(answer).await, reqwest::Client::new());
-        let failure = sign_and_send(
-            &node,
-            std::slice::from_ref(&key),
-            &root_sends(&[]),
-            |head, keys| {
-                Ok(sign_transaction(
-                    head.transaction(ReplayMode::Hash, actions.clone()),
-                    head,
-                    keys,
-                )?)
-            },
-            |packed| {
-                // What a push sends and how it reads the answer
-                let request = client
-                    .post(url.clone())
-                    .header("Content-Type", "application/octet-stream")
-                    .body(packed);
-                async move { as_json_or_pssz::<PushReply>(request).await.map(|_| ()) }
-            },
-        )
-        .await
-        .unwrap_err();
-        format!("{failure:?}")
+    /// signed with a key `auth-sig` holds for nobody it was asked about,
+    /// fails at a node that answers the push with `answer`.
+    async fn failed_push_at(answer: Answer) -> String {
+        failed_push(vec![], a_key(), root_sends(&[]), answer).await
+    }
+
+    /// What was read of a case: its name, and what a person read.
+    type Read = Vec<(&'static str, String)>;
+
+    /// The cases, of those `read`, in which the line of the key is there.
+    fn with_the_line(read: &Read) -> Vec<&'static str> {
+        read.iter()
+            .filter(|(_, words)| words.contains(KEY_LINE))
+            .map(|(case, _)| *case)
+            .collect()
     }
 
     #[tokio::test]
-    async fn a_push_names_the_key_only_where_the_node_answered_and_refused() {
-        const JSON: &str = "application/json";
+    async fn a_reply_names_the_key_where_the_transaction_failed_and_not_where_it_expired() {
+        const DUPLICATE: &str = "duplicate transaction";
+        const TOO_LATE: &str = "transaction has expired";
+        const OUT_OF_TIME: &str = "transaction timed out";
+        let failed =
+            |words: &str, cause: u8| reply("failed", Some(trace(words, cause)), words, None);
+        let tried = |words: &str, traced: bool, refusal: serde_json::Value| {
+            let trace = traced.then(|| trace(words, 0));
+            reply("trial_failed", trace, words, Some(refusal))
+        };
 
-        // Refused (status 500, the refusal as its body): the node's words,
-        // and the line.
-        let words = failed_push_at(Some((500, JSON, REFUSAL))).await;
-        assert!(words.contains("Failed to push transaction"), "{words}");
-        assert!(words.contains("Authorization for root failed"), "{words}");
-        assert!(
-            words.contains("signed as a key no account holds"),
-            "{words}"
+        // THE NODE REFUSES WHAT WAS SENT: its words, and the line.
+        let refused = [
+            // Failed in the block it was applied in: the trace's words
+            (
+                "failed in a block",
+                NOT_AUTHORIZED,
+                failed(NOT_AUTHORIZED, 0),
+            ),
+            // A failed trial, with the refusal of the service that aborted
+            (
+                "failed in the trial",
+                NOT_AUTHORIZED,
+                tried(NOT_AUTHORIZED, true, a_services(NOT_AUTHORIZED)),
+            ),
+            // A failed trial that has no trace (a duplicate is answered
+            // so): the reply's own words
+            (
+                "a trial without a trace",
+                DUPLICATE,
+                tried(DUPLICATE, false, a_services(DUPLICATE)),
+            ),
+        ];
+        let mut read = Read::new();
+        for (case, said, answer) in refused {
+            let words = failed_push_at(answer).await;
+            assert!(words.contains("Failed to push transaction"), "{words}");
+            assert!(words.contains(said), "{case}: {words}");
+            read.push((case, words));
+        }
+        assert_eq!(
+            with_the_line(&read),
+            [
+                "failed in a block",
+                "failed in the trial",
+                "a trial without a trace"
+            ],
+            "{read:#?}"
         );
 
-        // No answer: the connection is closed on the request. A failed
-        // push, and nothing of how the key signed.
+        // NOT REFUSED FOR WHAT WAS SENT: the node's words, and nothing of
+        // how the key signed.
+        let out_of_time = refusal("node", "01000000", OUT_OF_TIME);
+        let not_refused = [
+            // Expired: it was never applied, and nothing was found wrong
+            // with it
+            ("expired", EXPIRED, reply("expired", None, EXPIRED, None)),
+            // Expired, in a reply that carries a trace with an error: the
+            // trace's words
+            (
+                "expired, with a trace",
+                NOT_AUTHORIZED,
+                reply("expired", Some(trace(NOT_AUTHORIZED, 0)), EXPIRED, None),
+            ),
+            // A trial that failed for the expiration (a held push is
+            // answered so; the tool signs again once, and is answered the
+            // same): the expiration is refused before any key is looked at
+            (
+                "a trial that refuses the expiration",
+                TOO_LATE,
+                tried(TOO_LATE, true, a_services(TOO_LATE)),
+            ),
+            // The node could not run it to its end (its cause 1: the
+            // run's time ran out), in a block and in a trial
+            (
+                "out of time in a block",
+                OUT_OF_TIME,
+                failed(OUT_OF_TIME, 1),
+            ),
+            (
+                "out of time in the trial",
+                OUT_OF_TIME,
+                tried(OUT_OF_TIME, false, out_of_time),
+            ),
+        ];
+        let mut read = Read::new();
+        for (case, said, answer) in not_refused {
+            let words = failed_push_at(answer).await;
+            assert!(words.contains("Failed to push transaction"), "{words}");
+            assert!(words.contains(said), "{case}: {words}");
+            read.push((case, words));
+        }
+        assert_eq!(with_the_line(&read), [""; 0], "{read:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_status_names_the_key_only_where_the_node_refuses_what_was_sent() {
+        const TOO_LATE: &str = "transaction has expired";
+        const OUT_OF_TIME: &str = "transaction timed out";
+        const NO_CODE: &str = "unknown service account: alice";
+        let object = |refusal: serde_json::Value| (JSON, refusal.to_string());
+        let text = |words: &str| (TEXT, words.to_string());
+
+        // THE NODE REFUSES WHAT WAS SENT: its words, and the line.
+        let refused = [
+            // 500 with the refusal as its body (a failed run of the push
+            // service: Transact's own refusal of the transaction)
+            (
+                "500, the refusal",
+                object(a_services(NOT_AUTHORIZED)),
+                NOT_AUTHORIZED,
+            ),
+            // 500 with the words as text (a node that does not build the
+            // object)
+            ("500, the words", text(NOT_AUTHORIZED), NOT_AUTHORIZED),
+            // 500, and a cause of the node's that is of what was sent (10:
+            // the service that was to run has no code)
+            (
+                "500, the node's cause 10",
+                object(refusal("node", "0a000000", NO_CODE)),
+                NO_CODE,
+            ),
+        ];
+        let mut read = Read::new();
+        for (case, (content_type, body), said) in refused {
+            let words = failed_push_at(Some((500, content_type, body))).await;
+            assert!(words.contains("Failed to push transaction"), "{words}");
+            assert!(words.contains(said), "{case}: {words}");
+            read.push((case, words));
+        }
+        assert_eq!(
+            with_the_line(&read),
+            [
+                "500, the refusal",
+                "500, the words",
+                "500, the node's cause 10"
+            ],
+            "{read:#?}"
+        );
+
+        // NOT REFUSED FOR WHAT WAS SENT: the node's words, and nothing of
+        // how the key signed.
+        let sign_in = serde_json::json!({ "error": "sign-in required" });
+        let ended = serde_json::json!({ "outcome": "wait_ended", "error": "the node is stopping" });
+        let not_refused = [
+            // 500, and the refusal names a cause that is the node's alone:
+            // the run was stopped at its limit of time (1), the node
+            // failed (12)
+            (
+                "500, out of time",
+                500,
+                object(refusal("node", "01000000", OUT_OF_TIME)),
+                OUT_OF_TIME,
+            ),
+            (
+                "500, the node failed",
+                500,
+                object(refusal("node", "0c000000", "the store failed")),
+                "the store failed",
+            ),
+            // 500 that refuses the expiration, as the object and as words
+            // (the tool signs again once, and is answered the same): what
+            // an expired reply says, said another way
+            (
+                "500, the expiration, as the refusal",
+                500,
+                object(a_services(TOO_LATE)),
+                TOO_LATE,
+            ),
+            (
+                "500, the expiration, as words",
+                500,
+                text(TOO_LATE),
+                TOO_LATE,
+            ),
+            // 401: the node wants a sign-in, and has not looked at what
+            // was sent. The tool says how to sign in.
+            ("401", 401, object(sign_in), "psibase login"),
+            // The other statuses that speak of something else than what
+            // was sent: who asks, the address or the method, the time the
+            // request took, a push that was not tried, its size, its
+            // content type, how many were sent
+            ("403", 403, text("Not authorized"), "Not authorized"),
+            ("404", 404, text("Not Found"), "404 Not Found"),
+            ("405", 405, text("Not this method"), "Not this method"),
+            ("408", 408, text("Too slow"), "Too slow"),
+            ("409", 409, text("Not tried"), "Not tried"),
+            ("413", 413, text("Too large"), "Too large"),
+            ("415", 415, text("Not this type"), "Not this type"),
+            ("429", 429, text("Too many"), "Too many"),
+            // 503: the node ended the wait itself, nothing is known of
+            // the transaction, and it was not refused
+            ("503", 503, object(ended), "wait_ended"),
+            // Status 200 and no reply to a push: a page, and something
+            // that says it is JSON
+            (
+                "a page",
+                200,
+                ("text/html", "<html>a proxy's page</html>".to_string()),
+                "unexpected Content-Type",
+            ),
+            (
+                "JSON that is no reply",
+                200,
+                (JSON, "not a reply".to_string()),
+                "expected",
+            ),
+        ];
+        let mut read = Read::new();
+        for (case, status, (content_type, body), said) in not_refused {
+            let words = failed_push_at(Some((status, content_type, body))).await;
+            assert!(words.contains("Failed to push transaction"), "{words}");
+            assert!(words.contains(said), "{case}: {words}");
+            read.push((case, words));
+        }
+        // No answer: the connection is closed on the request.
         let words = failed_push_at(None).await;
         assert!(words.contains("Failed to push transaction"), "{words}");
-        assert!(!words.contains("signed as"), "{words}");
-        assert!(!words.contains("--key-of"), "{words}");
-
-        // An answer that is no reply to a push: a page.
-        let words = failed_push_at(Some((200, "text/html", "<html>a proxy's page</html>"))).await;
-        assert!(words.contains("Failed to push transaction"), "{words}");
-        assert!(words.contains("unexpected Content-Type"), "{words}");
-        assert!(!words.contains("signed as"), "{words}");
-
-        // An answer that is no reply though it says it is JSON
-        let words = failed_push_at(Some((200, JSON, "not a reply"))).await;
-        assert!(!words.contains("signed as"), "{words}");
-
-        // The node ended the wait itself (503): nothing is known of the
-        // transaction, and it was not refused.
-        let ended = r#"{"outcome":"wait_ended","error":"the node is stopping"}"#;
-        let words = failed_push_at(Some((503, JSON, ended))).await;
-        assert!(words.contains("wait_ended"), "{words}");
-        assert!(!words.contains("signed as"), "{words}");
+        read.push(("no answer", words));
+        assert_eq!(with_the_line(&read), [""; 0], "{read:#?}");
+        // And nothing of the option either
+        for (case, words) in &read {
+            assert!(!words.contains("--key-of"), "{case}: {words}");
+        }
     }
 
     /// `alice`'s login, as a tool forms it before it reads the node.
@@ -2188,10 +2610,12 @@ mod claim_id_tests {
     async fn failed_login_at(
         records: Vec<StoredKeys>,
         key: AnyPrivateKey,
-        answer: Option<(u16, &'static str, &'static str)>,
+        answer: Answer,
     ) -> String {
         let node = Played::holding(vec![records]);
-        let (url, client) = (a_node_that_answers(answer).await, reqwest::Client::new());
+        let address = a_node_that_answers(answer).await;
+        let url = Url::parse(&format!("http://{address}/login")).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let failure = sign_login_and_send(&node, &[key], &alice_logs_in(), a_login(), |signed| {
             // What `psibase login` sends and how it reads the answer
             as_json::<serde_json::Value>(
@@ -2208,15 +2632,17 @@ mod claim_id_tests {
     }
 
     #[tokio::test]
-    async fn a_login_names_the_key_only_where_the_node_answered_and_refused() {
+    async fn a_login_names_the_key_only_where_the_node_refuses_what_was_sent() {
         let (alices, anothers) = (a_key(), a_key());
         let records = vec![holds("alice", &alices, OLD)];
-        let refusal = Some((400, "text/plain", "Authorization for alice failed"));
+        // What RTransact answers a login whose claims the account's auth
+        // service does not take
+        let login_failed = || Some((400, "text/html", "Login failed".to_string()));
 
         // Refused, signed with a key `alice`'s record does not hold: the
         // node's reason, and one line more with the key and the option.
-        let words = failed_login_at(records.clone(), anothers.clone(), refusal).await;
-        assert!(words.contains("Authorization for alice failed"), "{words}");
+        let words = failed_login_at(records.clone(), anothers.clone(), login_failed()).await;
+        assert!(words.contains("Login failed"), "{words}");
         let line = words
             .lines()
             .find(|line| line.contains("--key-of ACCOUNT"))
@@ -2226,26 +2652,75 @@ mod claim_id_tests {
             "{line}: the key is not named"
         );
         assert!(
-            line.contains("whose records were read (`alice`)"),
-            "{line}: the account read is not named"
+            line.contains("it was asked about (`alice`)"),
+            "{line}: the account asked about is not named"
         );
 
         // Refused, the id from the account's record: the node's reason,
         // and nothing of the option.
-        let words = failed_login_at(records.clone(), alices, refusal).await;
-        assert!(words.contains("Authorization for alice failed"), "{words}");
+        let words = failed_login_at(records.clone(), alices, login_failed()).await;
+        assert!(words.contains("Login failed"), "{words}");
         assert!(!words.contains("--key-of"), "{words}");
 
-        // No answer: the connection is closed on the login. Nothing of
-        // how the key signed.
-        let words = failed_login_at(records.clone(), anothers.clone(), None).await;
-        assert!(!words.contains("signed as"), "{words}");
-        assert!(!words.contains("--key-of"), "{words}");
-
-        // An answer that is no token: not JSON.
-        let page = Some((200, "text/html", "<html>a proxy's page</html>"));
-        let words = failed_login_at(records, anothers, page).await;
-        assert!(!words.contains("signed as"), "{words}");
-        assert!(!words.contains("--key-of"), "{words}");
+        // What follows is signed with the key the record does not hold.
+        const NO_CHECKER: &str = "the code a claim names checks no key";
+        const OUT_OF_TIME: &str = "transaction timed out";
+        let object = |refusal: serde_json::Value| (JSON, refusal.to_string());
+        let page = |words: &str| ("text/html", words.to_string());
+        let cases = [
+            // 500 with the refusal as its body (the run that checks the
+            // login's signatures failed): refused
+            (
+                "500, the refusal",
+                500,
+                object(a_services(NO_CHECKER)),
+                NO_CHECKER,
+            ),
+            // 500, and the run was stopped at its limit of time
+            (
+                "500, out of time",
+                500,
+                object(refusal("node", "01000000", OUT_OF_TIME)),
+                OUT_OF_TIME,
+            ),
+            // 503: the node is not there for it, and has refused nothing
+            (
+                "503",
+                503,
+                page("the node is stopping"),
+                "the node is stopping",
+            ),
+            // 400 that refuses the login's expiration, which the node
+            // looks at before any key
+            ("400, expired", 400, page("Login expired"), "Login expired"),
+            (
+                "400, expires too far ahead",
+                400,
+                page("Login expires too far ahead"),
+                "Login expires too far ahead",
+            ),
+            // 401, and 404 (the account does not exist)
+            ("401", 401, page("Not authorized"), "Not authorized"),
+            ("404", 404, page("Account not found"), "Account not found"),
+            // An answer that is no token: not JSON
+            (
+                "a page",
+                200,
+                page("<html>a proxy's page</html>"),
+                "expected",
+            ),
+        ];
+        let mut read = Read::new();
+        for (case, status, (content_type, body), said) in cases {
+            let answer = Some((status, content_type, body));
+            let words = failed_login_at(records.clone(), anothers.clone(), answer).await;
+            assert!(words.contains(said), "{case}: {words}");
+            read.push((case, words));
+        }
+        // No answer: the connection is closed on the login.
+        let words = failed_login_at(records, anothers, None).await;
+        read.push(("no answer", words));
+        // Of them all, only the refusal of what was sent has the line
+        assert_eq!(with_the_line(&read), ["500, the refusal"], "{read:#?}");
     }
 }
